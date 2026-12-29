@@ -12290,6 +12290,40 @@ for(const [width,height,scale,columns] of [[320,340,2,1],[390,340,2,1],[320,340,
  for(const [name,value] of entries)assert.equal(await field(name).inputValue(),value);
  assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])test("Learning observation · composing Enter never opens confirmation at "+width,async t=>{
+  const {p,inspect,posts}=await learningPage(t,width,"activity");
+  await inspect("Faster first transfer");await inspect("Add observation");
+  const form=p.locator("#experiments form").filter({has:p.locator("[name=numerator]")});
+  const ref=form.locator("[name=source_ref]"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+  await form.locator("[name=numerator]").fill("2");await form.locator("[name=denominator]").fill("10");
+  await ref.fill("report-");await ref.focus();
+  await ref.evaluate(el=>{
+    el.setSelectionRange(el.value.length,el.value.length);el.enterEvents=[];
+    document.addEventListener("keydown",e=>{if(e.target===el&&e.key==="Enter"&&e.isTrusted)
+      el.enterEvents.push({composing:e.isComposing,prevented:e.defaultPrevented});});
+  });
+  const confirms=[];p.on("dialog",d=>{confirms.push(d.message());return d.dismiss();});
+  const cdp=await p.context().newCDPSession(p);
+  // Real browser composition events through CDP; not an operating-system IME.
+  for(const text of ["に","日本"]){
+    await cdp.send("Input.imeSetComposition",{text,selectionStart:text.length,selectionEnd:text.length});
+    assert.equal(await ref.inputValue(),"report-"+text);
+  }
+  await p.keyboard.press("Enter");
+  assert.deepEqual(confirms,[]);assert.deepEqual(posts,[]);
+  // CDP leaves composition active on Enter; finish it explicitly, then
+  // verify a plain Enter and both fresh deliberate activation methods.
+  await cdp.send("Input.insertText",{text:"日本"});await cdp.detach();
+  assert.equal(await ref.inputValue(),"report-日本");assert.ok(await submit.isEnabled());
+  await p.keyboard.press("Enter");assert.deepEqual(confirms,[]);
+  assert.deepEqual(await ref.evaluate(el=>el.enterEvents),[
+    {composing:true,prevented:false},{composing:false,prevented:true}]);
+  await submit.press("Enter");assert.equal(confirms.length,1);
+  await ref.focus();await submit[width<500?"tap":"click"]();assert.equal(confirms.length,2);
+  for(const text of confirms)assert.match(text,/Record 2 of 10.*\n[\s\S]*Report report-日本/);
+  assert.equal(await ref.inputValue(),"report-日本");assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,390])test("Learning observation · complete enlarged numeric counts at "+width,async t=>{
  const {p,inspect,posts}=await learningPage(t,width,"activity");
  await p.setViewportSize({width,height:340});

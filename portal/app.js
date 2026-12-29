@@ -1308,7 +1308,7 @@ function directoryFocusVisible(control){
 function directoryReaderControl(){
   if(view!=="team"||$("directory").hidden||$("detail").open)return null;
   const focused=document.activeElement;
-  return focused.matches("#filters > [data-group],#directory-clear")?focused:null;
+  return focused.matches("#filters > [data-group],#directory-clear,#people button.person[data-member]")?focused:null;
 }
 let directoryReaders;
 const directoryMotion=new WeakSet();
@@ -1328,15 +1328,15 @@ function teamDirectoryFocus(){
   if($("directory").hidden)return;
   const focused=document.activeElement;
   const group=focused.closest("#filters")&&focused.dataset.group;
-  // Owner member/task controls keep their existing exact return path.
-  const id=!owner()&&!hasRail()&&focused.closest("#people")&&focused.dataset.member;
+  // All plain directory rows share passive focus recovery; task shortcuts keep their exact return path.
+  const id=focused.closest("#people")&&focused.dataset.member;
   const clear=focused===$("directory-clear");
   if(group==null&&!id&&!clear)return;
   const moved=directoryReaders.map(reader=>reader.snapshot()).includes(focused)||directoryMotion.has(focused);
   return {focused,group,id,clear,moved,visible:directoryFocusVisible(focused)&&!moved};
 }
 function restoreTeamDirectoryFocus(anchor){
-  if(view!=="team"||$("directory").hidden||$("detail").open||anchor.id&&(owner()||hasRail()))return;
+  if(view!=="team"||$("directory").hidden||$("detail").open)return;
   if(document.activeElement!==document.body&&document.activeElement!==anchor.focused)return;
   const available=el=>el&&!el.disabled&&el.getClientRects().length;
   const same=anchor.clear?$("directory-clear"):anchor.group!=null

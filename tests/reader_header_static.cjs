@@ -57,7 +57,7 @@ test(id+" · "+width+"x"+height+" text="+scale+" "+direction+" "+forcedColors,as
   assert.ok(h.right<=b.x+.6||b.right<=h.x+.6||h.bottom<=b.y+.6,JSON.stringify(geometry));
   for(const w of words)assert.ok(w.positive&&(w.intrinsic>w.available+.6||w.lines===1),JSON.stringify(geometry));
   if(scale===1)assert.ok(Math.abs((h.y+h.height/2)-(b.y+b.height/2))<1,JSON.stringify(geometry));
-  if(id!=="job"){
+  {
     assert.ok(b.width>=44&&b.height>=44,JSON.stringify(geometry));
     const shot=()=>page.screenshot({scale:"css",animations:"disabled"});
     const raw=await shot();

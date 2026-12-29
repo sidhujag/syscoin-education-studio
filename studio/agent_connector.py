@@ -288,16 +288,6 @@ class Studio:
             raise Unavailable("This operation is already bound to different material.")
         return row
 
-    def receipt(self, binding, item):
-        """Observe the original transfer without submitting it or refreshing a grant."""
-        if (binding.workspace != item["workspace"] or item["operation"] !=
-                operation_key(binding, item["kind"], item["ref"])):
-            raise Unavailable("Reconnect to the original workspace for this selection.")
-        with self._db() as db:
-            row = self._prior(db, binding, item)
-            if row and row["state"] != "unknown" and row["revision"] == item["revision"] == binding.revision:
-                return _receipt(row)
-
     def send(self, binding, item, payload):
         """Publish a selected item once. Only approved external writes leave the transaction."""
         operation, kind = item["operation"], item["kind"]

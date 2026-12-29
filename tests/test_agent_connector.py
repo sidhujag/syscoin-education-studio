@@ -112,6 +112,26 @@ class Connector(TestCase):
         self.assertNotIn("Local crate clue", (self.root / "snapshot").read_text())
         self.assertNotIn(DRAFT, (self.root / "snapshot").read_text())
 
+    def test_lost_share_ack_reuses_one_receipt_and_preserves_withdrawal(self):
+        operation = self.a.share("memory", self.a.remember("Worked example"))
+        send = self.host.send
+
+        def lose(*args):
+            self.assertEqual(send(*args)["state"], "shared")
+            raise OSError("Lost reply after commit")
+
+        with patch.object(self.host, "send", side_effect=lose):
+            self.assertEqual(self.a.sync()[0]["state"], "unknown")
+        entry, = self.b.search("Worked example")
+        cold = Agent(self.a.path)
+        receipt, = cold.connect(self.host)
+        self.assertEqual((receipt["operation"], receipt["state"]), (operation, "shared"))
+        self.assertEqual(self.b.search("Worked example"), [entry])
+        self.assertFalse(cold.sync())
+        self.assertTrue(cold.withdraw(operation))
+        with self.assertRaises(Unavailable):
+            self.b.retrieve(entry)
+
     def test_current_revision_and_explicit_reselection(self):
         key = self.a.remember("Build guidance")
         self.a.share("memory", key)

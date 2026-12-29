@@ -20,7 +20,7 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,channelTitles=["Infrastructure"]}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"]}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
@@ -31,7 +31,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
   const channels=channelTitles.map((title,i)=>({id:8+i,title,latest:39,revision:7,updated_at:now,app_revision:1}));
   const [channel]=channels;
   const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
-  const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true};
+  const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true,...(team?{team_board:true}:{})};
   const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio",independent:true},
     {id:"eng",name:"Sam",role:"Engineer",sector:"engineering",manager_id:"coordinator",independent:true}];
   const app={id:"lab",revision:"r1",name:"Build status",provider:"Test Lab",description:"Find a build and inspect checks.",
@@ -104,6 +104,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
       case "snapshot":json={now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
         app_revision:channel.app_revision};break;
       case "conversations":json={channels};break;
+      case "team-board":assert.ok(team);json={now,day_start:+u.searchParams.get("start"),day_end:+u.searchParams.get("end"),names:{},decisions:{items:[],count:0,before:""},lanes:["ready","working","attention","review","done"].map(id=>({id,items:[],count:0,before:""}))};break;
       case "messages":json={member,items:history,media_previews:previews};break;
       case "channel-list":json={...human,channels,members,tasks:[]};break;
       case "channel-read":case "conversation":
@@ -1675,6 +1676,72 @@ test("An unrelated catalog refresh does not realign a deliberately clipped focus
   await p.waitForFunction(()=>document.querySelector('#nav .apps-pin[data-app="pin-8"]')?.title.includes("Updated provider"));
   assert.ok(await pin.evaluate(el=>document.activeElement===el));
   assert.equal(await nav.evaluate(el=>el.scrollLeft),initial.scroll);
+});
+
+for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · Team keeps a partial reader scroll when a duplicate name disappears · "+dir,async t=>{
+  const {p,app,channel,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  items.at(-1).name=items[1].name;
+  state.hook=data=>data.action==="catalog"?{items,pins:items.filter(item=>item.pinned),next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const row=p.locator("#nav .apps-nav"),pins=row.locator(".apps-pin");
+  await pins.nth(5).focus();await nextAction(p);
+  const pin=await pins.nth(6).elementHandle();
+  const sample=target=>target.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),port=el.parentElement;
+    let stable=0,last=port.scrollLeft;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(requestAnimationFrame);
+      stable=last===port.scrollLeft?stable+1:0;last=port.scrollLeft;
+    }
+    const {rect,clip,full,visible}=elementPlacement(el);
+    return {focused:el===document.activeElement&&el.matches(":focus-visible"),full,visible,raw:last,stable,
+      delta:getComputedStyle(port).direction==="rtl"?rect.right-clip.left-rect.width/4:rect.left-clip.right+rect.width/4};
+  });
+  const before=await sample(pin);
+  assert.ok(before.focused&&before.full&&before.stable===8);
+  const box=await row.boundingBox();
+  await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(Math.round(before.delta),0);
+  await p.waitForFunction(raw=>document.querySelector("#nav .apps-nav").scrollLeft!==raw,before.raw);
+  const clipped=await sample(pin);
+  assert.ok(clipped.focused&&clipped.visible&&!clipped.full&&clipped.stable===8,JSON.stringify(clipped));
+  // Unpinning a later twin in another session shortens an earlier label.
+  assert.notEqual(await pins.nth(1).textContent(),items[1].name);
+  items.at(-1).pinned=false;
+  const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+  channel.app_revision++;await p.clock.fastForward(6500);await response;
+  await pins.nth(8).waitFor({state:"detached"});
+  assert.equal(await pins.nth(1).textContent(),items[1].name);
+  const after=await sample(pin);
+  assert.ok(after.focused&&after.stable===8);assert.equal(after.raw,clipped.raw);
+  await nextAction(p);
+  const next=await sample(pins.nth(7));
+  assert.ok(next.focused&&next.full&&next.stable===8,JSON.stringify(next));
+  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · Team keeps the last keyboard shortcut visible after narrowing · "+dir,async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:8},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const pins=p.locator("#nav .apps-nav .apps-pin"),last=await pins.last().elementHandle();
+  await pins.nth(6).focus();await nextAction(p);
+  const sample=()=>last.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),{full,rect,clip}=elementPlacement(el);
+    return {focused:document.activeElement===el&&el.matches(":focus-visible"),full,
+      rect:[rect.left,rect.right],clip:[clip.left,clip.right],raw:el.parentElement.scrollLeft};
+  });
+  const before=await sample();assert.ok(before.focused&&before.full,JSON.stringify(before));
+  await resizeViewport(p,320,640);
+  const after=await sample();assert.ok(after.focused&&after.full,JSON.stringify(after));
+  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
 });
 
 test("An app picker stays inside a short panned visual viewport",async t=>{
@@ -6062,4 +6129,212 @@ for(const width of [390,1180])for(const repaint of [false,"row","card"])test('Ag
   const state=await open.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {owned:el===document.activeElement,full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:h===el||el.contains(h),actual:document.activeElement.outerHTML.slice(0,180)}});
   console.log('AGENT2_PARTICIPANT_DISCUSSION_RETURN',JSON.stringify({width,repaint,state}));assert.ok(state.owned&&state.full&&state.hit,JSON.stringify(state));
   assert.equal(await reply.inputValue(),'Keep the discussion draft.');assert.equal(await main.locator('textarea').inputValue(),'Keep the channel draft.');assert.deepEqual(writes,[]);assert.ok(requests.every(r=>['catalog','shared'].includes(r.action)));
+});
+
+for(const [width,target] of [[1320,320],[320,1180]])for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · exact keyboard shortcut follows responsive navigation "+width+"→"+target+" "+dir,async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width,height:640});
+  await p.evaluate(value=>document.documentElement.dir=value,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const index=6,pin=p.locator('#nav .apps-pin[data-app="pin-'+index+'"]'),old=await pin.elementHandle();
+  await p.locator('#nav .apps-pin[data-app="pin-'+(index-1)+'"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import('/ui.js'),r=el.getBoundingClientRect(),placement=elementPlacement(el),nav=el.closest('#nav');return {
+    focus:document.activeElement===el,focusVisible:el.matches(':focus-visible'),rect:[r.left,r.right,r.top,r.bottom],clip:placement?.clip,
+    full:placement?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:nav.scrollLeft};});
+  const before=await sample();assert.ok(before.focus&&before.focusVisible&&before.full&&before.hit,JSON.stringify(before));
+  const count=requests.length;await resizeViewport(p,target,640);
+  const after=await sample();console.log("AGENT2_APPS_PIN_ROTATE",JSON.stringify({width,target,dir,before,after}));
+  assert.equal(requests.length,count);assert.ok(await old.evaluate(el=>el.isConnected&&el.dataset.app==="pin-6"));
+  assert.ok(after.focus&&after.focusVisible&&after.full&&after.hit,"The same current keyboard shortcut must stay visible on resize: "+JSON.stringify(after));
+  await p.keyboard.press("Enter");await p.locator(".apps-host[open] .ap-form").waitFor();
+  assert.deepEqual(requests.slice(count).filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[["pin-6",app.revision]]);
+  assert.ok(!requests.some(r=>["call","vote","respond","preferences"].includes(r.action)));assert.deepEqual(writes,[]);
+  await button(p,"Close Apps").click();assert.ok(await pin.evaluate(el=>document.activeElement===el));
+});
+
+for(const [dir,mode] of [["ltr","wheel"],["rtl","wheel"],["ltr","newer focus"],["rtl","remove"],["ltr","reorder"],["rtl","reorder"]])
+test("Agent2 Apps pin · responsive current reader ownership "+dir+" "+mode,async t=>{
+  const {p,app,state,channel,requests,writes}=await mount(t,{width:1320,height:640});
+  await p.evaluate(value=>document.documentElement.dir=value,dir);
+  let items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await mast.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import('/ui.js'),r=el.getBoundingClientRect(),place=elementPlacement(el);return {
+    focus:document.activeElement===el,focusVisible:el.matches(':focus-visible'),rect:[r.left,r.right],clip:[place.clip.left,place.clip.right],full:place.full,
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:el.closest('#nav').scrollLeft};});
+  const before=await sample();assert.ok(before.focus&&before.focusVisible&&before.full&&before.hit,JSON.stringify(before));
+  const directory=button(p,"Find & apps"),logout=p.locator("#logout");let scrolled;
+  if(mode==="wheel"){
+    assert.notEqual(before.scroll,0);const bounds=await mast.boundingBox();
+    await p.evaluate(()=>{window.pinWheel=[];document.getElementById('nav').addEventListener('wheel',e=>{if(e.isTrusted)pinWheel.push(e.deltaX);},{passive:true});});
+    await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(-before.scroll,0);
+    await p.waitForFunction(()=>document.getElementById('nav').scrollLeft===0);await p.waitForFunction(()=>pinWheel.length>0);
+    // Reaching an RTL edge can precede native compositor settlement. A
+    // resize during that final scroll may preserve the old normalized
+    // coordinate instead of the raw edge. Measure the settled reader here.
+    assert.ok(await mast.evaluate(async el=>{
+      let stable=0;
+      for(let i=0;i<120&&stable<8;i++){
+        await new Promise(requestAnimationFrame);
+        stable=el.scrollLeft===0?stable+1:0;
+      }
+      return stable===8;
+    }),"Actual wheel settles at the selected edge before resizing");
+    scrolled=await sample();assert.ok(scrolled.focus&&!scrolled.hit&&!scrolled.full,JSON.stringify(scrolled));
+  }else if(mode==="newer focus"){
+    await logout.focus();assert.ok(await logout.evaluate(el=>el===document.activeElement));
+  }else{
+    const first=items.find(item=>item.id==="pin-6");
+    items=items.filter(item=>item!==first);
+    if(mode==="reorder")items.push({...first,name:"Updated build status"});
+    const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;await p.clock.fastForward(6500);await response;
+    if(mode==="remove"){
+      await pin.waitFor({state:"detached"});assert.ok(await directory.evaluate(el=>el===document.activeElement));
+    }else{
+      await p.waitForFunction(()=>document.querySelector('#nav .apps-pin[data-app="pin-6"]')?.textContent==="Updated build status");
+      assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok((await sample()).full);
+    }
+  }
+  const count=requests.length;await resizeViewport(p,320,640);
+  const after=mode==="remove"?null:await sample();console.log("AGENT2_APPS_PIN_OWNERSHIP",JSON.stringify({dir,mode,before,scrolled,after,active:await p.evaluate(()=>document.activeElement.outerHTML.slice(0,180))}));
+  if(mode==="wheel"){
+    assert.ok(after.focus&&!after.hit&&!after.full);assert.equal(after.scroll,0,"Deliberate horizontal reading must not jump back on resize: "+JSON.stringify({before,scrolled,after}));
+  }else if(mode==="newer focus")assert.ok(await logout.evaluate(el=>el===document.activeElement));
+  else if(mode==="remove")assert.ok(await directory.evaluate(el=>el===document.activeElement));
+  else assert.ok(after.focus&&after.full&&after.hit);
+  assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+test("Agent2 Apps pin · immediate RTL resize uses native reading position without revealing the pin",async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:1320,height:640});
+  await p.evaluate(()=>document.documentElement.dir="rtl");
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await mast.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),placement=elementPlacement(el),nav=el.closest("#nav");
+    return {focus:document.activeElement===el,keyboard:el.matches(":focus-visible"),full:placement.full,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),raw:nav.scrollLeft,limit:nav.scrollWidth-nav.clientWidth};});
+  const before=await sample();assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&before.raw<0,JSON.stringify(before));
+  const changed=Promise.withResolvers();let boundary;
+  await p.exposeFunction("resizeAtPinEdge",async value=>{
+    boundary=value;
+    try{await p.setViewportSize({width:320,height:640});changed.resolve();}
+    catch(error){changed.reject(error);}
+  });
+  await mast.evaluate(el=>{
+    const pin=el.querySelector('[data-app="pin-6"]'),desc=Object.getOwnPropertyDescriptor(Element.prototype,"scrollLeft"),reveal=pin.scrollIntoView;
+    window.pinEdgeSent=false;window.pinWheel=[];window.pinRevealWrites=[];window.pinViewportChanged=false;
+    Object.defineProperty(el,"scrollLeft",{configurable:true,get(){return desc.get.call(this);},
+      set(value){pinRevealWrites.push(["scrollLeft",value]);desc.set.call(this,value);}});
+    pin.scrollIntoView=function(...args){pinRevealWrites.push(["scrollIntoView",args]);return reveal.apply(this,args);};
+    el.addEventListener("wheel",e=>{if(e.isTrusted)pinWheel.push(e.deltaX);},{passive:true});
+    // Take the real native edge event, not an artificial scroll position.
+    // The compositor may still be settling when this resize reaches it.
+    el.addEventListener("scroll",()=>{
+      if(pinEdgeSent||el.scrollLeft!==0||!pinWheel.length)return;
+      pinEdgeSent=true;const r=pin.getBoundingClientRect(),b=el.getBoundingClientRect();
+      window.resizeAtPinEdge({raw:el.scrollLeft,limit:el.scrollWidth-el.clientWidth,focus:document.activeElement===pin,width:innerWidth,
+        hidden:r.right<=b.left+el.clientLeft});
+    },{passive:true});
+    window.addEventListener("resize",()=>{if(innerWidth===320)pinViewportChanged=true;});
+  });
+  const count=requests.length,bounds=await mast.boundingBox();
+  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(-before.raw,0);
+  await p.waitForFunction(()=>window.pinEdgeSent);await changed.promise;await p.waitForFunction(()=>window.pinViewportChanged);
+  assert.deepEqual(await p.evaluate(()=>pinWheel),[-before.raw]);
+  assert.deepEqual(boundary,{raw:0,limit:before.limit,focus:true,width:1320,hidden:true});
+  assert.ok(await mast.evaluate(async el=>{
+    let last=el.scrollLeft,stable=0;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(requestAnimationFrame);const raw=el.scrollLeft;
+      stable=raw===last?stable+1:0;last=raw;
+    }
+    return stable===8;
+  }),"Native resized viewport settles");
+  const after=await sample(),explicit=await p.evaluate(()=>pinRevealWrites);
+  console.log("AGENT2_APPS_PIN_NATIVE_EDGE",JSON.stringify({before,boundary,after,explicit,
+    requestDelta:requests.length-count,nonCatalog:requests.filter(r=>r.action!=="catalog").length,writes:writes.length}));
+  assert.deepEqual(explicit,[],"No application reveal or scroll write may move a deliberately scrolled-away pin");
+  assert.ok(after.focus&&after.keyboard&&!after.hit&&!after.full&&await old.evaluate(el=>el.isConnected&&el===document.activeElement),JSON.stringify(after));
+  assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+  // A native in-flight RTL reflow can keep the exact raw edge or the old
+  // normalized coordinate (within one CSS pixel of rounded native widths).
+  // Neither can reveal the scrolled-away pin. Settled wheel tests stay exact.
+  assert.ok(after.raw===0||Math.abs(after.raw+after.limit-boundary.limit)<=1,JSON.stringify({boundary,after}));
+});
+
+for(const dir of ["ltr","rtl"])for(const mode of ["stationary","wheel","canceled wheel"])
+test("Agent2 Apps pin · Team nested "+dir+" "+mode+" owns nested scrollport",async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),nested=mast.locator(".apps-nav"),pin=nested.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await nested.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),place=elementPlacement(el),inner=el.parentElement,outer=inner.parentElement;
+    return {focus:document.activeElement===el,keyboard:el.matches(":focus-visible"),full:place?.full,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      raw:inner.scrollLeft,limit:inner.scrollWidth-inner.clientWidth,outer:outer.scrollLeft,
+      outerLimit:outer.scrollWidth-outer.clientWidth,overflow:getComputedStyle(inner).overflowX,
+      rect:[r.left,r.right],clip:[place.clip.left,place.clip.right]};
+  });
+  const before=await sample();
+  assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&before.raw!==0&&before.outer===0&&before.overflow==="auto",JSON.stringify(before));
+  let scrolled;
+  if(mode!=="stationary"){
+    await nested.evaluate((el,cancel)=>{
+      window.teamPinWheel=[];
+      el.addEventListener("wheel",e=>{if(e.isTrusted)teamPinWheel.push(e.deltaX);if(cancel)e.preventDefault();},{passive:false});
+    },mode==="canceled wheel");
+    const bounds=await nested.boundingBox();
+    await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+    await p.mouse.wheel(-before.raw,0);
+    await p.waitForFunction(()=>teamPinWheel.length>0);
+    if(mode==="wheel")await p.waitForFunction(()=>document.querySelector("#nav .apps-nav").scrollLeft===0);
+    const expect=mode==="wheel"?0:before.raw;
+    assert.ok(await nested.evaluate(async(el,expect)=>{
+      let stable=0;for(let i=0;i<120&&stable<8;i++){await new Promise(requestAnimationFrame);stable=el.scrollLeft===expect?stable+1:0;}return stable===8;
+    },expect),"Trusted native horizontal motion has settled");
+    assert.deepEqual(await p.evaluate(()=>teamPinWheel),[-before.raw]);
+    scrolled=await sample();assert.ok(scrolled.focus&&scrolled.keyboard);
+    assert.equal(scrolled.raw,expect);assert.equal(scrolled.outer,0);
+    if(mode==="wheel")assert.ok(!scrolled.full&&!scrolled.hit,JSON.stringify(scrolled));
+    else assert.ok(scrolled.full&&scrolled.hit,JSON.stringify(scrolled));
+  }
+  // Distinguish explicit application restoration from native reflow.
+  await nested.evaluate(el=>{
+    window.teamPinRevealWrites=[];
+    for(const [label,port] of [["inner",el],["outer",el.parentElement]]){
+      const desc=Object.getOwnPropertyDescriptor(Element.prototype,"scrollLeft");
+      Object.defineProperty(port,"scrollLeft",{configurable:true,get(){return desc.get.call(this)},set(value){teamPinRevealWrites.push([label,value]);desc.set.call(this,value)}});
+    }
+    const pin=el.querySelector('[data-app="pin-6"]'),reveal=pin.scrollIntoView;
+    pin.scrollIntoView=function(...args){teamPinRevealWrites.push(["reveal",args]);return reveal.apply(this,args);};
+  });
+  const count=requests.length;await resizeViewport(p,320,640);
+  const after=await sample(),explicit=await p.evaluate(()=>teamPinRevealWrites);
+  console.log("AGENT2_TEAM_PIN",JSON.stringify({dir,mode,before,scrolled,after,explicit,requestDelta:requests.length-count,writes:writes.length}));
+  assert.ok(after.focus&&after.keyboard&&await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+  if(mode==="wheel"){
+    assert.deepEqual(explicit,[],"A deliberate nested-reader scroll must not be overridden");
+    assert.ok(!after.full&&!after.hit);assert.equal(after.raw,0);
+  }else{
+    assert.ok(after.full&&after.hit,"The owned exact shortcut must remain visible: "+JSON.stringify(after));
+  }
+  assert.equal(after.outer,0);assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+  if(mode==="stationary"){
+    await p.keyboard.press("Enter");await p.locator(".apps-host[open] .ap-form").waitFor();
+    assert.deepEqual(requests.slice(count).filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[["pin-6",app.revision]]);
+    assert.ok(!requests.some(r=>["call","vote","respond","preferences"].includes(r.action)));assert.deepEqual(writes,[]);
+    await button(p,"Close Apps").click();assert.ok(await pin.evaluate(el=>document.activeElement===el));
+  }
 });

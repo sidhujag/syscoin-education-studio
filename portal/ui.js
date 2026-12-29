@@ -510,6 +510,10 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   return {
     resize:settle,
     follow(){
+      // Restoring deliberately offscreen focus can trigger a native reveal
+      // after focusin. Carry the reader's position through the first paint,
+      // with the same release on fresh input as a dock transfer.
+      if(revealOrigin===false)readingPosition=position();
       settle();
       follow(origin);
       origin.addEventListener("input",event=>{
@@ -598,8 +602,7 @@ export function avatarHue(id){
   return Array.from(String(id)).reduce((n,c)=>(n*3+c.codePointAt(0))%4,0);
 }
 // Roster labels are display text. They never select provider keys or spending limits.
-const departments={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
-export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;
+export const departmentName=key=>key==="studio"?"Coordination":key;
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
 // Current roster presentation only: use role for a name collision, then
 // preserve the exact ID wherever a complete display label would collide.

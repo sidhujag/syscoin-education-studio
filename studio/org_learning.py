@@ -543,9 +543,6 @@ def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None):
                       cost_per_success_micros=None,baseline_cost_per_success_micros=None)
         for item in decisions:
             item.update(reason="",evidence_ref="",current=False)
-    if status=="withdrawn" or row["decision"]=="stop":
-        design.pop("deployment",None)
-        design.pop("deployment_author",None)
     if status in ("running","proposed","inconclusive") or row["decision"]=="stop":
         result.update(meets_threshold=None)
     if status=="withdrawn":
@@ -588,11 +585,7 @@ def _access(db, actor):
     def visible(report):
         if actor=="owner" or actor in (org_roster.coordinator(db),report["lead_id"],report["proposer_id"]):
             return True
-        if report["artifact"].startswith("deployment:"):
-            if report["shared"] or actor in report["collaborators"] or (
-                    actor==store.member(db,report["lead_id"],active=False)["parent_id"]):
-                return True
-        elif audience(report):
+        if audience(report):
             return True
         # An invited independent reviewer can check the evidence without gaining
         # standing access to the team's later decisions or other comparisons.
@@ -702,7 +695,7 @@ def _assign(db, actor, report, data):
     if report["consequential"] and (actor!=org_roster.coordinator(db) or len(reviewers)<2):
         raise store.Conflict("The coordinator must assign two independent reviewers.")
     involved={report["lead_id"],report["proposer_id"],report.get("guide_author"),
-              report.get("deployment_author"),*report["collaborators"]}
+              *report["collaborators"]}
     for reviewer in reviewers:
         _member(db,reviewer)
         if reviewer in involved:
@@ -794,7 +787,7 @@ def _review(db, now, actor, row, report, data):
         raise store.Conflict("Review the current evidence receipt.")
     _member(db,actor)
     assigned=report["assigned_reviewers"]
-    if (actor in (row["lead"],row["author"],report.get("guide_author"),report.get("deployment_author"),
+    if (actor in (row["lead"],row["author"],report.get("guide_author"),
                   *report["collaborators"]) or
             (assigned and actor not in assigned)):
         raise PermissionError()

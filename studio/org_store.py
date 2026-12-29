@@ -126,7 +126,7 @@ def install(db, now=None):
     from . import org_app_forms, org_apps, org_app_chat, org_app_results, app_native, app_directory
     from . import org_chat, org_decisions, org_guide_catalog, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_inboxes
-    from . import org_coordination, org_lineage, org_cases, org_engineering, org_coding, org_improve
+    from . import org_coordination, org_lineage, org_cases, org_improve
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_storyboard
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
     from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
@@ -144,7 +144,7 @@ def install(db, now=None):
                    org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
                    org_agenda.SCHEMA, org_inboxes.SCHEMA,
                    org_chat.SCHEMA, org_decisions.SCHEMA, org_coordination.SCHEMA, org_lineage.SCHEMA,
-                   org_cases.SCHEMA, org_engineering.SCHEMA, org_coding.SCHEMA,
+                   org_cases.SCHEMA,
                    org_improve.SCHEMA):
         db.execute(schema)
     # Interim ordered foundation: remaining domain conversion owns these
@@ -369,11 +369,10 @@ def retirement_effects(db, now, key):
     for room, in db.execute("SELECT group_id FROM org_chat_members WHERE member_id=%s",(key,)):
         org_chat.membership(db,now,room,key,"left",[key])
     interrupt(db, now, key)
-    from . import org_coding, org_compute, org_dispatch, org_sessions
+    from . import org_compute, org_dispatch, org_sessions
     org_dispatch.retire(db, key)
     org_sessions.retired(db,key,now)
     org_compute.retired(db,key,now)
-    org_coding.expire(db,now,retired=key)
 
 
 def retire(db, now, target, reason, replace, *, owner=False):

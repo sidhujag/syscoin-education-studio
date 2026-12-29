@@ -643,6 +643,8 @@ test("A late owner profile check cannot interrupt typing; an explicit revisit pr
   await p.locator("#person:has-text('Aster')").waitFor();
   assert.equal(await draft.inputValue(),"");
   await p.locator("#close").click();
+  await button("Open profile").waitFor();
+  await button("Close Apps").click();
   await p.locator('#branches [data-member="sam"]').click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Limit to 1500.");
   assert.equal(await p.locator("#person").innerText(),"Sam Ray");
@@ -959,7 +961,10 @@ for(const width of [320,1180])test("Find · author contact preserves another exa
   person.title=oldName;
   await contact.press("Enter");await p.locator("#person:has-text('Sam Ray')").waitFor();
   assert.equal(await draft.inputValue(),"");
-  await p.locator("#close").click();await p.locator('#root [data-member="coordinator"]').click();
+  await p.locator("#close").click();
+  await panel.getByText("Current text for tool:1").waitFor();
+  await button("Close Apps").click();
+  await p.locator('#root [data-member="coordinator"]').click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this private coordinator draft.");
   assert.doesNotMatch(JSON.stringify(calls),/private coordinator draft/);
   assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
@@ -1008,6 +1013,101 @@ for(const [width,height] of [[320,340],[568,300],[320,240]])test("Find · enlarg
   assert.equal(calls.filter(d=>d.action==="discover"&&d.query==="sam").length,1);
   assert.ok(await contact.isEnabled());
   assert.ok(!await p.isVisible("#detail"));
+});
+
+for(const [width,height] of [[320,240],[568,300],[1180,340]])test("Find · enlarged reading actions share reachable space at "+width+"x"+height,async t=>{
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,width,height);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),open=button("Open in Knowledge");
+  const placement=el=>el.evaluate(async e=>(await import("/ui.js")).elementPlacement(e));
+  await contact.focus();
+  await contact.evaluate(e=>{const b=e.closest(".ap-scroll");b.scrollTop+=e.getBoundingClientRect().bottom-b.getBoundingClientRect().bottom+2;});
+  const geometry=await contact.evaluate(e=>{
+    const pane=e.closest(".ap-scroll"),bar=e.closest(".ap-panel").querySelector(".ap-bar");
+    const range=document.createRange();range.selectNodeContents(e);
+    return {wrapped:range.getClientRects().length>1,flow:bar.parentElement===pane,
+      contact:e.getBoundingClientRect().height,pane:pane.clientHeight,footer:bar.clientHeight};
+  });
+  assert.ok((await placement(contact)).full,JSON.stringify(geometry));
+  if(width===320)assert.ok(geometry.wrapped&&geometry.flow,JSON.stringify(geometry));
+  else assert.ok(!geometry.flow,JSON.stringify(geometry));
+  const before=calls.length;
+  await p.keyboard.press("Tab");
+  assert.ok(await open.evaluate(e=>e===document.activeElement));
+  assert.ok((await placement(open)).full,JSON.stringify(await placement(open)));
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await contact.evaluate(e=>e===document.activeElement));
+  assert.ok((await placement(contact)).full,JSON.stringify(await placement(contact)));
+  assert.equal(calls.length,before);
+  assert.ok(!await p.isVisible("#detail"));
+});
+
+test("Find · enlarged reading footer without an author fits at 320x180",async t=>{
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,320,180);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Starting a release").press("Enter");
+  await panel.getByText("Current text for guide:5:2").waitFor();
+  const open=button("Open in Knowledge"),before=calls.length;
+  const reader=panel.getByRole("region",{name:"Starting a release",exact:true}),close=button("Close Apps");
+  await close.focus();assert.ok(await close.evaluate(e=>e===document.activeElement));
+  // The overflowing guide is a keyboard stop from both Close and the footer.
+  for(const key of ["Tab","Shift+Tab"]){
+    await p.keyboard.press(key);
+    const pane=await reader.evaluate(e=>{
+      const r=e.getBoundingClientRect();
+      return {focused:e===document.activeElement,tab:e.getAttribute("tabindex"),height:e.clientHeight,scroll:e.scrollHeight,
+        hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    });
+    console.log("FIND_READING_READER",JSON.stringify({key,...pane}));
+    assert.ok(pane.focused&&pane.tab==="0"&&pane.height>0&&pane.scroll>pane.height&&pane.hit,JSON.stringify(pane));
+    await p.keyboard.press("Tab");
+    assert.ok(await open.evaluate(e=>e===document.activeElement));
+    const geometry=await open.evaluate(async e=>{
+      const {elementPlacement}=await import("/ui.js"),bar=e.closest(".ap-bar"),pane=e.closest(".ap-scroll");
+      return {full:elementPlacement(e)?.full,flow:!!pane&&bar.parentElement===pane,height:e.getBoundingClientRect().height,footer:bar.clientHeight};
+    });
+    console.log("FIND_READING_FOOTER",JSON.stringify(geometry));
+    assert.ok(geometry.full&&geometry.flow,JSON.stringify(geometry));
+  }
+  assert.equal(calls.length,before);
+});
+
+for(const mode of ["contact","footer","scroll","newer","latched"])test("Find · enlarged reading actions preserve reader on rotation "+mode,async t=>{
+  const latched=mode==="latched";
+  const {p,panel,directory,find,pick,button,calls}=await mount(t,latched?320:1180,latched?240:340);
+  await p.addStyleTag({content:".ap-panel .ap-reading{font-size:30px!important;"+(mode==="scroll"?"min-height:400px":"")+"}.ap-panel .ap-btn{font-size:28px!important;font-family:monospace!important;letter-spacing:.12em!important}"});
+  await directory();await find();await pick("Release helper").press("Enter");
+  await panel.getByText("Current text for tool:1").waitFor();
+  const contact=button("Message Sam Ray"),open=button("Open in Knowledge"),pane=panel.locator(".ap-scroll");
+  const sample=()=>panel.evaluate(async p=>{
+    const {elementPlacement}=await import("/ui.js"),b=p.querySelector(".ap-scroll"),bar=p.querySelector(".ap-bar"),focus=document.activeElement;
+    return {active:focus.textContent.trim()||focus.getAttribute("aria-label"),full:elementPlacement(focus)?.full,flow:bar.parentElement===b,scroll:b.scrollTop,
+      height:focus.getBoundingClientRect().height,top:focus.getBoundingClientRect().top,bottom:focus.getBoundingClientRect().bottom};
+  });
+  await contact.focus();await contact.evaluate(e=>e.scrollIntoView({block:"nearest",behavior:"instant"}));
+  const first=await sample();assert.ok(first.full,JSON.stringify(first));
+  if(mode==="footer")await p.keyboard.press("Tab");
+  if(mode==="newer")await button("Back").focus();
+  if(mode==="scroll"){
+    assert.ok(first.scroll>0);
+    const b=await pane.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop===0);
+    await p.waitForTimeout(100);
+  }
+  const before=await sample(),requests=calls.length;
+  await p.setViewportSize(latched?{width:1180,height:340}:{width:320,height:240});
+  await p.waitForTimeout(160);const rotated=await sample();
+  if(mode==="footer")await p.keyboard.press("Shift+Tab");
+  else if(mode==="contact"||latched)await p.keyboard.press("Tab");
+  await p.waitForTimeout(160);const next=await sample();
+  console.log("FIND_READING_ROTATE",JSON.stringify({mode,first,before,rotated,next}));
+  if(mode==="footer")assert.ok(rotated.full&&next.active==="Message Sam Ray"&&next.full&&next.flow,JSON.stringify(next));
+  else if(mode==="newer")assert.ok(await button("Back").evaluate(e=>e===document.activeElement));
+  else if(mode==="scroll")assert.ok(next.active==="Message Sam Ray"&&!next.full&&next.scroll===0,JSON.stringify(next));
+  else assert.ok(rotated.full&&next.active==="Open in Knowledge"&&next.full&&next.flow,JSON.stringify({rotated,next}));
+  assert.equal(calls.length,requests);assert.ok(!await p.isVisible("#detail"));
 });
 
 for(const width of [320,1180])for(const move of ["scroll","focus"])test("Find · late author contact error honors deliberate "+move+" at "+width,async t=>{
@@ -1588,6 +1688,7 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
   },width===320);
   for(let i=0;i<10&&!await pane.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
   assert.ok(await pane.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  assert.equal(await pane.getAttribute("tabindex"),"0","The scrolling reference is explicitly keyboard reachable.");
   const settleScroll=async()=>assert.ok(await pane.evaluate(async el=>{
     let last=el.scrollTop,stable=0;
     for(let i=0;i<90&&stable<4;i++){await new Promise(requestAnimationFrame);const y=el.scrollTop;stable=y===last?stable+1:0;last=y;}
@@ -1605,9 +1706,10 @@ for(const [width,height,scale] of [[320,220,2],[320,240,2],[320,260,2],[320,261,
     return {top,bottom,scroll:pane.scrollTop,lines,visible:lines.length>0&&lines.every(g=>g.top>=top-.5&&g.bottom<=bottom+.5&&g.hit)};
   });
   const atEnd=await lineState();let checkpoint=atEnd;
-  if(!checkpoint.visible){
-    // The fixture still has a topic after the last paragraph. At the shortest
-    // viewport, End reaches the topic rather than the preceding body line.
+  for(let i=0;i<4&&!checkpoint.visible;i++){
+    // End reaches the topic after the last paragraph at the shortest viewport.
+    // Native ArrowUp increments differ by engine; the complete line, not a
+    // browser-specific displacement, is the strict reading oracle.
     await p.keyboard.press("ArrowUp");
     await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop<y,checkpoint.scroll);
     await settleScroll();
@@ -1636,8 +1738,8 @@ for(const width of [320,1180])for(const mode of ["role","same role","variation"]
   const second={...first,id:"sam-2",name:secondName,...(sameRole?{}:{role:"Reviewer"})};
   state.members.push(second);rows.push({...hit,id:second.id,title:secondName,evidence:[],description:second.role});
   const prior=calls.length;await p.clock.fastForward(16000);
-  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering";
-  const suffix=sameRole?" · sam-2":" · Reviewer · Engineering",label2=secondName+suffix;
+  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · engineering";
+  const suffix=sameRole?" · sam-2":" · Reviewer · engineering",label2=secondName+suffix;
   const direct1=button("Message "+label1),direct2=button("Message "+label2);
   await direct1.waitFor();assert.ok(await direct1.evaluate((el,original)=>el===original,oldNode));
   assert.equal(calls.length,prior,"Passive roster label change requires no new discovery read");
@@ -1725,7 +1827,7 @@ for(const width of [320,1180])for(const mode of ["id suffix","role suffix","head
  const {p,panel,directory,find,button,state,rows,calls}=await mount(t,width,640,false,true);
  const first=state.members.find(m=>m.id==="sam"),hit=rows.find(r=>r.id==="sam");
  const second={...first,id:"sam-2",name:"Sam Ray\ufe0f",...(["id suffix","full suffix","nested suffix"].includes(mode)?{}:{role:"Reviewer"})};
- const third={...first,id:"sam-3",name:mode==="role suffix"?"Sam Ray · Engineering · Engineering":mode==="full suffix"?"Sam Ray · Engineering · Engineering · sam":"Sam Ray · sam"};
+ const third={...first,id:"sam-3",name:mode==="role suffix"?"Sam Ray · Engineering · engineering":mode==="full suffix"?"Sam Ray · Engineering · engineering · sam":"Sam Ray · sam"};
  state.members.push(second,third);
  rows.push({...hit,id:second.id,title:second.name,description:second.role,evidence:[]},{...hit,id:third.id,title:third.name,description:third.role,evidence:[]});
  const ids=[first.id,second.id,third.id];
@@ -1736,10 +1838,298 @@ for(const width of [320,1180])for(const mode of ["id suffix","role suffix","head
  console.log("COMPOSED_MEMBER_FIND",JSON.stringify({width,mode,values}));
  const key=s=>s.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").toLowerCase();
  assert.equal(values.length,ids.length);assert.equal(new Set(values.map(v=>key(v.title))).size,ids.length,JSON.stringify(values));assert.equal(new Set(values.map(v=>key(v.action))).size,ids.length);
- if(["role suffix","header suffix"].includes(mode))assert.equal(values.find(v=>v.id===first.id).title,"Sam Ray · Engineering · Engineering");
+ if(["role suffix","header suffix"].includes(mode))assert.equal(values.find(v=>v.id===first.id).title,"Sam Ray · Engineering · engineering");
  if(mode==="nested suffix")assert.ok(values.find(v=>v.id==="sam-4").title.endsWith("sam-4"));
  const selected=values.find(v=>v.id===third.id);assert.ok(selected.title.includes(third.name));assert.ok(selected.title.endsWith(third.id),JSON.stringify(values));
  const direct=button(selected.action);await direct.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
  assert.equal(await p.textContent("#person"),third.name);assert.equal(await p.textContent("#chat-member-key"),third.id);
  assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query===third.id).at(-1),{action:"discover",query:third.id,kinds:["person"],cursor:0});
+});
+
+for(const focus of ["footer","reader"])test("Find reference reader · focus only overflow and clear on Back and resize · "+focus,async t=>{
+  const {p,panel,directory,find,pick,button,state,calls}=await mount(t,1180,760);
+  const text="Verify the source before continuing.\n".repeat(4)+"Checkpoint.";
+  state.knowledgeDetails={"report:7":{body:text}};
+  await directory();await find();const row=pick("The first release");await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+  const reading=panel.locator(".ap-reading"),pane=panel.locator(".ap-scroll"),open=button("Open in Knowledge");
+  await reading.waitFor();
+  const geometry=()=>pane.evaluate(el=>({tab:el.getAttribute("tabindex"),role:el.getAttribute("role"),label:el.getAttribute("aria-label"),client:el.clientHeight,scroll:el.scrollHeight,y:el.scrollTop,focus:document.activeElement===el}));
+  const wide=await geometry();assert.ok(wide.client>=wide.scroll&&!wide.tab,JSON.stringify(wide));
+  assert.equal(wide.role,"region");assert.equal(wide.label,"The first release");
+  await p.setViewportSize({width:320,height:220});
+  await p.waitForFunction(()=>{const el=document.querySelector(".apps-host .ap-scroll");return el.clientHeight>0&&el.scrollHeight>el.clientHeight});
+  await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").getAttribute("tabindex")==="0");
+  // From the stable heading/header sequence, a real Tab can reach the reader.
+  await panel.getByRole("button",{name:"Close Apps",exact:true}).focus();
+  await p.keyboard.press("Tab");assert.ok((await geometry()).focus,JSON.stringify(await geometry()));
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const e=document.querySelector(".apps-host .ap-scroll");return e.scrollTop>0&&Math.abs(e.scrollHeight-e.clientHeight-e.scrollTop)<=1});
+  if(focus==="footer"){
+    await p.keyboard.press("Tab");assert.ok(await open.evaluate(el=>el===document.activeElement));
+  }
+  const narrow=await geometry();assert.equal(narrow.focus,focus==="reader");
+  // Relayout a reference whose reader no longer overflows, without stealing focus.
+  await p.setViewportSize({width:1180,height:760});
+  await p.waitForFunction(focus=>{const e=document.querySelector(".apps-host .ap-scroll");return e.clientHeight>=e.scrollHeight&&e.getAttribute("tabindex")===(focus==="reader"?"-1":null)},focus);
+  const grown=await geometry();
+  if(focus==="reader"){
+    assert.ok(grown.focus,JSON.stringify(grown));
+    await p.keyboard.press("Tab");assert.equal(await pane.getAttribute("tabindex"),null);
+  }
+  assert.ok(await open.evaluate(el=>el===document.activeElement));
+  await button("Back").press("Enter");await row.waitFor();
+  const reset=await geometry();assert.equal(reset.tab,null);assert.equal(reset.role,null);assert.equal(reset.label,null);
+  assert.equal(await searchValue(), "release");
+  async function searchValue(){return panel.getByLabel("Find in Studio").inputValue();}
+  console.log("REFERENCE_READER_LIFECYCLE",JSON.stringify({wide,narrow,grown,reset}));
+  assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7"]);
+  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const destination of ["reader","footer","draft"])test("Agent2 Find exact reference lifecycle · modal and dock retain the current "+destination,async t=>{
+  const {resizeViewport}=require("./support/draft_reader.cjs");
+  const {p,panel,find,pick,button,state,calls}=await mount(t,320,220);
+  state.knowledgeDetails={"report:7":{body:"Verify the source and compare its evidence.\n".repeat(5)+"Current report checkpoint."}};
+  await p.locator('#branches [data-member="sam"]').click();await p.locator("#messages article").waitFor();
+  const draft=p.locator("#draft");await draft.fill("Keep this private draft.");
+  await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+  await find();const row=pick("The first release");await row.waitFor();await row.focus();await p.keyboard.press("Enter");
+  const pane=panel.locator(".ap-scroll"),read=panel.locator(".ap-reading"),close=button("Close Apps"),open=button("Open in Knowledge");
+  await read.waitFor();const sample=()=>pane.evaluate(el=>({tab:el.getAttribute("tabindex"),role:el.getAttribute("role"),label:el.getAttribute("aria-label"),
+    client:el.clientHeight,scroll:el.scrollHeight,y:el.scrollTop,focus:document.activeElement===el,modal:el.closest(".apps-host").matches(":modal"),active:document.activeElement.textContent.trim().slice(0,90)}));
+  await p.waitForFunction(()=>document.querySelector(".ap-scroll").tabIndex===0);await close.focus();await p.keyboard.press("Tab");
+  const narrow=await sample();assert.ok(narrow.focus&&narrow.modal&&narrow.tab==="0",JSON.stringify(narrow));
+  await resizeViewport(p,1320,760);await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return el.clientHeight>0&&el.scrollHeight<=el.clientHeight&&!el.closest(".apps-host").matches(":modal");});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const grown=await sample();console.log("AGENT2_REFERENCE_DOCK_GROW",JSON.stringify({narrow,grown}));
+  assert.ok(grown.focus&&grown.tab==="-1"&&!grown.modal,"Current reader survives modal-to-dock fit: "+JSON.stringify(grown));
+  if(destination==="draft"){
+    await draft.click();await p.keyboard.press("End");await p.keyboard.type(" Still here.");
+    const newer=await draft.evaluate(el=>({focus:el===document.activeElement,value:el.value,selection:[el.selectionStart,el.selectionEnd]}));
+    assert.ok(newer.focus);assert.equal(newer.value,"Keep this private draft. Still here.");
+    assert.equal((await sample()).tab,null);
+    const count=calls.length;await resizeViewport(p,1180,760);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.deepEqual(await draft.evaluate(el=>({focus:el===document.activeElement,value:el.value,selection:[el.selectionStart,el.selectionEnd]})),newer);
+    assert.equal((await sample()).tab,null);assert.equal(calls.length,count);
+    await close.click();assert.equal(await draft.inputValue(),newer.value);
+    assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7"]);
+    assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+    const closed=await sample();assert.equal(closed.tab,null);assert.equal(closed.role,null);assert.equal(closed.label,null);
+    return;
+  }
+  if(destination==="footer"){
+    await p.keyboard.press("Tab");assert.ok(await open.evaluate(el=>el===document.activeElement));
+    assert.equal((await sample()).tab,null);
+  }
+  await resizeViewport(p,320,220);await p.waitForFunction(()=>{const el=document.querySelector(".ap-scroll");return el.clientHeight>0&&el.scrollHeight>el.clientHeight&&el.tabIndex===0&&el.closest(".apps-host").matches(":modal");});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const shrunk=await sample();console.log("AGENT2_REFERENCE_DOCK_SHRINK",JSON.stringify({grown,shrunk}));
+  assert.ok(shrunk.modal&&shrunk.tab==="0","Current reader becomes reachable on dock-to-modal overflow: "+JSON.stringify(shrunk));
+  if(destination==="reader"){
+    assert.ok(shrunk.focus,"Current reader survives dock-to-modal overflow: "+JSON.stringify(shrunk));
+    await p.keyboard.press("Tab");
+  }
+  assert.ok(await open.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");
+  await p.locator("#knowledge-detail").getByText("The first release",{exact:true}).waitFor();
+  assert.equal(await draft.inputValue(),"Keep this private draft.");assert.deepEqual(calls.filter(c=>c.action==="knowledge").map(c=>c.key),["report:7","report:7","report:7"]);
+  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));const closed=await sample();assert.equal(closed.tab,null);assert.equal(closed.role,null);assert.equal(closed.label,null);
+});
+
+for(const [width,height] of [[320,640],[568,320],[1180,800],[320,240],[568,240]])for(const mode of ["direct","source"])test("Independent Find contact returns exact route "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,height);
+ await directory();await find();const query=panel.getByLabel("Find in Studio");
+ await pick("Release helper").waitFor();
+ if(mode==="source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ const contact=button("Message Sam Ray");await contact.waitFor();await contact.focus();
+ const before=await contact.evaluate(e=>({focus:e===document.activeElement,top:e.getBoundingClientRect().top,scroll:e.closest(".ap-scroll").scrollTop}));
+ const routed=p.waitForResponse(r=>{const u=new URL(r.url());return u.searchParams.get("op")==="messages"&&u.searchParams.get("member")==="sam";});
+ await p.keyboard.press("Enter");await routed;await p.waitForSelector("#messages article");assert.equal(await p.textContent("#person"),"Sam Ray");
+ assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));await p.fill("#draft","Check your release helper.");
+ const start=calls.length;
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ await panel.waitFor();await contact.waitFor();
+ const after=await contact.evaluate(e=>({focus:e===document.activeElement,top:e.getBoundingClientRect().top,scroll:e.closest(".ap-scroll").scrollTop,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))}));
+ console.log("FIND_RETURN",JSON.stringify({width,height,mode,before,after,calls:calls.slice(start)}));
+ assert.ok(after.focus&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ if(mode==="source"){await panel.getByText("Current text for tool:1").waitFor();assert.ok(calls.slice(start).some(c=>c.action==="knowledge"&&c.key==="tool:1"));await button("Back").press("Enter");}
+ assert.equal(await query.inputValue(),"release");await pick("Release helper").waitFor();
+ if(mode==="source")await p.waitForFunction(el=>el===document.activeElement,await pick("Release helper").elementHandle());
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const mode of ["resize","reorder","source","scrolled"])test("Find return · keyboard contact after "+mode,async t=>{
+ const {resizeViewport}=require("./support/draft_reader.cjs");
+ const {p,panel,directory,find,pick,button,rows,calls}=await mount(t,1180,mode==="resize"||mode==="source"?800:430);
+ await directory();await find();await pick("Release helper").waitFor();
+ const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+ if(mode==="source"){
+   await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+   await contact.focus();
+ }else{await pick("Sam Ray").focus();await p.keyboard.press("Tab");}
+ const sample=()=>contact.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js");
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const {rect,full}=elementPlacement(el);
+   return {focus:el===document.activeElement,full,hit:el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),
+     scroll:el.closest(".ap-scroll").scrollTop};
+ });
+ const start=await sample();assert.ok(start.focus&&start.full&&start.hit,JSON.stringify(start));
+ if(mode==="scrolled")await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+ const before=await sample();assert.ok(before.focus);assert.equal(before.full,mode!=="scrolled");
+ await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+ if(mode==="resize"||mode==="source")await resizeViewport(p,320,240);
+ if(mode==="reorder")rows.push(rows.shift());
+ await p.locator("#close").press("Enter");await panel.waitFor();await contact.waitFor();
+ const after=await sample();
+ console.log("FIND_RETURN_RELAYOUT",JSON.stringify({mode,before,after}));
+ assert.ok(after.focus);
+ if(mode==="scrolled"){assert.equal(after.scroll,before.scroll);assert.ok(!after.full&&!after.hit);}
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const [width,next] of [[320,"Tab"],[1180,"wheel"]])
+test("Find return · parked focus survives late reveal then yields to "+next+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,430);
+ await directory();await find();await pick("Release helper").waitFor();
+ const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+ const wheel=async dy=>{
+   const box=await pane.boundingBox();
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,dy);
+   await p.waitForFunction(down=>{
+     const el=document.querySelector(".apps-host .ap-scroll");
+     return el.scrollTop===(down?el.scrollHeight-el.clientHeight:0);
+   },dy>0);
+ };
+ const sample=()=>contact.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js");
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   return {focus:el===document.activeElement,visible:elementPlacement(el).visible,scroll:el.closest(".ap-scroll").scrollTop};
+ });
+ await pick("Sam Ray").focus();await p.keyboard.press("Tab");
+ assert.ok(await contact.evaluate(el=>el===document.activeElement));
+ await wheel(10000);
+ const before=await sample();assert.ok(before.focus&&!before.visible&&before.scroll>0,JSON.stringify(before));
+ await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+ // Exercise a late native reveal deterministically. Real focus and keyboard
+ // activation still navigate to the contact and back.
+ await p.evaluate(()=>{
+   document.addEventListener("focusin",function reveal({target}){
+     if(!target.matches(".ap-scroll [data-contact]"))return;
+     document.removeEventListener("focusin",reveal,true);
+     requestAnimationFrame(()=>{
+       target.scrollIntoView({block:"nearest",behavior:"instant"});
+       window.returnReveal=target.closest(".ap-scroll").scrollTop;
+     });
+   },true);
+ });
+ await p.locator("#close").press("Enter");await contact.waitFor();
+ await p.waitForFunction(()=>window.returnReveal!==undefined);
+ assert.ok(await p.evaluate(()=>window.returnReveal)<before.scroll);
+ assert.deepEqual(await sample(),before);
+ if(next==="Tab"){
+   await p.keyboard.press("Tab");
+   assert.ok(await pick("Verify release files").evaluate(el=>el===document.activeElement));
+ }else{
+   await wheel(-10000);
+   const after=await sample();assert.ok(after.focus&&after.scroll===0,JSON.stringify(after));
+ }
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const route of ["Back","open"])test("Find return · current publication heading on "+route,async t=>{
+ const {p,panel,directory,find,pick,button,rows,state,calls}=await mount(t,1180,800,false,true);
+ await directory();await find();await pick("Sam Ray").press("Enter");await button("Published references").press("Enter");
+ const heading=panel.locator("h2.ap-heading");
+ await pick("Release helper").waitFor();assert.equal(await heading.innerText(),"Published by Sam Ray");
+ if(route==="Back"){
+   await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+   await button("Message Sam Ray").press("Enter");await p.waitForSelector("#messages article");
+ }
+ const tick=async()=>{
+   const snapshot=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+   await p.clock.fastForward(16000);await(await snapshot).finished();await p.clock.fastForward(100);
+ };
+ const person=state.members.find(m=>m.id==="sam");
+ state.members.push({...person,id:"other"});
+ person.name=rows.find(r=>r.id==="sam").title="Alex Tan";
+ for(const row of rows)if(row.author==="sam")row.byline=person.name;
+ await tick();
+ if(route==="Back"){
+   await p.locator("#close").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+   await button("Back").press("Enter");await pick("Release helper").waitFor();
+   assert.match(await pick("Release helper").innerText(),/Alex Tan/);
+ }
+ assert.equal(await heading.innerText(),"Published by Alex Tan");assert.equal(await heading.getAttribute("title"),"Published by Alex Tan");
+ // A different person now has the old name. Never relabel or redirect
+ // the historical publications to that person when the author leaves.
+ state.members.splice(state.members.indexOf(person),1);await tick();
+ assert.equal(await heading.innerText(),"Published references");
+ await panel.getByLabel("Filter results").selectOption("methods");await pick("Verify release files").waitFor();
+ const reads=calls.filter(c=>c.author);
+ assert.equal(reads.at(-1).author,"sam");assert.ok(reads.every(c=>c.author==="sam"));
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["withdrawn source","withdrawn peer","newer opening"])test("Independent Find restored contact respects current authority and newer view "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls,state,rows}=await mount(t,width,640,false,true);
+ await directory();await find();await pick("Release helper").waitFor();
+ if(mode==="withdrawn source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ const direct=button("Message Sam Ray");
+ await direct.press("Enter");await p.waitForSelector("#messages article");
+ if(mode==="withdrawn source")rows.splice(rows.findIndex(r=>r.id==="tool:1"),1);
+ if(mode==="withdrawn peer"){
+   rows.splice(rows.findIndex(r=>r.id==="sam"),1);state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);
+   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+   await p.clock.fastForward(16000);await(await response).finished();await p.clock.fastForward(100);
+ }
+ if(mode==="newer opening"){
+   await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+   await find("sam");await pick("Sam Ray").waitFor();
+   await button("Close Apps").press("Enter");await panel.waitFor({state:"hidden"});
+ }
+ const start=calls.length;
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ if(mode==="newer opening"){assert.ok(await panel.isHidden());assert.deepEqual(calls.slice(start),[]);return;}
+ await panel.waitFor();
+ if(mode==="withdrawn source"){
+   await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+   assert.equal(await panel.getByText("Current text for tool:1").count(),0);assert.equal(await direct.count(),0);
+   assert.ok(calls.slice(start).some(c=>c.action==="knowledge"&&c.key==="tool:1"));
+ }else{
+   await pick("Release helper").waitFor();assert.equal(await direct.count(),0);
+   assert.equal(await panel.getByLabel("Find in Studio").inputValue(),"release");
+   assert.ok(calls.slice(start).some(c=>c.action==="discover"&&c.query==="release"));
+ }
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+// Explicit Home/Team is a different destination from Back to the Find
+// source. The current conversation may still park its plain private draft.
+for(const width of [320,1180])for(const mode of ["direct","source"])test("Independent Find contact explicit Team departure "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,640,false,true);
+ await directory();await find();await pick("Release helper").waitFor();
+ if(mode==="source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ await button("Message Sam Ray").press("Enter");await p.waitForSelector("#messages article");
+ assert.equal(await p.textContent("#person"),"Sam Ray");
+ const draft=p.locator("#draft");await draft.fill("Keep my private draft.");
+ const home=p.locator("#rail-home");
+ if(width===320)await p.locator("#rail-toggle").tap();
+ await home.waitFor();
+ const target=await home.evaluate(e=>{const r=e.getBoundingClientRect();return {hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),left:r.left,right:r.right,top:r.top,bottom:r.bottom}});
+ assert.ok(target.hit,JSON.stringify(target));
+ const start=calls.length;
+ if(width===320)await p.touchscreen.tap((target.left+target.right)/2,(target.top+target.bottom)/2);
+ else{await home.focus();await p.keyboard.press("Enter");}
+ await p.waitForSelector("#detail:not([open])",{state:"attached"});await p.clock.fastForward(100);
+ assert.equal(await p.evaluate(()=>location.hash),"#team");
+ const team=p.locator('[data-view="team"]');
+ const outcome={closed:await panel.isHidden(),focused:await team.evaluate(el=>el===document.activeElement),calls:calls.slice(start)};
+ console.log("FIND_EXPLICIT_TEAM",JSON.stringify({width,mode,...outcome}));
+ assert.deepEqual(outcome,{closed:true,focused:true,calls:[]});
+ // The explicit destination does not discard the private plain chat draft.
+ await p.locator('#branches [data-member="sam"]').click();await p.waitForSelector("#messages article");
+ await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep my private draft.");
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });

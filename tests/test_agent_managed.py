@@ -192,7 +192,8 @@ class Sessions(TestCase):
         self.assertEqual(managed.status(self.agent,"sample")["state"],"completed")
         self.assertEqual(self.window(),(1,30000,0))
         self.assertEqual(len([r for r in self.wire if r[0]=="POST"]),1)
-        self.assertEqual(len(self.wire),4)  # Single existing receipt retrieval.
+        self.assertEqual([path for _,path,_ in self.wire],
+                         ["","/sess_1","/sess_1/turns","/sess_1","/sess_1/items"])
 
     def test_real_sdk_and_personal_ledger(self):
         self.grant(budget_micros=None, provider_managed=True)
@@ -229,11 +230,13 @@ class Sessions(TestCase):
             costs = client_expenses.summary(db, client_expenses.objective_id(PURPOSE))
             self.assertEqual((costs["attempts"], costs["reported_micros"]), (1,30000))
             self.f.clean(db.serialize())
-        self.assertEqual(len(self.wire), 4)
+        self.assertEqual([path for _,path,_ in self.wire],
+                         ["","/sess_1","/sess_1/turns","/sess_1","/sess_1/items"])
         self.assertEqual(len({index for _,_,index in self.wire}), 1)
+        before=list(self.wire)
         self.assertEqual(run(), result)
         self.assertEqual(self.use(cents=9), {"state":"held"})
-        self.assertEqual(len(self.wire), 4)
+        self.assertEqual(self.wire,before)
 
     def test_lost_create_ack_overlapping_new_requests_and_exact_collection(self):
         self.grant()
@@ -253,7 +256,9 @@ class Sessions(TestCase):
         self.assertEqual(self.settle(), "completed")
         self.assertEqual(self.use()["response"], self.answer)
         self.assertEqual(self.window(), (1, 30000, 0))
-        self.assertEqual([verb for verb,_,_ in self.wire], ["POST","GET","GET","GET","GET"])
+        self.assertEqual([(verb,path) for verb,path,_ in self.wire],[
+            ("POST",""),("GET",""),("GET",""),("GET","/sess_1/turns"),
+            ("GET","/sess_1"),("GET","/sess_1/items")])
         self.assertEqual(len({index for _,_,index in self.wire}), 1)
 
     def test_dead_worker_cannot_recreate_after_reservation_lease_expires(self):
@@ -362,6 +367,89 @@ class Sessions(TestCase):
         self.assertEqual(self.settle(9), "failed")
         self.assertNotIn("response", self.use())
         self.assertEqual(self.window(), (1,90000,0))
+
+    def test_terminal_meter_overrun_does_not_depend_on_result_pages(self):
+        self.grant()
+        self.assertEqual(self.use()["state"], "waiting")
+        original=self.handle
+        attempted=[]
+        def unavailable(request):
+            if request.url.path.endswith("/items"):
+                attempted.append(request.url.path)
+                raise TimeoutError("Unrelated result text unavailable")
+            return original(request)
+        with patch.object(self,"handle",side_effect=unavailable):
+            self.assertEqual(self.settle(9), "failed")
+            self.assertEqual(self.use()["state"], "failed")
+            self.assertIsNone(managed.reconcile(Agent(self.agent.path)))
+        self.assertFalse(attempted)
+        self.assertTrue(any(verb=="GET" and path.endswith("/turns") for verb,path,_ in self.wire))
+        self.assertEqual(self.window(), (1,90000,0))
+        self.assertEqual(len(self.records),1)
+        with self.agent.store() as db:
+            row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+            self.assertEqual((row["text"],row["cost"]),("",90000))
+
+    def test_root_meter_is_refreshed_after_terminal_execution_read(self):
+        self._check_terminal_meter(9,11)
+
+    def test_root_below_cap_can_finish_over_budget(self):
+        self._check_terminal_meter(7,9)
+
+    def test_root_at_cap_can_finish_over_budget(self):
+        self._check_terminal_meter(8,9)
+
+    def test_root_finishing_at_cap_can_return_report(self):
+        self._check_terminal_meter(7,8)
+
+    def _check_terminal_meter(self,first,final):
+        self.grant()
+        self.assertEqual(self.use()["state"],"waiting")
+        original=self.handle
+        attempted=[]
+        over=final>ARGS["cents"]
+        def execution(request):
+            if request.url.path.endswith("/turns"):
+                self.records[0]["spend_control"]["consumed"]=final
+            if request.url.path.endswith("/items"):
+                attempted.append(request.url.path)
+                if over:
+                    raise TimeoutError("An overrun does not need a report")
+            return original(request)
+        with patch.object(self,"handle",side_effect=execution):
+            self.assertEqual(self.settle(first),"failed" if over else "completed")
+            replay=self.use()
+            if over:
+                self.assertNotIn("response",replay)
+            else:
+                self.assertEqual(replay["response"],self.answer)
+            self.assertIsNone(managed.reconcile(Agent(self.agent.path)))
+        self.assertEqual(len(attempted),0 if over else 1)
+        self.assertEqual(self.window(),(1,final*10000,0))
+        self.assertEqual(len(self.records),1)
+        with self.agent.store() as db:
+            row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+            self.assertEqual((row["text"],row["cost"]),("" if over else self.answer,final*10000))
+
+    def test_unfinished_root_keeps_reservation_without_collecting_report(self):
+        self.grant()
+        self.assertEqual(self.use()["state"],"waiting")
+        original=self.handle
+        def unfinished(request):
+            response=original(request)
+            if request.url.path.endswith("/turns"):
+                data=response.json()
+                data["data"][0]["status"]="in_progress"
+                return httpx2.Response(200,json=data)
+            return response
+        with patch.object(self,"handle",side_effect=unfinished):
+            self.assertEqual(self.settle(7),"unknown")
+        self.assertEqual([path for _,path,_ in self.wire],["","/sess_1","/sess_1/turns"])
+        self.assertEqual(self.window(),(1,80000,1))
+        self.assertEqual(self.settle(8),"completed")
+        self.assertEqual(self.use()["response"],self.answer)
+        self.assertEqual(self.window(),(1,80000,0))
+        self.assertEqual(len(self.records),1)
 
     def test_response_bound_to_original_session_metadata(self):
         self.grant()

@@ -110,11 +110,7 @@ def _permissions(db, actor, now, *, deployment=""):
         if not grant or grant["id"] != key or (offer and offer.get("operator", actor) != actor):
             continue
         if action == "draft_pr" and target.startswith("private-patch:"):
-            from . import org_initiative
-            action = "private_patch"
-            if not org_initiative.installed(db) or not db.execute("""SELECT 1 FROM org_patch_scopes
-                    WHERE grant_id=%s AND retired=0 AND epoch=(SELECT epoch FROM org_control)""", (key,)).fetchone():
-                continue
+            continue
         spent, held, used = org_grants._usage(db, now, key)
         remaining = max(0, grant["limit_micros"] - spent - held)
         left = max(0, grant["day_limit"] - used)

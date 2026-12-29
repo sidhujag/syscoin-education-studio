@@ -2,6 +2,7 @@
 
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 from studio import org_store as store
 from tests import test_cloud_portal_requests as portal, test_org_repair_checks as examples
@@ -53,7 +54,7 @@ class OwnerChecks(TestCase):
         self.assertEqual(len(rows), 6)
         self.assertEqual(page["repair_before"], rows[-1]["work"])
         older = path + "&before=" + str(page["repair_before"])
-        with patch.object("run", side_effect=AssertionError("Opening a page ran a check")):
+        with patch("subprocess.Popen", side_effect=AssertionError("Opening a page started a process")):
             last = self.web.client.get(older).json()
             self.assertNotIn("repair_before", last)
             self.assertEqual(last["calculation_repairs"], [self.card])

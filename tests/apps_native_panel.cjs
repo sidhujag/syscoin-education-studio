@@ -2020,7 +2020,7 @@ test("Native member references · keyboard choice with parked pointer "+forcedCo
   assert.deepEqual(await options.evaluateAll(rows=>rows.map(r=>[r.matches(":hover"),r.ariaSelected])),[[true,"false"],[false,"true"]]);
   assert.equal(await input.getAttribute("aria-activedescendant"),await second.getAttribute("id"));
   await p.keyboard.press("Enter");assert.equal(await input.inputValue(),"member-003");
-  assert.equal(await p.locator(".ap-member-selected").innerText(),"Selected · Sam Rivera · Researcher · Developers");
+  assert.equal(await p.locator(".ap-member-selected").innerText(),"Selected · Sam Rivera · Researcher · developers");
   assert.equal(await options.count(),0);assert.deepEqual(await calls(p,"call"),[]);
   assert.ok(!selected.equals(hover)&&!selected.equals(idle),"Keyboard selection must differ from hover and idle");
 });

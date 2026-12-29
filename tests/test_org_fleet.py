@@ -1,7 +1,7 @@
 """Durable incidents using a real local workspace, without network or worker processes."""
 from unittest import TestCase
 
-from studio import org_delivery, org_fleet as fleet, org_store as store
+from studio import org_delivery, org_fleet as fleet, org_roster, org_store as store
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_pg_metrics import trace_statements
@@ -19,6 +19,19 @@ class Incidents(TestCase):
         previous=self.path
         self.path=reopen_workspace(self,previous)
         previous.pool.close()
+
+    def replace_coordinator(self, db, now):
+        # Model the public reporting-tree transition from accepted succession.
+        # The signed founder lifecycle itself has independent native coverage.
+        old = org_roster.coordinator(db)
+        new = "new-coordinator"
+        db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id=%s",(now,old))
+        db.execute(org_roster._INSERT,(new,None,"studio","coordinator","New lead",
+                                     "Coordinator","Global","","",now))
+        db.execute("INSERT INTO org_minds(id) VALUES(%s)",(new,))
+        db.execute("UPDATE org_members SET parent_id=%s WHERE parent_id=%s AND active=1",(new,old))
+        self.assertEqual(org_roster.coordinator(db),new)
+        return new
 
     def sample(self, seconds, state, metrics=None, revision=1):
         with store.database(self.path, write=True) as db:
@@ -47,7 +60,7 @@ class Incidents(TestCase):
         self.assertEqual(len(self.events()), 1)
         with store.database(self.path) as db:
             self.assertEqual(db.execute("SELECT since FROM org_servers").fetchone()[0], NOW)
-            self.assertIn("Testnet RPC",str(db.execute("SELECT title FROM org_events WHERE kind='infrastructure' AND peer_id=%s AND unread=1",("engineering",)).fetchone()[0]))
+            self.assertIn("Testnet RPC",str(db.execute("SELECT title FROM org_events WHERE kind='infrastructure' AND peer_id=%s AND unread=1",("coordinator",)).fetchone()[0]))
 
     def test_acknowledged_incident_follows_replacement_and_restart(self):
         self.sample(0, "failed")
@@ -58,12 +71,18 @@ class Incidents(TestCase):
         original, = self.events(unread=True)
         with store.database(self.path, write=True) as db:
             packet=dict(original)
-            self.assertEqual(packet["peer_id"],"engineering")
-            org_delivery.acknowledge(db,"engineering",packet,NOW+25)
+            self.assertEqual(packet["peer_id"],"coordinator")
+            org_delivery.acknowledge(db,"coordinator",packet,NOW+25)
         self.sample(30, "failed")
         self.assertFalse(self.events(unread=True))
         with store.database(self.path, write=True) as db:
-            new = store.retire(db, NOW+31, store.member(db,"engineering"), "New lead", True, owner=True)
+            # Replacing a department does not move the incident or wake someone else.
+            store.retire(db, NOW+31, store.member(db,"engineering"), "New manager", True, owner=True)
+        self.watch(31)
+        same, = self.events()
+        self.assertEqual((same["peer_id"],same["id"],same["unread"]),("coordinator",original["id"],0))
+        with store.database(self.path, write=True) as db:
+            new = self.replace_coordinator(db,NOW+31)
             db.execute("UPDATE org_minds SET next_at=%s WHERE id=%s", (NOW+900,new))
         self.restart()
         self.watch(32)
@@ -161,7 +180,7 @@ class Incidents(TestCase):
         original,=self.events(unread=True)
         with store.database(self.path,write=True) as db:
             store.event(db,NOW+31,"owner","message","Question","Is Testnet RPC still down?",
-                        peer="engineering",notify=True)
+                        peer="coordinator",notify=True)
         self.sample(32,"active")
         self.assertFalse(self.events(unread=True))
         with store.database(self.path) as db:
@@ -247,7 +266,7 @@ class Incidents(TestCase):
         self.assertEqual(len(initial),2)
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=0")
-            new = store.retire(db, NOW+95, store.member(db,"engineering"), "New lead", True, owner=True)
+            new = self.replace_coordinator(db,NOW+95)
         self.restart()
         self.watch(110)
         self.assertFalse(self.events(unread=True))

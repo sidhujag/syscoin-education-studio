@@ -2100,7 +2100,7 @@ test("Owner decision reading · focused control stays visible after a longer "+m
     await p.keyboard.type("Keep private.");await p.keyboard.press("Shift+ArrowLeft");
     Object.assign(handlers.snapshot().members.find(m=>m.id==="dev-1"),{name:"Sam",role:"Developer"});
     await p.clock.fastForward(16000);
-    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · Engineering",exact:true}).waitFor();
+    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · engineering",exact:true}).waitFor();
     await visible(field);
     assert.deepEqual(await field.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd]),["Keep private.",12,13]);
   }
@@ -2152,7 +2152,7 @@ test("Owner decision reading · Later stays visible after "+mode,async t=>{
   }else{
     Object.assign(handlers.snapshot().members.find(m=>m.id==="dev-1"),{name:"Sam",role:"Developer"});
     await p.clock.fastForward(16000);
-    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · Engineering",exact:true}).waitFor();
+    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · engineering",exact:true}).waitFor();
     assert.deepEqual(await field.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd]),["Wait, please.",12,13]);
   }
   await decisionKeyTarget(p,later);
@@ -2258,7 +2258,7 @@ test("Owner decision reading · pending focus follows "+mode,async t=>{
   if(mode==="renamed recipient"){
     Object.assign(handlers.snapshot().members.find(m=>m.id==="dev-1"),{name:"Sam",role:"Developer"});
     await p.clock.fastForward(16000);
-    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · Engineering",exact:true}).waitFor();
+    await dialog.getByRole("textbox",{name:"Your answer to Sam · Lead · engineering",exact:true}).waitFor();
     assert.equal(await field.inputValue(),"Hold the build.");
   }else{
     await nextAction(p,true);await decisionKeyTarget(p,dialog.locator("summary"));
@@ -2604,7 +2604,7 @@ test("Owner decision recipient · a namesake changes the label in place and a re
   const answer=dialog.getByRole("textbox",{name:"Your answer to Sam",exact:true});
   await answer.fill("Hold the build.");
   const input=await answer.elementHandle();
-  for(const [role,label] of [["Developer","Sam · Lead · Engineering"],["Lead","Sam · eng"]]){
+  for(const [role,label] of [["Developer","Sam · Lead · engineering"],["Lead","Sam · eng"]]){
     Object.assign(other,{name:"Sam",role});
     await p.clock.fastForward(16000);
     await dialog.getByRole("textbox",{name:"Your answer to "+label,exact:true}).waitFor();
@@ -3524,15 +3524,20 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
   await open();
   assert.ok(!(await p.innerText("#directory")).includes("Owner plan"));
   assert.deepEqual(await p.locator("#filters button").allTextContents(),
-    ["Everyone","Coordination","Engineering","Marketing","Community","Developers",department,long,
+    ["Everyone","Coordination","engineering","marketing","community","developers",department,long,
       "constructor","toString","__proto__","Department · Everyone","Department · Coordination"]);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
     [...document.querySelectorAll("#filters button,.person")].every(el=>el.scrollWidth<=el.clientWidth+1)));
+
   await p.fill("#find","E\u0301TUDES");
   assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 3"]);
   await p.fill("#find","etudes steward 3");
   assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 3"]);
   await p.fill("#find","partner");
+  const colors=await p.locator("#people .person .avatar").evaluateAll(faces=>faces.map(face=>{
+    const style=getComputedStyle(face);return [style.color,style.backgroundColor];
+  }));
+  assert.ok(colors.length>5);assert.equal(new Set(colors.map(JSON.stringify)).size,1);
   await p.locator('#filters [data-group="__proto__"]').click();
   assert.deepEqual(await p.locator("#people strong").allTextContents(),["Steward 7"]);
   await p.getByRole("button",{name:long,exact:true}).click();
@@ -33412,7 +33417,7 @@ test("Team filters · preserve department, focus and working scope across a resi
    return r.height>=44&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
  }));
  assert.equal(await menu.inputValue(),"engineering");
- assert.equal(await count.innerText(),"Engineering · Working · 2 of 10");
+ assert.equal(await count.innerText(),"engineering · Working · 2 of 10");
  await captureTeam(p,"team-filtered-320");
  const fits=()=>p.evaluate(()=>{
    const bar=document.querySelector("#roster-query"),filters=document.querySelector("#filters");
@@ -33898,9 +33903,9 @@ for(const width of [320,1180])test("Chats rail · same-role collision follows cu
  dev.name="E\u0301lodie Researcher"; // Canonically equivalent visible name.
  await p.clock.fastForward(5200);await rowA.locator(".rail-contact-detail").waitFor();
  assert.ok(await rowA.evaluate(el=>el===document.activeElement));
- assert.match(await rowA.locator(".rail-contact-detail").innerText(),/Engineering · eng$/);
- assert.match(await rowB.locator(".rail-contact-detail").innerText(),/Engineering · dev-1$/);
- assert.match(await rowA.getAttribute("aria-label"),/Engineering · eng, 1 unread$/);
+ assert.match(await rowA.locator(".rail-contact-detail").innerText(),/engineering · eng$/);
+ assert.match(await rowB.locator(".rail-contact-detail").innerText(),/engineering · dev-1$/);
+ assert.match(await rowA.getAttribute("aria-label"),/engineering · eng, 1 unread$/);
  await p.locator("#rail-dms").evaluate(el=>{
   for(const n of el.querySelectorAll(".rail-contact-name .rail-name,.rail-contact-detail"))
    n.style.setProperty("font-size",parseFloat(getComputedStyle(n).fontSize)*2+"px","important");
@@ -33918,7 +33923,7 @@ for(const width of [320,1180])test("Chats rail · same-role collision follows cu
  // Search the exact current ID: its disambiguation survives even though the
  // other same-name row is no longer in the visible page.
  await p.fill("#rail-search","dev-1");await rowB.waitFor();assert.equal(await rowA.count(),0);
- assert.match(await rowB.locator(".rail-contact-detail").innerText(),/Engineering · dev-1$/);
+ assert.match(await rowB.locator(".rail-contact-detail").innerText(),/engineering · dev-1$/);
  await p.fill("#rail-search","");await rowB.waitFor();await rowA.scrollIntoViewIfNeeded();await rowA.focus();
  dev.name="Second Researcher";await p.clock.fastForward(5200);
  await rowA.locator(".rail-contact-detail").waitFor({state:"detached"});
@@ -34119,7 +34124,7 @@ for(const width of [320,1180])for(const sameRole of [false,true])test("New chann
  const labels=await rows.evaluateAll(els=>els.map(el=>({visible:el.innerText,accessible:el.querySelector("input").ariaLabel})));
  assert.notEqual(labels[0].visible,labels[1].visible,JSON.stringify(labels));
  assert.notEqual(labels[0].accessible,labels[1].accessible,JSON.stringify(labels));
- const exact=sameRole?"Alex Reed, Researcher · Engineering · dev-2":"Alex Reed, Reviewer · Engineering";
+ const exact=sameRole?"Alex Reed, Researcher · engineering · dev-2":"Alex Reed, Reviewer · engineering";
  await p.fill("#group-find","dev-2");assert.equal(await rows.count(),1);
  const recipient=p.getByRole("checkbox",{name:exact,exact:true});await recipient.check();
  assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
@@ -34156,7 +34161,7 @@ for(const width of [320,1180])test("Team profile · duplicate direct reports rem
  await p.click("#profile-toggle");const reports=p.locator("#reports button");await reports.first().waitFor();assert.equal(await reports.count(),2);
  const names=await reports.allTextContents();assert.notEqual(names[0],names[1],JSON.stringify(names));
  await reports.filter({hasText:"dev-2"}).click();await p.waitForSelector("#messages:has-text('Hello from dev-2')");
- assert.equal(await p.locator("#chat-member-key").innerText(),"dev-2");assert.match(await p.locator("#sector").innerText(),/Researcher · Engineering/);assert.deepEqual(posts,[]);
+ assert.equal(await p.locator("#chat-member-key").innerText(),"dev-2");assert.match(await p.locator("#sector").innerText(),/Researcher · engineering/);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const sameRole of [false,true])test("Chats header · current same-name identity survives hidden rail and exact draft switch at "+width+" sameRole="+sameRole,async t=>{
@@ -36415,7 +36420,7 @@ for(const width of [320,1180])for(const [mode,first,authored,displayed] of [
   // emoji selector for display, without splitting the Arabic joining run.
   const joined=first===displayed;
   labels.forEach((label,i)=>{
-    const detail="Lead · Engineering"+(joined?" · "+ids[i]:"");
+    const detail="Lead · engineering"+(joined?" · "+ids[i]:"");
     assert.equal(label.title,names[i]+" · "+detail);
     if(joined)assert.equal(label.aria,names[i]+", "+detail);
   });
@@ -36445,14 +36450,14 @@ for(const width of [320,1180])test("Current Team and Chats full labels reserve a
  const people=handlers.snapshot().members,eng=people.find(m=>m.id==="eng"),dev=people.find(m=>m.id==="dev-1");
  Object.assign(eng,{name:"Sam",role:"Lead",sector:"engineering",portrait:null});
  Object.assign(dev,{name:"Sam\ufe0f",role:eng.role,sector:eng.sector,portrait:null});
- people.push({...dev,id:"dev-2",name:"Sam · eng"},{...dev,id:"dev-3",name:"Sam · Lead · Engineering · eng"});
+ people.push({...dev,id:"dev-2",name:"Sam · eng"},{...dev,id:"dev-3",name:"Sam · Lead · engineering · eng"});
  await open();await p.fill("#find","Sam");const rows=p.locator("#people .person");await p.waitForFunction(()=>document.querySelectorAll("#people .person").length===4);
  const list=await rows.evaluateAll(els=>els.map(e=>({id:e.dataset.member,name:e.querySelector("strong").textContent,title:e.querySelector("strong").title,detail:e.querySelector(".copy small").textContent})));
  const key=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").normalize("NFC").toLowerCase();
  assert.equal(new Set(list.map(x=>key(x.name+" · "+x.detail))).size,4,JSON.stringify(list));
  assert.ok(list.every(x=>x.detail.endsWith(x.id)));
- assert.deepEqual(list.map(x=>x.title||x.name).sort(),["Sam","Sam\ufe0f","Sam · eng","Sam · Lead · Engineering · eng"].sort());
- assert.deepEqual(list.map(x=>x.name).sort(),["Sam","Sam","Sam · eng","Sam · Lead · Engineering · eng"].sort());
+ assert.deepEqual(list.map(x=>x.title||x.name).sort(),["Sam","Sam\ufe0f","Sam · eng","Sam · Lead · engineering · eng"].sort());
+ assert.deepEqual(list.map(x=>x.name).sort(),["Sam","Sam","Sam · eng","Sam · Lead · engineering · eng"].sort());
  await p.locator("#show-chats").press("Enter");const rail=p.locator("#rail-dms [data-thread]");
  await p.waitForFunction(()=>document.querySelectorAll("#rail-dms [data-thread]").length===5);
  const labels=await rail.evaluateAll(els=>els.filter(e=>e.dataset.thread!=="dm:coordinator").map(e=>({id:e.dataset.thread.slice(3),name:e.querySelector(".rail-name").textContent,detail:e.querySelector(".rail-contact-detail")?.textContent||"",aria:e.ariaLabel})));
@@ -36460,7 +36465,7 @@ for(const width of [320,1180])test("Current Team and Chats full labels reserve a
  assert.ok(labels.every(x=>x.detail.endsWith(x.id)));
  assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
  await p.locator('#rail-dms [data-thread="dm:dev-3"]').press("Enter");await p.waitForSelector("#messages:has-text('Hello from dev-3')");
- assert.equal(await p.textContent("#person"),"Sam · Lead · Engineering · eng");assert.equal(await p.textContent("#chat-member-key"),"dev-3");assert.deepEqual(posts,[]);
+ assert.equal(await p.textContent("#person"),"Sam · Lead · engineering · eng");assert.equal(await p.textContent("#chat-member-key"),"dev-3");assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Current Inbox compact labels reserve authored occupied member suffix "+width,async t=>{
@@ -37887,10 +37892,10 @@ for(const width of [320,1180])for(const mode of ["agent replacement","human repl
  p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});
  await p.click("#audience");const message=await dialog.promise;
  console.log("AUDIENCE_ID_REVIEW",JSON.stringify({width,mode,before,current,message,revision:room.revision,posts,reads:reads.length-readCount}));
- const expected=mode==="ordinary"?"Morgan Reed":mode==="human replacement"?"Aster\nTaylor Chen · "+newHuman:mode==="mixed"?"Alex Reed · Researcher · Engineering\nAlex Reed · "+newHuman:"Alex Reed · Researcher · Engineering · dev-1";
+ const expected=mode==="ordinary"?"Morgan Reed":mode==="human replacement"?"Aster\nTaylor Chen · "+newHuman:mode==="mixed"?"Alex Reed · Researcher · engineering\nAlex Reed · "+newHuman:"Alex Reed · Researcher · engineering · dev-1";
  assert.equal(message,"Use this audience?\n"+expected);
  assert.equal(current,expected);
- assert.equal(before,mode==="agent replacement"?"Alex Reed · Researcher · Engineering · eng":mode==="human replacement"?"Aster\nTaylor Chen":"Alex Reed");
+ assert.equal(before,mode==="agent replacement"?"Alex Reed · Researcher · engineering · eng":mode==="human replacement"?"Aster\nTaylor Chen":"Alex Reed");
  assert.equal(await p.inputValue("#draft"),"Keep this exact unsent note");assert.ok(await p.isDisabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
  p.once("dialog",d=>d.accept());await p.click("#audience");assert.ok(await p.isEnabled("#post"));
  assert.equal(await p.inputValue("#draft"),"Keep this exact unsent note");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
@@ -37912,7 +37917,7 @@ for(const width of [320,1180])for(const mode of ["agent","human","ordinary"])tes
  p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});
  await p.click("#discussion-send");const message=await dialog.promise;
  console.log("DISCUSSION_ID_REVIEW",JSON.stringify({width,mode,message,reads:reads.length-readCount,posts}));
- assert.equal(message,"Use these channel members?\n"+(mode==="human"?"Aster\nTaylor Chen · "+newHuman:mode==="ordinary"?"Morgan Reed":"Alex Reed · Researcher · Engineering · dev-1"));
+ assert.equal(message,"Use these channel members?\n"+(mode==="human"?"Aster\nTaylor Chen · "+newHuman:mode==="ordinary"?"Morgan Reed":"Alex Reed · Researcher · engineering · dev-1"));
  assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact thread draft");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
  p.once("dialog",d=>d.accept());await p.click("#discussion-send");assert.equal(await p.textContent("#discussion-send"),"Reply");
  assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact thread draft");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
@@ -37935,9 +37940,9 @@ for(const width of [320,1180])for(const mode of ["same name","ordinary"])test("C
  await p.click(channel);await p.waitForSelector("#audience:visible");
  const current=await p.textContent("#description"),dialog=Promise.withResolvers(),readCount=reads.length;
  p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});await p.click("#audience");const message=await dialog.promise;
- const expected=same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed";
+ const expected=same?"Alex Reed · Researcher · engineering · dev-1":"Morgan Reed";
  console.log("RETIRED_AUDIENCE_ROOT",JSON.stringify({width,mode,before,current,message,revision:room.revision,posts,reads:reads.length-readCount}));
- assert.equal(before,same?"Alex Reed · Researcher · Engineering · eng":"Alex Reed");
+ assert.equal(before,same?"Alex Reed · Researcher · engineering · eng":"Alex Reed");
  assert.equal(current,expected);assert.equal(message,"Use this audience?\n"+expected);
  assert.equal(await p.inputValue("#draft"),"Keep this exact parked audience draft");assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
  assert.ok(await p.isDisabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
@@ -37956,7 +37961,7 @@ for(const width of [320,1180])for(const mode of ["same name","ordinary"])test("D
  const dialog=Promise.withResolvers(),readCount=reads.length;p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});
  await p.click("#discussion-send");const message=await dialog.promise;
  console.log("RETIRED_AUDIENCE_THREAD",JSON.stringify({width,mode,message,reads:reads.length-readCount,posts}));
- assert.equal(message,"Use these channel members?\n"+(same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed"));
+ assert.equal(message,"Use these channel members?\n"+(same?"Alex Reed · Researcher · engineering · dev-1":"Morgan Reed"));
  assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact thread draft");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
  p.once("dialog",d=>d.accept());await p.click("#discussion-send");assert.equal(await p.textContent("#discussion-send"),"Reply");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
 });
@@ -37975,7 +37980,7 @@ for(const width of [320,1180])test("Channel audience review · accepted replacem
    room.revision++;room.members=[next.id];await p.clock.fastForward(16000);await rail();
    await p.waitForSelector('#rail-dms [data-thread="dm:'+old.id+'"]',{state:"detached"});
    await p.click(channel);await p.waitForSelector("#audience:visible");
-   const expected="Alex Reed · Researcher · Engineering · "+next.id,dialog=Promise.withResolvers(),count=reads.length;
+   const expected="Alex Reed · Researcher · engineering · "+next.id,dialog=Promise.withResolvers(),count=reads.length;
    assert.equal(await p.textContent("#description"),expected);
    p.once("dialog",d=>{dialog.resolve(d.message());d.accept();});await p.click("#audience");
    assert.equal(await dialog.promise,"Use this audience?\n"+expected);assert.ok(await p.isEnabled("#post"));
@@ -37998,7 +38003,7 @@ for(const width of [320,1180])test("Discussion audience review · accepted repla
    roster.splice(roster.indexOf(old),1);if(!roster.includes(next))roster.push(next);state.group.revision++;state.group.members=[next.id];
    await p.clock.fastForward(16000);await p.waitForSelector('#discussion-send:enabled:has-text("Review")');
    const dialogue=Promise.withResolvers(),count=reads.length;p.once("dialog",d=>{dialogue.resolve(d.message());d.accept();});await p.click("#discussion-send");
-   assert.equal(await dialogue.promise,"Use these channel members?\nAlex Reed · Researcher · Engineering · "+next.id);
+   assert.equal(await dialogue.promise,"Use these channel members?\nAlex Reed · Researcher · engineering · "+next.id);
    assert.equal(await p.textContent("#discussion-send"),"Reply");assert.equal(await p.inputValue("#discussion-draft"),draft);
    assert.equal(reads.length,count);assert.deepEqual(posts,[]);
  }
@@ -38022,9 +38027,9 @@ for(const width of [320,1180])for(const mode of ["same name"])test("Channel audi
  await p.click(channel);await p.waitForSelector("#audience:visible");
  const current=await p.textContent("#description"),dialog=Promise.withResolvers(),readCount=reads.length;
  p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});await p.click("#audience");const message=await dialog.promise;
- const expected=same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed";
+ const expected=same?"Alex Reed · Researcher · engineering · dev-1":"Morgan Reed";
  console.log("RETIRED_AUDIENCE_ROOT",JSON.stringify({width,mode,before,current,message,revision:room.revision,posts,reads:reads.length-readCount}));
- assert.equal(before,same?"Alex Reed · Researcher · Engineering · eng":"Alex Reed");
+ assert.equal(before,same?"Alex Reed · Researcher · engineering · eng":"Alex Reed");
  assert.equal(current,expected);assert.equal(message,"Use this audience?\n"+expected);
  assert.equal(await p.inputValue("#draft"),"Keep this exact parked audience draft");assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
  assert.ok(await p.isDisabled("#post"));assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
@@ -38042,7 +38047,7 @@ for(const width of [320,1180])for(const mode of ["same name"])test("Discussion a
  const dialog=Promise.withResolvers(),readCount=reads.length;p.once("dialog",d=>{dialog.resolve(d.message());d.dismiss();});
  await p.click("#discussion-send");const message=await dialog.promise;
  console.log("RETIRED_AUDIENCE_THREAD",JSON.stringify({width,mode,message,reads:reads.length-readCount,posts}));
- assert.equal(message,"Use these channel members?\n"+(same?"Alex Reed · Researcher · Engineering · dev-1":"Morgan Reed"));
+ assert.equal(message,"Use these channel members?\n"+(same?"Alex Reed · Researcher · engineering · dev-1":"Morgan Reed"));
  assert.equal(await p.inputValue("#discussion-draft"),"Keep this exact thread draft");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
  p.once("dialog",d=>d.accept());await p.click("#discussion-send");assert.equal(await p.textContent("#discussion-send"),"Reply");assert.deepEqual(posts,[]);assert.equal(reads.length,readCount);
 });
@@ -38078,7 +38083,7 @@ for(const width of [320,1180])for(const mode of ["rename","role"])test("Discussi
 
 for(const width of [320,1180])for(const mode of ["literal","nested","human"])test("Channel audience review · prior complete label reserves exact current identity "+mode+" at "+width,async t=>{
  const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
- const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1",nested=literal+" · Option 2";
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · engineering · dev-1",nested=literal+" · Option 2";
  Object.assign(eng,{name:mode==="human"?"Sam":literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
  const room=handlers.conversation("group:7").group,old2={...eng,id:"old-2",name:nested};
  room.members=mode==="human"?["coordinator"]:["eng"];
@@ -38100,7 +38105,7 @@ for(const width of [320,1180])for(const mode of ["literal","nested","human"])tes
 });
 for(const width of [320,1180])for(const mode of ["literal","nested","human"])test("Discussion audience review · prior complete label reserves exact current identity "+mode+" at "+width,async t=>{
  const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
- const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1",nested=literal+" · Option 2";
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · engineering · dev-1",nested=literal+" · Option 2";
  Object.assign(eng,{name:mode==="human"?"Sam":literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
  const old2={...eng,id:"old-2",name:nested};state.group.members=mode==="human"?["coordinator"]:["eng"];
  if(mode==="nested"){roster.push(old2);state.group.members.push(old2.id);}
@@ -38121,7 +38126,7 @@ for(const width of [320,1180])for(const mode of ["literal","nested","human"])tes
 
 for(const width of [320,1180])test("Channel audience review · preserve confirmed complete label over same revision refresh "+width,async t=>{
  const {p,start,channel,aster,rail,handlers,posts,reads}=await chatDesk(t,width);
- const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1";
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · engineering · dev-1";
  Object.assign(eng,{name:literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
  const room=handlers.conversation("group:7").group;room.members=["eng"];
  await start();await p.click(channel);await p.waitForSelector("#messages article");
@@ -38144,7 +38149,7 @@ for(const width of [320,1180])test("Channel audience review · preserve confirme
 });
 for(const width of [320,1180])test("Discussion audience review · preserve confirmed complete label over same revision refresh "+width,async t=>{
  const {p,enter,state,handlers,posts,reads}=await channelFixture(t,width);
- const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · Engineering · dev-1";
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1"),literal="Alex Reed · Researcher · engineering · dev-1";
  Object.assign(eng,{name:literal,role:"Researcher",sector:"engineering"});Object.assign(dev,{name:"Morgan Reed",role:"Researcher",sector:"engineering"});
  state.group.members=["eng"];await enter();await p.click("#messages .thread-summary");await p.waitForSelector(".discussion-list [data-message='12']");
  const draft="Preserve the same exact reply";await p.fill("#discussion-draft",draft);

@@ -1,7 +1,7 @@
 """Shared-memory behavior on the actual disposable native workspace."""
 from unittest import TestCase
 
-from studio import org_knowledge as knowledge, org_store
+from studio import org_knowledge as knowledge, org_store, org_team_plan
 from tests.native_pg_fixture import native_workspace
 
 
@@ -9,6 +9,7 @@ class NativeKnowledgeTest(TestCase):
     def test_lexical_visibility_exact_unicode_title_retry_and_withdrawal(self):
         with native_workspace() as workspace:
             with org_store.database(workspace, write=True) as db:
+                org_team_plan.replace(db,[dict(name="engineering",purpose="Synthetic shelf.")],initial=True)
                 def note(title, **options):
                     fields = dict(sector="engineering", kind="note", title=title,
                                   body="Bridge proof", source="Synthetic fixture", now=1)

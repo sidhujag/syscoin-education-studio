@@ -2029,6 +2029,67 @@ test("Native member references · keyboard choice with parked pointer "+forcedCo
   assert.ok(!selected.equals(hover)&&!selected.equals(idle),"Keyboard selection must differ from hover and idle");
 });
 
+for(const width of [320,1180])test("Native member references · modified vertical arrows keep native input editing at "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(()=>{
+  fx.read.native=true;fx.read.inputSchema={type:"object",required:["recipient"],properties:{recipient:{type:"string",title:"Recipient","x-studio-picker":"member"}}};
+  fx.people=["member-a","member-b"].map(id=>({id,name:"Cora Rivera",role:"Researcher",sector:"engineering"}));fx.open();
+ });
+ await text(p,"Check availability").click();
+ const input=p.getByRole("combobox",{name:"Recipient"}),list=p.getByRole("listbox"),query="rivera researcher";
+ const selection=()=>input.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ async function reopen(){
+   await input.fill("");await input.fill(query);await list.waitFor();
+   await input.evaluate(e=>e.setSelectionRange(7,7));
+   assert.deepEqual((await selection()).slice(0,3),[query,7,7]);
+ }
+ for(const key of ["Shift+ArrowUp","Shift+ArrowDown","Control+ArrowUp"]){
+   await reopen();await input.press("Escape");await list.waitFor({state:"hidden"});
+   // Compare with the exact mounted input's native default, bypassing only
+   // its popup key handler for the single comparison arrow.
+   await input.evaluate(e=>{function native(event){if(event.key==="ArrowUp"||event.key==="ArrowDown"){event.stopImmediatePropagation();e.removeEventListener("keydown",native,true);}}e.addEventListener("keydown",native,true);});
+   await input.press(key);const native=await selection();
+   if(key.startsWith("Shift"))assert.ok(native[1]!==native[2],JSON.stringify({key,native}));
+   await reopen();await input.press(key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await list.waitFor({state:"hidden"});
+   assert.equal(await input.getAttribute("aria-expanded"),"false");
+   assert.equal(await input.getAttribute("aria-activedescendant"),null);
+   await reopen();await input.press("Escape");await list.waitFor({state:"hidden"});
+   await input.press(key);assert.deepEqual(await selection(),native);
+   await list.waitFor({state:"hidden"});
+ }
+ // Modified paging belongs to native editing/scroll, not the popup.
+ for(const key of ["Shift+PageUp","Control+PageDown","Alt+PageUp","Meta+PageDown"]){
+   await reopen();
+   await input.evaluate(e=>{e.addEventListener("keydown",function capture(event){
+     if(event.key!=="PageUp"&&event.key!=="PageDown")return;
+     e.removeEventListener("keydown",capture,true);e.pagingEvent=event;
+   },true);});
+   await input.press(key);
+   const prevented=await input.evaluate(e=>{const event=e.pagingEvent;delete e.pagingEvent;return event?.isTrusted?event.defaultPrevented:null;});
+   assert.equal(prevented,false,key);await list.waitFor({state:"hidden"});
+ }
+ // A synthetic composing sequence models the browser key contract, not
+ // an actual OS IME. Neither arrow nor Enter belongs to member selection.
+ for(const composing of ["flag","229"])for(const open of [true,false]){
+   await reopen();if(!open)await input.press("Escape");
+   const before=await selection(),expanded=await input.getAttribute("aria-expanded"),active=await input.getAttribute("aria-activedescendant");
+   const result=await input.evaluate((e,mode)=>["ArrowDown","Enter"].map(key=>{
+     const event=new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,isComposing:mode==="flag"});
+     if(mode==="229")Object.defineProperty(event,"keyCode",{value:229});
+     e.dispatchEvent(event);return event.defaultPrevented;
+   }),composing);
+   assert.deepEqual(result,[false,false]);
+   assert.deepEqual(await selection(),before);
+   assert.equal(await input.getAttribute("aria-expanded"),expanded);
+   assert.equal(await input.getAttribute("aria-activedescendant"),active);
+ }
+ await reopen();const before=await selection();
+ await input.press("ArrowDown");const first=await input.getAttribute("aria-activedescendant");
+ await input.press("ArrowDown");const second=await input.getAttribute("aria-activedescendant");
+ assert.ok(first&&second&&first!==second);assert.deepEqual(await selection(),before);
+ assert.equal(await list.getByRole("option").count(),2);assert.deepEqual(await calls(p,"call"),[]);
+});
 for(const width of [320,1320])test("Native member references autocomplete to exact current IDs at "+width,async t=>{
   const p=await mount(t,width);
   await p.evaluate(()=>{

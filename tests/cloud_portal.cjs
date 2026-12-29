@@ -9,7 +9,7 @@ const origin="https://studio.example.invalid";
 const now=1800000000;
 // Home can scroll the page on macOS without moving a textarea caret.
 const lineStartKey=process.platform==="darwin"?"Meta+ArrowLeft":"Home";
-const {nextAction,resizeViewport,scrollUp}=require("./support/draft_reader.cjs");
+const {nextAction,resizeViewport,scrollUp,pressEditingArrow}=require("./support/draft_reader.cjs");
 async function chooseMessageAction(p,id,name){
   const row=p.locator('#messages article[data-message="'+id+'"]');
   await row.getByRole("button",{name:"More actions for message "+id,exact:true}).click();
@@ -1714,6 +1714,31 @@ for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passiv
   assert.ok(fallback.focus&&fallback.top>=0&&fallback.bottom<=height&&fallback.left>=0&&fallback.right<=width,JSON.stringify(fallback));
   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,180],[320,240]])for(const dir of ["ltr","rtl"])for(const forcedColors of ["none","active"])
+ test("Inbox long row · visible keyboard focus at "+width+"x"+height+" "+dir+" "+forcedColors,async t=>{
+  const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+  await p.setViewportSize({width,height});await p.emulateMedia({forcedColors,colorScheme:"dark",reducedMotion:"reduce"});
+  const title="Reference review — "+"教育資料の比較".repeat(20);
+  handlers.inbox=()=>({unread:1,latest:[{thread:"group:1",id:21,title,sender:"eng",count:1,kind:"mention"}]});
+  await open("/#activity");await p.click("#open-inbox");
+  const row=p.locator("#inbox-items .lineitem"),dialog=p.locator("#chat-inbox");await row.waitFor();
+  await dialog.evaluate((e,dir)=>{
+    e.dir=dir;const els=[...e.querySelectorAll("#inbox-items,#inbox-items *")];
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=2*sizes[i]+"px");
+  },dir);
+  await p.keyboard.press("Tab");
+  const geometry=()=>row.evaluate(e=>{const list=e.closest("#inbox-items"),a=e.getBoundingClientRect(),b=list.getBoundingClientRect();return {focus:e===document.activeElement,visible:e.matches(":focus-visible"),row:a.toJSON(),list:b.toJSON(),scroll:list.scrollTop};});
+  const before=await geometry();assert.ok(before.focus&&before.visible&&before.row.height>before.list.height,JSON.stringify(before));
+  const snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  await row.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+  const bare=await snap();await row.evaluate(e=>e.style.removeProperty("outline-style"));
+  const after=await geometry();assert.deepEqual(after,before);
+  const {rasterChange}=require("./support/static_raster.cjs"),ink=await rasterChange(p,painted,bare);
+  console.log("INBOX_FOCUS_INK",JSON.stringify({width,height,dir,forcedColors,ink}));
+  assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.changed>3&&ink.maxRGB>2,JSON.stringify(ink));
+  assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+ });
 for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass15 passive Inbox · deliberate nested read scroll survives row refresh at "+width+"x"+height,async t=>{
   const {p,open,handlers,posts,reads}=await inboxFixture(t,width);await p.setViewportSize({width,height});
   const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Reference review "+(i+1),sender:"eng",count:1,kind:"mention"}));
@@ -28091,6 +28116,61 @@ test("Private video · static portrait is audio-only and cannot be reopened by s
   assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.filter(raw=>JSON.parse(raw).type!=="studio.display.ack").length]),[1,0,null,0]);
 });
 
+for(const [width,height,dir] of [[568,280,"ltr"],[568,280,"rtl"],[600,240,"ltr"],[600,240,"rtl"],[320,240,"ltr"]])
+test("Private video · short landscape portrait does not cover call controls "+width+"x"+height+" "+dir,async t=>{
+ const {p,posts}=await screenCall(t,{width,mode:"camera",motion:{portrait:"p01"}});
+ await callUpdate(p,{agent_camera_id:"cam1",agent_camera:true});
+ await p.locator(".call-room canvas").waitFor();
+ const expand=p.locator("#expand-chat");
+ if(await expand.isVisible()&&await expand.getAttribute("aria-pressed")!=="true")await expand.click();
+ await p.setViewportSize({width,height});
+ await p.evaluate(dir=>{document.documentElement.dir=dir;},dir);
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const check=()=>p.locator("#call-bar").evaluate(bar=>{
+   const controls=[...bar.querySelectorAll("#call-tools button,#call-controls button")].filter(b=>b.getClientRects().length);
+   const bad=controls.flatMap(b=>{
+     const r=b.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+     const target=document.elementFromPoint(x,y);
+     return b.contains(target)&&r.width>=44&&r.height>=44?[]:[{id:b.id,target:target?.id||target?.tagName,r:r.toJSON()}];
+   });
+   const media=document.querySelector("#call-media").getBoundingClientRect();
+   const detail=document.querySelector("#detail");
+   return {bad,controls:controls.map(e=>e.id),media:media.toJSON(),chat:[detail.clientWidth,detail.clientHeight],root:document.documentElement.scrollWidth};
+ });
+ const first=await check();console.log("CALL_LANDSCAPE",JSON.stringify({width,height,dir,first}));
+ assert.ok(first.controls.includes("hangup")&&first.controls.includes("mute")&&first.media.width>0);
+ assert.deepEqual(first.bad,[],JSON.stringify(first));
+ await p.locator("#call-more").press("Enter");
+ const open=await check();console.log("CALL_LANDSCAPE_MORE",JSON.stringify({width,height,dir,open}));
+ assert.ok(open.controls.length>first.controls.length);
+ // More can extend the narrow bar past the viewport; each current control
+ // must still be pointer-reachable by its ordinary local scroll.
+ for(const id of open.controls){
+   const control=p.locator("#"+id);await control.scrollIntoViewIfNeeded();
+   const hit=await control.evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+   assert.ok(hit,id);
+ }
+ if(width>540){
+   await p.locator("#call-more").press("Enter");
+   await p.locator("#profile-toggle").press("Enter");
+   await p.waitForSelector('#detail[data-side="profile"]');
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const profile=await check();console.log("CALL_LANDSCAPE_PROFILE",JSON.stringify({width,height,dir,profile}));
+   assert.ok(profile.controls.includes("hangup")&&profile.controls.includes("mute"));
+   assert.deepEqual(profile.bad,[],JSON.stringify(profile));
+   await p.locator("#side-close").press("Enter");
+   await p.waitForSelector('#detail[data-side=""]');
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const closed=await check();assert.deepEqual(closed.bad,[],JSON.stringify(closed));
+   await callUpdate(p,{presentation_id:"example",presentation:{title:"Fictional work",steps:[{title:"Review",text:"Inspect the sample result."}]}});
+   await p.locator("#call-presentation .stage-player").waitFor();
+   const paired=await check();console.log("CALL_LANDSCAPE_STAGE",JSON.stringify({width,height,dir,paired}));
+   assert.deepEqual(paired.bad,[],JSON.stringify(paired));
+ }
+ assert.equal(await p.inputValue("#draft"),"");
+ assert.deepEqual(posts.filter(x=>x.op!=="voice"),[]);
+ assert.equal(posts.filter(x=>x.body.action==="start").length,1);
+});
 for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video · call controls while sharing and typing at "+width+"×"+height,async t=>{
   const {p,share,handlers,posts}=await screenCall(t,{width,mode:"camera"});
   await p.setViewportSize({width,height});
@@ -32269,9 +32349,9 @@ for(const width of [320,1180])for(const surface of ["channel","discussion"])test
  }
  for(const key of ["Shift+ArrowUp","Control+ArrowUp"]){
    await reopen();await input.press("Escape");await menu.waitFor({state:"hidden"});
-   await input.press(key);const native=await selection();
-   assert.ok(native[1]<text.length,JSON.stringify({key,native}));
-   await reopen();await input.press(key);
+   await pressEditingArrow(input,key);const native=await selection();
+   if(key==="Shift+ArrowUp")assert.ok(native[1]<text.length,JSON.stringify({key,native}));
+   await reopen();await pressEditingArrow(input,key);
    assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
    await menu.waitFor({state:"hidden"});
  }
@@ -33366,6 +33446,68 @@ for(const width of [320,1180])test("Team hierarchy · direct long assignment rem
  assert.match(await task.innerText(),/研究方法の検証/);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Shared member lookup · modified vertical arrows preserve native input editing at "+width,async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,"settings",data=>{
+   data.roster.push(...["target-a","target-b"].map(id=>({id,name:"Cora Rivera",role:"Researcher",rank:"staff",manager_id:"eng",simulated:false})));
+   data.service_members.push("target-a","target-b");
+ });
+ await inspect("New permission");
+ const actor=p.locator(grantForm+"[name=actor]"),picker=p.locator("#permissions [role=listbox]"),text="rivera researcher";
+ const selection=()=>actor.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ async function reopen(){
+   await actor.fill("");await actor.fill(text);await picker.waitFor();
+   await actor.evaluate(e=>e.setSelectionRange(7,7));
+   assert.deepEqual((await selection()).slice(0,3),[text,7,7]);
+ }
+ const count=reads.filter(r=>r==="learning").length;
+ for(const key of ["Shift+ArrowUp","Shift+ArrowDown","Control+ArrowUp"]){
+   await reopen();await actor.press("Escape");await picker.waitFor({state:"hidden"});
+   // Compare with the exact mounted input's native default, bypassing only
+   // its popup key handler for the single comparison arrow.
+   await actor.evaluate(e=>{function native(event){if(event.key==="ArrowUp"||event.key==="ArrowDown"){event.stopImmediatePropagation();e.removeEventListener("keydown",native,true);}}e.addEventListener("keydown",native,true);});
+   await actor.press(key);const native=await selection();
+   if(key.startsWith("Shift"))assert.ok(native[1]!==native[2],JSON.stringify({key,native}));
+   await reopen();await actor.press(key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await picker.waitFor({state:"hidden"});
+   assert.equal(await actor.getAttribute("aria-expanded"),"false");
+   assert.equal(await actor.getAttribute("aria-activedescendant"),null);
+   await reopen();await actor.press("Escape");await picker.waitFor({state:"hidden"});
+   await actor.press(key);assert.deepEqual(await selection(),native);
+   await picker.waitFor({state:"hidden"});
+ }
+ // Modified paging belongs to native editing/scroll, not the popup.
+ for(const key of ["Shift+PageUp","Control+PageDown","Alt+PageUp","Meta+PageDown"]){
+   await reopen();
+   await actor.evaluate(e=>{e.addEventListener("keydown",function capture(event){
+     if(event.key!=="PageUp"&&event.key!=="PageDown")return;
+     e.removeEventListener("keydown",capture,true);e.pagingEvent=event;
+   },true);});
+   await actor.press(key);
+   const prevented=await actor.evaluate(e=>{const event=e.pagingEvent;delete e.pagingEvent;return event?.isTrusted?event.defaultPrevented:null;});
+   assert.equal(prevented,false,key);await picker.waitFor({state:"hidden"});
+ }
+ // A synthetic composing sequence models the browser key contract, not
+ // an actual OS IME. Neither arrow nor Enter belongs to member selection.
+ for(const composing of ["flag","229"])for(const open of [true,false]){
+   await reopen();if(!open)await actor.press("Escape");
+   const before=await selection(),expanded=await actor.getAttribute("aria-expanded"),active=await actor.getAttribute("aria-activedescendant");
+   const result=await actor.evaluate((e,mode)=>["ArrowDown","Enter"].map(key=>{
+     const event=new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,isComposing:mode==="flag"});
+     if(mode==="229")Object.defineProperty(event,"keyCode",{value:229});
+     e.dispatchEvent(event);return event.defaultPrevented;
+   }),composing);
+   assert.deepEqual(result,[false,false]);
+   assert.deepEqual(await selection(),before);
+   assert.equal(await actor.getAttribute("aria-expanded"),expanded);
+   assert.equal(await actor.getAttribute("aria-activedescendant"),active);
+ }
+ await reopen();const before=await selection();
+ await actor.press("ArrowDown");const first=await actor.getAttribute("aria-activedescendant");
+ await actor.press("ArrowDown");const next=await actor.getAttribute("aria-activedescendant");
+ assert.ok(first&&next&&first!==next);assert.deepEqual(await selection(),before);
+ assert.equal(await picker.getByRole("option").count(),2);
+ assert.equal(reads.filter(r=>r==="learning").length,count);assert.deepEqual(posts,[]);
+});
 for(const width of [320,1180])test("Agent permissions · shared member lookup searches the exact eligible roster at "+width,async t=>{
  const page=await learningPage(t,width,"settings",data=>{
    for(let i=0;i<93;i++)data.roster.push({id:"agent-"+i,name:"Member "+String(i).padStart(2,"0"),role:"Contributor",rank:"staff",manager_id:"eng",simulated:false});
@@ -52246,7 +52388,8 @@ for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])
 });
 
 for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])for(const mixed of [false,true])
-test("Learning pagination · "+direction+" retains a later reader choice at "+width+(mixed?" mixed status":""),async t=>{
+for(const centered of (mixed?[false,true]:[false]))
+test("Learning pagination · "+direction+" retains a later reader choice at "+width+(mixed?" mixed status":"")+(centered?" centered":""),async t=>{
   const cursor="1:1789191000:101",requests=[];let historical;
   const page=(sample,start,status="proposed")=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status,title:"Comparison "+(start-i)}));
   const {p,data,handlers,posts}=await learningPage(t,width,"activity",board=>{
@@ -52265,6 +52408,7 @@ test("Learning pagination · "+direction+" retains a later reader choice at "+wi
   const action=box.getByRole("button",{name:direction,exact:true});
   await action.press("Enter");await started.promise;
   const outcomes=box.getByRole("heading",{name:"Outcomes",exact:true});
+  if(centered)await outcomes.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
   if(width<500)await outcomes.tap();else await outcomes.click();
   const position=()=>outcomes.evaluate(e=>{
     const r=e.getBoundingClientRect();return {top:r.top,y:scrollY,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement.tagName};
@@ -52272,7 +52416,11 @@ test("Learning pagination · "+direction+" retains a later reader choice at "+wi
   const before=await position();assert.ok(before.hit);
   held.resolve();await box.locator('[data-study-id="'+(latest?200:100)+'"]').waitFor();
   const after=await position();console.log("MOUNTED_NEWER",JSON.stringify({width,direction,before,after,requests}));
-  assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+  // A shorter result can put the heading closer to the start of the
+  // document than its old viewport offset. Scroll cannot go below zero.
+  const expectedTop=Math.min(before.top,after.y+after.top);
+  assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-expectedTop)<=1,JSON.stringify({before,after}));
+  if(centered)assert.ok(Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
   assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
 });
 

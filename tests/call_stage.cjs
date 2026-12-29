@@ -200,6 +200,33 @@ test("One agent screen can show a changing browser and stop without touching cal
   assert.equal(await p.getByRole("button").count(),0);
 });
 
+for(const width of [320,568])for(const dir of ["ltr","rtl"])test("Shared picture zoom follows the physical image point at "+width+" "+dir,async t=>{
+  const p=await mount(t,width);
+  await p.setViewportSize({width,height:240});
+  await p.evaluate(dir=>{
+    document.documentElement.dir=dir;
+    const canvas=document.createElement("canvas");canvas.width=1280;canvas.height=720;
+    canvas.getContext("2d").fillRect(0,0,1280,720);
+    const frame=canvas.toDataURL("image/jpeg").split(",")[1];
+    window.read=()=>Promise.resolve({frame});player.offer({screen:true},"picture");
+  },dir);
+  const zoom=button(p,"Enlarge Mika’s screen on this device");await zoom.waitFor();
+  const fraction=()=>zoom.evaluate(b=>{
+    const port=b.parentElement,r=port.getBoundingClientRect(),picture=b.querySelector("canvas").getBoundingClientRect();
+    return (r.left+port.clientLeft+port.clientWidth/2-picture.left)/picture.width;
+  });
+  await zoom.press("Enter");assert.equal(await zoom.getAttribute("aria-pressed"),"true");
+  assert.ok(Math.abs(await fraction()-.5)<.003,JSON.stringify({width,dir,actual:await fraction(),expected:.5}));
+  await zoom.press("Space");assert.equal(await zoom.getAttribute("aria-pressed"),"false");
+  for(const target of [.3,.7]){
+    const b=await zoom.locator("canvas").boundingBox();await p.mouse.click(b.x+target*b.width,b.y+b.height/2);
+    assert.equal(await zoom.getAttribute("aria-pressed"),"true");
+    const actual=await fraction();assert.ok(Math.abs(actual-target)<.01,JSON.stringify({width,dir,actual,target}));
+    await zoom.press("Space");assert.equal(await zoom.getAttribute("aria-pressed"),"false");
+    assert.equal(await zoom.evaluate(b=>b.parentElement.scrollLeft),0);
+  }
+});
+
 test("Live pictures expire on connection loss. A refused request ends polling",async t=>{
   const p=await mount(t);
   await p.clock.install();

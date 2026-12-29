@@ -183,6 +183,31 @@ class MailExperience(TestCase):
             self.agent.mailbox.read(purpose=mail.PURPOSE)
             self.assert_withdrawn()
 
+    def test_overlapping_pages_carry_exact_restrictions_without_reading_hidden_mail(self):
+        def provider(host,key,path,**kwargs):
+            if path.endswith("/messages"):
+                kwargs["before_read"]()
+                if kwargs["params"].get("page_token"):
+                    return dict(messages=pages[1:])
+                return dict(messages=pages[:1],next_page_token="next")
+            self.assertFalse(path.endswith("/messages/native"))
+            return self.box.provider(host,key,path,**kwargs)
+        original=dict(self.box.native,extracted_code="held")
+        other=dict(original,text="Unrelated replacement")
+        brief={key:value for key,value in original.items() if key!="text"}
+        with patch.object(client_agentmail,"_request",side_effect=provider):
+            # A safe original and a different restricted body share a locator.
+            # Only complete evidence from the restricted body can withdraw it.
+            for pages in ([other,self.box.native],[self.box.native,other],[other,brief]):
+                hidden,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]
+                self.assertTrue(hidden["redacted"])
+                self.assert_remembered()
+            pages=[brief,dict(original,labels=["received","read"]),other]
+            hidden,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]
+            self.assertTrue(hidden["redacted"])
+            self.assertNotIn("_evidence",hidden)
+            self.assert_withdrawn()
+
     def test_newly_withheld_source_does_not_return_with_a_clean_copy(self):
         with patch.dict(self.box.native,extracted_code="123456"):
             hidden,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]

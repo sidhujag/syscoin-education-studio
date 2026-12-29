@@ -634,8 +634,8 @@ class Tools:
                     # experience. Require the same evidence as a direct open.
                     prior=json.loads(old["payload"])
                     restricted=(projected["redacted"] and prior.get("content")
-                                and item.get("_evidence")==org_mail.original_stamp(
-                                    prior["at"],prior["sender"],prior["content"]))
+                                and org_mail.original_stamp(prior["at"],prior["sender"],prior["content"])
+                                    in item.get("_evidence",()))
                     if old["pending"] or restricted:
                         _withdraw(db,self.agent,old["id"])
                     else:

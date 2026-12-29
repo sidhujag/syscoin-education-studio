@@ -255,21 +255,16 @@ def original_stamp(at, sender, content):
     return _hash(at, sender, content)
 
 
-def _local_reference(item, message):
-    # Keep only a transient comparison stamp on a restricted result. A
-    # partial listing can block a reply but cannot identify an earlier body.
-    if not message:
-        return
-    text = message.get("extracted_text") or message.get("text")
+def _record_evidence(evidence, ident, at, message):
+    # Keep exact matches separately from the display candidate. Two pages
+    # can disagree on a label or snippet and still identify the same original.
     try:
-        content = content_digest(text)
+        content = content_digest(message.get("extracted_text") or message.get("text"))
     except MailError:
-        if not item["redacted"] and _plain(text):
-            raise
-        return
-    item["_evidence"] = original_stamp(item["at"], _screened_sender(message.get("from")), content)
-    if not item["redacted"] and _plain(text):
-        item.update(_locator=message["message_id"], _content=content)
+        return None  # A partial listing cannot identify an earlier body.
+    stamp = original_stamp(at, _screened_sender(message.get("from")), content)
+    evidence.setdefault(ident, set()).add(stamp)
+    return content
 
 
 class MessageWithheld(MailError):
@@ -326,6 +321,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
     if since:
         params["after"] = _after(since)
     candidates = {}
+    evidence = {}
     ascending,last = True,None
     for _ in range(5):
         data = _request(HOST, credential, path, params=params, **({"before_read":check} if check else {}))
@@ -337,6 +333,8 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
                     ascending=False
                 last=at
                 _candidate(candidates, row.get("message_id"), at, row,private=private)
+                if actor_local and not notification_only and private(row):
+                    _record_evidence(evidence, row["message_id"], at, row)
         token = data.get("next_page_token")
         if token in (None, ""):
             break
@@ -370,7 +368,13 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
                 continue
             text = message.get("extracted_text") or message.get("text")
             item = _item(ident, at, message, sender=message.get("from"), text=text, private=private)
-        if actor_local:
-            _local_reference(item, message)
+            if actor_local:
+                content = _record_evidence(evidence, ident, at, message)
+                if not item["redacted"] and _plain(text):
+                    if not content:
+                        raise MailError("The original plain text is unavailable.")
+                    item.update(_locator=ident, _content=content)
+        if ident in evidence:
+            item["_evidence"] = tuple(sorted(evidence[ident]))
         items.append(org_outbound.screen(item, message, owner, summary))
     return {**owner, "items": items}

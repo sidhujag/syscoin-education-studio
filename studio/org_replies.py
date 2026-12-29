@@ -417,9 +417,11 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
     amended=org_chat_sources.replaced(db,ids)
     from . import org_lineage, org_people_chat
     hidden=org_lineage.Inputs().filter(db,now,"note",[r["voice"] for r in rows if r["voice"]])
-    return [r for r in rows if r["voice"] not in hidden and not held.intersection(directions[r["event"]] | {r["answer"]})
-            and not amended.intersection(directions[r["event"]])
-            and (not r["sender"].startswith("human-") or org_people_chat.current(db,r["sender"],r["event"]))
+    rows=[r for r in rows if r["voice"] not in hidden and not held.intersection(directions[r["event"]] | {r["answer"]})
+          and not amended.intersection(directions[r["event"]])]
+    current=org_people_chat.current_many(db,{(r["event"],r["sender"]) for r in rows
+                                              if r["sender"].startswith("human-")})
+    return [r for r in rows if (not r["sender"].startswith("human-") or (r["event"],r["sender"]) in current)
             and (not r["reader"] or org_readers._neutral(r["body"]))]
 
 

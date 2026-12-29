@@ -436,7 +436,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         return _card_audience(db,now,applicant,room,scope=card_scope)
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
-        extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+        extra += " AND NOT EXISTS (SELECT 1 FROM org_portable_relay rly WHERE rly.event=e.id)"
     # A text-only signed replay already excludes marked owner mail before
     # counting its direct page. Apply the same exact marker predicate in
     # the event query, not another catalog/key lookup for each candidate.
@@ -622,7 +622,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         room=group["id"]
         if room not in native_rooms:
             from . import org_agent_chat, org_groups
-            native_rooms[room]=(org_groups.groups(db,now,[room]).get(room) or {"archived":True}
+            native_rooms[room]=(org_groups.native_archive(db,room)
                                 if org_agent_chat.native(db,room) else None)
         native=native_rooms[room]
         if native is not None:

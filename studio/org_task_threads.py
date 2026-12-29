@@ -184,6 +184,14 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             WHERE g.id = ANY(%s::bigint[]){guard}""",
             (actor,sorted(threads)))}
         org_group_sources.mask(db,rooms)
+    # Native provenance is a room property, not a message property. Resolve
+    # just the visible candidate rooms once for the entire source batch.
+    native_rooms=set()
+    if not owner and rooms:
+        from . import org_peer_access
+        if org_peer_access.installed(db,"org_agent_channels"):
+            native_rooms={room for room, in db.execute(
+                "SELECT room FROM org_agent_channels WHERE room = ANY(%s::bigint[])",(sorted(rooms),))}
     visible = {}
     scoped_branches = defaultdict(list)
     authored = None
@@ -201,11 +209,10 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             room = rooms.get(int(thread[6:]))
             if not room or (not committed and created<room["created_at"]):
                 continue
-            from . import org_agent_chat
             # A native channel grants its exact members content access, not
             # a separate administrative read of its pre-join messages.
             # Owner history has neither a membership boundary nor oversight.
-            native=not owner and bool(org_agent_chat.native(db,room["id"]))
+            native=room["id"] in native_rooms
             review = oversight and not native and event>oversight_after
             if not (owner or review or room["joined_after"] is not None and room["joined_after"]<event):
                 continue

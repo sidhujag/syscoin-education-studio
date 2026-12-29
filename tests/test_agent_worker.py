@@ -1,4 +1,4 @@
-"""One-shot personal worker. Offline by default, disposable PostgreSQL by explicit opt-in."""
+"""One-shot personal worker using only the operator’s persistent local files."""
 import base64
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from importlib.util import find_spec
@@ -15,32 +15,31 @@ from unittest.mock import patch
 
 from studio import agent_cloud, agent_worker
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = "Private compile log for the release"
 
 
-# Substitute the slot location only. Exercise the real module, argument parser,
-# Fleet, Agent, checkpoint driver and persisted SQLite stores in a clean process.
+# Keep the production deployment, argument parser and worker. Guard only
+# the network so even an attempted provider lookup fails the offline check.
 _OFFLINE = """
-from contextlib import nullcontext
-from pathlib import Path
-import runpy, socket, sys
-from studio import agent_cloud
+import runpy, socket
 
 def offline(*args, **kwargs):
     raise AssertionError("Offline only")
 socket.socket.connect = socket.getaddrinfo = offline
-root = Path(sys.argv.pop(1))
-fleet = agent_cloud.Fleet(None, None)
-fleet.slot = lambda name: root / name
-agent_cloud.deployment = lambda: nullcontext(fleet)
 runpy.run_module("studio.agent_worker", run_name="__main__")
 """
 
 
 class _Commands(TestCase):
+    def setUp(self):
+        key = os.urandom(32)
+        self.fleet = agent_cloud.Fleet(operator_directory(self), key)
+        self.env = dict(AGENT_DATA_DIR=str(self.fleet.directory), AGENT_KEY=base64.b64encode(key).decode())
+
     def invoke(self, *args, code=0):
         out, err = StringIO(), StringIO()
         with redirect_stdout(out), redirect_stderr(err):
@@ -50,12 +49,12 @@ class _Commands(TestCase):
         self.assertNotIn(PRIVATE, out.getvalue())
         return json.loads(out.getvalue())
 
-    def process(self, *args, code=0, env=None, stores=None):
+    def process(self, *args, code=0, env=None, offline=False):
         cwd = Path(self.enterContext(TemporaryDirectory()))
         path = os.pathsep.join([str(ROOT)] + [str(Path(p).resolve()) for p in sys.path if p])
-        cmd = ["-c", _OFFLINE, str(stores)] if stores else ["-m", "studio.agent_worker"]
+        cmd = ["-c", _OFFLINE] if offline else ["-m", "studio.agent_worker"]
         child = subprocess.run([sys.executable, "-B", "-s", *cmd, *args], cwd=cwd,
-                               env=dict(PYTHONPATH=path, **(env or {})), text=True,
+                               env=dict(PYTHONPATH=path, **(self.env if env is None else env)), text=True,
                                stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
         self.assertEqual(child.returncode, code)
         self.assertEqual(child.stderr, "")
@@ -63,7 +62,8 @@ class _Commands(TestCase):
         self.assertFalse(list(cwd.iterdir()))
         return json.loads(child.stdout)
 
-    def batch(self, fleet, **host):
+    def batch(self, *, offline=False):
+        fleet = self.fleet
         names = ["agent-%02d" % i for i in range(42)]
         for name in names:
             person = Agent.create(fleet.slot(name), name)
@@ -73,12 +73,12 @@ class _Commands(TestCase):
         last = Agent(fleet.slot(names[-1]))
         last.pause()
         order = [names[0], "missing", *names[1:], names[0]]
-        first = self.process("--decide", *order, code=1, **host)
+        first = self.process("--decide", *order, code=1, offline=offline)
         self.assertEqual(first, {"states": ["completed", "check slot"] + ["completed"] * 40 + ["paused"]})
         self.assertEqual([g["state"] for g in one.inspect()["goals"]], ["completed", "ready"])
         self.assertEqual(last.inspect()["goals"][0]["state"], "ready")
         last.resume()
-        again = self.process(*names, **host)
+        again = self.process(*names, offline=offline)
         self.assertEqual(again, {"states": ["completed"] + ["idle"] * 40 + ["completed"]})
         self.assertEqual(len(one.inspect()["checkpoints"]), 2)
         self.assertEqual(len(last.inspect()["checkpoints"]), 1)
@@ -88,7 +88,8 @@ class OfflineWorker(_Commands):
     def test_entrypoint_and_missing_host_from_empty_directory(self):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
         self.assertEqual(project["scripts"]["studio-agent-worker"], "studio.agent_worker:main")
-        for env in ({"DATABASE_URL": PRIVATE}, {"AGENT_DATABASE_URL": PRIVATE, "AGENT_KEY": "invalid"}):
+        for env in ({"DATABASE_URL": PRIVATE, "AGENT_KEY": self.env["AGENT_KEY"]},
+                    dict(self.env, AGENT_KEY="invalid"), dict(self.env, AGENT_DATA_DIR="relative")):
             self.assertEqual(self.process("builder", env=env, code=2),
                              {"error": "deployment unavailable", "states": []})
 
@@ -103,21 +104,18 @@ class OfflineWorker(_Commands):
             deploy.assert_not_called()
 
     def test_forty_two_existing_agents_restart_and_duplicate(self):
-        with TemporaryDirectory() as root:
-            fleet = agent_cloud.Fleet(None, None)
-            fleet.slot = lambda name: Path(root) / name
-            self.batch(fleet, stores=root)
-            self.assertFalse(fleet.slot("missing").exists())
+        self.batch(offline=True)
+        self.assertFalse(self.fleet.slot("missing").file.exists())
 
     def test_unreadable_slot_does_not_stop_a_sibling(self):
-        with TemporaryDirectory() as root:
-            path = Path(root)
-            (path / "broken").write_text("No SQLite here")
-            person = Agent.create(path / "good", "Builder")
-            person.goal("Which step?", text=PRIVATE)
-            outcome = self.process("broken", "typo", "good", stores=root, code=1)
-            self.assertEqual(outcome, {"states": ["check slot", "check slot", "completed"]})
-            self.assertFalse((path / "typo").exists())
+        broken = self.fleet.slot("broken").file
+        broken.write_text("No SQLite here")
+        person = Agent.create(self.fleet.slot("good"), "Builder")
+        person.goal("Which step?", text=PRIVATE)
+        outcome = self.process("broken", "typo", "good", offline=True, code=1)
+        self.assertEqual(outcome, {"states": ["check slot", "check slot", "completed"]})
+        self.assertFalse(self.fleet.slot("typo").file.exists())
+        self.assertEqual(broken.read_text(), "No SQLite here")
 
     def test_only_bounded_status_values_reach_output(self):
         calls = []
@@ -129,7 +127,7 @@ class OfflineWorker(_Commands):
             if name == "gone":
                 raise RuntimeError(PRIVATE)
             return {name: PRIVATE if name == "bad" else "ready"}
-        fleet = agent_cloud.Fleet(None, None)
+        fleet = self.fleet
         fleet.tick = advance
         with patch.object(agent_cloud, "deployment", return_value=nullcontext(fleet)) as deploy:
             result = self.invoke("bad", "gone", "bad", "--steps", "16", "--decide", "good", code=1)
@@ -139,7 +137,7 @@ class OfflineWorker(_Commands):
 
     def test_defaults_and_maximum_batch(self):
         names = ["worker-%d" % i for i in range(100)]
-        fleet = agent_cloud.Fleet(None, None)
+        fleet = self.fleet
         with patch.object(agent_cloud, "deployment", return_value=nullcontext(fleet)), \
              patch.object(fleet, "tick", side_effect=lambda slots, **kw: {slots[0]: "idle"}) as tick:
             self.assertEqual(self.invoke(*names, *names), {"states": ["idle"] * 100})
@@ -149,7 +147,7 @@ class OfflineWorker(_Commands):
     def test_deployment_close_failure_keeps_prior_status_without_diagnostics(self):
         @contextmanager
         def fail_close():
-            fleet = agent_cloud.Fleet(None, None)
+            fleet = self.fleet
             fleet.tick = lambda slots, **kwargs: {slots[0]: "completed"}
             yield fleet
             raise RuntimeError(PRIVATE)
@@ -162,7 +160,7 @@ class OfflineWorker(_Commands):
         from tests import test_agent_decisions as fixture
         helper = fixture.Decisions()
         self.addCleanup(helper.doCleanups)
-        helper.setUp()
+        helper.setUp(path=self.fleet.slot("builder"))
         helper.a.prefer(fixture.LLAMA)
         return helper, fixture
 
@@ -170,11 +168,9 @@ class OfflineWorker(_Commands):
         helper, _ = self.builder()
         helper.a.goal("What failed?", text=PRIVATE)
         helper.llama.getresponse.side_effect = TimeoutError(PRIVATE)
-        sibling = Agent.create(helper.root / "other", "Other")
+        sibling = Agent.create(self.fleet.slot("other"), "Other")
         sibling.goal("What passed?", text=PRIVATE)
-        fleet = agent_cloud.Fleet(None, None)
-        fleet.slot = lambda name: helper.root / name
-        with patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(fleet)):
+        with patch.dict(os.environ, self.env):
             first = self.invoke("builder", "other", "builder", "--decide", code=1)
             self.assertEqual(first, {"states": ["unknown", "completed"]})
             self.assertEqual(self.invoke("--decide", "builder", "other"), {"states": ["idle", "idle"]})
@@ -186,33 +182,24 @@ class OfflineWorker(_Commands):
         helper, fixture = self.builder()
         helper.a.goal(fixture.OBJECTIVE, text=fixture.LOG, examples=fixture.CASES)
         helper.reply("practice", line=2, next="bm25:passages/low")
-        fleet = agent_cloud.Fleet(None, None)
-        fleet.slot = lambda name: helper.a.path
-        with patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(fleet)):
-            self.assertEqual(self.invoke("one", "--decide", "--steps", "2"), {"states": ["ready"]})
+        with patch.dict(os.environ, self.env):
+            self.assertEqual(self.invoke("builder", "--decide", "--steps", "2"), {"states": ["ready"]})
             self.assertEqual(helper.a.inspect()["goals"][0]["phase"], "summarize")
-            self.assertEqual(self.invoke("one"), {"states": ["completed"]})
+            self.assertEqual(self.invoke("builder"), {"states": ["completed"]})
         helper.llama.request.assert_called_once()
         self.assertEqual(helper.a.inspect()["goals"][0]["result"], "stdio")
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use a disposable loopback PostgreSQL schema")
-class EncryptedWorker(_Commands):
+class OperatorWorker(_Commands):
     def test_fresh_processes_share_only_the_operator_store(self):
-        from tests.pg_fixture import pg_pool
-        import psycopg
-        pool = self.enterContext(pg_pool())
-        with pool.connection() as db:
-            schema = db.execute("SELECT current_schema()").fetchone()[0]
-        root = os.urandom(32)
-        env = dict(AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
-            pool.fixture_dsn, options="-csearch_path=" + schema),
-            AGENT_KEY=base64.b64encode(root).decode())
-        fleet = agent_cloud.Fleet(pool, root)
-        self.assertEqual(self.process("absent", env=env, code=1), {"states": ["check slot"]})
-        self.batch(fleet, env=env)
-        wrong = dict(env, AGENT_KEY=base64.b64encode(os.urandom(32)).decode())
+        self.assertEqual(self.process("absent", code=1), {"states": ["check slot"]})
+        self.assertFalse(self.fleet.slot("absent").file.exists())
+        self.batch()
+        wrong = dict(self.env, AGENT_KEY=base64.b64encode(os.urandom(32)).decode())
         self.assertEqual(self.process("agent-00", env=wrong, code=1), {"states": ["check slot"]})
-        with pool.connection() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_snapshots").fetchone()[0], 42)
-        self.assertEqual(self.process("agent-00", env=env), {"states": ["idle"]})
+        other = dict(self.env, AGENT_DATA_DIR=str(operator_directory(self)))
+        self.assertEqual(self.process("agent-00", env=other, code=1), {"states": ["check slot"]})
+        self.assertFalse(list(Path(other["AGENT_DATA_DIR"]).iterdir()))
+        expected = {self.fleet.slot("agent-%02d" % i).file for i in range(42)}
+        self.assertEqual(set(self.fleet.directory.iterdir()), expected)
+        self.assertEqual(self.process("agent-00"), {"states": ["idle"]})

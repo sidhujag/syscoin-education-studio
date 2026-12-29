@@ -104,7 +104,7 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,portraitRaster=false}={}){
   // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
   const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
   const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
@@ -150,8 +150,17 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
-        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
-          headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
+        const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
+        if(portraitRaster&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
+          // WebKit Playwright screenshots synchronize painting by injecting
+          // the literal no-op stylesheet "body {}". Permit only its hash in
+          // these synthetic raster cases; retain every console CSP assertion.
+          const csp=responseHeaders["Content-Security-Policy"];
+          assert.ok(csp.includes("style-src 'self';"));
+          responseHeaders["Content-Security-Policy"]=csp.replace("style-src 'self';",
+            "style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA=';");
+        }
+        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
       const read=["team-board","knowledge","worklog","thread_files","meet-host","inbox","community","session","snapshot","messages","conversation","conversations","briefing","settings","engineering","resources","learning","peers","member-inspection","member-standing"].includes(op)
@@ -23965,6 +23974,67 @@ for(const [width,height,scale,forced,scheme] of [
   assert.equal(reads.filter(op=>op==="knowledge").length,1);
   assert.deepEqual(posts,[]);
 });
+
+// Compare the actual painted top-center focus band, not the span's computed
+// outline or a changed image. Four opaque fixtures include both ring colors.
+async function portraitPaintedRing(p,face,inline=false){
+  for(const color of ["#13241f","#ffcb7e","#f4edce","#ffffff"]){
+    const fixture=await face.evaluate(async (el,{color,inline})=>{
+      const canvas=document.createElement("canvas");canvas.width=canvas.height=16;
+      const ctx=canvas.getContext("2d");ctx.fillStyle=color;ctx.fillRect(0,0,16,16);
+      const url=inline?canvas.toDataURL("image/png"):URL.createObjectURL(await new Promise(resolve=>canvas.toBlob(resolve,"image/png")));
+      const previous={key:el.getAttribute("data-portrait"),background:el.style.getPropertyValue("--portrait"),url};
+      const image=new Image();image.src=url;await image.decode();
+      el.dataset.portrait=el.dataset.portrait||"fixture";
+      el.style.setProperty("--portrait",'url("'+url+'") center / cover no-repeat');
+      return previous;
+    },{color,inline});
+    const focused=await face.evaluate(el=>{const s=getComputedStyle(el,"::after");
+      return {active:document.activeElement===el.previousElementSibling,checked:el.previousElementSibling.checked,ring:s.outlineColor,back:s.boxShadow};
+    });
+    assert.ok(focused.active&&focused.checked,JSON.stringify(focused));
+    const on=await face.screenshot({animations:"allow",caret:"initial",scale:"css"});
+    await p.keyboard.press("Tab");
+    assert.ok(await face.evaluate(el=>el.previousElementSibling.checked&&document.activeElement!==el.previousElementSibling));
+    const off=await face.screenshot({animations:"allow",caret:"initial",scale:"css"});
+    const painted=await p.evaluate(async ({on,off,ring,back,color,inline})=>{
+      async function pixels(encoded){
+        const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+        const url=inline?"data:image/png;base64,"+encoded:URL.createObjectURL(new Blob([bytes],{type:"image/png"})),image=new Image();
+        try{image.src=url;await image.decode();const canvas=document.createElement("canvas");canvas.width=image.width;canvas.height=image.height;
+          const ctx=canvas.getContext("2d");ctx.drawImage(image,0,0);return {width:image.width,height:image.height,data:ctx.getImageData(0,0,image.width,image.height).data};
+        }finally{if(!inline)URL.revokeObjectURL(url);}
+      }
+      const [a,b]=await Promise.all([pixels(on),pixels(off)]);
+      const rgb=value=>value.match(/rgba?\(([^)]+)\)/)?.[1].split(",").slice(0,3).map(Number);
+      const fg=rgb(ring),bg=rgb(back),near=(a,b)=>a&&b&&a.every((v,i)=>Math.abs(v-b[i])<=18);
+      const light=c=>c.reduce((sum,v,i)=>sum+[.2126,.7152,.0722][i]*(v/255<=.04045?v/255/12.92:Math.pow((v/255+.055)/1.055,2.4)),0);
+      let changed=0,ink=0,backing=0;
+      if(a.width===b.width&&a.height===b.height){
+        for(let y=0;y<8;y++)for(let x=Math.floor(a.width/2)-4;x<=Math.floor(a.width/2)+4;x++){
+          const i=(y*a.width+x)*4,one=[...a.data.slice(i,i+3)],two=[...b.data.slice(i,i+3)];
+          if(!near(one,two))changed++;
+          if(near(one,fg))ink++;
+          if(near(one,bg))backing++;
+        }
+      }
+      const contrast=fg&&bg?(Math.max(light(fg),light(bg))+.05)/(Math.min(light(fg),light(bg))+.05):0;
+      const center=(Math.floor(b.height/2)*b.width+Math.floor(b.width/2))*4;
+      const opaque=near([...b.data.slice(center,center+3)],color.slice(1).match(/../g).map(s=>parseInt(s,16)));
+      return {changed,ink,backing,contrast,opaque};
+    },{on:on.toString("base64"),off:off.toString("base64"),ring:focused.ring,back:focused.back,color,inline});
+    assert.ok(painted.opaque&&painted.changed>=6&&painted.ink>=4&&painted.backing>=4&&painted.contrast>=3,JSON.stringify({color,...painted}));
+    await p.keyboard.press("Shift+Tab");
+    assert.ok(await face.evaluate(el=>document.activeElement===el.previousElementSibling&&el.previousElementSibling.checked));
+    await face.evaluate((el,{key,background,url})=>{
+      if(key===null)el.removeAttribute("data-portrait");else el.dataset.portrait=key;
+      if(background)el.style.setProperty("--portrait",background);else el.style.removeProperty("--portrait");
+      if(url.startsWith("blob:"))URL.revokeObjectURL(url);
+    },fixture);
+    console.log("PORTRAIT_PAINTED_RING",JSON.stringify({color,...painted}));
+  }
+}
+
 // Exact passive portrait-picker styling with fictional native radio controls.
 // Keep a complete focused proxy and ring in the clipped scrollport, including
 // short enlarged-text windows. No mounted app, assets, or network requests.
@@ -23978,14 +24048,60 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
  await p.locator("dialog").evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));el.showModal();},scale);
  await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
  const measure=()=>p.evaluate(()=>{
-  const d=document.querySelector("dialog"),port=d.querySelector(".portrait-options"),radio=document.activeElement,proxy=radio.nextElementSibling,s=getComputedStyle(proxy),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
-  const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
-  return {focus:radio.matches(":focus-visible"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
+  const d=document.querySelector("dialog"),port=d.querySelector(".portrait-options"),radio=document.activeElement,proxy=radio.nextElementSibling,s=getComputedStyle(proxy,"::after"),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
+  const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
+  return {focus:radio.matches("input[type=radio]:checked:focus"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
  });
- const first=await measure();for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
+ const first=await measure();
+ if(width===1180&&height===760&&scale===1)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"),true);
+ for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
  await p.keyboard.press("Tab");const cancel=await p.locator("#cancel").evaluate(el=>{const r=el.getBoundingClientRect(),q=el.closest("dialog").getBoundingClientRect();return el===document.activeElement&&r.top>=Math.max(q.top,0)-1&&r.bottom<=Math.min(q.bottom,innerHeight)+1;});
  assert.deepEqual(requests,[]);assert.ok(cancel,"Cancel remains keyboard-reachable and visible");
  for(const [m,label] of [[first,"Example 1"],[last,"Example 16"]]){assert.equal(m.label,label);assert.ok(m.focus&&m.outline==="solid"&&m.width===2);assert.ok(m.visible,`Focused proxy ${m.proxy}px + ring must fit within ${m.clip}px`);}
+});
+
+// Exercise the mounted editor through its real owner Settings launcher.
+for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Portrait picker · mounted focused option ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
+ const portraitRaster=width===1180&&height===760&&scale===1;
+ const {p,open,handlers,posts}=await portal(t,{width,portraitRaster});
+ const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});
+ await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
+ await open("/#settings");await p.waitForSelector("#portraits > summary");
+ await p.setViewportSize({width,height});
+ await p.locator("#portraits > summary").press("Enter");
+ await p.locator("#portraits button").press("Enter");
+ const dialog=p.locator(".portrait-picker[open]"),radios=dialog.locator(".portrait-option input");
+ await dialog.waitFor();assert.equal(await radios.count(),16);
+ await dialog.evaluate((box,scale)=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const measure=()=>dialog.evaluate(d=>{
+   const radio=document.activeElement;
+   if(!radio?.matches(".portrait-option input[type=radio]"))return {active:false,id:radio?.id};
+   const port=d.querySelector(".portrait-options"),proxy=radio.nextElementSibling,s=getComputedStyle(proxy,"::after"),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
+   const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
+   const left=Math.max(0,q.left+port.clientLeft,z.left+d.clientLeft),right=Math.min(innerWidth,q.left+port.clientLeft+port.clientWidth,z.left+d.clientLeft+d.clientWidth);
+   return {active:radio.matches(":focus"),checked:radio.checked,value:radio.value,
+     marker:getComputedStyle(proxy,"::before").content,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),
+     visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5&&r.left-ring>=left-.5&&r.right+ring<=right+.5,
+     hit:radio.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
+ const first=await measure();
+ if(portraitRaster)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
+ for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
+ for(const [m,value] of [[first,"p01"],[last,"p16"]]){
+   assert.equal(m.value,value);assert.ok(m.active&&m.checked&&m.outline==="solid"&&m.width===2&&m.marker.includes("✓")&&m.visible&&m.hit,JSON.stringify(m));
+ }
+ const cancel=dialog.getByRole("button",{name:"Cancel",exact:true});
+ await p.keyboard.press("Tab");assert.ok(await cancel.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();return document.activeElement===el&&r.top>=Math.max(d.top,0)-.5&&r.bottom<=Math.min(d.bottom,innerHeight)+.5;}));
+ // Pointer selection remains a separate checked state; only the currently
+ // focused native radio can have the focus outline.
+ await radios.nth(1).click();assert.ok(await radios.nth(1).isChecked()&&!await radios.nth(15).isChecked());
+ const pointer=await radios.evaluateAll(elements=>elements.map(el=>({focused:el===document.activeElement,
+   outline:getComputedStyle(el.nextElementSibling,"::after").outlineStyle,marker:getComputedStyle(el.nextElementSibling,"::before").content})));
+ for(const item of pointer)assert.equal(item.outline,item.focused?"solid":"none");
+ assert.ok(pointer[1].marker.includes("✓"));
+ await cancel.press("Enter");await dialog.waitFor({state:"hidden"});
+ assert.deepEqual(posts,[]);
 });
 
 // Static native controls only: do not mount the application, load a page,

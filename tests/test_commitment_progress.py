@@ -125,6 +125,18 @@ class Progress(TestCase):
         self.assertNotIn("progress_source",current)
 
     def test_interleaved_revisions_keep_the_newer_report(self):
+        self._revise_both(approve=False)
+
+    def test_approved_output_then_revision_of_an_earlier_output(self):
+        self._revise_both(approve=True)
+
+    def test_revise_approved_output_before_the_earlier_output(self):
+        self._revise_both(approve=True,newest_first=True)
+
+    def test_reconcile_lost_revision_after_approval(self):
+        self._revise_both(approve=True,lose_first=True)
+
+    def _revise_both(self, *, approve, newest_first=False, lose_first=False):
         self.key=self.post(self.ada,fixture.need(audience="team"))
         self.act(self.ada,"offer",self.bob)
         self.act(self.bob,"accept")
@@ -134,11 +146,30 @@ class Progress(TestCase):
         latest=report(next_action="Validate deployment.")
         saved=self.update(self.bob,latest)
         second=self.post(self.bob,dict(fixture.recipe(self.key),body="Test deployment."))
-        for original in (first,second):
-            revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=original),body="Confirmed."))
+        if approve:
+            self.act(self.ada,"approve",self.bob)
+        for original in ((second,first) if newest_first else (first,second)):
+            item=dict(fixture.recipe(self.key,replaces=original),body="Confirmed.")
+            if lose_first:
+                def lost(packet):
+                    reply=self.p.exchange(packet)
+                    if packet["data"]["action"]=="publish":
+                        raise TimeoutError
+                    return reply
+                args=dict(grant=self.bob.sync()["grant"],operation="revise-output")
+                with self.assertRaises(TimeoutError):
+                    Client(Agent(self.bob.agent.path),lost).publish(item,**args)
+                self.bob=Client(Agent(self.bob.agent.path),self.p.exchange)
+                receipt=self.bob.reconcile(args["operation"])
+                self.assertEqual(self.bob.publish(item,**args),receipt)
+                revised=receipt["id"]
+                lose_first=False
+            else:
+                revised=self.post(self.bob,item)
             current=self.worker(self.bob)
             self.assertEqual((current["output"],current["progress"]),(revised,latest))
             self.assertEqual(current["progress_source"]["id"],saved["id"])
+            self.assertNotIn("review_id",current)
 
     def test_replacing_a_current_contribution_keeps_the_accepted_report(self):
         self.key=self.post(self.ada,fixture.need(audience="team"))

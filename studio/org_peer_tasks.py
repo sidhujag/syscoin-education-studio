@@ -197,7 +197,9 @@ def _project(board,entry,*,actions=True):
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
     invitations, acceptance = {}, {}
-    superseded_progress = {}
+    # Reports belong to the current commitment. Replay them in task order,
+    # independently of which publication is displayed or under review.
+    reports = {}
     receipts = board.task_receipts
 
     def touch(member, row):
@@ -207,22 +209,17 @@ def _project(board,entry,*,actions=True):
 
     def retire(member, *, superseded=False):
         if not superseded:
-            superseded_progress.pop(member,None)
+            reports.pop(member,None)
+            if member==scope.actor:
+                acceptance.clear()
         work.pop(member,None)
         if receipts is not None:
             receipts.pop((key,member),None)
             board.task_steps.pop((key,member),None)
 
-    def latest_report(prior, linked):
-        # Interleaved revisions can surface reports in a different order
-        # from the task events that supplied them.
-        if linked and linked["progress_source"]["id"]>prior.get("progress_source",{}).get("id",0):
-            return linked
-        return prior
-
-    def put(member, status, row, *, previous_progress=None, **extra):
+    def put(member, status, row, **extra):
         if status not in ("working","submitted") or row["step"] in ("accept","volunteer"):
-            superseded_progress.pop(member,None)
+            reports.pop(member,None)
         # Revisions and replacement outputs belong to the same accepted work.
         # Only project this continuity to the current assignee, regardless
         # of the task's audience. A public commitment has the same self-work
@@ -248,15 +245,8 @@ def _project(board,entry,*,actions=True):
                 acceptance.clear()
             extra.update(acceptance)
         if status in ("working","submitted"):
-            prior=work.get(member,{})
-            # A new acceptance is a new commitment, not a continuation of a
-            # declined offer, previous submission, or different worker.
-            if row["step"] in ("accept","volunteer") or prior.get("state") not in ("working","changes","submitted"):
-                prior={}
-            report_prior=latest_report(prior,previous_progress)
-            progress=report_prior.get("progress",participation.unknown_progress())
-            source=report_prior.get("progress_source")
-            help_id=prior.get("help_id")
+            progress,source=reports.get(member,(participation.unknown_progress(),None))
+            help_id=work.get(member,{}).get("help_id") if row["step"]=="update" else None
             if "progress" in row.keys() and row["progress"] is not None:
                 report=json.loads(row["progress"])
                 # Repeating the same requested help doesn't create a new
@@ -264,6 +254,7 @@ def _project(board,entry,*,actions=True):
                 if participation.reported_help(report)!=participation.reported_help(progress):
                     help_id=row["id"] if participation.reported_help(report) and scope.oversees(member) else None
                 progress,source=report,dict(id=row["id"],at=row["at"])
+                reports[member]=progress,source
             extra["progress"]=progress
             if source:
                 extra["progress_source"]=source
@@ -282,32 +273,15 @@ def _project(board,entry,*,actions=True):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
-            # A contributor can publish several outputs before revising one.
-            # Consume only the report for the version being replaced.
-            previous_progress=superseded_progress.get(actor,{}).pop(row.get("replaces"),None)
             if row["state"]=="active":
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
-                put(actor,"submitted",last,previous_progress=previous_progress,
-                    contested=row["contested"],truncated=len(row["body"])>300)
+                put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
                 if receipts is not None and row.get("_release_id"):
                     receipts[key,actor] = ("task",row["_release_id"])
             else:
-                prior=work.get(actor,{})
-                superseded=row["state"]=="superseded"
-                retire(actor,superseded=superseded)
-                # Retire old publication/review state, but carry an explicit
-                # current commitment report only to its actual replacement.
-                # A held/withdrawn output cannot revive the old commitment.
-                if superseded:
-                    report=latest_report(prior,previous_progress)
-                    if report.get("progress_source"):
-                        superseded_progress.setdefault(actor,{})[row["id"]]={
-                            k:report[k] for k in ("progress","progress_source")}
-                # Supersession changes the published version, not the
-                # acceptance. A withdrawal ends that continuity.
-                if actor==scope.actor and not superseded:
-                    acceptance.clear()
+                # Supersession retires just the publication and its review.
+                retire(actor,superseded=row["state"]=="superseded")
                 last = None
             continue
         step, member = row["step"],row["member"]
@@ -342,8 +316,6 @@ def _project(board,entry,*,actions=True):
             # not count as current work or revive the original invitation.
             # A subsequent submission stands on its own delivery receipt.
             retire(actor)
-            if actor==scope.actor:
-                acceptance.clear()
             continue
         if step in ("question","revise","duplicate","useful","answer"):
             curation = _event(row)

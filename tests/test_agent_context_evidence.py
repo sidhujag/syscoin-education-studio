@@ -183,6 +183,57 @@ class ContextEvidence(TestCase):
             self.assertEqual(agent_memory.forget(db, "decision"), 1)
             self.assertFalse(any(pins()))
 
+    def test_iteration_rechecks_its_direct_answer_and_original_inputs(self):
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=5)
+        goals = [self.answer()]
+        for i in range(2):
+            with self.agent.store() as db:
+                (item, pin), = agent_recall.recent_work(db, self.agent, limit=1, authored=True)
+                self.assertEqual(item["id"], goals[-1])
+            goal = self.agent.goal(f"Workshop {i}",
+                                   loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
+            with patch.object(agent_reflection, "_recent", return_value=((item,), {goals[-1]:pin}, False)), \
+                 patch.object(agent_models, "complete", return_value=practice.response("answer", f"Checked {i}.")):
+                self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
+            with self.agent.store() as db:
+                raw, = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
+                sources = json.loads(raw)
+                self.assertEqual(sources["recent"], {goals[-1]:pin})
+                self.assertCountEqual(sources["local_records"], (self.received, self.sent))
+            goals.append(goal)
+        with Agent(self.agent.path).store(write=True) as db:
+            self.assertTrue(agent_recall.iteration_receipt(db, goal))
+            for index, available in ((0, True), (1, False)):
+                db.execute("SAVEPOINT withdrawal")
+                db.execute("INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)",
+                           (goals[index],))
+                self.assertEqual(bool(agent_recall.iteration_receipt(db, goal)), available)
+                db.execute("ROLLBACK TO withdrawal")
+                db.execute("RELEASE withdrawal")
+            agent_messages._amend_observation(db, agent_messages._scope(db), dict(
+                id=12, supersedes=10, sender="colleague", thread="group:4"))
+            self.assertIsNone(agent_recall.iteration_receipt(db, goal))
+
+    def test_one_recent_thought_can_represent_more_inputs_than_the_prompt_has_cards(self):
+        notes = [self.agent.remember(f"Archived schedule item {n}.") for n in range(24)]
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
+            source = self.save(db, "archive", dict(local_records={
+                note:agent_recall.record_pin(db, note) for note in notes}))
+        goal = self.agent.goal("Plan the next workshop.",
+                               loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
+        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Checked.")):
+            self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
+        with Agent(self.agent.path).store(write=True) as db:
+            raw, = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
+            sources = json.loads(raw)
+            self.assertIn(source, sources["recent"])
+            self.assertTrue(set(notes) <= sources["local_records"].keys())
+            self.assertTrue(agent_recall.iteration_receipt(db, goal))
+            db.execute("UPDATE memories SET text='Revised.' WHERE id=?", (notes[-1],))
+            self.assertIsNone(agent_recall.iteration_receipt(db, goal))
+
     def test_context_rejects_an_overfull_selection_before_reopening_it(self):
         with self.agent.store(write=True) as db:
             oversized = {self.received:agent_recall.record_pin(db, self.received),

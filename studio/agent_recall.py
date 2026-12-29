@@ -517,8 +517,9 @@ def record_evidence(db,ident,agent=None,memo=None):
 
 class _ContextMemo(dict):
     """Collect observations during exact validation without using receipt memo slots."""
-    def __init__(self):
+    def __init__(self, *, direct=False):
         super().__init__()
+        self.direct = direct
         self.observations = set()
         self.notes = {}
         self.records = {}

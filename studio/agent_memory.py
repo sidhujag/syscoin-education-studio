@@ -20,9 +20,11 @@ SUMMARY_BYTES = 160
 LEVELS = ("low", "normal", "high")
 # Keep bounded exact source references, not a second archive of original prose.
 OBSERVATION_PAGES = 4
-# Up to seven reminder cards plus twelve recent received observations.
+# One private turn can see seven reminders and twelve recent records.
+# A single reminder can refer to many more original inputs than that.
 RECENT_OBSERVATIONS = 12
-ITERATION_CONTEXT_REFERENCES = 7 + RECENT_OBSERVATIONS
+ITERATION_CONTEXT_INPUTS = 7 + RECENT_OBSERVATIONS
+ITERATION_CONTEXT_REFERENCES = ITERATION_CONTEXT_INPUTS + agent_history.MAX_REFERENCES
 # Private, provisional conclusions. A fact supplied by someone else, a
 # source pointer and a pinned note are never eligible for replacement.
 ASPECTS = ("habit", "view", "question", "interest", "reservation", "identity")
@@ -1731,14 +1733,11 @@ def work_receipt(db, goal, step, task, request, receipt):
         from . import agent_local, agent_outcomes
         raise agent_local._Wait("held", agent_outcomes.CONTEXT_WITHDRAWN)
     recent = data.get("local_records", {})
-    leaves = agent_recall.context_origins(db, recent)
-    if leaves is None:
-        return receipt
     # _exposure appends the recent window after the explicit cards. Keep
     # its direct pins for this receipt, and only carry its leaves forward.
     exposure = data["exposure"]
-    source = _context_sources(db, exposure[:-1] if recent else exposure, recent, leaves)
-    if sum(map(len, source.values())) > agent_history.MAX_REFERENCES:
+    source = _context_sources(db, exposure[:-1] if recent else exposure, recent)
+    if source is None:
         return receipt
     actor = db.execute("SELECT actor FROM person").fetchone()[0]
     pin = _iteration_context_pin(db, goal, step, actor, request, source, task=task)
@@ -1767,20 +1766,21 @@ def work_context_current(db, row, memo=None):
         return False
     if source["notes"] and not source["notes"].keys() <= set(json.loads(settings(db)["core"])):
         return False
-    # Direct results used by this paid turn remain exact, without walking
-    # every older ambient result. Their original inputs are already in source.
-    recent = source.pop("recent", {})
     memo = agent_recall._ContextMemo() if memo is None else memo
-    return (_valid(db, dict(local_records=recent))
-            and _context_cards(db, memo, **source) is not None)
+    return _context_cards(db, memo, **source) is not None
 
 
-def _context_sources(db, cards, recent, leaves=None):
-    """Iterative work pins direct records. Ordinary work also carries the original inputs forward."""
-    parents, notes, observations, local_records = {}, {}, {}, {}
-    if leaves:
-        notes.update(leaves.get("notes", {}))
-        local_records.update(leaves.get("local_records", {}))
+def _context_sources(db, cards, recent):
+    """Keep deliberate references, direct exposures and their original sources distinct."""
+    recent = recent or {}
+    if len(cards) + len(recent) > ITERATION_CONTEXT_INPUTS:
+        return None
+    leaves = agent_recall.context_origins(db, recent)
+    if leaves is None:
+        return None
+    parents, observations = {}, {}
+    notes = leaves.get("notes", {})
+    local_records = leaves.get("local_records", {})
     for card in cards:
         if key:=card.get("key"):
             parents[key] = digest(card["origins"])
@@ -1789,24 +1789,23 @@ def _context_sources(db, cards, recent, leaves=None):
             observations.update(card["origins"].get("observations",{}))
             local_records.update(card["origins"].get("local_records",{}))
     source=dict(parents=parents,notes=notes)
-    for ident, pin in (recent or {}).items():
+    for ident, pin in recent.items():
         if ident.startswith("reflection:"):
-            # The exact projection was checked on this turn. Its text can
-            # age. Keep the same stable parent link as an explicit card.
+            # The projection can age. Its origins are stable, but seeing a
+            # recent thought does not make it an explicitly selected parent.
             key = ident.removeprefix("reflection:")
             row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
             if not row:
                 raise ValueError("The selected personal reflection is no longer available.")
-            parents[key] = digest(json.loads(row[0]))
-        elif leaves is None:
-            local_records[ident] = pin
-        elif ident not in local_records:
+            pin = digest(json.loads(row[0]))
+        if ident not in local_records:
             source.setdefault("recent", {})[ident] = pin
     if observations:
         source["observations"]=observations
     if local_records:
         source["local_records"]=local_records
-    return source
+    if sum(map(len, source.values())) <= ITERATION_CONTEXT_REFERENCES:
+        return source
 
 
 def _iteration_context_stage(db, goal, request, frame):
@@ -1819,15 +1818,33 @@ def _iteration_context_stage(db, goal, request, frame):
     row = db.execute("SELECT g.step,p.identity,p.actor FROM goals g CROSS JOIN person p WHERE g.id=?", (goal,)).fetchone()
     if request != agent_local.decision_key(row["identity"],goal,row["step"]):
         raise ValueError("The private context belongs to another decision.")
-    source=_context_sources(db, frame.cards, frame.recent_pins)
-    if sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES:
+    source = _context_sources(db, frame.cards, frame.recent_pins)
+    if source is None:
         raise ValueError("Check the bounded private decision context.")
     pin=_iteration_context_pin(db,goal,row["step"],row["actor"],request,source)
     _store_context(db,goal,row["step"],request,source)
     return pin
 
 
-def _context_cards(db, memo, parents, notes, observations=None, local_records=None):
+def _recent_current(db, recent, memo):
+    """Reopen this turn's direct inputs once. The original leaves are checked separately."""
+    if not recent or (isinstance(memo, agent_recall._ContextMemo) and memo.direct):
+        return True
+    direct = agent_recall._ContextMemo(direct=True)
+    for key, expected in recent.items():
+        if key.startswith("reflection:"):
+            row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",
+                             (key.removeprefix("reflection:"),)).fetchone()
+            if not row or digest(json.loads(row[0])) != expected:
+                return False
+        elif agent_recall.record_pin(db, key, memo=direct) != expected:
+            return False
+    return True
+
+
+def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None):
+    if not _recent_current(db, recent, memo):
+        return None
     cards = []
     for key,expected in parents.items():
         row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
@@ -1862,14 +1879,14 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         saved = {r["step"]:json.loads(r["receipt"]).get("memory_context")
                  for r in db.execute("""SELECT step,receipt FROM checkpoints
                     WHERE goal=? AND phase='iterate' AND step<?""", (goal,end))}
-        pins,parents,notes,observations,local_records = {},{},{},{},{}
+        pins,parents,notes,observations,local_records,recent = {},{},{},{},{},{}
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
             for n,request,raw in db.execute("""SELECT step,request,sources FROM agent_iteration_context
                          WHERE goal=? AND step<? ORDER BY step""", (goal,end)):
                 if not 0 <= n < end or request != agent_local.decision_key(identity,goal,n):
                     return None
                 source=json.loads(raw)
-                if (not {"parents","notes"}<=set(source)<={"parents","notes","observations","local_records"} or
+                if (not {"parents","notes"}<=set(source)<={"parents","notes","observations","local_records","recent"} or
                         not all(isinstance(v,dict) for v in source.values()) or
                         sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES):
                     return None
@@ -1877,7 +1894,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
                 if n in saved and saved[n]!=pin or n not in saved and (not active or n!=step):
                     return None
                 pins[n]=pin
-                for category,known in (("parents",parents),("notes",notes),("observations",observations),("local_records",local_records)):
+                for category,known in (("parents",parents),("notes",notes),("observations",observations),("local_records",local_records),("recent",recent)):
                     for k,v in source.get(category,{}).items():
                         if known.get(k,v)!=v or not isinstance(v,dict if category=="observations" else str):
                             return None
@@ -1892,15 +1909,15 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
             staged=pending(db,agent_local.decision_key(identity,goal,step)) or {}
             if staged.get("iteration_context")!=pins.get(step):
                 return None
-        if len(parents)+len(notes)+len(observations)+len(local_records)>ITERATION_CONTEXT_REFERENCES*agent_iterative._MAX_STEPS:
+        if len(parents)+len(notes)+len(observations)+len(local_records)+len(recent)>ITERATION_CONTEXT_REFERENCES*agent_iterative._MAX_STEPS:
             return None
         if active and pins and not settings(db):
             return None
         if _receipt_links:
             # Internal erasure/eviction only: receipt-authenticated references
             # are still useful after their source becomes unavailable.
-            return dict(parents=parents,local_records=local_records,observations=observations)
-        cards = _context_cards(db, memo, parents, notes, observations, local_records)
+            return dict(parents=parents,local_records=local_records,observations=observations,recent=recent)
+        cards = _context_cards(db, memo, parents, notes, observations, local_records, recent)
         if cards is None:
             return None
         return dict(pins={str(k):v for k,v in pins.items()},cards=cards)

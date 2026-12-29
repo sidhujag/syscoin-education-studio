@@ -79,6 +79,7 @@ class SignedSkills(TestCase):
             add.assert_not_called()
 
     def test_signed_guidance_needs_review_and_is_never_executed_on_read(self):
+        from tests.test_peer_records import evidence
         f = self.f
         artifact = skill()
         item = dict(self.recipe, format="tool", artifact=artifact)
@@ -98,7 +99,14 @@ class SignedSkills(TestCase):
             self.assertIn("skill", result["summary"])
             self.assertTrue(result["data"]["record"]["skill"])
             self.assertEqual(result["data"]["artifact"], artifact)
-            self.assertEqual(f.b.skill_components(artifact, grant=f.grants[1]), ())
+            selected = result["data"]
+            f.b.publish(evidence(target, "pass", "two labels"), grant=f.grants[1], operation="checked")
+            self.assertNotEqual(f.b.fetch(target, grant=f.grants[1])["validation"], selected["validation"])
+            self.assertEqual(f.b.skill_components(selected, grant=f.grants[1]), ())
+            self.assertRaises(self.http_error, f.b.skill_components, selected, grant=f.grants[0])
+            self.assertRaises(ValueError, f.b.skill_components, artifact, grant=f.grants[1])
+            self.assertRaises(ValueError, f.b.skill_components, dict(selected, artifact=dict(artifact, name="Other")),
+                              grant=f.grants[1])
 
     def test_lost_submission_recovers_one_exact_record_on_the_same_signed_path(self):
         f = self.f
@@ -123,8 +131,7 @@ class SignedSkills(TestCase):
         grant = work.sync()["grant"]
         part = work.fetch(target, grant=grant)
         chain = skill(part, part)
-        with patch.object(agent_wasm, "run", side_effect=AssertionError("Inspection only")), \
-                patch.object(work, "fetch", wraps=work.fetch) as fetch:
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Inspection only")):
             one = dict(self.recipe, format="tool", artifact=skill(part))
             shared = f.invoke(0, "publish_method", grant=f.grants[0], item=one)["data"]
             self.assertEqual(shared["state"], "pending")
@@ -136,12 +143,49 @@ class SignedSkills(TestCase):
             with patch.object(work, "publish", side_effect=AssertionError("Validate before sending")):
                 self.assertRaises(ValueError, work.publish_skill, f.target, dict(chain, private=True),
                                   source="Build guide", grant=grant, operation="bad")
-            self.assertEqual(work.skill_components(chain, grant=grant), (part["artifact"],) * 2)
-            self.assertEqual(fetch.call_count, 1)
-            self.assertEqual(fetch.call_args.args, (target,))
-            self.assertEqual(fetch.call_args.kwargs["grant"], grant)
-            self.assertRaises(self.http_error, work.skill_components, chain, grant=f.grants[0])
+        with f.w.db(write=True) as db:
+            peer_reviews.review(db, f.w.now, result["id"])
+        selected = work.fetch(result["id"], grant=grant)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Inspection only")), \
+                patch.object(work, "fetch", wraps=work.fetch) as fetch:
+            self.assertEqual(work.skill_components(selected, grant=grant), (part["artifact"],) * 2)
+            self.assertEqual([(call.args, call.kwargs["grant"]) for call in fetch.call_args_list],
+                             [((result["id"],), grant), ((target,), grant)])
+            self.assertRaises(self.http_error, work.skill_components, selected, grant=f.grants[0])
             stale = dict(chain, steps=[dict(pin, version=pin["version"]+1) for pin in chain["steps"]])
-            self.assertRaises(ValueError, work.skill_components, stale, grant=grant)
+            self.assertRaises(ValueError, work.skill_components, dict(selected, artifact=stale), grant=grant)
+            for change in (dict(actor="other"), dict(target=target), dict(version=2), dict(version=True),
+                           dict(fingerprint="a" * 64), dict(state="pending"), dict(historical=True)):
+                self.assertRaises(ValueError, work.skill_components,
+                                  dict(selected, record=dict(selected["record"], **change)), grant=grant)
+            edited = dict(chain, instructions="Change the labels.")
+            self.assertEqual(agent_skill.fingerprint(edited), agent_skill.fingerprint(chain))
+            self.assertRaises(ValueError, work.skill_components, dict(selected, artifact=edited), grant=grant)
             f.a.withdraw(target, grant=f.grants[0], operation="retire")
-            self.assertRaises(self.http_error, work.skill_components, chain, grant=grant)
+            self.assertRaises(self.http_error, work.skill_components, selected, grant=grant)
+
+    def test_replaced_and_withdrawn_skills_cannot_be_reopened_even_when_all_tools_are_current(self):
+        f = self.f
+        ga, gb = f.grants
+        tool = f.publish(dict(self.recipe, format="tool", artifact=echo()))["id"]
+        part = f.a.fetch(tool, grant=ga)
+        manual = [dict(c, observed=c["output"]) for c in peer_reviews.COPY]
+
+        def approve(artifact, operation, replaces=None):
+            result = f.a.publish_skill(f.target, artifact, source="Build guide", grant=ga,
+                                       operation=operation, replaces=replaces)
+            with f.w.db(write=True) as db:
+                peer_reviews.review(db, f.w.now, result["id"], peer_reviews.COPY if artifact["steps"] else manual)
+            return f.b.fetch(result["id"], grant=gb)
+
+        for kind, first, second in (("guidance", skill(), dict(skill(), instructions="Quote the label.")),
+                                    ("chain", skill(part), skill(part, part))):
+            with self.subTest(kind=kind):
+                old = approve(first, kind)
+                current = approve(second, kind+"-update", old["record"]["id"])
+                with patch.object(agent_wasm, "run", side_effect=AssertionError("Inspection only")):
+                    self.assertRaises(self.http_error, f.b.skill_components, old, grant=gb)
+                    self.assertEqual(f.b.skill_components(current, grant=gb), (echo(),) * len(second["steps"]))
+                    f.a.withdraw(current["record"]["id"], grant=ga, operation=kind+"-retire")
+                    self.assertRaises(self.http_error, f.b.skill_components, current, grant=gb)
+                    self.assertEqual(f.b.fetch(tool, grant=gb)["artifact"], echo())

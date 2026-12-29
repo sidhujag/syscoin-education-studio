@@ -61,7 +61,7 @@ class SkillStanding(TestCase):
                                       purpose="Check the label on a fresh build.")["data"]
             self.assertTrue(fetched["record"]["skill"])
             self.artifact = fetched["artifact"]
-            self.components = self.reader.skill_components(self.artifact, grant=self.gb)
+            self.components = self.reader.skill_components(fetched, grant=self.gb)
             return fetched
 
     def local(self, action, value, request):

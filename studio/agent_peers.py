@@ -252,10 +252,20 @@ class Client(arrival.Connection):
         """A fresh, current-version check. Never execute on receipt."""
         return self._send(dict(action="fetch",grant=grant,target=target,purpose=purpose))
 
-    def skill_components(self, artifact, *, grant):
-        """Read and verify this skill's pinned tools under one current grant, without running them."""
+    def skill_components(self, selected, *, grant):
+        """Reopen a fetched skill and its pinned tools under one current grant, without running them."""
         from . import agent_skill
-        return agent_skill.resolve(artifact, lambda target: self.fetch(
+        row = selected.get("record") if type(selected) is dict else None
+        if (type(row) is not dict or row.get("skill") is not True or row.get("historical") or row.get("oversight")
+                or any(type(row.get(k)) is not int for k in ("id", "version", "target"))):
+            raise ValueError("Choose a current approved Studio skill.")
+        current = self.fetch(row["id"], grant=grant, purpose="Check the selected skill before use.")
+        # Evidence counts and the reader's validation can change without changing the release.
+        release = ("id", "version", "actor", "target", "fingerprint", "kind", "format", "audience", "state", "skill")
+        if (any(row.get(k) != current["record"].get(k) for k in release)
+                or selected.get("artifact") != current.get("artifact")):
+            raise ValueError("The selected skill changed. Check its current version.")
+        return agent_skill.resolve(selected["artifact"], lambda target: self.fetch(
             target, grant=grant, purpose="Check the current tool pinned by a skill."))
 
     def review_source(self, card, *, grant, purpose="Inspect a submission awaiting my decision."):

@@ -283,6 +283,7 @@ export function storyboardPanel(work,send,ask,selection){
         notice.textContent="";
       }else if([401,403,409].includes(error.status)){
         const follow=ownsFocus(),expired=node("p","","This preview expired. Refresh Work.");
+        selections.delete(panel);
         panel.replaceChildren(expired);
         if(follow){expired.tabIndex=-1;handoff(expired);}
       }

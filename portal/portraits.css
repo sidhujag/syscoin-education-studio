@@ -56,8 +56,17 @@
 }
 /* The transparent native radio owns focus even when an engine loses
    :focus-visible while moving within the group with the arrow keys.
-   Keep the separate ring inside the portrait at native scroll edges. */
-.portrait-option input:focus+span{outline:2px solid #ffcb7e;outline-offset:-4px}
+   Paint the separate backed ring over the photo, inside native scroll edges. */
+.portrait-option input:focus+span::after{
+  content:"";position:absolute;inset:0;border-radius:50%;pointer-events:none;
+  outline:2px solid #ffcb7e;outline-offset:-4px;
+  box-shadow:inset 0 0 0 6px #13241f
+}
+@media(forced-colors:active){
+  .portrait-option input:focus+span::after{
+    forced-color-adjust:none;outline-color:CanvasText;box-shadow:inset 0 0 0 6px Canvas
+  }
+}
 .portrait-initials{display:flex;align-items:center;gap:10px;min-height:44px;padding:0 8px;font-size:14px;cursor:pointer}
 .portrait-picker .portrait-initials input{width:18px;height:18px;margin:0;accent-color:var(--mint)}
 .portrait-picker .buttons{justify-content:flex-end;border-top:1px solid var(--hair);padding-top:14px}

@@ -78,6 +78,37 @@ def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=Fals
     return False
 
 
+def _candidates(db, now, applicant, after, limit, ids):
+    # A regular PostgreSQL cursor otherwise buffers the complete remaining
+    # audience before the first visible-page item. The equal joined keys
+    # also need their own lower bounds: a merge join can scan their entire
+    # earlier prefix even when the audience index starts at the cursor.
+    statement = """SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
+        FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
+        JOIN org_events e ON e.id=a.event
+        WHERE a.applicant=%(applicant)s AND a.event>%(after)s
+        AND c.event>%(after)s AND e.id>%(after)s
+        AND coalesce((c.payload::jsonb->>'expires')::bigint,0) NOT BETWEEN 1 AND %(now)s"""
+    args = dict(applicant=applicant["id"],after=after,now=now)
+    if ids is not None:
+        # Exact source-stamp requests already supply bounded IDs.
+        yield from db.execute(statement+""" AND a.event IN
+            (SELECT value::bigint FROM jsonb_array_elements_text(%(ids)s::jsonb))
+            ORDER BY a.event""",dict(args,ids=store.compact(ids)))
+        return
+    statement += " ORDER BY a.event LIMIT %(size)s"
+    size = max(1,min(21,limit))
+    while True:
+        batch = db.execute(statement,dict(args,size=size)).fetchall()
+        yield from batch
+        if len(batch)<size:
+            return
+        # This is a private candidate position, not the signed visible-page
+        # cursor. Keep seeking past rejected sources until the caller has
+        # enough actual visible events or the audience is exhausted.
+        args["after"] = batch[-1]["id"]
+
+
 def items(db, now, applicant, after, limit, *, scope,ids=None):
     if not org_peer_access.installed(db,"org_coord_events"):
         return
@@ -85,14 +116,8 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         raise ValueError("Check the current replay scope.")
     # The validated numeric expiry is a safe lower bound; visibility below
     # still rechecks the exact live source, grant, recipient and pin.
-    exact="" if ids is None else " AND a.event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
-    args=(applicant["id"],after,now) if ids is None else (applicant["id"],after,now,store.compact(ids))
     expanded=None if scope.narrow else scope
-    for row in db.execute("""SELECT e.id,e.created_at,e.member_id,c.payload,a.pin
-        FROM org_coord_audience a JOIN org_coord_events c ON c.event=a.event
-        JOIN org_events e ON e.id=a.event WHERE a.applicant=%s AND a.event>%s
-        AND coalesce((c.payload::jsonb->>'expires')::bigint,0) NOT BETWEEN 1 AND %s
-        """+exact+" ORDER BY a.event",args):
+    for row in _candidates(db,now,applicant,after,limit,ids):
         payload = json.loads(row["payload"])
         # Work leases and interactive result permissions are epoch-bound.
         # Pause invalidates those grants; do not expose their payloads or

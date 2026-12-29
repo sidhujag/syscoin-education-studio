@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -134,6 +134,55 @@ class SourceDispatch(TestCase):
         self.after_connection = lambda: self.previews.__setitem__(1,None)
         self.assert_refused()
         self.assertEqual([p["preview"] for a,p in self.packet if "preview" in p],[0,2])
+
+    def test_retire_media_lesson_only_on_signed_removal(self):
+        from studio import agent_memory_mail, agent_messages
+        from studio.agent_store import digest
+        self.a.memory(enabled=True,profile="Check the release.")
+        lesson = "The release chart uses aqua triangles."
+        self.choice["reflection"] = dict(topic="release",insight=lesson,summary=lesson,importance="normal")
+        original = dict(id=7,at=1770000007,sender="owner",name="Owner",kind="message",title="Current evidence",
+                        thread="dm:"+self.member,text=self.message()["body"])
+        question = dict(id=11,kind="message",sender="owner",body="Which release chart?",source=digest("second"))
+        current = dict(original,id=11,at=1770000011,text=question["body"])
+        attached = dict(original,media_check=digest(self.message()["media"]))
+        transport = self.send
+
+        def send(packet):
+            fields = wire._verify(packet["public_key"],b"request",packet)
+            data = fields["data"]
+            if fields["action"]=="events":
+                raise ValueError("Replay unavailable.")
+            if fields["action"]!="poll" or "recall" not in data:
+                return transport(packet)
+            items = [row for row in (current,old) if row and row["id"] in data["recall"]]
+            result = dict(items=items,check=digest([data["source"],data["recall"],items]))
+            return wire._signed(self.signer,b"reply",dict(request=digest(packet),id=1,state="placed",
+                                                        member=self.member,result=result))
+
+        def check(present):
+            self.a = Agent(self.a.path)
+            frame = agent_memory_mail.prepare(self.a,send,question)
+            self.assertEqual(lesson in str(frame.projection()),present)
+            self.assertEqual(lesson in str(self.a.reflections()),present)
+            self.assertEqual(frame.recall,(11,))
+            self.assertEqual(frame.check,digest([question["source"],[11],[current]]))
+            self.assertNotIn("media_",str(frame.projection()))
+            self.http.request.assert_called_once()
+
+        old = attached
+        with patch.object(self,"send",send):
+            self.assertEqual(self.wake(),"completed")
+        for old in (attached, None, original, dict(original,media_check=digest("withheld"))):
+            check(True)
+        with self.assertRaises(TimeoutError):
+            agent_memory_mail.prepare(self.a,Mock(side_effect=TimeoutError),question)
+        check(True)
+        old = dict(original,media_revision=digest([0]))
+        check(False)
+        with self.a.store(write=True) as db:
+            agent_messages.capture_history(self.a,db,[original])
+        check(False)
 
     def test_addressed_group_replaced_at_connect(self):
         self.group = True

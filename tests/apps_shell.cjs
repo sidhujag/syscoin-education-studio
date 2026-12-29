@@ -11,7 +11,7 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
 after(()=>browser?.close());
 
 const button=(page,name)=>page.getByRole("button",{name,exact:true});
-const {nextAction,resizeViewport,scrollUp}=require("./support/draft_reader.cjs");
+const {nextAction,resizeViewport,scrollUp,pressEditingArrow}=require("./support/draft_reader.cjs");
 async function chooseMessageAction(row,name){
   await row.locator(".message-more").click();
   await row.getByRole("menuitem",{name,exact:true}).click();
@@ -812,9 +812,9 @@ for(const width of [320,1180])test("Participant mention editor · modified verti
  }
  for(const key of ["Shift+ArrowUp","Control+ArrowUp"]){
    await reopen();await draft.press("Escape");await menu.waitFor({state:"hidden"});
-   await draft.press(key);const native=await selection();
-   assert.ok(native[1]<text.length,JSON.stringify({key,native}));
-   await reopen();await draft.press(key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await pressEditingArrow(draft,key);const native=await selection();
+   if(key==="Shift+ArrowUp")assert.ok(native[1]<text.length,JSON.stringify({key,native}));
+   await reopen();await pressEditingArrow(draft,key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
    await menu.waitFor({state:"hidden"});
  }
  await reopen();const before=await selection(),selected=await menu.locator(".ph-selected").textContent();

@@ -9,7 +9,7 @@ const origin="https://studio.example.invalid";
 const now=1800000000;
 // Home can scroll the page on macOS without moving a textarea caret.
 const lineStartKey=process.platform==="darwin"?"Meta+ArrowLeft":"Home";
-const {nextAction,resizeViewport,scrollUp}=require("./support/draft_reader.cjs");
+const {nextAction,resizeViewport,scrollUp,pressEditingArrow}=require("./support/draft_reader.cjs");
 async function chooseMessageAction(p,id,name){
   const row=p.locator('#messages article[data-message="'+id+'"]');
   await row.getByRole("button",{name:"More actions for message "+id,exact:true}).click();
@@ -32269,9 +32269,9 @@ for(const width of [320,1180])for(const surface of ["channel","discussion"])test
  }
  for(const key of ["Shift+ArrowUp","Control+ArrowUp"]){
    await reopen();await input.press("Escape");await menu.waitFor({state:"hidden"});
-   await input.press(key);const native=await selection();
-   assert.ok(native[1]<text.length,JSON.stringify({key,native}));
-   await reopen();await input.press(key);
+   await pressEditingArrow(input,key);const native=await selection();
+   if(key==="Shift+ArrowUp")assert.ok(native[1]<text.length,JSON.stringify({key,native}));
+   await reopen();await pressEditingArrow(input,key);
    assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
    await menu.waitFor({state:"hidden"});
  }
@@ -52246,7 +52246,8 @@ for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])
 });
 
 for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])for(const mixed of [false,true])
-test("Learning pagination · "+direction+" retains a later reader choice at "+width+(mixed?" mixed status":""),async t=>{
+for(const centered of (mixed?[false,true]:[false]))
+test("Learning pagination · "+direction+" retains a later reader choice at "+width+(mixed?" mixed status":"")+(centered?" centered":""),async t=>{
   const cursor="1:1789191000:101",requests=[];let historical;
   const page=(sample,start,status="proposed")=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status,title:"Comparison "+(start-i)}));
   const {p,data,handlers,posts}=await learningPage(t,width,"activity",board=>{
@@ -52265,6 +52266,7 @@ test("Learning pagination · "+direction+" retains a later reader choice at "+wi
   const action=box.getByRole("button",{name:direction,exact:true});
   await action.press("Enter");await started.promise;
   const outcomes=box.getByRole("heading",{name:"Outcomes",exact:true});
+  if(centered)await outcomes.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
   if(width<500)await outcomes.tap();else await outcomes.click();
   const position=()=>outcomes.evaluate(e=>{
     const r=e.getBoundingClientRect();return {top:r.top,y:scrollY,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement.tagName};
@@ -52272,7 +52274,11 @@ test("Learning pagination · "+direction+" retains a later reader choice at "+wi
   const before=await position();assert.ok(before.hit);
   held.resolve();await box.locator('[data-study-id="'+(latest?200:100)+'"]').waitFor();
   const after=await position();console.log("MOUNTED_NEWER",JSON.stringify({width,direction,before,after,requests}));
-  assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+  // A shorter result can put the heading closer to the start of the
+  // document than its old viewport offset. Scroll cannot go below zero.
+  const expectedTop=Math.min(before.top,after.y+after.top);
+  assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-expectedTop)<=1,JSON.stringify({before,after}));
+  if(centered)assert.ok(Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
   assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
 });
 

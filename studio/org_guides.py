@@ -399,7 +399,12 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     # is a ranking hint, not an exclusion or a provider-specific vocabulary.
     def search_words(value):
         return set(client_terms._words(value)) | _tokens(value)
-    explicit_words=search_words(topic) if targeted else set()
+    explicit=targeted or not hosted
+    # A Find query is explicit even without @guides. Preserve the existing
+    # literal symbol spelling; otherwise use the shared query terms, with
+    # ordinary words taking priority over incidental filler.
+    explicit_words=(search_words(topic) if targeted else
+                    client_terms._literal_query(topic)[0] if explicit and not _SYMBOL.fullmatch(topic.casefold()) else set())
     literal=set(islice(dict.fromkeys(org_knowledge._terms(topic)),org_knowledge.MAX_TERMS))
     wanted = ""
     if not hosted and not browse and not topic.isdecimal():
@@ -424,17 +429,17 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
             if chapter:
                 matches.append((-int(chapter[1]),card))
             continue
-        if targeted and not browse or not hosted and card["kind"]=="member note":
+        if explicit and not browse or not hosted and card["kind"]=="member note":
             # Search only screened current public fields; a redacted link
             # adds no searchable words.
             fields=[library._search_field(card["title"]),
                     library._search_field(card["summary"]+"\0"+card["example"]),
                     library._search_field(card["url"])]
-            if targeted and not browse:
+            if explicit and not browse:
                 title=explicit_words & search_words(fields[0])
                 details=explicit_words & search_words(fields[1])
                 source=explicit_words & search_words(fields[2])
-                exact=any(key.search(" ".join(fields[:2])) for key in symbols)
+                exact=any(key.search(" ".join(fields)) for key in symbols)
                 score=12*len(title)+4*len(details-title)+2*len(source-title-details)+24*exact
             else:
                 score=library._visible_score(fields,literal)

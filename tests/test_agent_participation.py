@@ -30,7 +30,7 @@ class Participation(TestCase):
         self.model.return_value = json.dumps(decision),(43,17)
 
     def wake(self, calls=3, *, paid=False, oversee=False, send=None):
-        self.fleet = agent_cloud.Fleet(self.fleet._pool,self.fleet._key)
+        self.fleet = agent_cloud.Fleet(self.fleet.directory,self.fleet._key)
         return self.fleet.tick(["agent"],peers={"agent":send or self.p.exchange},
                                participate=calls,allow_paid_participation=paid,oversee_participation=oversee)["agent"]
 

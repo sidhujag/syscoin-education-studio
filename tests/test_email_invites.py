@@ -376,6 +376,44 @@ class EmailInvitations(TestCase):
         self.assertEqual(self.status()["delivery"], "sent")
         self.assertEqual(self.status()["proof_expires"], proof.expires)
 
+    def test_owner_status_projects_only_current_batch_and_winning_delivery(self):
+        from studio.pg_org import Database
+        first = self.first()
+        client.request(self.agent, first, self.send)
+        proof = self.deliver("proof")
+        client.request(Agent.create(self.root / "competing", "Ola"), first, self.send)
+        wire.join(self.agent, proof.token, PROFILE, self.send)
+        claimed = self.status()
+        self.assertEqual((claimed["state"],claimed["delivery"],claimed["proof_expires"]),
+                         ("claimed","sent",proof.expires))
+        pending = [self.issue(f"member{i}@builds.example.org") for i in range(24)]
+        with store.database(self.path, write=True) as db:
+            invites.reissue(db,self.now,pending[0]["ref"],revision=pending[0]["revision"],**self.opts)
+            invites.revoke(db,self.now,pending[1]["ref"],revision=pending[1]["revision"],batch=BATCH)
+            foreign = invites.invite(db,self.now,"other@builds.example.org",key=self.key,batch="other")
+
+        query=Database.execute
+        for now in (self.now,self.now+invites.TTL):
+            with store.database(self.path) as db:
+                # Independent one-row delivery lookup, including the exact
+                # winning proof checksum rather than the newest proof.
+                expected=[invites._item(db,row,now) for row in db.execute(
+                    "SELECT * FROM org_email_invites WHERE batch=%s ORDER BY created DESC,ordinal DESC",(BATCH,))]
+                statements=[]
+                def counted(instance,sql,params=None):
+                    if "FROM org_email_invites" in sql or "FROM org_email_deliveries" in sql:
+                        statements.append(sql)
+                    return query(instance,sql,params)
+                with patch.object(Database,"execute",counted):
+                    actual=invites.status(db,now,batch=BATCH)
+                self.assertEqual(actual,expected)
+                self.assertEqual(len(actual),25)
+                self.assertEqual(len(statements),1)
+                self.assertNotIn(foreign["ref"],{item["ref"] for item in actual})
+                self.assertEqual(next(item for item in actual if item["ref"]==claimed["ref"]),claimed)
+                self.assertNotIn("sealed",statements[0])
+                self.assertNotIn("address",statements[0])
+
     def test_private_codes_are_absent_from_stores_views_and_cli_output(self):
         self.issue()
         with store.database(self.path) as db:
@@ -439,13 +477,12 @@ class EmailInvitations(TestCase):
         self.assertEqual(wire.call(self.agent, "status", {}, self.send), result)
 
 
-    def test_both_prompts_after_restarting_encrypted_operator_and_private_provider(self):
-        # Production slot encryption against a disposable PostgreSQL block store.
+    def test_both_prompts_after_restarting_managed_operator_and_private_provider(self):
         from contextlib import nullcontext
         from studio import agent_cloud
-        from tests.native_pg_fixture import native_pool
+        from tests.agent_fixture import operator_directory
 
-        personal = native_pool(self)
+        personal = operator_directory(self)
         root = token_bytes(32)
         secret = "synthetic-" + token_bytes(20).hex()
         fleet = agent_cloud.Fleet(personal, root)
@@ -483,14 +520,12 @@ class EmailInvitations(TestCase):
         with self.assertRaises(ValueError):
             agent_cloud.use_secret(Agent(fresh.slot("neighbor")), "account", "synthetic", lambda _: None)
         with recovered.store() as db:
-            signer = wire._link(db)["signer"]
+            signer = wire._signer(db,wire._link(db)).private_bytes_raw()
         recovered.export(self.root / "transfer")
         with store.database(self.path) as db:
             remote=stored_text(db).encode()
-        with personal.connection() as pg:
-            encrypted=b"".join(bytes(row[0]) for row in pg.execute("SELECT payload FROM agent_snapshot_blocks"))
-        self.assertTrue(encrypted)
-        for blob in (remote, encrypted, (self.root / "transfer").read_bytes(),
+        for blob in (remote, recovered.path.file.read_bytes(), fresh.slot("neighbor").file.read_bytes(),
+                     (self.root / "transfer").read_bytes(),
                      "\n".join(sent).encode(), json.dumps(recovered.inspect()).encode()):
             for private in (signer, root, secret.encode()):
                 self.assertFalse(private in blob or private.hex().encode() in blob)

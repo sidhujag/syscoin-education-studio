@@ -193,19 +193,28 @@ def _tasks(db, now, rooms, members, before):
         # No link at or before the earliest current stay can be visible.
         # Rooms with later stays also retain their own exact cutoff.
         floor = min(room.after for room in rooms.values())
+        seek = """SELECT thread,event FROM org_task_threads
+                    WHERE task={} AND event>%s AND EXISTS (
+                        SELECT 1 FROM jsonb_to_recordset(%s::jsonb) AS room(thread text,floor bigint)
+                        WHERE room.thread=org_task_threads.thread AND org_task_threads.event>room.floor)"""
+        # Batch the first bounded index seek for every displayed task. Only
+        # tasks still missing visible links need another individual seek.
+        initial = {task["key"]: [] for task in tasks}
+        for key,thread,event in db.execute(f"""SELECT k.value,l.thread,l.event
+                FROM jsonb_array_elements_text(%s::jsonb) k CROSS JOIN LATERAL (
+                    {seek.format("k.value")} ORDER BY event DESC LIMIT 3) l
+                ORDER BY k.value,l.event DESC""", (store.compact(list(initial)),floor,allowed)):
+            initial[key].append((thread,event))
         for task in tasks:
             # Check a bounded page of candidate IDs together, not every
             # ancestor of every link in its own database round trip.
             before_event=None
             size=3
+            candidates=initial[task["key"]]
             while len(task["links"])<3:
-                cutoff=" AND event<%s" if before_event is not None else ""
-                args=(task["key"],floor,allowed)+((before_event,) if before_event is not None else ())
-                candidates=list(db.execute("""SELECT thread,event FROM org_task_threads
-                    WHERE task=%s AND event>%s AND EXISTS (
-                        SELECT 1 FROM jsonb_to_recordset(%s::jsonb) AS room(thread text,floor bigint)
-                        WHERE room.thread=org_task_threads.thread AND org_task_threads.event>room.floor)"""
-                    +cutoff+" ORDER BY event DESC LIMIT %s",(*args,size)))
+                if before_event is not None:
+                    candidates=list(db.execute(seek.format("%s")+" AND event<%s ORDER BY event DESC LIMIT %s",
+                        (task["key"],floor,allowed,before_event,size)))
                 if not candidates:
                     break
                 groups={}

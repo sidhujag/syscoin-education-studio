@@ -1,5 +1,5 @@
 """Historical excerpt/source fixture, not a hosted tool or dispatch route."""
-from studio import org_coordination, org_knowledge, org_perspective
+from studio import org_coordination, org_knowledge
 from studio import org_store as store
 
 
@@ -23,7 +23,6 @@ def observed(db, who, query, inputs, now):
     notes=org_knowledge.search(db,query if topical else "",sector=who["sector"],member_id=who["id"],
         group_ids=store.ancestors(db,who),vector=None,limit=6,**options)
     hidden = inputs.filter(db,now,"note",[r["id"] for r in notes]) if org_coordination.integrated(db) else set()
-    perspectives = org_perspective.describe(db,who["id"],[r["id"] for r in notes])
     shown = []
     for note in notes:
         if note["id"] in hidden:
@@ -34,8 +33,6 @@ def observed(db, who, query, inputs, now):
         item = {k:note[k] for k in ("id","title","created_at","source")}
         if len(body) < len(note["body"]):
             item["truncated"] = True
-        if note["id"] in perspectives:
-            item["perspective"] = perspectives[note["id"]]
         shown.append(dict(item,body=body,scope=scope))
     inputs.note_ids = tuple(item["id"] for item in shown)
     return {"matches": shown}

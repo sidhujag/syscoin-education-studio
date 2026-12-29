@@ -1,81 +1,17 @@
-"""Independent hosted records and cross-member compute provenance. No live services."""
-from tests import historical_session_fixture as historical_sessions
-from contextlib import contextmanager
+"""Pure evidence parsing and current archived source checks."""
 from copy import deepcopy
-import json
 from unittest import TestCase
 
-from studio import org_compute, org_evidence, org_fleet, org_growth, org_knowledge
-from studio import org_lineage, org_quality, org_reviews, org_sessions, org_store as store
+from studio import org_evidence, org_knowledge, org_lineage, org_quality, org_sessions, org_store as store
+from tests import historical_session_fixture as historical_sessions
 from tests import org_quality_fixture as f
 from tests.org_quality_fixture import PAGES, REPORT, observed
 
 
-DIRECTION="Only v23 is current. Add Violet as the fifth client."
-LOCAL=dict(f.TASK,kind="review",helpers=0)
 TRIAL=dict(kind="review",title="Review the two submitted trials",helpers=0,cents=12,
            brief="Compare the two linked executions and report whether the outputs match.",
            verify="Require two distinct successful executions with equal output values.",
            targets=[dict(subject="Replication",test="Were the trials distinct with equal output?",accept="yes")])
-TRIAL_RESULT="Replication had distinct execution IDs 1 and 3. Both returned 0.375."
-
-
-def trial_vote(job):
-    return f.vote(job,reason="The execution IDs differ. The measured numbers match.",
-                  evidence=[dict(target=1,disposition="yes",quote=TRIAL_RESULT)])
-
-
-class Evidence(TestCase):
-    def setUp(self):
-        self.fixture=f.Quality()
-        self.addCleanup(self.fixture.doCleanups)
-        self.fixture.setUp()
-        self.db=self.fixture.path
-        self.boss=self.fixture.boss
-
-    @contextmanager
-    def write(self):
-        with store.database(self.db,write=True) as db:
-            yield db
-
-    def hosted(self,db,observation,choice=f.TASK):
-        job=self.fixture.launch(db,choice=choice)
-        db.execute("UPDATE org_sessions SET started=? WHERE id=?",(f.NOW,job))
-        self.fixture.finish(db,job,history=observation)
-        return job
-
-    def runs(self,db,*,repeat="0.375"):
-        db.execute("UPDATE org_control SET enabled=1")
-        def run(ident,actor,fresh):
-            now=f.NOW+ident*2
-            org_fleet.sample(db,"script",1,"Synthetic worker",now,{},offer=True)
-            who=store.member(db,actor)
-            ctx={}
-            org_compute.attach(db,who,now,ctx,dict(properties={},required=[]))
-            value=repeat if ident==3 else "0.375"
-            key=org_compute.stage(db,who,ident,now,ctx,dict(action="cpu",job=0,purpose="Public trial",
-                    program="print(INPUTS)",fresh=fresh,seed=103,inputs=[float(value)]))
-            if ident!=2:
-                worker="worker"+str(ident)
-                self.assertEqual(org_compute.exchange(db,now,worker,"cpu",{})["job"],key)
-                org_compute.exchange(db,now+1,worker,"cpu",dict(job=key,output=value))
-        run(1,"engineering",False)
-        run(2,"marketing",False)
-        run(3,"marketing",True)
-        context,schema=self.fixture.offer(db,f.AUTHOR)
-        who=store.member(db,f.AUTHOR)
-        org_compute.attach(db,who,f.NOW+8,context,schema)
-        historical_sessions.attach(db,who,f.NOW+8,context,schema)
-        self.assertIn("evidence_jobs",schema["properties"]["task"]["properties"])
-        return context
-
-    def trial_task(self,db,context,requests,**changes):
-        who=store.member(db,f.AUTHOR)
-        key=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                     VALUES(?,1,?,?,'fixture','completed')""",(f.AUTHOR,f.NOW,f.NOW+60)).lastrowid
-        historical_sessions.stage(db,who,key,f.NOW+10,context,
-                           dict(TRIAL if requests else LOCAL,evidence_jobs=requests,**changes))
-        return db.execute("SELECT id FROM org_sessions WHERE turn=?",(key,)).fetchone()[0]
 
 
 class SourceEvidence(TestCase):

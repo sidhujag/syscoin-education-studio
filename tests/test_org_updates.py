@@ -1174,7 +1174,7 @@ class Postgres(IsolatedAsyncioTestCase):
         from tests.pg_fixture import pg_pool
         from tests.test_cloud_updates import get, service
         with seeded_roster.workspace(), pg_pool(shared=True) as pool:
-            ws = pg_workspace.Workspace(pool,None)
+            ws = pg_workspace.Workspace(pool)
             with ws.org_database(write=True) as db:
                 cpu.prepare(db,cpu.NOW)
                 cpu.Applicant(db,cpu.NOW,"rpc")

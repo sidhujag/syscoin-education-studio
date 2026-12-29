@@ -4,7 +4,6 @@ A shared unallocated bill is one expense, even when it describes several
 metrics. An owner can specify a separate invoice ID and a share in micros
 for each observation. Never infer equal shares from the number of metrics.
 """
-from collections import defaultdict
 from hashlib import sha256
 from unicodedata import normalize
 
@@ -106,20 +105,23 @@ def adjustment(db, study):
 
 def prices(db):
     """Return unique pinned bill amounts and explicit study allocations."""
-    rows = db.execute("""SELECT e.observation,e.study,e.charge_ref,
+    rows = db.execute("""SELECT e.study,e.charge_ref,
             coalesce(e.cost_micros,r.cost_micros),e.allocation_micros FROM org_study_expenses e
             JOIN org_cost_usage u ON u.usage_ref='study:'||e.study::text
                 AND u.state='native' AND u.charge_ref=u.usage_ref
             LEFT JOIN org_cost_receipts r ON r.charge_ref=e.charge_ref""")
-    bills = defaultdict(list)
-    for _,study,charge,price,share in rows:
-        bills[charge].append((study,price,share))
-    for charge, lines in bills.items():
-        amounts = {p for _,p,_ in lines if p is not None}
-        total = next(iter(amounts)) if len(amounts) == 1 else None
-        allocations = {}
-        for study,_,share in lines:
-            allocations[study] = None if share is None else allocations.get(study,0) + share
+    # Retain only the agreed amount and per-study allocations, not every
+    # historical observation row. Conflicting totals remain unknown.
+    inconsistent=object()
+    bills={}
+    for study,charge,price,share in rows:
+        line=bills.setdefault(charge,[None,{}])
+        if price is not None:
+            line[0]=price if line[0] in (None,price) else inconsistent
+        allocations=line[1]
+        allocations[study] = None if share is None else allocations.get(study,0) + share
+    for charge,(price,allocations) in bills.items():
+        total=None if price is inconsistent else price
         live=org_cost_sources.cumulative(db,charge)
         total,unknown=live if live is not None else (total,total is None)
         yield charge, total, allocations, unknown

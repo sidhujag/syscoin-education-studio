@@ -33,9 +33,9 @@ def signed_workspace(case, *, child=False, worker=False):
     service.config.model = ""
     service.swarm.org_index = SimpleNamespace(query=lambda _:None)
     service.vault = SimpleNamespace(metadata=lambda:dict(configured=False,revision=1),
-        for_sector=Mock(side_effect=AssertionError("No central provider credential")))
+        read=Mock(side_effect=AssertionError("No central provider credential")))
     service.pool = SimpleNamespace(connection=lambda:nullcontext(SimpleNamespace(execute=lambda *a:[])))
-    case.addCleanup(service.vault.for_sector.assert_not_called)
+    case.addCleanup(service.vault.read.assert_not_called)
     case.enterContext(patch.dict("os.environ",STUDIO_SHARED_VOICE="1",STUDIO_LIVE_OPERATOR="synthetic"))
     case.enterContext(patch.object(cloud_operator_live,"route",return_value="synthetic-paired-operator"))
     case.enterContext(patch.object(cloud_operator_live,"operator",return_value=agent_arrival.public_key(team.agent)))

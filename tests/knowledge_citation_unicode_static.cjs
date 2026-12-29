@@ -51,3 +51,46 @@ for(const width of [320,1180])test("Knowledge static citation title uses Unicode
   assert.deepEqual(result.paragraph,{text:"Before\n"+title+"\nAfter",buttons:[{text:title,title:line,label:"Open knowledge · "+line,type:"button"}]});
   assert.deepEqual(requests,[]);
 });
+
+// The knowledge/report citation producers have no revision metadata. An
+// authored title can legitimately end in the same words that versioned
+// guide and board citations use to describe their current revision.
+for(const width of [320,1180])test("Knowledge citation preserves an unversioned authored revision suffix at "+width,async t=>{
+  const page=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block"});
+  t.after(()=>page.close());
+  const requests=[];await page.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+  await page.setContent('<!doctype html><html lang="en"><p id="reference"></p><p id="oversized"></p></html>');
+  const cases=[
+    {key:"knowledge:1",title:"Release checklist"},
+    {key:"knowledge:2",title:"Release checklist · Revision 3"},
+    {key:"knowledge:3",title:"Release checklist · Revision 4"},
+    {key:"report:1",title:"Workshop results"},
+    {key:"report:2",title:"Workshop results · Revision 3"},
+    {key:"report:3",title:"Workshop results · Revision 4"},
+    {key:"method:4",title:"Release handbook",suffix:" · Revision 3"},
+    {key:"tool:5",title:"Release handbook · Revision 2",suffix:" · Revision 3"},
+    {key:"note:6",title:"Board reference",suffix:" · Revision 4"},
+    {key:"guide:7:2",title:"Member guide",suffix:" · Revision 2"},
+    {key:"starter:"+"a".repeat(24),title:"Starter guide",suffix:" · Revision 2"},
+    {key:"knowledge:8",title:letters(227)+" · Revision 3"}
+  ];
+  const oversized="report:9 · "+letters(228)+" · Revision 3";
+  const citations=cases.map(c=>c.key+" · "+c.title+(c.suffix||""));
+  await page.evaluate(async({knowledge,citations,oversized})=>{
+    const {linkReferences}=await import(knowledge),box=document.getElementById("reference");
+    window.opened=[];box.textContent=citations.join("\n");
+    linkReferences(box,key=>window.opened.push(key));
+    const extra=document.getElementById("oversized");extra.textContent=oversized;
+    linkReferences(extra,key=>window.opened.push(key));
+  },{knowledge,citations,oversized});
+  const buttons=page.locator("#reference button");
+  assert.equal(await buttons.count(),cases.length);
+  const actual=await buttons.evaluateAll(els=>els.map(b=>({text:b.textContent,title:b.title,label:b.getAttribute("aria-label"),type:b.type})));
+  for(let i=0;i<cases.length;i++)await buttons.nth(i).press("Enter");
+  assert.deepEqual(await page.evaluate(()=>window.opened),cases.map(c=>c.key));
+  assert.deepEqual(actual,cases.map((c,i)=>({text:c.title,title:citations[i],label:"Open knowledge · "+citations[i],type:"button"})));
+  assert.equal(await page.locator("#reference").textContent(),cases.map(c=>c.title).join("\n"));
+  assert.equal(await page.locator("#oversized button").count(),0);
+  assert.equal(await page.locator("#oversized").textContent(),oversized);
+  assert.deepEqual(requests,[]);
+});

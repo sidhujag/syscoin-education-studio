@@ -1,4 +1,4 @@
-"""Opt-in field reports from members, separate from the Studio starter catalog.
+"""Opt-in field reports from members, shared voluntarily by members.
 
 A report is an observation, never an endorsement. Share the peer operation
 receipt and ID sequence, but do not send reports in ordinary board traffic.

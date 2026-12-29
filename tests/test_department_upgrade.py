@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from psycopg import IntegrityError, errors
 
 from studio import org_knowledge, org_private_records, org_store as store, pg_workspace
-from tests.native_pg_fixture import SOURCES, native_workspace, reopen_workspace
+from tests.native_pg_fixture import native_workspace, reopen_workspace
 from tests.pg_fixture import pg_pool
 
 NOW=1_800_000_000
@@ -150,14 +150,14 @@ class Departments(TestCase):
     def test_failed_native_bootstrap_rolls_back_and_fresh_retry_works(self):
         pool=self.enterContext(pg_pool(shared=True))
         real=pg_workspace._bootstrap
-        def fail(db,sources):
-            real(db,sources)
+        def fail(db):
+            real(db)
             raise InterruptedError
         with patch.object(pg_workspace,"_bootstrap",side_effect=fail),self.assertRaises(InterruptedError):
-            pg_workspace.Workspace(pool,SOURCES)
+            pg_workspace.Workspace(pool)
         with pool.connection() as pg:
             self.assertEqual(pg.execute("SELECT to_regclass('studio_workspace'),to_regclass('org_members')").fetchone(),(None,None))
-        workspace=pg_workspace.Workspace(pool,SOURCES)
+        workspace=pg_workspace.Workspace(pool)
         with store.database(workspace) as db:
             self.assert_current(db)
         self.assertEqual(workspace.revision(),1)

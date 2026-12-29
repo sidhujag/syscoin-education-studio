@@ -283,7 +283,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       facts.append(node("span","",line(item.state==="checked"&&"Independent check passed",
         item.reviews_left>0&&countLabel(item.reviews_left,"approval")+" left")));
     }else if(item.checks!=null){
-      const reputation=item.contested?evidenceLabels.contested:item.recommended?"Recommended":null;
+      const reputation=item.contested?evidenceLabels.contested:
+        item.recommended?(item.uses?"Recommended":"Used by a peer"):null;
       if(reputation)stage.append(node("span",item.contested?"tool-disputed":""," · "+reputation));
       facts.append(node("span","",operatorGroupEvidence(item.checks,item.uses)));
     }

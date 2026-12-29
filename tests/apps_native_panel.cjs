@@ -1361,12 +1361,16 @@ test("A newer change from another tab wins over the older pin response",async t=
 test("A committed Follow with a lost response shows the confirmed preference",async t=>{
   const p=await mount(t,320,432);
   await p.evaluate(()=>{fx.lost="preferences";fx.open();});
-  await text(p,"Access & updates").click();await click(p,"Follow updates");
-  await button(p,"Unfollow updates").waitFor();
-  assert.ok(await button(p,"Unfollow updates").isEnabled());
-  assert.equal(await p.locator(".ap-settings [role=status]").count(),0);
-  assert.equal((await calls(p,"preferences")).length,1);
-  assert.equal((await calls(p,"catalog")).length,1);
+  await text(p,"Access & updates").click();
+  const follow=button(p,"Follow updates");await follow.focus();await p.keyboard.press("Enter");
+  const unfollow=button(p,"Unfollow updates");await unfollow.waitFor();
+  const receipt=p.locator(".ap-settings [role=status]");await receipt.waitFor();
+  assert.equal(await receipt.count(),1);
+  assert.equal(await receipt.textContent(),"Following new changes privately.");
+  assert.ok(await receipt.isVisible());
+  assert.ok(await unfollow.isEnabled()&&await unfollow.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await calls(p,"preferences"),[{action:"preferences",app:"studio.example",revision:"v1",subscribed:true}]);
+  assert.deepEqual(await calls(p,"catalog"),[{action:"catalog",query:"studio.example"}]);
 });
 
 test("A late pin response cannot leave an inbox enabled after a lost disable response",async t=>{

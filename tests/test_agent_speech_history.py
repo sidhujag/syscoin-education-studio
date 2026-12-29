@@ -357,6 +357,41 @@ class Speech(TestCase):
                     row, = self.history(query, speakers=["Léo"], limit=1)["speech"]
                     self.assertEqual(row["text"], rival if query.endswith("invoices") else answer)
 
+    def test_selected_name_in_exact_title_outranks_scattered_mentions(self):
+        cases = (
+            ("June", "budget for June", "The budget for June was approved.",
+             "What did June say about the budget for July?", "budget for July"),
+            ("O’Connor", "O'Connor’s invoices", "O’Connor's invoices arrived.",
+             "What did O’Connor say about Vera's invoices?", "Vera's invoices"),
+            ("SQL", "SQL maintenance", "SQL maintenance starts Sunday.",
+             "What did SQL say about server maintenance?", "server maintenance"),
+            ("HTTP", "http maintenance", "HTTP maintenance starts Sunday.",
+             "What did HTTP say about invoice maintenance?", "invoice maintenance"),
+        )
+        for name, title, answer, other, control in cases:
+            for line in (answer, other):
+                self.say(("user", line), meeting=True, label=name)
+            for query, expected in ((title, answer), (f"What did {name} say about {title}?", answer),
+                                    (control, other)):
+                with self.subTest(query=query):
+                    row, = self.history(query, speakers=[name], limit=1)["speech"]
+                    self.assertEqual((row["display_name"], row["text"]), (name, expected))
+
+    def test_literal_archive_words_match_across_case_and_misses_never_browse(self):
+        for token, name in (("http", "Nora"), ("https", "Ugo"), ("it", "Léa"), ("org", "楠")):
+            expected = f"The {token} maintenance begins Monday."
+            rival = f"What did {name} say about invoice maintenance?"
+            self.say(("user", rival), meeting=True, label=name)
+            for query in (token, token.upper()):
+                self.assertNotIn("speech", self.history(query, speakers=[name]))
+            self.say(("user", expected), meeting=True, label=name)
+            self.say(("user", rival), meeting=True, label=name)
+            for query in (token, token.upper(), f"{token} maintenance", f"{token.upper()} maintenance",
+                          f"What did {name} say about {token} maintenance?", "invoice maintenance"):
+                with self.subTest(query=query):
+                    row, = self.history(query, speakers=[name], limit=1)["speech"]
+                    self.assertEqual(row["text"], rival if query == "invoice maintenance" else expected)
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

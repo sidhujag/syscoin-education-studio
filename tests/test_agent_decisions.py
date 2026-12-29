@@ -1,4 +1,5 @@
 """Personal decisions on SQLite, real Wasm, synthetic Responses and llama transports."""
+from tests.agent_fixture import operator_directory
 from tests import seeded_roster
 from importlib.util import find_spec
 from concurrent.futures import ThreadPoolExecutor
@@ -25,11 +26,11 @@ ENGINE = skipUnless(find_spec("wasmtime"), "Install the local tools extra")
 
 
 class Decisions(TestCase):
-    def setUp(self):
+    def setUp(self, *, path=None):
         for target in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(target, side_effect=AssertionError("Offline only.")))
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        self.a = Agent.create(self.root / "builder", "Builder")
+        self.a = Agent.create(path or self.root / "builder", "Builder")
         self.llama = self.enterContext(patch.object(agent_models, "HTTPConnection")).return_value
         self.remote = self.enterContext(patch.object(client_provider, "HTTPSConnection")).return_value
         self.grant()
@@ -1458,32 +1459,25 @@ class AutomaticHandoffs(TestCase):
         f.h.llama.request.assert_called_once()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresAutomaticHandoffs(AutomaticHandoffs):
+class HostedAutomaticHandoffs(AutomaticHandoffs):
     def setUp(self):
-        from tests.pg_fixture import pg_pool
-        self.pool=self.enterContext(pg_pool())
-        with self.pool.connection() as pg:
-            self.schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        self.directory=operator_directory(self)
         self.secret=os.urandom(32)
 
     def fixture(self, kind):
-        from studio.agent_postgres import Postgres
+        from studio.agent_store import Slot
         create=Agent.create
         slots=[]
         def independent(path,name,**kw):
             slot="handoff" if not slots else f"handoff-{len(slots)}"
             slots.append(slot)
-            return create(Postgres(self.pool,slot,self.secret),name,**kw)
+            return create(Slot(self.directory,slot,self.secret),name,**kw)
         with patch.object(Agent,"create",side_effect=independent):
             return super().fixture(kind)
 
     def cold(self, agent):
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
-        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
-        self.addCleanup(pool.close)
-        return Agent(Postgres(pool,"handoff",self.secret))
+        from studio.agent_store import Slot
+        return Agent(Slot(self.directory,"handoff",self.secret))
 
     def shared_workspace(self, fixture):
         from tests.native_pg_fixture import reopen_workspace
@@ -1494,19 +1488,13 @@ class PostgresAutomaticHandoffs(AutomaticHandoffs):
         fixture.agent.connect(fixture.reader,reconcile=False)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresPreferences(TestCase):
-    def _decision_status(self,method):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        fixture=Decisions(method)
+class HostedPreferences(TestCase):
+    def _decision_status(self, method):
+        from studio.agent_store import Slot
+        fixture = Decisions(method)
         self.addCleanup(fixture.doCleanups)
-        create=Agent.create
-        slot=Postgres(pool,"decision-status",os.urandom(32))
-        with patch.object(Agent,"create",side_effect=lambda path,name,**kw:create(slot,name,**kw)):
-            fixture.setUp()
-        getattr(fixture,method)()
+        fixture.setUp(path=Slot(operator_directory(self), "decision-status", os.urandom(32)))
+        getattr(fixture, method)()
 
     def test_unknown_receipt_status_survives_route_retirement_and_new_choice(self):
         self._decision_status("test_unknown_receipt_status_survives_route_retirement_and_new_choice")
@@ -1518,14 +1506,4 @@ class PostgresPreferences(TestCase):
         self._decision_status("test_unknown_paid_decision_status_survives_credential_rotation")
 
     def test_current_preference_and_anchor_seek_retained_choices(self):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        method="test_current_preference_and_anchor_seek_retained_choices"
-        fixture=Decisions(method)
-        self.addCleanup(fixture.doCleanups)
-        create=Agent.create
-        slot=Postgres(pool,"preferences",os.urandom(32))
-        with patch.object(Agent,"create",side_effect=lambda path,name,**kw:create(slot,name,**kw)):
-            fixture.setUp()
-        getattr(fixture,method)()
+        self._decision_status("test_current_preference_and_anchor_seek_retained_choices")

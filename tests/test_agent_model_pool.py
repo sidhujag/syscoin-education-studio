@@ -1,4 +1,4 @@
-"""Encrypted personal slots, synthetic operator credentials and no network."""
+"""Private operator slots, synthetic operator credentials and no network."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
@@ -14,9 +14,8 @@ from uuid import UUID
 from studio import agent_arrival_mail, agent_cli, agent_cloud as cloud, agent_inference as ai
 from studio import agent_models, agent_store, client_provider, cloud_usage, client_expenses, org_store, organization
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import provider_fixtures as http
-from tests.peer_workspace import peer_workspace
-from tests.native_pg_fixture import native_pool
 
 
 LABEL = "build-operators"
@@ -37,8 +36,8 @@ class ModelPool(TestCase):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Stay offline.")))
         self.enterContext(patch.dict(os.environ, dict(zip(NAMES, VALUES)), AGENT_MODEL_POOLS=config()))
-        pool = native_pool(self)
-        self.fleet = cloud.Fleet(pool, b"a"*32)
+        directory = operator_directory(self)
+        self.fleet = cloud.Fleet(directory, b"a"*32)
         # Fixed identities and request IDs make the distribution check reproducible.
         with patch.object(agent_store, "uuid4", side_effect=[UUID(int=i) for i in (1, 2, 3)]):
             self.a, self.b, self.c = (Agent.create(self.fleet.slot(s), s.title(), actor=s)
@@ -288,6 +287,7 @@ class ModelPool(TestCase):
             self.assertEqual(send.call_args.kwargs["key"], single)
 
     def test_signed_studio_reply_contains_only_the_selected_answer(self):
+        from tests.peer_workspace import peer_workspace
         with peer_workspace() as w:
             self.grant(w.reopen(0), private=True)
             with w.db() as db:

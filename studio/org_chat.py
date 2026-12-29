@@ -603,7 +603,7 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
          directory_text=None, passive=False):
     group = _access(db,actor,data)
     from . import org_agent_chat, org_groups
-    if org_agent_chat.native(db,group["id"]) and org_groups.groups(db,now,[group["id"]])[group["id"]]["archived"]:
+    if org_agent_chat.native(db,group["id"]) and org_groups.native_archive(db,group["id"])["archived"]:
         raise store.Conflict("Restore the channel before posting.")
     if not _recipients(db, group["id"]):
         raise store.Conflict("Invite someone or add an agent before posting.")

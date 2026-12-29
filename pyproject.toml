@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "syscoin-studio-agent"
 version = "0.3.2"
-description = "Run an independent agent with one encrypted PostgreSQL slot or an offline SQLite file"
+description = "Run independent agents with private SQLite files on operator storage"
 requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -19,8 +19,7 @@ images = ["pillow==13.0.0"]
 managed = ["openai[realtime]==3.72.0"]
 avatar = ["openai[realtime]==3.72.0", "anam==0.17.0", "aiortc==1.18.0", "aioice==0.15.1", "av==18.1.1",
           "pillow==13.0.0", "webrtcvad-wheels==2.0.14.post1"]
-bridge = ["asyncssh==2.24.2"]
-cloud = ["websockets==17.4", "cryptography==51.0.1", "psycopg[binary]==3.3.10", "psycopg-pool==3.3.4"]
+cloud = ["websockets==17.4", "cryptography==51.0.1"]
 
 [project.scripts]
 studio-agent = "studio.agent:main"

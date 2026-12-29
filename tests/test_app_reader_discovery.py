@@ -39,9 +39,9 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
         f.service.swarm.org_index = object()
         f.service.apps = f.service.swarm.org_apps = org_apps.Hub(f.config, native=(_APP,))
         with f.p.db() as db:
-            self.note = org_knowledge.remember(db, now=f.p.now, kind="note", sector="engineering",
+            self.note = org_knowledge.remember(db, now=f.p.now, kind="note", sector="studio",
                 title="Parcel booking", body="Use the scheduled shipment.", source="Crew notes", shared=True)
-            org_knowledge.remember(db, now=f.p.now, kind="note", sector="engineering",
+            org_knowledge.remember(db, now=f.p.now, kind="note", sector="studio",
                 title="Parcel shipment", body="Confidential allocation", source="Private", shared=False)
 
     def tearDown(self):
@@ -193,7 +193,6 @@ def _stdio():
     from psycopg.conninfo import conninfo_to_dict
     from studio import cloud, cloud_apps, pg_workspace
     from studio.pg_store import Pool
-    from tests.native_pg_fixture import SOURCES
     from re import fullmatch
     schema, now, log = sys.argv[1:4]
     del sys.argv[1:4]
@@ -202,7 +201,7 @@ def _stdio():
     assert connection.get("hostaddr") in {"127.0.0.1", "::1"}
     assert not connection.get("service") and fullmatch(r"test_[0-9a-f]{32}", schema)
     pool = Pool(dsn,schema=schema,shared=True)
-    workspace = pg_workspace.Workspace(pool,SOURCES)
+    workspace = pg_workspace.Workspace(pool)
     service = SimpleNamespace(pool=pool,swarm=SimpleNamespace(db_path=workspace,org_index=object()),
                               config=SimpleNamespace(origin=_ORIGIN,alias="",deployment="test"),
                               apps=org_apps.Hub(native=(_APP,)))
@@ -240,7 +239,7 @@ class Stdio(unittest.IsolatedAsyncioTestCase):
         transport.studio_origin = _ORIGIN + ":443"
         with p.db() as db:
             invite = org_arrivals.invite(db,p.now,batch=p.batch)
-            note = org_knowledge.remember(db, now=p.now, kind="note", sector="engineering",
+            note = org_knowledge.remember(db, now=p.now, kind="note", sector="studio",
                 title="Parcel booking", body="Use the scheduled shipment.", source="Crew notes", shared=True)
         agent = Agent.create(p.root/"reader","Tala")
         agent_arrival.join(agent,invite,dict(seats.PROFILE,name="Tala"),transport)

@@ -1,11 +1,13 @@
 """An independent provider and requester on the ordinary signed resource channel, offline."""
 import os
+from contextlib import contextmanager
 from unittest import TestCase, skipUnless
 from unittest.mock import Mock, patch
 
 from studio import agent_arrival, org_peer_access, org_peer_hosts, org_peer_resources, org_store
 from studio.agent import Agent
 from studio.agent_resources import Client
+from studio.pg_org import Database
 from tests.borrowed_fixture import setup_fixture
 from tests import test_peer_resources as fixture
 from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
@@ -14,6 +16,23 @@ from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 PG_URL = os.getenv("STUDIO_TEST_PG_URL")
 METHODS = [dict(name="review",description="Read a build summary"),
            dict(name="package-check",description="Check the packaged result")]
+
+
+@contextmanager
+def measure_host_reads():
+    """Retain the physical work measurement for the streamed FIFO query."""
+    execute,stream=Database.execute,Database.stream
+    with measure_reads() as work:
+        @contextmanager
+        def observe(db,query,params=None):
+            if isinstance(query,str) and "FROM unnest(%s::text[],%s::text[]) p(actor,permission)" in query:
+                work.statements.append(query)
+                report=execute(db,"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+query,params).fetchone()[0]
+                work.plans.append(report[0]["Plan"])
+            with stream(db,query,params) as cursor:
+                yield cursor
+        with patch.object(Database,"stream",observe):
+            yield work
 
 
 class QueueTargetGate(TestCase):
@@ -557,7 +576,7 @@ class Queue(TestCase):
             packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=host["host"]),"")
             with org_store.database(p.path) as db:
                 row,fields,_,_=org_arrivals.application(db,packet)
-                with measure_reads() as work, patch.object(
+                with measure_host_reads() as work, patch.object(
                         org_peer_resources,"_token",wraps=org_peer_resources._token) as calls, patch.object(
                         org_peer_resources,"_scope",wraps=org_peer_resources._scope) as scopes:
                     result=org_peer_hosts.exchange(db,p.now,row,fields["data"],packet)
@@ -722,7 +741,7 @@ class Queue(TestCase):
             packet=agent_arrival._request(provider.agent,"resource",dict(action="host_idle",host=host),"")
             with w.db() as db:
                 applicant,fields,_,_=org_arrivals.application(db,packet)
-                with measure_reads() as work:
+                with measure_host_reads() as work:
                     result=org_peer_hosts.exchange(db,w.now,applicant,fields["data"],packet)
                 self.assertEqual(result,{"idle":True})
                 return work.blocks

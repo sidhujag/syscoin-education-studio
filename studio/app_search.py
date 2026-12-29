@@ -77,6 +77,7 @@ def _directory(ctx, listings, kinds, *, scope=None):
             if current := eligible.get(person["id"]):
                 row.update({key:current[key] for key in
                             ("rank", "sector", "relation", "manager") if key in current})
+                row["_search_terms"]=" ".join(current[key] for key in ("rank","sector","relation"))
             yield row
     if not kinds.intersection(("app", "operation")):
         return

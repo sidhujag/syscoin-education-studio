@@ -8,7 +8,7 @@ import os
 import re
 from time import monotonic_ns
 
-from . import agent_inference as ai, agent_local, agent_store, client_expenses
+from . import agent_inference as ai, agent_local, agent_store, appearance_bytes, client_expenses
 from . import agent_model_pool as pools
 
 _LIMIT = 4_500_000
@@ -123,16 +123,7 @@ def _normalize(raw, size):
                 or picture.mode not in ("RGB","RGBA")):
             raise ValueError("Invalid image response.")
         picture.load()
-        # RGB PNGs can also encode transparent pixels via a tRNS chunk.
-        if picture.mode=="RGBA" or "transparency" in picture.info:
-            # Pillow reduces 16-bit RGB/RGBA samples to 8 bits. Neither a
-            # color-key comparison nor alpha extrema prove source opacity
-            # after that reduction. Use the PNG IHDR sample depth instead.
-            if raw[8:16]!=b"\0\0\0\rIHDR" or raw[24]!=8:
-                raise ValueError("Expected verifiably opaque image.")
-            rgba=picture if picture.mode=="RGBA" else picture.convert("RGBA")
-            if rgba.getchannel("A").getextrema()!=(255,255):
-                raise ValueError("Expected opaque image.")
+        appearance_bytes.require_opaque(picture,raw)
         # Construct a fresh raster rather than retaining an EXIF/ICC/info dictionary.
         clean=Image.frombytes("RGB",picture.size,picture.convert("RGB").tobytes())
         encoded=BytesIO()
@@ -406,8 +397,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             return ai._hold(route,"Check the approved image credential.")
         ref="personal:"+ai._digest([agent.actor,operation])
         if grant["key_env"].startswith("~"):
-            from .agent_postgres import Postgres
-            if (not isinstance(agent.path,Postgres) or pools.separate(pin)
+            if (not isinstance(agent.path,agent_store.Slot) or pools.separate(pin)
                     or not (key:=pools.select(db,agent.actor,ref,keys))):
                 return ai._hold(route,"Use the approved encrypted same-project credential pool.")
         elif len(keys)==1:

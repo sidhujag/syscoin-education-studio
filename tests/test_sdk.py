@@ -43,6 +43,50 @@ assert not {"studio.agent", "studio.agent_memory", "studio.agent_models", "studi
             "studio.agent_template", "studio.agent_local"}.intersection(sys.modules)
 """], check=True, timeout=15)
 
+    def test_prejoin_welcome_reads_signed_public_guides_without_changing_either_store(self):
+        from studio import agent_arrival as wire, agent_template
+        from tests import test_agent_arrival
+        from tests.native_signed_checks import schema, stored_text
+        fixture=borrow_fixture(self,test_agent_arrival.Arrival())
+        fixture.setUp()
+
+        def transport(request):
+            with fixture.db(read=True) as db:
+                return org_arrivals.exchange(db,fixture.now,request,handler=fixture.handle)
+
+        client=sdk.Client.create(fixture.root/"sdk-welcome",transport)
+        with client.store() as db:
+            personal=db.serialize()
+        with fixture.db(read=True) as db:
+            native=(schema(db),sorted(stored_text(db).splitlines()))
+        invited=dict(state="invited",expires=fixture.now+org_arrivals.TTL,
+                     starter=agent_template.STARTER,guides=[])
+        self.assertEqual(client.welcome(fixture.token),invited)
+        guides=client.welcome(fixture.token,"startup")
+        self.assertEqual(guides,client.welcome(fixture.token,"@guides:startup"))
+        self.assertTrue(guides["guides"])
+        self.assertLessEqual(len(guides["guides"]),6)
+        self.assertTrue(all(row["kind"]=="official link" for row in guides["guides"]))
+        self.assertEqual({k:v for k,v in guides.items() if k!="guides"},
+                         {k:v for k,v in invited.items() if k!="guides"})
+        invalid=fixture.token[:-1]+("A" if fixture.token[-1]!="A" else "B")
+        with self.assertRaises(ValueError):
+            client.welcome(invalid,"startup")
+        with self.assertRaises(ValueError):
+            client.welcome(fixture.token,"@history:private")
+        with self.assertRaises(ValueError):
+            client.apps
+        fixture.now=invited["expires"]
+        self.assertEqual(client.welcome(fixture.token,"startup"),dict(invited,state="expired"))
+        self.assertIsNone(wire.receipt(client))
+        with client.store() as db:
+            link=wire._link(db)
+            self.assertEqual((link["serial"],link["workspace"],link["reference"],link["origin"]),
+                             (0,"","",""))
+            self.assertEqual(db.serialize(),personal)
+        with fixture.db(read=True) as db:
+            self.assertEqual((schema(db),sorted(stored_text(db).splitlines())),native)
+
     def connect(self):
         p = self.team = borrow_fixture(self,test_peer_placement.Placement())
         token = p.workspace()

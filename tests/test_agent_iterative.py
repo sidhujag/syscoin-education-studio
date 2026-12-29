@@ -6,11 +6,12 @@ import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_inference as ai, agent_iterative, agent_models
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
 
@@ -504,6 +505,49 @@ class Loops(TestCase):
         self.provider.assert_called_once()
         self.assertEqual(self.provider.call_args.args[0],"local:extractive")
 
+    def test_transfer_keeps_terminal_loop_status_and_reason_without_authority(self):
+        terminal = {}
+        for action, detail, state in (("clarify", "Which report should I read?", "help"),
+                ("decline", "The original evidence is missing.", "help"),
+                ("unoffered", "Invalid response.", "failed")):
+            goal = self.goal(steps=2)
+            self.provider.return_value = self.response(action, detail)
+            result = self.a.run(goal=goal)
+            self.assertEqual(result["state"], state)
+            terminal[goal] = (state, result["reason"])
+        done = self.goal(steps=1)
+        self.provider.return_value = self.response("answer", "Completed work.")
+        completed = self.a.run(goal=done)
+        pending = self.goal(steps=2)
+        uncertain = self.goal(steps=2)
+        self.provider.side_effect = TimeoutError("Offline synthetic uncertainty.")
+        unknown = self.a.run(goal=uncertain)
+        self.assertEqual(unknown["state"], "unknown")
+        self.provider.reset_mock(side_effect=True)
+        self.provider.side_effect = AssertionError("No inference authority on this device.")
+        archive = self.path.parent / "terminal-loops.json"
+        self.a.export(archive)
+        restored = Agent.restore(self.path.parent / "terminal-device", archive)
+        self.assertEqual(restored.continuation(), {"enabled": False})
+        snapshot = {goal["id"]: goal for goal in restored.inspect()["goals"]}
+        for goal, expected in terminal.items():
+            with self.subTest(expected=expected):
+                result = restored.run(goal=goal)
+                self.assertEqual((result["state"], result["reason"]), expected)
+                actual = snapshot[goal]
+                self.assertEqual((actual["state"], actual["reason"]), expected)
+        self.assertEqual(snapshot[done]["state"], "completed")
+        self.assertEqual(restored.run(goal=done), completed)
+        self.assertEqual(snapshot[pending]["state"], "held")
+        self.assertEqual(restored.run(goal=pending)["state"], "held")
+        self.assertEqual(snapshot[uncertain]["state"], "unknown")
+        self.assertEqual(restored.run(goal=uncertain)["request_id"], unknown["request_id"])
+        with restored.store() as db:
+            for goal in snapshot:
+                self.assertIsNone(agent_iterative.policy(db, goal))
+        self.assertEqual(restored.run()["state"], "idle")
+        self.provider.assert_not_called()
+
     def test_menu_limits_valid_methods_not_invalid_ranked_readers(self):
         from tests.test_agent_tools import copy_tool
         echo = self.a.author(dict(copy_tool(),tests=[dict(input="one",output="one"),
@@ -524,25 +568,19 @@ class Loops(TestCase):
 
 
 class IterativeHandoffs(TestCase):
-    postgres=False
+    hosted=False
     grant=Loops.grant
     goal=Loops.goal
     response=Loops.response
 
     def setUp(self):
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            pool=self.enterContext(pg_pool())
-            with pool.connection() as db:
-                schema=db.execute("SELECT current_schema()").fetchone()[0]
+        if self.hosted:
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=os.urandom(32)
-            path=Postgres(pool,"loop-handoff",key)
+            path=Slot(directory,"loop-handoff",key)
             def cold():
-                other=Pool(pool.fixture_dsn,schema=schema)
-                self.addCleanup(other.close)
-                return Agent(Postgres(other,"loop-handoff",key))
+                return Agent(Slot(directory,"loop-handoff",key))
             self.cold=cold
         else:
             for name in ("socket.socket.connect","socket.getaddrinfo"):
@@ -773,31 +811,23 @@ class IterativeHandoffs(TestCase):
         self.provider.assert_called_once()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresIterativeHandoffs(IterativeHandoffs):
-    postgres=True
+class HostedIterativeHandoffs(IterativeHandoffs):
+    hosted=True
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use an isolated loopback PostgreSQL server")
-class EncryptedLoop(TestCase):
-    def test_composite_tool_receipt_survives_new_encrypted_worker(self):
-        from tests.pg_fixture import pg_pool
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
+class HostedLoop(TestCase):
+    def test_composite_tool_receipt_survives_new_hosted_worker(self):
+        from studio.agent_store import Slot
         from tests.test_agent_tools import copy_tool
 
-        pool = self.enterContext(pg_pool())
-        with pool.connection() as pg:
-            schema = pg.execute("SELECT current_schema()").fetchone()[0]
+        directory = operator_directory(self)
         key = os.urandom(32)
 
         def reopen():
-            # A different pool and worker share only the encrypted slot.
-            other = Pool(pool.fixture_dsn, schema=schema)
-            self.addCleanup(other.close)
-            return Agent(Postgres(other, "loop", key))
+            # Reopen the same slot through a fresh worker.
+            return Agent(Slot(directory, "loop", key))
 
-        a = Agent.create(Postgres(pool, "loop", key), "Builder")
+        a = Agent.create(Slot(directory, "loop", key), "Builder")
         with a.store(write=True) as db:
             for route in (A, B):
                 ai.grant(db, a.actor, route=route, payer="own", calls=8, private=True)
@@ -827,9 +857,8 @@ class EncryptedLoop(TestCase):
                     a.run(goal=goal)
             self.assertEqual(reopen().run(goal=goal)["state"],"ready")
             self.assertEqual(provider.call_count,1)
-            # The compatibility fence lives in the encrypted image, not in
-            # the process that created the policy. An unarmed lease from a
-            # new pool must fail even after the original claim was consumed.
+            # The compatibility fence must survive a cold reopen even
+            # after the original claim was consumed.
             with reopen().store(write=True) as db:
                 self.assertEqual(db.execute("SELECT claim FROM agent_goal_loops WHERE goal=?", (goal,)).fetchone()[0], "")
                 with self.assertRaisesRegex(sqlite3.IntegrityError,"compatible worker"):

@@ -7,7 +7,7 @@ import sys
 import time
 
 from .agent import Agent
-from .agent_store import encode
+from .agent_cli import _write_json
 from .project_channels import _read
 
 
@@ -69,7 +69,7 @@ def main(personal):
             if args.get("video"):
                 args["video"] = _read(args["video"], 8*1024*1024)
             result = getattr(account, action.replace("-", "_"))(**args)
-            print(encode(account.status(result) if action == "draft" else result))
+            _write_json(account.status(result) if action == "draft" else result, sys.stdout)
             return 0
     except Exception:
         print("Personal operation held. Check the account, permissions and status before continuing.", file=sys.stderr)

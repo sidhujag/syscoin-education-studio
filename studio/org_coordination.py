@@ -139,19 +139,6 @@ def delegate_local(db, now):
     return sum(_record_local(db,now,row) for row in rows.fetchall())
 
 
-def _local(db, now, row, issue=None):
-    if (not row or row["phase"]!="owner" or row["status"]!="done" or not db.execute("SELECT 1 FROM org_members WHERE rank='coordinator' AND id=%s", (row["last_author"],)).fetchone()
-            or row["work_id"]!=(row["marketing_work"] or row["engineering_work"]) or issue):
-        return None
-    receipt = db.execute("""SELECT revision,engineering_work,marketing_work,accepted_at
-            FROM org_brief_local_reviews WHERE project_id=%s AND revision=%s AND engineering_work IS NOT DISTINCT FROM %s
-              AND marketing_work IS NOT DISTINCT FROM %s AND source_id IS NOT DISTINCT FROM %s AND source_version IS NOT DISTINCT FROM %s AND accepted_at<=%s""",
-            (row["project_id"],row["revision"],row["engineering_work"],row["marketing_work"],
-             row["source_id"],row["source_version"],now)).fetchone()
-    if receipt and (issue is not None or not evidence_issue(db,now,row)):
-        return dict(receipt)
-
-
 def _notify(db, now, key, author, recipient, text, work_id=None):
     row = brief(db, key)
     if row["assignment_id"]:
@@ -271,10 +258,6 @@ def _next(track, phase):
     return None
 
 
-class CalculationFailure(ValueError):
-    """The assigned engineer ran a calculation but has no result to submit."""
-
-
 def advance(db, who, now, decision, work_id, row, context):
     """Apply a valid one-step handoff inside the existing project savepoint."""
     key, phase = row["project_id"], row["phase"]
@@ -318,12 +301,10 @@ def advance(db, who, now, decision, work_id, row, context):
                 or row["status"] != "active"):
             raise ValueError("Wait for the coordinator to assign this stage to you.")
         if work_id:
-            work = db.execute("SELECT ok,kind,output FROM org_work WHERE id=%s AND member_id=%s", (work_id,actor)).fetchone()
-            if phase=="engineering" and work and work["ok"]==0 and work["kind"] in ("program","chart"):
-                raise CalculationFailure("Calculation failed. "+work["output"])
+            work = db.execute("SELECT ok,kind FROM org_work WHERE id=%s AND member_id=%s", (work_id,actor)).fetchone()
             if work and work["kind"]=="funding":
                 raise ValueError("Keep funding plans separate from a commissioned draft or technical result.")
-            if not work or work["ok"] == 0 or (phase=="marketing" and work["kind"] in ("program","chart")):
+            if not work or work["ok"] == 0:
                 raise ValueError("Submit a usable draft or a successful result for review.")
             next_phase = "check_"+phase
 

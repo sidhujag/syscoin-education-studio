@@ -64,12 +64,14 @@ def names(db, ids):
         WHERE id IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(selected),)))
 
 
-def channels(db, actor):
+def channels(db, actor, *, room=None):
     if not isinstance(actor, str) or not _ID.fullmatch(actor) or not _installed(db):
         return []
+    where = " AND c.group_id=%s" if room is not None else ""
+    args = (actor,room) if room is not None else (actor,)
     rooms = {r["id"]:dict(r) for r in db.execute("""SELECT g.id,g.title,g.revision,c.joined_after
         FROM org_people_channels c JOIN org_chat_groups g ON g.id=c.group_id
-        WHERE c.person=%s ORDER BY g.id""", (actor,))}
+        WHERE c.person=%s"""+where+" ORDER BY g.id", args)}
     org_group_sources.mask(db, rooms)
     return list(rooms.values())
 

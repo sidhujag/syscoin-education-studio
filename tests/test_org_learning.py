@@ -1,9 +1,8 @@
 """Reproducible studies with synthetic clocks, role IDs and aggregate observations."""
 from contextlib import ExitStack
-from psycopg import IntegrityError
 from unittest import TestCase
 
-from studio import org_learning as studies, org_store as store, org_weekly
+from studio import org_learning as studies, org_store as store
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace, restart_community
 
@@ -395,32 +394,6 @@ class Learning(TestCase):
                 studies.act(self.db,self.now,"owner",data)
         self.assertEqual(self.read(row)["reports"],0)
 
-    def test_current_weekly_constraint_allows_independent_goals_without_affecting_studies(self):
-        for lead in ("community","engineering"):
-            self.db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
-                call_budget,remaining_calls,status,created_at,updated_at)
-                VALUES(1,%s,'Guide','Review','Read',%s,0,0,'unanswered',%s,%s)""",(lead,NOW+100,NOW,NOW))
-        self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,"end")
-            VALUES(1,'successful_quickstarts',4,%s,%s)""",(NOW,NOW+org_weekly.WEEK))
-        original=tuple(self.db.execute("SELECT * FROM org_experiments").fetchone())
-        for case,goal in ((2,"successful_quickstarts"),(1,"returning_readers")):
-            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,"end")
-                VALUES(%s,%s,3,%s,%s)""",(case,goal,NOW,NOW+org_weekly.WEEK))
-        with self.assertRaises(IntegrityError),self.db.transaction():
-            self.db.execute("""INSERT INTO org_experiments(case_id,goal,target,start,"end")
-                VALUES(1,'successful_quickstarts',8,%s,%s)""",(NOW,NOW+org_weekly.WEEK))
-        self.assertEqual(tuple(self.db.execute("SELECT * FROM org_experiments WHERE id=1").fetchone()),original)
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_experiments").fetchone()[0],3)
-        self.assertEqual(org_weekly.latest(self.db,NOW,case_id=2)["goal"],"successful_quickstarts")
-        self.assertEqual(org_weekly.latest(self.db,NOW,case_id=1)["goal"],"returning_readers")
-        # Historical weekly measures do not silently become actor studies or
-        # their evidence. Current Learning remains the explicit study path.
-        self.assertEqual(studies.view(self.db,NOW),[])
-        current=self.due()
-        self.assertEqual((current["status"],current["change_pp"]),("review",20))
-        self.assertEqual(self.db.execute("SELECT count(*) FROM org_experiments").fetchone()[0],3)
-
-
 class Onboarding(TestCase):
     """Simulated participants exercise the real consent and withdrawal handlers offline."""
 
@@ -440,24 +413,22 @@ class Onboarding(TestCase):
         with store.database(self.f.path,write=True) as db:
             return studies.act(db,self.f.now,actor,data)
 
-    def begin(self,project,metric="onboarding_completion"):
-        proposal=self.action("spanish-examples","propose",title="Spanish zkSYS guide",
-            hypothesis="A visible Tanenbaum label helps readers choose the testnet.",
-            source="community",subject=project,metric=metric,method="Only change the network label in the tutorial.",
+    def begin(self,project,metric="question_resolution"):
+        proposal=self.action("spanish-examples","propose",title="Community response guide",
+            hypothesis="Clearer instructions help resolve questions.",
+            source="community",subject=project,metric=metric,method="Only change the answer guidance.",
             lead_id="community-spanish",collaborators=["developers","marketing","operations"],
-            tools=["zkSYS tutorial","testnet status"],cases=["Spanish first-run setup"],
+            tools=["review guide"],cases=["First question"],
             minimum=5,threshold=10,consequential=True,artifact="activity",
-            stop_rule="Stop during a verified endpoint failure.")
+            stop_rule="Stop if guidance is unavailable.")
         return self.action("coordinator","start",proposal,reviewers=["protocol-research","engineering-tools"])
 
-    def period(self,people,project,*,completions,resolved,returns):
+    def period(self,people,project,*,resolved,returns):
         f=self.f
         for index,user in enumerate(people):
             if index:
                 f.invite(user,project)
             f.submit(user,"join",consent=True,credit=f"Private name {index}")
-            f.submit(user,"attempt")
-            f.submit(user,"outcome",step="completed" if index<completions else "network")
             f.submit(user,"question",body="Private question about the menu.")
             member=f.member(user)
             question=member["posts"][0]["id"]
@@ -477,31 +448,31 @@ class Onboarding(TestCase):
         f=self.f
         control,trial=f.viewers[:6],f.viewers[6:]
         previous=f.invite(control[0])
-        self.period(control,previous,completions=2,resolved=3,returns=1)
+        self.period(control,previous,resolved=3,returns=1)
         f.now+=7*store.DAY
         project=f.invite(trial[0],baseline=previous)
         rows=[self.begin(project,metric) for metric in studies.METRICS]
         for actor in ("owner","community-spanish"):
             with self.assertRaises(PermissionError):
                 self.action(actor,"observe",rows[0],**SAMPLE)
-        self.period(trial,project,completions=5,resolved=5,returns=4)
+        self.period(trial,project,resolved=5,returns=4)
         with store.database(f.path) as db:
             early=studies.get(db,f.now,rows[0]["id"])
             self.assertEqual(early["status"],"running")
             self.assertIsNone(early["meets_threshold"])
-            self.assertEqual(early["observed"]["attempts"],6)
-            self.assertEqual(early["observed"]["first_stops"]["network"],1)
-            self.assertEqual(early["baseline"]["first_stops"]["network"],4)
+            self.assertEqual(early["observed"]["numerator"],5)
+            self.assertEqual(early["observed"]["denominator"],6)
+            self.assertEqual(early["baseline"]["numerator"],3)
         f.now+=7*store.DAY
         restart_community(self,f)
         with store.database(f.path,write=True) as db:
-            self.assertEqual(studies.tick(db,f.now),4)
+            self.assertEqual(studies.tick(db,f.now),3)
             self.assertEqual(studies.tick(db,f.now),0)
             complete={r["metric"]:r for r in studies.view(db,f.now)}
-            self.assertEqual(len(complete),4)
+            self.assertEqual(len(complete),3)
             self.assertTrue(all(r["status"]=="review" and r["meets_threshold"] for r in complete.values()))
-            row=complete["onboarding_completion"]
-            self.assertEqual(row["change_pp"],50)
+            row=complete["question_resolution"]
+            self.assertEqual(row["change_pp"],33.3333)
             self.assertEqual(row["start"],NOW+14*store.DAY)
             self.assertEqual(row["end"],NOW+28*store.DAY)
             self.assertIsNone(row["spend_micros"])
@@ -511,7 +482,7 @@ class Onboarding(TestCase):
             self.assertEqual(complete["question_resolution"]["change_pp"],33.3333)
             for text in ("Private name","Private guidance","Private question","@example.invalid"):
                 self.assertNotIn(text,str(complete))
-            self.assertEqual(studies.summary(db,f.now)["unknown_costs"],4)
+            self.assertEqual(studies.summary(db,f.now)["unknown_costs"],3)
             self.assertEqual(studies.lessons(db,f.now),[])
         for reviewer,reference in (("protocol-research","trial-window-check"),("engineering-tools","guide-v2-replay")):
             row=self.action(reviewer,"review",row,decision="verify",reason="Rechecked the two enrollment windows.",
@@ -536,19 +507,22 @@ class Onboarding(TestCase):
                                 for r in withdrawn))
             self.assertTrue(all(not r["reason"] for r in studies.history(db,f.now,row["id"])))
         with store.database(f.path,write=True) as db:
-            self.assertEqual(studies.tick(db,f.now),4)
+            self.assertEqual(studies.tick(db,f.now),3)
             self.assertEqual(studies.tick(db,f.now+1),0)
         restart_community(self,f)
         with store.database(f.path) as db:
-            self.assertEqual(studies.summary(db,f.now)["counts"],{"withdrawn":4})
+            self.assertEqual(studies.summary(db,f.now)["counts"],{"withdrawn":3})
 
     def test_small_unpaired_cohort_has_no_claim_and_cannot_be_backdated(self):
         f=self.f
         project=f.invite(f.b)
         row=self.begin(project)
         f.submit(f.b,"join",consent=True)
-        f.submit(f.b,"attempt")
-        f.submit(f.b,"outcome",step="completed")
+        f.submit(f.b,"question",body="Where is the guide?")
+        member=f.member(f.b)
+        post=member["posts"][0]["id"]
+        f.act(f.a,"answer",member,body="Try the introduction.",post=post,approved=True)
+        f.submit(f.b,"resolve",post=post)
         with store.database(f.path) as db:
             info=studies.get(db,f.now,row["id"],"marketing")
             self.assertTrue(info["observed"]["suppressed"])
@@ -567,8 +541,11 @@ class Onboarding(TestCase):
         f=self.f
         project=f.invite(f.b)
         f.submit(f.b,"join",consent=True)
-        f.submit(f.b,"attempt")
-        f.submit(f.b,"outcome",step="completed")
+        f.submit(f.b,"question",body="Where is the guide?")
+        member=f.member(f.b)
+        post=member["posts"][0]["id"]
+        f.act(f.a,"answer",member,body="Try the introduction.",post=post,approved=True)
+        f.submit(f.b,"resolve",post=post)
         running=self.begin(project)
         self.assertFalse(running["predeclared"])
         f.now+=14*store.DAY

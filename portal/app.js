@@ -3719,7 +3719,7 @@ function navigate(verified){
       const launcher=$(returningFromWork?"workspace-work":"work-back");
       launcher.focus({preventScroll:true});
       // A fully visible button can still have its focus outline offscreen.
-      if(teamEnabled)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(document.activeElement===launcher)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
     }
     else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){

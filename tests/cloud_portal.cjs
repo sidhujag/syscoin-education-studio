@@ -49754,6 +49754,12 @@ for(const width of [320,1180])for(const mode of ["settings","review","settings F
    assert.equal(new URL(p.url()).hash,"#"+hash);
    assert.equal(await selector.innerText(),label);
  };
+ const placement=async target=>assert.deepEqual(await target.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focus:document.activeElement===el,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ }),{focus:true,full:true,hit:true});
+
  if(mode==="cancel Settings"){
    await f.inspect("New permission");await selectGrantMember(p,"eng");
    const evidence=p.locator(grantForm+"[name=evidence]");
@@ -49767,6 +49773,7 @@ for(const width of [320,1180])for(const mode of ["settings","review","settings F
  }
  await work.press("Enter");await current(back,expected,"activity");
  await p.waitForSelector("#work-back:focus");
+ await placement(back);
  if(mode==="settings Forward"){
    await p.goBack();await current(work,"Work",source);
    await p.goForward();await current(back,expected,"activity");
@@ -49798,12 +49805,7 @@ for(const width of [320,1180])for(const mode of ["settings","review","settings F
    assert.deepEqual(posts,[]);return;
  }
  await back.press("Enter");await current(work,"Work",source);
- const placement=await work.evaluate(async el=>{
-   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
-   return {focus:document.activeElement===el,full:elementPlacement(el)?.full,
-     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
- });
- assert.deepEqual(placement,{focus:true,full:true,hit:true});
+ await placement(work);
  if(permissions)assert.ok(!await p.locator("#permissions").evaluate(el=>el.open),"Do not reopen a former Settings editor");
  assert.deepEqual(posts,[]);
 });

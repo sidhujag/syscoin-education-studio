@@ -14,6 +14,8 @@ def _typed_args(value):
     from .client_json import number, unique
     try:
         return json.loads(value, object_pairs_hook=unique, parse_float=number, parse_constant=number)
+    except RecursionError:
+        raise argparse.ArgumentTypeError("JSON value is nested too deeply.") from None
     except ValueError as error:
         raise argparse.ArgumentTypeError(str(error) or "Use exact JSON numbers.") from None
 
@@ -306,6 +308,12 @@ def main(factory, argv):
     try:
         if args.command == "run" and args.goal == "":
             raise ValueError("Choose a goal ID, or omit --goal to use the oldest ready goal.")
+        if args.command in ("goal", "replan") and args.args is not None:
+            # These values undergo the existing private-data check in the
+            # corresponding method. Refuse an unsafe recursive walk before
+            # selecting the personal store, without changing other choices.
+            from .agent_store import _check
+            _check(args.args)
         if args.command in ("goal", "synthesize") and args.examples is not None:
             args.examples = _typed_args(_read(args.examples))
             if args.command == "goal" and args.examples is None:

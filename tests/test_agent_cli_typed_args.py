@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_cli, agent_models, source_ref
+from studio import agent_cli, agent_cloud, agent_models, source_ref
 from studio.agent import Agent
 
 
@@ -19,11 +19,12 @@ class TypedArguments(TestCase):
             agent_models, "complete", side_effect=AssertionError("No inference needed")))
         self.addCleanup(model.assert_not_called)
 
-    def command(self, *args, factory=Agent):
+    def command(self, *args, factory=Agent, backend=None):
         out, err = StringIO(), StringIO()
+        backend = ["--db", str(self.path)] if backend is None else backend
         with redirect_stdout(out), redirect_stderr(err):
             try:
-                code = agent_cli.main(factory, ["--db", str(self.path), *args])
+                code = agent_cli.main(factory, [*backend, *args])
             except SystemExit as error:
                 code = error.code
         return code, out.getvalue(), err.getvalue()
@@ -133,6 +134,51 @@ class TypedArguments(TestCase):
             path.write_text(json.dumps([dict(input="pkg[zip]", output="zip"),
                                         dict(input="pkg[test]", output="test")]), encoding="utf-8")
             self.assertEqual(self.command(*args)[0], 0)
+
+    def test_recursive_typed_arguments_refuse_cleanly_before_opening_state(self):
+        import sys
+        for command in ("goal", "replan"):
+            for depth in (sys.getrecursionlimit()+100, max(11000,sys.getrecursionlimit()*11)):
+                raw="["*depth+"0"+"]"*depth
+                args=self.input(command,raw)
+                before=self.snapshot()
+                for backend in (None,["--cloud","worker"]):
+                    with self.subTest(command=command,depth=depth,backend=backend):
+                        factory=Mock(side_effect=AssertionError("Opened state"))
+                        with patch.object(agent_cloud,"deployment",side_effect=AssertionError("Opened cloud")) as deploy:
+                            code,out,err=self.command(*args,factory=factory,backend=backend)
+                        self.assertEqual((code,out),(2,""))
+                        self.assertIn("JSON value is nested too deeply.",err)
+                        factory.assert_not_called()
+                        deploy.assert_not_called()
+                        self.assertEqual(self.snapshot(),before)
+            # Keep a deep but supported ordinary input exact, not a new
+            # arbitrary JSON depth allowance or a domain-specific rewrite.
+            depth=min(768,max(1,sys.getrecursionlimit()-160))
+            value=self.accepted(command,"["*depth+"0"+"]"*depth)
+            for _ in range(depth):
+                self.assertIs(type(value),list)
+                self.assertEqual(len(value),1)
+                value=value[0]
+            self.assertEqual(value,0)
+
+    def test_recursive_example_files_refuse_before_either_backend(self):
+        import sys
+        depth=max(11000,sys.getrecursionlimit()*11)
+        path=self.path.parent/"nested.json"
+        path.write_text("["*depth+"0"+"]"*depth,encoding="utf-8")
+        before=self.snapshot()
+        for command in (["goal","Read."],["synthesize","reader","--objective","Read."]):
+            for backend in (None,["--cloud","worker"]):
+                with self.subTest(command=command,backend=backend):
+                    factory=Mock(side_effect=AssertionError("Opened state"))
+                    with patch.object(agent_cloud,"deployment",side_effect=AssertionError("Opened cloud")) as deploy:
+                        code,out,err=self.command(*command,"--examples",str(path),factory=factory,backend=backend)
+                    self.assertEqual((code,out),(2,""))
+                    self.assertEqual(json.loads(err),dict(state="error",reason="JSON value is nested too deeply."))
+                    factory.assert_not_called()
+                    deploy.assert_not_called()
+                    self.assertEqual(self.snapshot(),before)
 
     def test_exact_ordinary_values_and_existing_cli_syntax_error(self):
         valid = '{"count":9007199254740993,"ratio":0.125,"items":[true,null,"résumé"]}'

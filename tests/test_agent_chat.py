@@ -2853,6 +2853,45 @@ class Channels(Scenarios,TestCase):
         self.team.path=self.team.service.swarm.db_path=reopen(self.ws)
         self.ws=self.team.path
 
+    def test_exact_coordination_stamps_reuse_only_this_current_recipient_stay(self):
+        from studio import org_agent_chat, org_coord_events
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        actor=self.ids["Bob"]
+        def emit(count):
+            with self.team.db() as db:
+                applicant=db.execute("SELECT id FROM org_arrivals WHERE member=%s AND state='placed'",
+                                     (actor,)).fetchone()[0]
+                pin=org_agent_chat._stay(db,room,actor)
+                self.assertTrue(pin)
+                revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+                # Bulk equivalent of already committed channel facts for this
+                # one recipient stay: no model, new membership or receipt slot.
+                return [org_coord_events.emit(db,self.team.now,self.ids["Ada"],"channel.agreement",
+                    f"group:{room}",revision,dict(concluded=bool(i%2)),{applicant:pin}) for i in range(count)]
+        ids=emit(32)
+        visible=org_coord_events.visible
+        def scalar(*args,**kwargs):
+            kwargs.pop("_channel_memo",None)
+            return visible(*args,**kwargs)
+        with patch.object(org_coord_events,"visible",side_effect=scalar):
+            expected=self.bob.event_stamps(ids)
+            page=self.bob.events(after=ids[0]-1,limit=20)
+        self.assertEqual(set(expected),set(ids))
+        with patch.object(org_agent_chat,"_placed",wraps=org_agent_chat._placed) as placements, \
+             patch.object(org_agent_chat,"_stay",wraps=org_agent_chat._stay) as stays:
+            self.assertEqual(self.bob.event_stamps(ids),expected)
+            self.assertEqual((placements.call_count,stays.call_count),(1,1))
+        self.assertEqual(self.bob.events(after=ids[0]-1,limit=20),page)
+        # The next signed check is independently current. Removing and
+        # rejoining never makes an old audience pin usable again.
+        self.ada.chat.remove(self.ada.chat.get(room),actor,operation="coord-memo-remove")
+        self.assertEqual(self.bob.event_stamps(ids),{})
+        self.join(room,self.ada,self.bob,"coord-memo-rejoin")
+        self.assertEqual(self.bob.event_stamps(ids),{})
+        fresh=emit(1)
+        self.assertEqual(set(self.bob.event_stamps(ids+fresh)),set(fresh))
+
     def test_exact_event_stamps_read_one_snapshot_during_concurrent_withdrawal(self):
         import threading
         from concurrent.futures import ThreadPoolExecutor

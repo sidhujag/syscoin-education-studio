@@ -385,7 +385,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
             except ValueError:
                 pass
         for item in dict.fromkeys(requests):
-            memory.commit(db,item,agent_local.now(),accepted=accepted and item==initial and not local_check)
+            memory.commit(db,item,agent_local.now(),accepted=accepted and item==initial)
 
     def result(state, *, block=False):
         if block:

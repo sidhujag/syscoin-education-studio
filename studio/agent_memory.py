@@ -2098,10 +2098,15 @@ def commit(db, request, now, *, accepted=True, iteration=None):
         return
     accepted=(accepted and pending_context_current(db,request)
               and pending_contexts_current(db,data.get("related_context",())))
+    cues = [(request,data)]
     for related in data.get("related_context",()):
-        db.execute("""DELETE FROM agent_pending_insights WHERE request=? AND checksum=''
-            AND (event=0 OR event=(SELECT event FROM agent_pending_insights WHERE request=?))""",
-            (related,request))
+        row=db.execute("""DELETE FROM agent_pending_insights WHERE request=? AND checksum=''
+            AND (event=0 OR event=(SELECT event FROM agent_pending_insights WHERE request=?))
+            RETURNING data""", (related,request)).fetchone()
+        if accepted and row:
+            context=json.loads(row[0])
+            if context["scope"]==data["scope"] and context["revision"]==data["revision"]:
+                cues.append((related,context))
     db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
     if accepted and iteration and data.get("observation_source"):
         # A local attention proposal is valid only in the exact completed
@@ -2174,25 +2179,32 @@ def commit(db, request, now, *, accepted=True, iteration=None):
             and _valid(db,dict(local_records=data.get("local_records",{})))
             and data["scope"] in ("personal", owner(db))
             and perspectives_current(db, data["scope"], data.get("perspectives"))):
-        if delivery := data.get("delivery"):
-            # Keep only a category. A recovered receipt cannot revive an
-            # expired feeling or overtake a newer observation.
-            db.execute("""CREATE TABLE IF NOT EXISTS agent_delivery_style(
-                id INTEGER PRIMARY KEY CHECK(id=1), feeling TEXT, seat TEXT,
-                revision INTEGER, at INTEGER, turn INTEGER)""")
-            db.execute("""INSERT INTO agent_delivery_style
-                SELECT 1,?,?,?,r.started,r.rowid FROM agent_model_runs r JOIN person USING(actor)
-                WHERE request_id=? AND r.state='completed'
-                ON CONFLICT(id) DO UPDATE SET feeling=excluded.feeling, seat=excluded.seat,
-                revision=excluded.revision, at=excluded.at, turn=excluded.turn
-                WHERE excluded.turn>turn""", (*delivery, data["revision"], request))
-        if style:=data.get("performance"):
-            db.execute("""CREATE TABLE IF NOT EXISTS agent_performance_style(
-                id INTEGER PRIMARY KEY CHECK(id=1),style TEXT,seat TEXT,revision INTEGER,turn INTEGER)""")
-            db.execute("""INSERT INTO agent_performance_style SELECT 1,?,?,?,r.rowid FROM agent_model_runs r JOIN person USING(actor)
-                WHERE request_id=? AND r.state='completed' ON CONFLICT(id)
-                DO UPDATE SET style=excluded.style,seat=excluded.seat,revision=excluded.revision,turn=excluded.turn
-                WHERE excluded.turn>turn""",(*style,data["revision"],request))
+        # Each cue uses its originating model turn. The existing row order
+        # check makes the newest explicit cue win, including on a late receipt.
+        for origin,context in cues:
+            _delivery_cues(db,origin,context)
         if data["scope"]=="personal":
             _remember(db,digest(["reflection",request]),"personal",data["draft"],now)
             compact(db,now)
+
+
+def _delivery_cues(db,request,data):
+    if delivery := data.get("delivery"):
+        # Keep only a category. A recovered receipt cannot revive an
+        # expired feeling or overtake a newer observation.
+        db.execute("""CREATE TABLE IF NOT EXISTS agent_delivery_style(
+            id INTEGER PRIMARY KEY CHECK(id=1), feeling TEXT, seat TEXT,
+            revision INTEGER, at INTEGER, turn INTEGER)""")
+        db.execute("""INSERT INTO agent_delivery_style
+            SELECT 1,?,?,?,r.started,r.rowid FROM agent_model_runs r JOIN person USING(actor)
+            WHERE request_id=? AND r.state='completed'
+            ON CONFLICT(id) DO UPDATE SET feeling=excluded.feeling, seat=excluded.seat,
+            revision=excluded.revision, at=excluded.at, turn=excluded.turn
+            WHERE excluded.turn>turn""", (*delivery, data["revision"], request))
+    if style:=data.get("performance"):
+        db.execute("""CREATE TABLE IF NOT EXISTS agent_performance_style(
+            id INTEGER PRIMARY KEY CHECK(id=1),style TEXT,seat TEXT,revision INTEGER,turn INTEGER)""")
+        db.execute("""INSERT INTO agent_performance_style SELECT 1,?,?,?,r.rowid FROM agent_model_runs r JOIN person USING(actor)
+            WHERE request_id=? AND r.state='completed' ON CONFLICT(id)
+            DO UPDATE SET style=excluded.style,seat=excluded.seat,revision=excluded.revision,turn=excluded.turn
+            WHERE excluded.turn>turn""",(*style,data["revision"],request))

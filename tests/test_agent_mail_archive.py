@@ -219,6 +219,38 @@ class Archive(TestCase):
     def test_lost_silent_read_releases_context_without_posting(self):
         self._local_pages(lost=True, audience="group", silent=True)
 
+    def _lookup_feeling(self, lost):
+        from studio import agent_local, agent_memory
+        c = self.fixture(mail.Context)
+        c.actor.memory(enabled=True)
+        note = c.actor.remember("Magnolia private decision.")
+        c.f.owner(body=QUESTION)
+        c.model.side_effect = [
+            memory.offer(dict(query="", cursor="", open=[note]), action="history", feeling="warm"),
+            memory.offer(ANSWER, feeling="curious"),
+        ]
+        self.assertEqual(c.wake(cold=True), "ready")
+
+        def send(packet):
+            result = c.p.exchange(packet)
+            if lost and packet["action"] == "deliver":
+                raise TimeoutError("Lost committed reply")
+            return result
+
+        self.assertEqual(c.wake(cold=True, send=send), "check slot" if lost else "completed")
+        self.assertEqual(c.wake(cold=True), "idle")
+        self.assertEqual(c.model.call_count, 2)
+        self.assertEqual(len(c.requests("deliver")), 1)
+        with c.actor.store() as db:
+            self.assertEqual(agent_memory.recent_mood(db, agent_local.now())["feeling"], "curious")
+            self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
+
+    def test_completed_answer_cue_follows_the_lookup(self):
+        self._lookup_feeling(False)
+
+    def test_recovered_answer_cue_follows_the_lookup(self):
+        self._lookup_feeling(True)
+
     def test_local_history_compaction_does_not_sweep_another_turn(self):
         from studio import agent_inference
         c = self.fixture(mail.Context)

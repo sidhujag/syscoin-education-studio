@@ -4,11 +4,13 @@ The exchange owns authentication and the write transaction. Mail is never a
 decision, a task result or a request for the workspace to pay for inference.
 """
 
+import re
+
 from . import org_roster
 from . import org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
 from . import org_store as store
 from .agent_store import digest, identifier
-from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, mail_text as _text
+from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, automatic_reply, mail_text as _text
 
 
 _REPLY = {"event", "body", "source"}
@@ -19,7 +21,8 @@ _RECALL = {"recall", "recall_check"}
 def concurrent(action, data):
     """Only a bounded current inbox read or a plain explicit read receipt."""
     if action == "poll":
-        return set(data) in (set(), {"groups_after"}, {"delivered", "checksum"},
+        return set(data) in (set(), {"groups_after"}, {"mail_after"}, {"mail_after","groups_after"},
+                             {"event","source"}, {"delivered", "checksum"},
                              {"receipt", "checksum"})
     return action == "deliver" and set(data) == _REPLY and data["body"] == ""
 
@@ -377,8 +380,42 @@ def _quote(db, now, applicant, group, event, participants):
         return
 
 
+def _full_pair(sender, recipient):
+    """Both the signed offer and the final transaction count the same unread direction."""
+    return f"""EXISTS(SELECT 1 FROM org_events waiting
+        WHERE waiting.member_id={sender} AND waiting.peer_id={recipient} AND waiting.unread=1
+        LIMIT 1 OFFSET 1)"""
+
+
+def _page_stamp(db, now, actor, head, last):
+    # Appending another owner request to a full private page leaves its
+    # first twelve unchanged. Interrupt a lower-priority scan in that case.
+    latest = None
+    if last["kind"] != "message":
+        latest = db.execute("""SELECT max(id) FROM org_events WHERE peer_id=%s AND member_id='owner'
+            AND kind='message' AND unread=1 AND work_id IS NULL AND created_at<=%s""",
+            (actor,now)).fetchone()[0]
+    return digest([head,last["source"],latest])
+
+
+def _direct_rows(db, query, args, limit):
+    """Fetch in delivery order without buffering the entire unread mailbox."""
+    order = "sender!='owner',quiet,blocked,deferred,NOT requested,id"
+    seek, key = "", ()
+    while True:
+        rows = db.execute(f"""SELECT * FROM ({query}) inbox {seek}
+                             ORDER BY {order} LIMIT %s""", (*args, *key, limit)).fetchall()
+        yield from rows
+        if len(rows) < limit:
+            return
+        last = rows[-1]
+        key = (last["sender"]!="owner", last["quiet"], last["blocked"], last["deferred"],
+               not last["requested"], last["id"])
+        seek = f"WHERE ({order}) > (%s,%s,%s,%s,%s,%s)"
+
+
 def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, media=None, candidates=None,
-              replay_after=None, replay_limit=0, scope=None):
+              replay_after=None, replay_limit=0, scope=None, after=None, positions=None):
     actor = who["id"]
     if scope is not None and (scope.owner or scope.db is not db or scope.actor!=actor or scope.now!=now
                               or replay_after is None and event is not None):
@@ -437,6 +474,20 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             limit=2
         extra += " AND e.id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))"
         args += (store.compact(sorted(candidates)),)
+    if after:
+        lane, key = after
+        if lane == "message":
+            extra += " AND (e.kind='handoff' OR e.id>%s)"
+            args += (key,)
+        elif lane == "handoff":
+            extra += " AND e.kind='handoff' AND e.id>%s"
+            args += (key,)
+        else:
+            extra += " AND FALSE"
+    full = "FALSE"
+    if replay_after is None:
+        full = f"""e.kind='handoff' AND e.reply_to IS NULL AND ({requested} OR NOT({posted}))
+                   AND {_full_pair("e.peer_id","e.member_id")}"""
     quiet=blocked="FALSE"
     if _installed(db,"org_contact_preferences"):
         peer_identity="(SELECT a.identity FROM org_arrivals a WHERE a.member=e.member_id ORDER BY a.id DESC LIMIT 1)"
@@ -455,9 +506,9 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                 ({wants} OR NOT({explicit})) AND {_mode_sql(peer_identity,'%s')}='blocked'"""
             preference_args+=(applicant["identity"],)
         args=(*preference_args,*args)
-    rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
+    query = f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
                e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
-               {quiet} AS quiet, {blocked} AS blocked
+               {quiet} AS quiet, {blocked} AS blocked, {full} AS deferred
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
           WHERE e.peer_id=%s AND e.unread=1{time_guard}
           AND e.work_id IS NULL AND l.inferred=0
@@ -469,8 +520,11 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}""", args)
+          {extra}"""
+    rows = (db.execute(query + " ORDER BY e.id", args) if replay_after is not None
+            else _direct_rows(db, query, args, limit))
     direct = []
+    full_events = set()
     private = False
     for row in rows:
         item = dict(row)
@@ -495,6 +549,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         # a request route (e.g. onboarding) can still be answered by hand.
         needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
         blocked = item.pop("blocked")
+        if item.pop("deferred"):
+            full_events.add(row["id"])
         item["can_reply"] = owner or bool(not blocked and not row["reply_to"] and (needs_reply or not signed))
         if not owner and item["can_reply"] and (not needs_reply or quiet):
             item["manual_only"] = True
@@ -532,6 +588,10 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             if item["sender"]=="owner" and (destination:=org_meet_chat.destination(db,actor,item["id"],now)):
                 item["reply_audience"] = dict(channel="Meet",reference=destination)
             item["source"] = digest([applicant["reference"], actor, epoch, item])
+            # Temporary backpressure changes neither the required reply nor
+            # its source. A previously completed answer remains recoverable.
+            if item["id"] in full_events and item["can_reply"]:
+                item["reply_deferred"] = True
             if (card_audience and item["id"] in card_questions and not item.get("reply_audience")
                     and not item.get("media")):
                 item["reply_card"]=digest([item["source"],card_audience])
@@ -547,7 +607,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         # Keep the owner request unread and all private mail out of this result.
         direct = []
         private = False
-    reserved = sum(m["can_reply"] and not m.get("manual_only") for m in direct)
+    reserved = sum(map(automatic_reply, direct))
     if replay_after is None and (private or reserved == limit):
         yield from direct
         return
@@ -556,9 +616,11 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     participants = _installed(db, "org_people_channels")
     if replay_after is not None:
         replay_after=max(replay_after,applicant["placed_after"])
-    routes = org_replies.pending(db, now, actor=actor, after=replay_after, incoming_groups=True, events=candidates,committed=replay_after is not None)
-    if replay_after is not None:
-        routes = sorted(routes,key=lambda r:r["event"])
+        routes = sorted(org_replies.pending(db, now, actor=actor, after=replay_after,
+            incoming_groups=True, events=candidates, committed=True),key=lambda r:r["event"])
+    else:
+        position = (lane == "priority", key) if after and lane in ("priority","group") else None
+        routes = org_replies.inbox_routes(db, now, actor, limit, position, {event} if event else candidates)
     for route in routes:
         key = route["event"]
         if replay_after is not None and key<=max(replay_after,applicant["placed_after"]):
@@ -608,6 +670,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             from . import org_people_chat
             item["subject"] = org_people_chat.subject(db, route["sender"])
         groups.append(item)
+        if positions is not None:
+            positions[key] = "priority" if route["priority"] else "group"
         if len(groups) + (reserved if replay_after is None else 0) == limit:
             break
     if media and groups:
@@ -756,8 +820,7 @@ def preference(db, applicant, target, mode):
 
 
 def _handoff(db, now, actor, recipient, subject, body, reply=None, *, return_admission=False, scoped_pair=False, pair_admission=None):
-    if db.execute("""SELECT count(*) FROM org_events WHERE member_id=%s AND peer_id=%s AND unread=1""",
-                  (actor, recipient)).fetchone()[0] >= 2:
+    if db.execute("SELECT " + _full_pair("%s", "%s"), (actor, recipient)).fetchone()[0]:
         raise store.Conflict("Two messages are already waiting with this person.")
     indexed = bool(db.execute("SELECT to_regclass('org_handoff_recent')").fetchone()[0])
     # The exact NULL or non-NULL parent is part of the duplicate identity.
@@ -941,26 +1004,59 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                 return org_arrival_context.recall(db, now, who, applicant, msg, data["recall"], media=media)
             return org_arrival_context.read(db, now, who, applicant, msg, data["lookup"],
                                             intent=intent, vector=vector)
-        if set(data) == {"media_previews"}:
+        if set(data) == {"event","source"}:
+            event = store.integer(data["event"], 1, 2**63-1, "a message")
+            view = dict(enabled=bool(communication), busy=bool(busy), messages=[], contacts=[])
+            if communication and not busy:
+                msg = next(_incoming(db,now,who,applicant,ctl,event,media=media), None)
+                if msg and msg["source"] == data["source"]:
+                    view["messages"].append(msg)
+                    if (ctl["enabled"] and not applicant["sponsor"]
+                            and (private := _private_text(db, now, actor, view["messages"]))):
+                        view["private_text"] = private
+            return view
+        if set(data) in ({"media_previews"}, {"media_previews","mail_after"}):
             from . import org_arrival_media
             if type(data["media_previews"]) is not bool:
                 raise ValueError("Choose whether this worker can receive previews.")
             if not applicant["sponsor"] and (media or not data["media_previews"]):
                 org_arrival_media.advertise(db, applicant, data["media_previews"])
-            data = {}
+            data = {k:v for k,v in data.items() if k != "media_previews"}
         cursor = data.get("groups_after")
-        if data and (set(data) != {"groups_after"} or not isinstance(cursor, str) or len(cursor) != 64):
+        if (set(data)-{"groups_after", "mail_after"} or
+                "groups_after" in data and (not isinstance(cursor, str) or len(cursor) != 64)):
             raise ValueError("Check current messages before requesting group posts.")
+        position = data.get("mail_after")
+        if "mail_after" in data and (not isinstance(position,str)
+                or not re.fullmatch(r"[1-9][0-9]{0,18}:[a-f0-9]{64}", position)):
+            raise ValueError("Check the current mail position.")
         inbox = ()
+        head, after = cursor, None
         if communication and not busy:
             if ctl["explicit"] and scope is None:
                 from . import org_peer_access
                 scope=org_peer_access.Scope.current_actors(db,now,actor,small_directory or ())
-            inbox = list(_incoming(db, now, who, applicant, ctl, groups_after=cursor, media=media,
-                              candidates=candidates, scope=scope))
+            # A saved position is only a scheduling hint. Re-open the current
+            # head so a new owner request or a changed audience takes priority.
+            def current(**options):
+                return list(_incoming(db, now, who, applicant, ctl, media=media,
+                                      candidates=candidates, scope=scope, **options))
+            if position:
+                key, stamp = position.split(":")
+                key = store.integer(int(key), 1, 2**63-1, "a message")
+                head = _direct_cursor(current())
+                # Re-establish the exact anchor and its priority from current
+                # Studio evidence. The position conveys no delivery authority.
+                positions = {}
+                anchor = next(_incoming(db, now, who, applicant, ctl, key, media=media,
+                                        positions=positions), None)
+                if anchor and automatic_reply(anchor) and stamp == _page_stamp(db,now,actor,head,anchor):
+                    after = positions.get(key, anchor["kind"]), key
+            if not position or after:
+                inbox = current(groups_after=cursor, after=after)
         contacts=[]
         partial=False
-        if not data and candidates is None:
+        if cursor is None and candidates is None and not (after and after[0] in ("priority","group")):
             from . import org_founder, org_peer_access
             independent=not applicant["sponsor"] and org_founder.independent(db)
             # A large organization must not make ordinary inbox transport
@@ -988,6 +1084,11 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
             else:
                 contacts=list(directory.values())
         view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox), contacts=contacts)
+        eligible = [m for m in inbox if automatic_reply(m)]
+        if len(eligible) == _PAGE:
+            last = eligible[-1]
+            stamp = _page_stamp(db,now,actor,head or _direct_cursor(inbox),last)
+            view["mail_after"] = f"{last['id']}:{stamp}"
         if partial:
             view["contacts_partial"]=True
         if (ctl["enabled"] and view["messages"] and not applicant["sponsor"] and

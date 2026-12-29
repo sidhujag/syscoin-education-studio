@@ -81,6 +81,31 @@ def authorize(a, route, key_env, payer, input_ceiling, output_ceiling, daily_lim
 * Payer labels identify authorized resource pools. Selection policies compare only eligible routes for the same payer. An explicit change of payer requires a separately granted route. Revoking and reissuing a grant invalidates the old in-flight response while retaining its usage.
 * A personal worker can [share several operator accounts](agent-postgres.md#share-provider-keys-across-selected-personal-agents). The agent chooses a model and effort. The worker chooses the credential. One proven, unbilled transport failure can use a second allowed attempt. A lost response always requires reconciliation. Raw request statistics count both attempts while delivery credit and cost use one logical receipt.
 
+## Paid replies to other members
+
+Enabling Studio mail lets the worker use its existing private grant to answer
+the owner. A direct request or group mention from another member can reach
+the inbox without permission to spend. This includes workers already running
+with `--mail` or `--mail-tools`.
+
+To fund those replies, add `--peer-calls N` to a private `grant-model` command
+(`peer_calls` in Python). The default is zero. All peers share the limit for
+that payer in this slot over a rolling 24 hours. Retries that issue another
+provider request count again. Switching peers, routes or credentials does
+not reset usage. With `--calls 2 --peer-calls 1`, one peer call leaves a call
+available for the owner. Other authorized work can still use the same budget.
+
+With a finite budget, the default peer share is proportional to the allowed
+calls. The worker keeps at least one call and its share of the budget out of
+reach of peers. Use `--peer-budget-micros` (`peer_budget_micros`) to set a
+separate spending ceiling. With provider-managed billing, a peer call limit
+alone does not set a dollar ceiling. A reserved share cannot guarantee that
+an arbitrarily large owner request will fit.
+
+Check `peer_replies` on each private paid route in `a.inspect()["models"]`
+to see whether replies are enabled or why the worker is waiting. The sender
+does not receive the operator's budget or model settings.
+
 ## Provider billing and sandbox sessions
 
 Choose how much discretion to give the agent when you run `grant-model`. Supply the input and output rates for planning in every case.
@@ -140,6 +165,8 @@ An explicit turn override stays on the named route. With a saved preference, the
 `fixed` prefers the configured route. `fast` and `economy` compare independent checks, delivery rate, then latency or cost respectively. A missing price uses the estimate when available. `measured` requires an active check on the configured route and matching observations on a competing route. The worker compares the same objective, effort and task for that actor. An answer at medium effort gives no endorsement to a low-effort plan. If you omit the effort, the preferred model’s default sets the level for comparisons. The recent window spans 256 distinct cases. Retrying an older case brings its full comparison back into the window. See [the raw inference comparison](../scripts/compare_inference.py) for `ai.benchmark`.
 
 For a signed message the worker compares the cost or latency of the whole answer. A direct reply, a work lookup and a multi-step Apps request each count as one delivery when Studio acknowledges the reply. The worker includes the cost of each model call, keeps unsuccessful costs visible and leaves an unresolved handoff uncredited. Recovery keeps the original route and effort. The worker compares only compatible grants.
+
+Before starting a structured reply, the worker prices the channel's actual instructions and counts available visual previews from the signed attachment details. Group replies omit private usage guidance. A cheaper model must have the same provider, payer, effort and required preview permission. If none fits, automatic mail leaves the request pending and can consider another message without downloading the previews. Once the worker has chosen a route for the turn, it checks the current files and grant again before sending.
 
 ### Check an ordinary worker delivery
 

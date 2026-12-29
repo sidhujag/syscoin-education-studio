@@ -115,7 +115,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     if not preview:
         memory.compact(db, now)
     recent=None
-    if not preview and not getattr(decision,"local_ids",()):
+    if route and not getattr(decision,"local_ids",()):
         # A message's exact current receipt (and any signed recalled event
         # page) is already in its original prompt, never another recent item.
         events=set(frame.recall) if frame else set()

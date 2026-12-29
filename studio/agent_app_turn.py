@@ -56,7 +56,8 @@ class Turn:
 
     def _question(self):
         # A request can be superseded while metadata or model arguments were in flight.
-        inbox = agent_arrival.call(self.agent, "poll", {}, self.transport)
+        from .agent_messages import recheck_inbox
+        inbox = recheck_inbox(self.agent,self.transport,self.msg)
         if inbox["state"] != "placed" or not reply_current(self.msg,inbox["result"]["messages"]):
             raise ValueError("Review the current owner request.")
         recall.recheck(self.agent, self.transport, self.msg, self.initial)

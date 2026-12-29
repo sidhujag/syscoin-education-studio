@@ -150,7 +150,8 @@ def configuration(argv):
                         help="Use the selected private model for initial decisions and optional group replies")
     parser.add_argument("--mail", action="store_true",
                         help="On idle slots, answer one message from the linked Studio using the selected "
-                             "personal model. This is Studio messaging, not external email; it can spend an existing paid grant.")
+                             "personal model. Owner replies can spend an existing paid grant. Paid peer "
+                             "DMs and group replies need grant-model --peer-calls. No external email.")
     parser.add_argument("--mail-tools", action="store_true",
                         help="Enable signed Studio messaging (--mail), not external email, and let a private model check "
                              "one scoped Studio page for an owner DM. A lookup can cost a second model call on a later poll.")

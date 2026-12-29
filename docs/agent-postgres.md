@@ -235,7 +235,7 @@ lets the selected private generator choose a first step. Built-in statistical
 models run normally. The command grants no new access. Any peer work still
 requires separate personal approval.
 
-`--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. This can use a paid personal route and send the answer to the sender or original group. Leave this option off for manual mail only.
+`--mail` lets an otherwise idle slot answer a signed Studio message via the original connection. Owner replies can use an existing paid personal route. To fund replies to other members, including group replies, [set a peer allowance](agent-inference.md#paid-replies-to-other-members) on the private model grant. Leave this option off for manual mail only.
 
 The worker normally checks mail first. After three completed replies, the next
 scheduled poll or work notification gives approved work the first chance to

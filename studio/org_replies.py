@@ -340,7 +340,21 @@ def _linked_answer(db,now,event,member,answer):
     db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s",(now,origin["member_id"]))
 
 
-def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None,committed=False):
+def inbox_routes(db, now, actor, limit, position, events):
+    """Page by the actual sort key, including older non-priority posts.
+
+    Advance over the raw batch even if later lineage checks hide every row.
+    Do not load the whole backlog and its ancestry for a 12-message poll.
+    """
+    page = dict(position=position, limit=limit)
+    while True:
+        yield from pending(db, now, actor=actor, incoming_groups=True, events=events, page=page)
+        if not page.get("next"):
+            return
+        page["position"] = page.pop("next")
+
+
+def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_status=False,rooms=None,after=None,incoming_groups=False,events=None,committed=False,page=None):
     """Use the same visible receipts for scheduling, pagination and delivery."""
     if not _installed(db):
         return []
@@ -357,6 +371,14 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
         cursor += " AND (r.answer IS NOT NULL OR r.member=%(actor)s)"
     if events is not None:
         cursor+=" AND r.event IN (SELECT value::bigint FROM jsonb_array_elements_text(%(events)s::jsonb))"
+    priority="e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q WHERE q.id=r.question AND q.member_id='owner')"
+    seek = ""
+    params = {}
+    if page:
+        params["limit"] = page["limit"]
+        if page["position"]:
+            params["normal"], params["key"] = not page["position"][0], page["position"][1]
+            seek = f" AND (NOT ({priority}),r.event) > (%(normal)s,%(key)s)"
     # Resolve the exact open queue before joining recipient or event
     # metadata. The broad optional historical index must not be scanned
     # again for each current actor, nor should settled events seed the join.
@@ -371,8 +393,7 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
                     JOIN org_members delegate ON delegate.id=child.member
                     WHERE child.question=r.event AND h.member_id=r.member AND child.report IS NULL
                     AND delegate.active=1 AND h.created_at>%(since)s) END AS waiting_until,
-                e.member_id='owner' OR EXISTS(SELECT 1 FROM org_events q
-                    WHERE q.id=r.question AND q.member_id='owner') AS priority,
+                {priority} AS priority,
                 m.id IN (SELECT member_id FROM org_reading) AS reader,e.body,
                 CASE WHEN r.room IS NOT NULL AND r.answer IS NULL THEN e.reply_to END AS parent_post,
                 c.joined_after
@@ -393,10 +414,13 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
           AND ((r.answer IS NULL AND (r.room IS NOT NULL OR
                (%(visibility)s AND parent.room IS NOT NULL AND e.created_at>%(since)s)))
                OR (r.answer IS NOT NULL AND NOT EXISTS (SELECT 1 FROM org_reading reader WHERE reader.member_id=m.id)))
-        ORDER BY priority DESC,r.event""",{"actor":actor,"all":not owner_only,"after":after,
+        {seek} ORDER BY priority DESC,r.event {"LIMIT %(limit)s" if page else ""}""",
+                {**params,"actor":actor,"all":not owner_only,"after":after,
                 "events":store.compact(list(events)) if events is not None else None,
                 "since":now-1800,"visibility":group_status,
                 "rooms":store.compact(list(rooms)) if rooms is not None else None}).fetchall()
+    if page and len(rows) == page["limit"]:
+        page["next"] = rows[-1]["priority"], rows[-1]["event"]
     if not include_waiting:
         rows=[r for r in rows if r["waiting_until"] is None]
     if not rows:

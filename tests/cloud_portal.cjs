@@ -49738,3 +49738,166 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const width of [320,1180])for(const mode of ["restored","refused","newer focus","reader scroll"])
+test("Agent2 cleanup actual keyboard restore "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const n=16;let listReads=0,rows=Array.from({length:n},(_,i)=>({id:"batch-"+i,rooms:1,posts:1,first_message:100+i}));
+ const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.inbox=()=>({unread:0,latest:[]});
+ handlers.cleanup=async data=>{
+   if(!data){listReads++;return {deleted:structuredClone(rows),quiet:[]};}
+   assert.deepEqual(data,{restore:"batch-15"});started.resolve();await held.promise;
+   if(mode==="refused")return {status:409,error:"Stop work and let current turns finish first."};
+   rows=rows.filter(row=>row.id!=="batch-15");
+   return {restored:true};
+ };
+ await p.setViewportSize({width,height:300});await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
+ const chosen=p.getByRole("button",{name:/Restore 1 channel.*#115/});
+ await chosen.waitFor();
+ const section=p.locator("#cleanup-results"),dialog=p.locator("#chat-inbox");
+ // Genuine keyboard progression from the preceding row.
+ await p.getByRole("button",{name:/Restore 1 channel.*#114/}).focus();await p.keyboard.press("Tab");
+ assert.ok(await chosen.evaluate(e=>e===document.activeElement));
+ const read=()=>p.evaluate(()=>{
+  const d=document.querySelector("#chat-inbox"),a=document.activeElement,r=a.getBoundingClientRect(),b=d.getBoundingClientRect();
+  const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+  const x=r.left+r.width/2,y=r.top+r.height/2;
+  return {tag:a.tagName,id:a.id,text:a===document.body?"BODY":a.textContent.slice(0,120),role:a.getAttribute("role"),full:r.height>0&&r.top>=top-1&&r.bottom<=bottom+1,hit:a!==document.body&&a.contains(document.elementFromPoint(x,y)),scroll:d.scrollTop,
+    status:[...document.querySelectorAll("#cleanup-results > [role=status]")].map(e=>e.textContent),clip:[top,bottom],rect:[r.top,r.bottom]};
+ });
+ const before=await read();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");await started.promise;await p.clock.runFor(100);const during=await read();
+ if(mode==="newer focus"){
+   await p.locator("#inbox-close").focus();assert.equal((await read()).id,"inbox-close");
+ }else if(mode==="reader scroll"){
+   // The focused busy receipt is not a command. A deliberate native reader
+   // gesture must win over its pending focus reveal.
+   await p.evaluate(()=>{const d=document.querySelector("#chat-inbox");window.cleanupSettled=false; d.addEventListener("scrollend",()=>window.cleanupSettled=true,{once:true});});
+   await p.keyboard.press(during.scroll>200?"PageUp":"PageDown");
+   await p.clock.runFor(400);
+   await p.waitForFunction(y=>Math.abs(document.querySelector("#chat-inbox").scrollTop-y)>40&&window.cleanupSettled,during.scroll);
+ }
+ const reader=await read();
+ held.resolve();
+ if(mode==="refused")await section.getByRole("button",{name:"Refresh list",exact:true}).waitFor();
+ else await p.waitForFunction(()=>document.querySelectorAll("#cleanup-results > button").length===15);
+ const after=await read();await p.keyboard.press("Tab");const next=await read();
+ console.log("CLEANUP_RESTORE_KEYBOARD",JSON.stringify({width,mode,before,during,reader,after,next,listReads,posts:posts.map(r=>r.body)}));
+ assert.deepEqual(posts,[{op:"cleanup",body:{restore:"batch-15"}}]);
+ assert.equal(listReads,mode==="refused"?1:2);
+ if(mode==="newer focus")assert.equal(after.id,"inbox-close");
+ else{
+   assert.equal(during.role,"status","Accepted keyboard activation parks a real busy status.");
+   assert.equal(during.text,"Restoring this batch…");assert.ok(during.full&&during.hit,JSON.stringify(during));
+   assert.equal(after.role,"status");
+   assert.equal(after.text,mode==="refused"?"Stop work and let current turns finish first.":"Restored this batch.");
+   if(mode==="reader scroll"){assert.ok(Math.abs(after.scroll-reader.scroll)<=1,JSON.stringify({reader,after}));}
+   else assert.ok(after.full&&after.hit,JSON.stringify(after));
+   if(mode==="refused")assert.equal(next.text,"Refresh list");
+ }
+});
+
+for(const width of [320,1180])test("Agent2 independent cleanup newer archive summary during held refresh "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ await p.setViewportSize({width,height:300});
+ const first=emptyArchivePage(3),current=emptyArchivePage(2,true,"b".repeat(64));
+ const request=Promise.withResolvers(),finish=Promise.withResolvers();let gets=0;
+ t.after(()=>finish.resolve());
+ handlers.inbox=()=>({unread:0,latest:[]});
+ handlers.cleanup=async data=>{
+   if(data){assert.deepEqual(data,{archives:first.digest,selected:[first.rows[0].key]});return {deleted:"batch",count:1};}
+   if(++gets===1)return {deleted:[],empty_archives:first};
+   request.resolve();await finish.promise;
+   return {deleted:[{id:"batch",rooms:1,posts:1,first_message:41}],empty_archives:current};
+ };
+ const panel=await openEmptyArchives(p,open);
+ await panel.locator("input").first().check();
+ const remove=panel.getByRole("button",{name:"Delete selected (1)",exact:true});
+ await remove.focus();p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");await request.promise;
+ const pending=p.locator('#cleanup-results [role="status"]').filter({hasText:"Checking recent chats…"});
+ await pending.waitFor();assert.ok(await pending.evaluate(el=>el===document.activeElement));
+ const old=panel.locator(":scope > summary"),original=await old.elementHandle();
+ // This reader uses a newer, genuine Tab to the retained disclosure.
+ await p.keyboard.press("Tab");
+ assert.ok(await old.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().height>0&&el.matches(":focus-visible")));
+ const before=await old.evaluate(el=>({text:el.textContent,active:el===document.activeElement}));
+ finish.resolve();
+ const next=panel.locator(":scope > summary").filter({hasText:"Empty archives (2)"});
+ await next.waitFor();
+ await p.waitForFunction(el=>!el.isConnected,original);
+ const after=await p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect(),d=document.querySelector("#chat-inbox"),b=d.getBoundingClientRect();
+   return {tag:a.tagName,text:a===document.body?"BODY":a.textContent.slice(0,100),activeInside:d.contains(a),
+     visible:r.bottom<=Math.min(innerHeight,b.bottom-d.clientTop)+1&&r.top>=Math.max(0,b.top+d.clientTop)-1};});
+ console.log("CLEANUP_NEWER_SUMMARY",JSON.stringify({width,before,after,gets,posts:posts.map(x=>x.op)}));
+ assert.equal(gets,2);assert.deepEqual(posts,[{op:"cleanup",body:{archives:first.digest,selected:[first.rows[0].key]}}]);
+ assert.ok(after.activeInside,"Newer deliberate current reader must remain in open Inbox when its retained summary refreshes.");
+ assert.ok(after.text.includes("Empty archives (2)")||after.text==="Moved 1 empty archive to Trash."||after.text==="Clean up conversations",JSON.stringify(after));
+});
+
+for(const width of [320,1180])for(const mode of ["quiet","removed","read refusal","reader scroll"])
+test("Agent2 cleanup newer disclosure "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ await p.setViewportSize({width,height:300});
+ const quiet=mode==="quiet",first=emptyArchivePage(mode==="removed"?1:3),
+   current=emptyArchivePage(2,true,"b".repeat(64));
+ const quietRows=Array.from({length:3},(_,i)=>({title:"Quiet room "+i,group_id:40+i,sender:"eng",preview:"Quiet synthetic post",key:"room-"+i}));
+ const trash=Array.from({length:16},(_,i)=>({id:"batch-"+i,rooms:1,posts:1,first_message:100+i}));
+ const request=Promise.withResolvers(),finish=Promise.withResolvers();let gets=0;
+ t.after(()=>finish.resolve());
+ handlers.inbox=()=>({unread:0,latest:[]});
+ const expected=quiet?{restore:"batch-15"}:{archives:first.digest,selected:[first.rows[0].key]};
+ handlers.cleanup=async data=>{
+   if(data){assert.deepEqual(data,expected);return quiet?{restored:true}:{deleted:"batch",count:1};}
+   if(++gets===1)return quiet?{deleted:trash,quiet:quietRows}:{deleted:trash,empty_archives:first};
+   request.resolve();await finish.promise;
+   if(mode==="read refusal")return {status:503,error:"Current archive read unavailable."};
+   return quiet?{deleted:trash.slice(0,-1),quiet:quietRows.slice(1)}:
+     {deleted:[{id:"batch",rooms:1,posts:1,first_message:41},...trash],
+       ...(mode==="removed"?{}:{empty_archives:current})};
+ };
+ if(quiet){
+   await open("/#activity");await p.click("#open-inbox");await p.click("#organize>summary");
+   await p.getByRole("button",{name:/Restore 1 channel.*#115/}).focus();await p.keyboard.press("Enter");
+ }else{
+   const panel=await openEmptyArchives(p,open);
+   await panel.locator("input").first().check();
+   await panel.getByRole("button",{name:"Delete selected (1)",exact:true}).focus();
+   p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");
+ }
+ await request.promise;
+ const pending=p.locator('#cleanup-results [role="status"]').filter({hasText:"Checking recent chats…"});
+ await pending.waitFor();assert.ok(await pending.evaluate(el=>el===document.activeElement));
+ const kind=quiet?"quiet":"archives";
+ const old=p.locator('#cleanup-results > details[data-cleanup-kind="'+kind+'"] > summary'),original=await old.elementHandle();
+ await p.keyboard.press("Tab");assert.ok(await old.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const geometry=()=>p.evaluate(()=>{
+   const a=document.activeElement,d=document.querySelector("#chat-inbox"),r=a.getBoundingClientRect(),b=d.getBoundingClientRect();
+   const top=Math.max(0,b.top+d.clientTop),bottom=Math.min(innerHeight,b.top+d.clientTop+d.clientHeight);
+   return {tag:a.tagName,text:a===document.body?"BODY":a.textContent.slice(0,120),open:a.tagName==="SUMMARY"?a.parentElement.open:null,
+     inside:d.contains(a),role:a.getAttribute("role"),full:r.height>0&&r.top>=top-1&&r.bottom<=bottom+1,
+     hit:a!==document.body&&a.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight};
+ });
+ const before=await geometry();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="reader scroll"){
+   await p.evaluate(()=>{const d=document.querySelector("#chat-inbox");window.summarySettled=false;d.addEventListener("scrollend",()=>window.summarySettled=true,{once:true});});
+   await p.keyboard.press("PageDown");await p.clock.runFor(400);
+   await p.waitForFunction(y=>document.querySelector("#chat-inbox").scrollTop>y+40&&window.summarySettled,before.scroll);
+ }
+ const chosen=await geometry();
+ finish.resolve();await p.waitForFunction(el=>!el.isConnected,original);
+ if(mode==="removed")await p.getByText("Moved 1 empty archive to Trash.",{exact:true}).waitFor();
+ else if(mode==="read refusal")await p.getByText("Current archive read unavailable.",{exact:true}).waitFor();
+ else await p.locator('#cleanup-results > details[data-cleanup-kind="'+kind+'"] > summary').filter({hasText:quiet?"Quiet channels (2)":"Empty archives (2)"}).waitFor();
+ const after=await geometry();console.log("CLEANUP_NEWER_DISCLOSURE",JSON.stringify({width,mode,before,chosen,after,gets,posts:posts.map(x=>x.body)}));
+ assert.equal(gets,2);assert.deepEqual(posts,[{op:"cleanup",body:expected}]);assert.ok(after.inside);
+ if(mode==="removed"||mode==="read refusal"){
+   assert.equal(after.role,"status");assert.equal(after.text,mode==="removed"?"Moved 1 empty archive to Trash.":"Current archive read unavailable.");
+ }else{
+   assert.equal(after.tag,"SUMMARY");assert.equal(after.text,quiet?"Quiet channels (2)":"Empty archives (2)");
+   assert.equal(after.open,before.open);
+ }
+ if(mode==="reader scroll")assert.ok(Math.abs(after.scroll-Math.min(chosen.scroll,after.max))<=1,JSON.stringify({chosen,after}));
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="read refusal"){await p.keyboard.press("Tab");assert.equal((await geometry()).text,"Refresh list");}
+});

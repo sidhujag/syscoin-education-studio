@@ -265,7 +265,13 @@ class OwnerCPUInventory(TestCase):
         from unittest.mock import Mock
         from studio import cloud, pg_workspace
         from tests.native_pg_fixture import reopen_workspace
-        cold=reopen_workspace(self,self.i.path)
+        with trace_statements() as repaired:
+            cold=reopen_workspace(self,self.i.path)
+        statement="CREATE INDEX IF NOT EXISTS org_peer_cpu_actor_binding"
+        self.assertEqual(sum(q.startswith(statement) for q in repaired),1)
+        with trace_statements() as reopened:
+            cold=reopen_workspace(self,cold)
+        self.assertFalse(any(q.startswith(statement) for q in reopened))
         with store.database(cold) as db:
             self.assertTrue(index_exists(db,"org_peer_cpu_actor_binding"))
             self.assertEqual(db.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()[0],

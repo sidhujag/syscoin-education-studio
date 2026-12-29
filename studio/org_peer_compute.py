@@ -29,7 +29,9 @@ def installed(db):
 
 
 def install_report_index(db):
-    db.execute("CREATE INDEX IF NOT EXISTS org_peer_cpu_actor_binding ON org_peer_cpu_grants(actor,binding,id)")
+    index = "org_peer_cpu_actor_binding"
+    if db.relation_kinds(index).get(index) != "i":
+        db.execute("CREATE INDEX IF NOT EXISTS org_peer_cpu_actor_binding ON org_peer_cpu_grants(actor,binding,id)")
 
 
 def install(db):

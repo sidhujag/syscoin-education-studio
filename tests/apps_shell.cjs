@@ -4287,14 +4287,19 @@ test("App settings · read the whole refusal and retry · "+role+(mode?" · "+mo
 });
 
 for(const mode of ["touch","follow","scroll away","reason","reason scrolled away","failed read","failed read after Tab",
-  "focus while tools pending","reason refocused while tools pending"])
+  "focus while tools pending","reason refocused while tools pending","wheel back to top while tools pending",
+  "results while tools pending","long error while tools pending"])
 test("App permission refusal stays readable through a refresh · "+mode,async t=>{
-  const {p,app,requests,writes}=await mount(t,{width:320,height:240});
+  const wheelBack=mode==="wheel back to top while tools pending";
+  const results=mode==="results while tools pending";
+  const {p,app,requests,writes}=await mount(t,{width:320,height:wheelBack?160:results?180:240});
   const reason=mode.startsWith("reason"),late=mode.endsWith("tools pending");
   const follow=mode==="follow"||reason||late;
   const failed=mode.startsWith("failed"),panel=p.locator(".apps-host");
   app.enabled=follow;app.preference_stamp="old";
-  const text="App access changed. Refresh Apps before changing this setting.";
+  const long=mode==="long error while tools pending";
+  const text="App access changed. Refresh Apps before changing this setting."+
+    (long?" Review the current sharing permissions for this application.".repeat(12):"");
   const notice=panel.getByRole("status").filter({hasText:text}),close=button(panel,"Close Apps");
   const saves=[],held=Promise.withResolvers(),checking=Promise.withResolvers();
   const tools=Promise.withResolvers();
@@ -4315,7 +4320,7 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
     }
     return route.fallback();
   });
-  const readable=()=>notice.evaluate(e=>{
+  const readable=(element=notice)=>element.evaluate(e=>{
     const r=e.getBoundingClientRect(),pane=e.closest(".ap-scroll").getBoundingClientRect();
     return r.height>0&&r.top>=pane.top-0.5&&r.bottom<=pane.bottom+0.5&&
       e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
@@ -4336,21 +4341,61 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
     await p.mouse.move(pane.x+20,pane.y+pane.height/2);await p.mouse.wheel(0,-500);
     await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
   }
+  const pane=panel.locator(".ap-scroll");
+  async function wheel(delta){
+    const box=await pane.boundingBox();
+    // Use the outer gutter, clear of the nested Save error region.
+    await p.mouse.move(box.x+5,box.y+box.height/2);
+    const before=await pane.evaluate(el=>{
+      window.refusalScrollDone=false;
+      el.addEventListener("scrollend",()=>window.refusalScrollDone=true,{once:true});
+      return el.scrollTop;
+    });
+    await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>window.refusalScrollDone&&document.querySelector(".apps-host .ap-scroll").scrollTop!==y,before);
+    return pane.evaluate(el=>el.scrollTop);
+  }
+  if(wheelBack){
+    // Leave the old view partway up, with its refusal out of view.
+    const prior=await pane.evaluate(el=>el.scrollTop);
+    assert.ok(prior>0);
+    assert.ok(await wheel(-Math.round(prior/2))>0);
+    assert.ok(!await readable());
+  }
   const loading=late&&p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="tools");
   held.resolve();
   if(late){
     // The refreshed app shows the refusal before it has finished loading the form.
     await loading;
-    const region=await notice.getByRole("region",{name:"Save error"}).elementHandle();
-    const focused=()=>region.evaluate(el=>el===document.activeElement);
+    const target=wheelBack?panel.locator(".ap-heading"):results?button(panel,"My results"):
+      notice.getByRole("region",{name:"Save error"});
+    const control=await target.elementHandle();
+    const focused=()=>control.evaluate(el=>el===document.activeElement);
     const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
     await paint();
-    for(let i=0;i<8&&!await focused();i++)await nextAction(p);
-    await paint();assert.ok(await focused());assert.ok(await readable());
+    if(wheelBack){
+      assert.ok(await focused());
+      assert.ok(await pane.evaluate(el=>el.scrollTop===0&&el.scrollHeight>el.clientHeight));
+      assert.ok(await wheel(500)>0);assert.ok(await focused());
+      assert.equal(await wheel(-500),0);
+    }else{
+      for(let i=0;i<8&&!await focused();i++)await nextAction(p);
+    }
+    await paint();assert.ok(await focused());assert.ok(await readable(results?target:notice));
     tools.resolve();
     await panel.locator(".ap-form input").first().waitFor();await paint();
-    assert.ok(await focused(),"The same Save error region must keep keyboard focus when the form arrives");
-    assert.ok(await readable(),"Keep the focused refusal in view when the form arrives");
+    assert.ok(await focused(),"Keep focus on the same control when the form arrives");
+    if(wheelBack)assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+    assert.ok(await readable(results?target:notice),"Keep the reading position in view when the form arrives");
+    if(long){
+      assert.ok(await control.evaluate(el=>el.scrollHeight>el.clientHeight));
+      await p.keyboard.press("End");
+      await p.waitForFunction(()=>{
+        const el=document.activeElement;
+        return el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;
+      });
+      assert.ok(await focused()&&await readable(target));
+    }
   }
   if(failed){
     await button(panel,"Browse apps").waitFor();
@@ -4363,10 +4408,54 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   assert.equal(await notice.count(),1);assert.ok(pending,"Show the refusal while checking");
   if(mode.endsWith("away"))assert.equal(await panel.locator(".ap-scroll").evaluate(e=>e.scrollTop),0);
-  else assert.ok(await readable(),"Keep the refusal visible after refreshing the controls");
+  else if(!results)assert.ok(await readable(),"Keep the refusal visible after refreshing the controls");
   assert.deepEqual(saves.map(b=>b.preference_stamp),["old"]);
   assert.equal(app.enabled,follow);assert.equal(app.subscribed,false);
   assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
+});
+
+for(const mode of ["rotate","scroll away","new control"])
+test("App settings · pending access update preserves reading position · "+mode,async t=>{
+  const {p,dm,pick,app,requests,writes,channel,state}=await mount(t,{width:320,height:180});
+  app.preference_stamp="reviewed";
+  await dm();await pick();
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),heading=panel.locator(".ap-heading");
+  const results=button(panel,"My results"),summary=panel.locator(".ap-settings summary");
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const active=target=>target.evaluate(el=>el===document.activeElement);
+  await summary.focus();
+  if(mode==="new control")await p.keyboard.press("Enter");
+  await nextAction(p,mode!=="new control");await paint();
+  assert.ok(await active(mode==="new control"?button(panel,"Follow updates"):results));
+  if(mode==="scroll away"){
+    const box=await pane.boundingBox();
+    await pane.evaluate(el=>el.addEventListener("scrollend",()=>window.readingSettled=true,{once:true}));
+    await p.mouse.move(box.x+7,box.y+box.height/2);await p.mouse.wheel(0,1200);
+    await p.waitForFunction(()=>{
+      const el=document.querySelector(".apps-host .ap-scroll");
+      return window.readingSettled&&el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;
+    });
+  }
+  const prior=await pane.evaluate(el=>el.scrollTop);
+  const held=Promise.withResolvers(),loading=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  state.hook=async b=>{if(b.action==="tools"){loading.resolve();await held.promise;}};
+  app.preference_stamp="current";channel.app_revision++;await p.clock.fastForward(6500);
+  await loading.promise;await paint();assert.ok(await active(heading));
+  if(mode==="rotate")await resizeViewport(p,1180,180);
+  if(mode==="new control"){
+    for(let i=0;i<8&&!await active(results);i++)await nextAction(p);
+    assert.ok(await active(results));
+  }else assert.ok(await active(heading));
+  held.resolve();await panel.locator(".ap-form input").first().waitFor();await paint();await paint();
+  assert.ok(await active(results));
+  if(mode==="scroll away")assert.equal(await pane.evaluate(el=>el.scrollTop),prior);
+  else assert.ok(await results.evaluate(el=>{
+    const b=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+  }));
+  assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(b=>["call","share","vote","respond","preferences"].includes(b.action)));
 });
 
 for(const [role,width] of [["owner",320],["participant",1180]])

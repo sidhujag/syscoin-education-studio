@@ -668,7 +668,7 @@ export function createApps(host){
   const formOpen=new MutationObserver(placeFormActions);
   // Reparenting a button during a key press would discard its focus.
   bar.addEventListener("focusout",scheduleFormLayout);
-  let settingsReader,movingSettings=false;
+  let settingsReader,movingFocus=null,restoredOffscreen=null;
   function stopSettingsReader(){
     settingsReader?.close();settingsReader=null;
   }
@@ -682,14 +682,16 @@ export function createApps(host){
     footerFrame=undefined;
     main.replaceChildren(...children);
   }
-  body.addEventListener("focusout",()=>{if(!movingSettings)stopSettingsReader();});
+  body.addEventListener("focusout",()=>{if(!movingFocus)stopSettingsReader();});
   body.addEventListener("focusin",({target,relatedTarget})=>{
-    if(movingSettings||!target.matches(":focus-visible")||
-       !target.closest(".ap-settings,.ap-form,.ap-bar")||!main.querySelector(".ap-settings"))return;
+    // A form footer can shorten the entire pane, including controls
+    // reached above the form while its operations were still loading.
+    if(movingFocus||target===body||!target.matches(":focus-visible")||!main.querySelector(".ap-settings"))return;
     // A notice taking focus back from its detail is still the same
     // reading position. Only fresh navigation should reveal it offscreen.
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
-    settingsReader=ownedReader(target,{port:body,revealOrigin:returning?undefined:true,current:()=>body.contains(target)});
+    const revealOrigin=target===restoredOffscreen?false:returning?undefined:true;
+    settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
     settingsReader?.follow();
   });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
@@ -774,6 +776,7 @@ export function createApps(host){
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
+    v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
   }
   function push(view,replace=false,focus){
@@ -1248,6 +1251,10 @@ export function createApps(host){
     // Lists show progress alongside the search field.
     if(!["directory","shared","updates","results"].includes(v.kind))
       main.append(showProgress(loading,"Loading…","Still loading…"));
+    // Content is interactive before its final read settles. A new focus
+    // or a real scroll (even back to the top) supersedes the saved view.
+    const returnReader=returning&&document.activeElement?
+      watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
@@ -1262,10 +1269,12 @@ export function createApps(host){
         "Couldn’t check this receipt. Trying again won’t submit another request.":message(e);
       main.append(hint(notice),button("Try again",()=>paint(),"ap-retry"));
     }).finally(()=>{
+      const restore=returnReader?.reveal();
+      returnReader?.close();
       if(!live(token))return;
       loading.remove();
       if(recover)recoverFocus(main.querySelector(".ap-retry")||title);
-      if(returning){
+      if(restore){
         // Only reopen the freshly authorized view. Retain no old JSON.
         const details=v.jsonOpen&&main.querySelector(".ap-json");
         if(details){details.open=true;details.ontoggle?.();}
@@ -1275,16 +1284,14 @@ export function createApps(host){
           Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus):null;
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
-        // The refreshed notice is usable before the tools arrive. The
-        // old pane may restore its position only while the heading still
-        // owns focus and the reader hasn't scrolled through the new view.
-        if(!refusal||(document.activeElement===title&&!body.scrollTop)){
-          body.scrollTop=v.scroll||0;
-          if(followRefusal&&!elementPlacement(refusal)?.full)
-            refusal.scrollIntoView({block:"nearest",behavior:"instant"});
-        }
+        body.scrollTop=v.scroll||0;
+        if(followRefusal&&!elementPlacement(refusal)?.full)
+          refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
-          control.focus({preventScroll:true});
+          // Reinstating an offscreen focus must not undo a previous scroll.
+          if(v.focusVisible===false)restoredOffscreen=control;
+          try{control.focus({preventScroll:true});}
+          finally{restoredOffscreen=null;}
           if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
         }
       }
@@ -2307,6 +2314,8 @@ export function createApps(host){
     // later changes, but otherwise the footer can cover the focused field
     // for a frame while the operation description arrives.
     placeFormActions();
+    // An already docked bar also takes space when it gains its actions.
+    settingsReader?.resize();
     const returned=current().returned;
     delete current().returned;
     const previous=calls.get(key)??(returned?.key===key&&returned);
@@ -3377,14 +3386,15 @@ export function createApps(host){
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
-      if(receiptReader&&receiptReader.notice===focus)return receiptReader.reader.relocate(setup);
-      if(!settingsReader||!body.contains(focus))return setup();
       // The dialog briefly blurs on a dock change. Preserve the current
       // reader only for the synchronous transfer of this same control.
-      movingSettings=true;
-      try{return settingsReader.relocate(setup);}
-      finally{
-        movingSettings=false;
+      movingFocus=focus;
+      try{
+        if(receiptReader&&receiptReader.notice===focus)return receiptReader.reader.relocate(setup);
+        if(settingsReader&&body.contains(focus))return settingsReader.relocate(setup);
+        return setup();
+      }finally{
+        movingFocus=null;
         if(document.activeElement!==focus)stopSettingsReader();
       }
     },

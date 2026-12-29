@@ -141,8 +141,9 @@
 .ap-setting-copy>[data-measure]::after{content:attr(data-measure)}
 .ap-setting-copy>[data-measure]::before{animation:none}
 .ap-follow .ap-setting-copy{pointer-events:none}
-.ap-settings [role=status]>.ap-setting-copy{position:relative;min-height:2lh}
-.ap-settings .ap-setting-detail{
+/* The same notice can move above Settings after access is refreshed. */
+[role=status]>.ap-setting-copy{position:relative;min-height:2lh}
+.ap-setting-detail{
   position:absolute;inset:0;overflow:auto;overflow-wrap:anywhere;
   scrollbar-width:thin;scrollbar-color:var(--ap-note) transparent;
 }

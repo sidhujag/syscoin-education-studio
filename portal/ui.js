@@ -341,10 +341,12 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
 
 // A surviving focused control may gain a longer current identity during a
 // read. Keep its initial ownership and actual reader motion until rendering.
-export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true}={}){
+export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true,relocating=()=>false}={}){
   const page=port===document.scrollingElement,start=port.scrollTop,guard=new AbortController();
   let owned=true;
-  focused.addEventListener("blur",()=>{owned=false;},{once:true,signal:guard.signal});
+  // A dock can synchronously reparent and refocus the same control.
+  // Its next real blur must still release this reader.
+  focused.addEventListener("blur",()=>{if(!relocating(focused))owned=false;},{signal:guard.signal});
   const reader=watchReaderScroll({events:page?document:port,scrollEvents:page?window:port,
     focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
     position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight)});

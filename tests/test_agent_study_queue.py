@@ -1,11 +1,12 @@
 """Current personal study polls must not revisit terminal work."""
 from contextlib import contextmanager
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_models, agent_peer_work as work
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_peer_placement as fixture
 
 
@@ -183,9 +184,7 @@ class SQLiteStudyQueue(QueueChecks,TestCase):
         self.setup_worker()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL")
-class PostgresStudyQueue(QueueChecks,TestCase):
+class HostedStudyQueue(QueueChecks,TestCase):
     def setUp(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        self.setup_worker(agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32)).slot("personal"))
+        self.setup_worker(agent_cloud.Fleet(operator_directory(self),os.urandom(32)).slot("personal"))

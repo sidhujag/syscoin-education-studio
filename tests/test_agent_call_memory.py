@@ -51,7 +51,7 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertEqual([tuple(row) for row in rows],[("first",100),("second",102)])
 
     async def test_late_caption_writer_failure_is_observed_after_valid_terminal(self):
-        from studio.agent_postgres import StoreError
+        from studio.agent_store import StoreError
         for kind,opening,late,error in (("native",self.f.reserve,True,StoreError),
                 ("Anam",self.open,True,StoreError),("native",self.f.reserve,False,TimeoutError)):
             with self.subTest(kind=kind,late=late):

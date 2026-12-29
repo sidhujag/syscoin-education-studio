@@ -7,6 +7,7 @@ from unittest import TestCase
 from studio import (agent_messages, agent_observation_turn, organization, org_agent_history,
                     org_arrival_media, org_channel_media, org_chat, org_people, org_people_chat,
                     org_personal, org_replies, org_task_threads, org_store as store)
+from tests.agent_fixture import operator_directory
 from tests import test_agent_chat as channels
 from tests.native_signed_checks import advance_identity, measured, relations
 
@@ -299,22 +300,19 @@ class ExplicitCommunication(Communication,TestCase):
     pass
 
 
-class EncryptedCommunication(TestCase):
-    def test_cold_encrypted_slot_recovers_original_after_reply_without_model_context(self):
+class HostedCommunication(TestCase):
+    def test_cold_hosted_slot_recovers_original_after_reply_without_model_context(self):
         from studio import agent_arrival, org_arrivals
         from studio.agent import Agent
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
+        from studio.agent_store import Slot
         from tests import test_peer_placement
 
         f=test_peer_placement.Placement()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        pool=f.path.pool
-        with pool.connection() as pg:
-            schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        directory=operator_directory(self)
         key=os.urandom(32)
-        a=Agent.create(Postgres(pool,"raw-communication",key),"Ria")
+        a=Agent.create(Slot(directory,"raw-communication",key),"Ria")
         with f.db() as db:
             invite=org_arrivals.invite(db,f.now,batch=f.batch)
         agent_arrival.join(a,invite,dict(test_peer_placement.PROFILE,name="Ria"),f.exchange)
@@ -331,9 +329,7 @@ class EncryptedCommunication(TestCase):
         agent_messages.deliver(a,original,"Checked the release.",f.exchange,source=msg["source"])
         self.assertEqual(agent_messages.observations(a)["items"],[])
         later=owner("later","A later ordinary question.")
-        fresh=Pool(pool.fixture_dsn,schema=schema)
-        self.addCleanup(fresh.close)
-        cold=Agent(Postgres(fresh,"raw-communication",key))
+        cold=Agent(Slot(directory,"raw-communication",key))
         self.assertEqual(agent_messages.catch_up(cold,f.exchange),"caught_up")
         items=agent_messages.observations(cold, pending=False)["items"]
         old=next(x for x in items if x["id"]==original)

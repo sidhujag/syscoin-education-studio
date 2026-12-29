@@ -1,4 +1,4 @@
-"""Personal worker overlap with encrypted slots and simulated model receipts."""
+"""Personal worker overlap with named slots and simulated model receipts."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
@@ -8,10 +8,10 @@ from threading import Barrier, Event
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_cloud, agent_inference as ai, agent_local, agent_models
 from studio import agent_parallel, agent_store, agent_worker, cloud_usage
 from studio.agent import Agent
-from tests.native_pg_fixture import native_pool
 
 
 A, B = "openai:gpt-6.3-astra", "anthropic:claude-sonnet-5-5"
@@ -23,8 +23,8 @@ class PersonalParallel(TestCase):
         for method in ("socket.socket.connect", "socket.getaddrinfo"):
             self.enterContext(patch(method, side_effect=AssertionError("Stay offline.")))
         self.enterContext(patch.dict(os.environ, TEST_MODEL="synthetic-provider-receipt-only"))
-        pool = native_pool(self)
-        self.fleet = agent_cloud.Fleet(pool, os.urandom(32))
+        directory = operator_directory(self)
+        self.fleet = agent_cloud.Fleet(directory, os.urandom(32))
         self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(self.fleet)))
         self.a = Agent.create(self.fleet.slot("one"), "Maker")
         self.send = self.enterContext(patch.object(agent_models, "complete", wraps=agent_models.complete))

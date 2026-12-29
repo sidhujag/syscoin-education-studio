@@ -3,11 +3,12 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference, agent_iterative, agent_memory, agent_local, agent_models, agent_recall
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_mail_context as conversations
 from tests import test_agent_unified_experience as experiences
@@ -410,20 +411,14 @@ class IterativePageRecoveryCases:
     route="llama:private-history"
 
     def setUp(self):
-        if self.postgres:
+        if self.hosted:
             from secrets import token_bytes
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with pool.connection() as db:
-                schema=db.execute("SELECT current_schema()").fetchone()[0]
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=token_bytes(32)
-            path=Postgres(pool,"private-history",key)
+            path=Slot(directory,"private-history",key)
             def cold():
-                fresh=Pool(pool.fixture_dsn,schema=schema)
-                self.addCleanup(fresh.close)
-                return Agent(Postgres(fresh,"private-history",key))
+                return Agent(Slot(directory,"private-history",key))
             self.cold=cold
         else:
             for method in ("socket.socket.connect","socket.getaddrinfo"):
@@ -813,9 +808,8 @@ class IterativePageRecoveryCases:
 
 
 class LocalIterativePageRecovery(IterativePageRecoveryCases,TestCase):
-    postgres=False
+    hosted=False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresIterativePageRecovery(IterativePageRecoveryCases,TestCase):
-    postgres=True
+class HostedIterativePageRecovery(IterativePageRecoveryCases,TestCase):
+    hosted=True

@@ -3,11 +3,12 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference as ai, agent_models, client_provider
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import provider_fixtures as http
 
 
@@ -166,13 +167,11 @@ class SQLiteRecovery(RecoveryChecks, TestCase):
     pass
 
 
-@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use an isolated loopback PostgreSQL server")
-class PostgresRecovery(RecoveryChecks, TestCase):
+class HostedRecovery(RecoveryChecks, TestCase):
     def setUp(self):
         super().setUp()
-        from tests.pg_fixture import pg_pool
         from studio.agent_cloud import Fleet
-        self.fleet = Fleet(self.enterContext(pg_pool()), os.urandom(32))
+        self.fleet = Fleet(operator_directory(self), os.urandom(32))
 
     def location(self, slot):
         return self.fleet.slot(slot)

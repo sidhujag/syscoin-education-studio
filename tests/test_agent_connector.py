@@ -8,13 +8,14 @@ from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from tests.tool_signatures import sign_release
 from studio import agent_tools, org_portable_tools, org_expenses, org_store
 from studio.agent import Agent
 from studio.agent_connector import Studio, Unavailable
 from studio.agent_store import digest
 from tests import seeded_roster
-from tests.native_pg_fixture import reopen_workspace, native_pool
+from tests.native_pg_fixture import reopen_workspace
 
 
 NOW = 1_800_000_000
@@ -577,24 +578,19 @@ class Connector(TestCase):
 
 class OfflineWithdrawal(TestCase):
     """The other store can disappear while the independent personal worker stays open."""
-    def journey(self, *, postgres):
+    def journey(self, *, hosted):
         root=Path(self.enterContext(TemporaryDirectory()))
         workspace=seeded_roster.init(self,NOW)
         replacement=reopen_workspace(self,workspace)
         self.assertEqual(replacement.record_namespace,workspace.record_namespace)
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            personal=native_pool(self)
+        if hosted:
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=os.urandom(32)
-            with personal.connection() as db:
-                local_schema=db.execute("SELECT current_schema()").fetchone()[0]
-            a=Agent.create(Postgres(personal,"author",key),"Author")
-            b=Agent.create(Postgres(personal,"reader",key),"Reader")
+            a=Agent.create(Slot(directory,"author",key),"Author")
+            b=Agent.create(Slot(directory,"reader",key),"Reader")
             def reopen(agent,slot):
-                pool=Pool(personal.fixture_dsn,schema=local_schema)
-                self.addCleanup(pool.close)
-                return Agent(Postgres(pool,slot,key))
+                return Agent(Slot(directory,slot,key))
         else:
             a=Agent.create(root/"author","Author")
             b=Agent.create(root/"reader","Reader")
@@ -647,8 +643,7 @@ class OfflineWithdrawal(TestCase):
         self.assertEqual({r["operation"]:r["state"] for r in cold.inspect()["selected"]}[denied],"withdrawing")
 
     def test_closed_workspace_pool_leaves_sqlite_actor_withdrawal_pending(self):
-        self.journey(postgres=False)
+        self.journey(hosted=False)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_closed_workspace_pool_leaves_encrypted_actor_withdrawal_pending(self):
-        self.journey(postgres=True)
+    def test_closed_workspace_pool_leaves_hosted_actor_withdrawal_pending(self):
+        self.journey(hosted=True)

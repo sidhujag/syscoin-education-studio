@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival_mail, agent_local, agent_recall, agent_store, agent_tools, source_ref
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_connector, test_agent_decisions, test_arrival_mail
 
 
@@ -560,12 +561,10 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
-class PostgresRecallUpgrade(TestCase):
+class HostedRecallUpgrade(TestCase):
     def setUp(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        self.agent=Agent.create(agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32)).slot("worker"),"Dan")
+        self.agent=Agent.create(agent_cloud.Fleet(operator_directory(self),os.urandom(32)).slot("worker"),"Dan")
 
     test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens=Recall.test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens
     test_exact_legacy_selection_does_not_repeat_live_alias_search=Recall.test_exact_legacy_selection_does_not_repeat_live_alias_search

@@ -55,6 +55,47 @@ class Events(TestCase):
             self.assertTrue(actual[1]["contacts"])
             wide.assert_not_called()
 
+    def test_signed_replay_seeks_unmarked_owner_mail_before_page_budget(self):
+        from unittest.mock import patch
+        from studio import org_arrival_mail, org_arrival_media, org_shared_work
+
+        ids=[self.dm(f"Current plain caption {i}.") for i in range(32)]
+        marked_ids=set(ids[::3])
+        expected=[key for key in ids if key not in marked_ids]
+        safe_page=self.client.events(after=0,limit=20)
+        safe_stamps=self.client.event_stamps(ids)
+        ordinary=self.client.inbox()["result"]["messages"]
+        with self.team.db() as db:
+            for key in marked_ids:
+                # Retained marker without a current attachment: the incoming
+                # text-only guard still holds, but ordinary safe history is
+                # a distinct projection and must not lose its caption.
+                org_arrival_media.mark(db,key)
+        with org_store.database(self.team.path) as db:
+            who=org_store.member(db,self.member)
+            applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                 (self.member,)).fetchone()
+            ctl=org_shared_work.access(db)
+            def replay(limit, candidates=None):
+                return list(org_arrival_mail._incoming(db,self.team.now,who,applicant,ctl,
+                    replay_after=0,replay_limit=limit,candidates=candidates))
+            with patch.object(org_arrival_media,"_marked",wraps=org_arrival_media._marked) as marks:
+                exact=replay(len(ids),ids)
+            self.assertEqual([m["id"] for m in exact],expected)
+            self.assertEqual([call.args[1] for call in marks.call_args_list if call.args[1]],[expected])
+            with patch.object(org_arrival_media,"_marked",wraps=org_arrival_media._marked) as marks:
+                page=replay(5)
+            self.assertEqual(page,exact[:5])
+            self.assertEqual([call.args[1] for call in marks.call_args_list if call.args[1]],[expected[:5]])
+            self.assertTrue(all("media" not in item and "source" not in item for item in exact))
+            text_only=list(org_arrival_mail._incoming(db,self.team.now,who,applicant,ctl))
+            self.assertEqual(text_only,[m for m in ordinary if m["id"] not in marked_ids])
+        # A preview-aware inbox has no current files for these retained
+        # markers. Its ordinary caption and signed history stay unchanged.
+        self.assertEqual(self.client.inbox()["result"]["messages"],ordinary)
+        self.assertEqual(self.client.events(after=0,limit=20),safe_page)
+        self.assertEqual(self.client.event_stamps(ids),safe_stamps)
+
     def test_pages_lost_reply_restart_contiguous_ack_and_no_semantic_read(self):
         room = self.room(["coordinator",self.member])
         ids = []

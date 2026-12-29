@@ -36,6 +36,7 @@ class CrossProvider(TestCase):
         self.addCleanup(c.doCleanups)
         c.setUp()
         self.f = c.f
+        c.on_peer_run = live.finish_opening_context
         self.enterContext(patch.object(client_live, "meeting_sdk", factory))
         self.enterContext(patch.object(agent_live_sdk, "_append_context", personalize))
         self.enterContext(patch.dict(os.environ, TEST_PERSONAL_CLAUDE=KEY))

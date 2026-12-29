@@ -129,6 +129,13 @@ class Frames(TestCase):
                     unpack(malformed)
 
 
+async def finish_opening_context(relay):
+    # Keep the synthetic peer open until the optional startup append
+    # finishes. Admission need not wait for the final fragment in a call.
+    async with asyncio.timeout(1.8):
+        await asyncio.shield(relay._opening_context)
+
+
 class Connection(TestCase):
     def setUp(self):
         self.f = f = setup_fixture(self,hire.Hiring())

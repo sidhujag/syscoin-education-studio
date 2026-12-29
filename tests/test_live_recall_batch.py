@@ -21,6 +21,26 @@ class RecallBatch(TestCase):
         relay.remember_recall(call,value,raw)
         return value
 
+    def test_exact_long_memory_uses_common_cursor_through_live_grant(self):
+        body="Private beginning. "+"Neutral background sentence. "*330+"Private conclusion."
+        note=self.agent.remember(body)
+        sibling=self.agent.remember("Private sibling.")
+        args=dict(query="",cursor="",open=[note,sibling])
+        pieces=[]
+        relay=self.relay()
+        for index in range(2):
+            raw=self.grant.local_recall(json.dumps(args))
+            value=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual(value,raw["result"])
+            self.assertTrue(value["items"])
+            relay.remember_recall(f"part{index}",value,raw)
+            pieces.extend(value["items"])
+            args["cursor"]=value.get("cursor","")
+        self.assertFalse(args["cursor"])
+        self.assertEqual("".join(row["text"] for row in pieces if row["id"]==note),body)
+        self.assertEqual([row["text"] for row in pieces if row["id"]==sibling],["Private sibling."])
+        self.assertEqual(relay.current_tool_results({"part0","part1"}),{"part0","part1"})
+
     def test_identical_pages_share_only_one_boundary(self):
         _,_,key,_=fixture.RecallSources.shared(self)
         relay=self.relay()

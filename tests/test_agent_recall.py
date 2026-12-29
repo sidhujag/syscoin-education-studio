@@ -262,13 +262,22 @@ class Recall(TestCase):
         size = agent_recall._BUDGET-overhead
         content = "界"*(size//3)+"x"*(size%3)
         exact,too_big = a.remember(content),a.remember(content+"x")
-        for key,ids in ((exact,[exact]),(too_big,[])):
-            selector = dict(query="",cursor="",open=[key,sample])
-            with a.store() as db:
-                page,pin = agent_recall.capture_page(db,a,selector)
-                self.assertEqual([row["id"] for row in page["items"]],ids)
+        for key,expected in ((exact,content),(too_big,content+"x")):
+            selector=dict(query="",cursor="",open=[key,sample])
+            recovered=[]
+            for _ in range(3):
+                with a.store() as db:
+                    page,pin=agent_recall.capture_page(db,a,selector)
+                    self.assertLessEqual(len(agent_store.encode(page).encode()),agent_recall._BUDGET)
+                    self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+                recovered.extend(page["items"])
+                if not page.get("cursor"):
+                    break
                 self.assertTrue(page["truncated"])
-                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+                selector["cursor"]=page["cursor"]
+            self.assertFalse(page.get("cursor"))
+            self.assertEqual("".join(row["text"] for row in recovered if row["id"]==key),expected)
+            self.assertEqual([row["text"] for row in recovered if row["id"]==sample],["x"])
 
     def test_old_relevant_evidence_then_newer_correction_same_second(self):
         a = self.agent
@@ -328,8 +337,11 @@ class Recall(TestCase):
         for row in found["items"]:
             self.assertIn("0.200 SYS. Correction: 0.020 SYS. Due Dec. 17 at 10 a.m. PST.", row["text"])
             self.assertTrue(row["excerpt"])
-        self.agent.remember("Evergreen " + "界"*1000 + " not approved")
-        self.assertEqual(self.lookup("Evergreen"), dict(items=[], truncated=True))
+        ident=self.agent.remember("Evergreen " + "界"*1000 + " not approved")
+        found=self.lookup("Evergreen")
+        self.assertEqual([r["id"] for r in found["items"]],[ident])
+        self.assertTrue(found["truncated"] and found["items"][0]["excerpt"])
+        self.assertIn("Evergreen",found["items"][0]["text"])
 
     def test_oversized_new_lines_cannot_hide_earlier_complete_work(self):
         key = self.complete("The pine package failed.")

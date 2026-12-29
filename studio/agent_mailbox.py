@@ -588,21 +588,17 @@ class Tools:
             _require(type(item["at"]) is int and 0<item["at"]<=agent_local.now())
             if hint:=item.get("_optout"):
                 db.execute("INSERT OR IGNORE INTO personal_mail_optouts VALUES(?)",(hint,))
-            # A later screened projection can withdraw the original source
-            # from consideration (including a newly detected private code or
-            # changed routing evidence). Keep a tombstone, never expose the
-            # replacement or resurrect a considered/discarded observation.
+            # Stop replying to changed sources and withhold changed pending
+            # or newly restricted ones. A safe historical reference is what
+            # the actor already saw; a fresh reopen still checks the original.
             source=item.get("source")
             if isinstance(source,str) and len(source)==64:
                 old=db.execute("SELECT id,stamp,payload,pending FROM personal_mail_observations WHERE mailbox=? AND source=?",
                                (_mailbox(p),source)).fetchone()
                 projected=self._projection(p,item)
                 if old and old["payload"] is not None and old["stamp"]!=store.digest(projected):
-                    # Changing reply eligibility retires the draft. A retained
-                    # observation survives only if its actual source is unchanged.
-                    before=json.loads(old["payload"])
-                    def evidence(record):
-                        return {k:v for k,v in record.items() if k not in ("origin","reply_purpose","observed")}
+                    # A current reply must match the original evidence; an
+                    # already retained safe observation is historical experience.
                     # A sender may have claimed the draft before this read.
                     # Retire it only on this side of the atomic dispatch boundary.
                     claiming=db.execute("""SELECT * FROM personal_mail_replies
@@ -611,7 +607,7 @@ class Tools:
                         receipt=_reply_receipt(db,self.agent,claiming["operation"])
                         if not receipt or receipt["state"]=="reserved":
                             _settle_reply_claim(db,self.agent,claiming,stale=True)
-                    if old["pending"] or projected["redacted"] or evidence(before)!=evidence(projected):
+                    if old["pending"] or projected["redacted"]:
                         db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
                     db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
                                (old["id"],))

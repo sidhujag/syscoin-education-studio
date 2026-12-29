@@ -37,6 +37,56 @@ class Reopen(MailFixture):
         self.assertNotIn("_locator", public)
         self.assertNotIn("_content", public)
 
+    def test_provider_revision_holds_reply_but_preserves_retained_reflection(self):
+        import sqlite3
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from studio import agent_mailbox as local,agent_memory as memory,agent_observation_turn as attention,agent_store as store
+        from studio import agent_local
+
+        row=incoming(text="North quay weather. Storm expected overnight.")
+        source=self.batch(row)
+        policy=dict(inbox=INBOX["inbox_id"],address=INBOX["email"],permission="permit",
+                    seat=None,reply_inbound=False,recipients=[],purpose="Research")
+        agent=SimpleNamespace(identity="local-actor")
+        worker=local.Tools(agent)
+        with sqlite3.connect(":memory:") as db, patch.object(agent_local,"now",return_value=AT+1):
+            db.row_factory=sqlite3.Row
+            db.execute("CREATE TABLE person(identity TEXT,epoch INTEGER,paused INTEGER)")
+            db.execute("INSERT INTO person VALUES(?,1,0)",(agent.identity,))
+            local._install(db)
+            memory._install(db)
+            original=worker._projection(policy,source)
+            native=db.execute("""INSERT INTO personal_mail_observations
+                (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,0)""",
+                (local._mailbox(policy),source["source"],policy["permission"],store.encode(original),store.digest(original))).lastrowid
+            scope=("local-mail",agent.identity,policy["permission"])
+            item=attention._item("personal_mail",scope,native,dict(original,id=native),AT)
+            page=dict(source="personal_mail",scope=list(scope),items=[attention.pin_item(item)])
+            origins=dict(observations={store.digest(page):page})
+            memory._remember(db,"lesson","personal",dict(topic="Marine advisory",insight="Check the pier by morning.",
+                summary="Check pier.",importance=1,origins=origins,parents=[],literal_terms=True),AT)
+            before,=memory.review(db,"Marine advisory")
+            self.assertNotIn(row["text"],store.encode(original))
+            # Install a previously committed draft to test retirement on this writer.
+            db.execute("""INSERT INTO personal_mail_replies
+                (operation,goal,decision,observation,stamp,permission,standing,body,state)
+                VALUES('operation','goal','decision',?,'stamp','permit','standing','A draft','ready')""",(native,))
+            changed=dict(row,text="North quay weather. Rain expected.",subject="Updated advisory")
+            worker._suppress(db,policy,[self.batch(changed)])
+            self.assertEqual(memory.review(db,"Marine advisory"),[before])
+            self.assertEqual(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0],store.encode(original))
+            self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("held",None))
+            self.assertIsNotNone(attention.open_observation(db,agent,attention.pin_item(item),retained=True))
+            with self.assertRaises(mail.MailError):
+                self.read(changed,content=source["_content"])
+            self.assertEqual(self.read(row,content=source["_content"]),row["text"])
+            # Explicit restricted classification continues to retire the source
+            # and consequently its exact dependent learned reflection.
+            worker._suppress(db,policy,[self.batch(dict(row,extracted_code="123456"))])
+            self.assertIsNone(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
+            self.assertEqual(memory.review(db,"Marine advisory"),[])
+
     def test_no_private_pointer_for_withheld_or_empty_mail(self):
         for row in (incoming(text="<p>HTML only</p>"), incoming(text=""), incoming(text="x"*32769)):
             item = self.batch(row)

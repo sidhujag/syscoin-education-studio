@@ -94,17 +94,14 @@ class _Attempt:
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), consent TEXT NOT NULL,
                 workspace TEXT DEFAULT '', reference TEXT DEFAULT '',
                 lease TEXT DEFAULT '', deadline INTEGER DEFAULT 0, sequence INTEGER DEFAULT 0,
+                generation INTEGER NOT NULL DEFAULT 0,
                 expires INTEGER DEFAULT 0, proof INTEGER DEFAULT 0, failed INTEGER DEFAULT 0, checked INTEGER DEFAULT 0,
                 joining INTEGER DEFAULT 0, replaced TEXT DEFAULT '[]')""")
             # Keep the pre-dispatch cutoff across lost receipts. No raw code,
             # address, or message enters either table.
             db.execute("""CREATE TABLE IF NOT EXISTS email_pending(
-                reference TEXT PRIMARY KEY, sequence INTEGER NOT NULL, expires INTEGER NOT NULL)""")
-            # Separate private ordering metadata; original enrollment and
-            # lost-challenge receipts are unchanged. No raw mail or codes.
-            db.execute("""CREATE TABLE IF NOT EXISTS email_order(
-                reference TEXT PRIMARY KEY, generation INTEGER DEFAULT 0,
-                attempt_generation INTEGER DEFAULT 0, uncertain INTEGER DEFAULT 0, proof_floor INTEGER DEFAULT 0)""")
+                reference TEXT PRIMARY KEY, sequence INTEGER NOT NULL, expires INTEGER NOT NULL,
+                generation INTEGER NOT NULL DEFAULT 0)""")
             row = _row(db)
             if row and (row["consent"]!=self.consent or not link or row["workspace"]!=link["workspace"]):
                 raise ValueError(_HELD)
@@ -119,9 +116,6 @@ class _Attempt:
             # Reconcile an already signed manual join before expiring its
             # challenge. The invitation can expire after a successful join.
             db.execute("DELETE FROM email_pending WHERE expires<=?",(now,))
-            db.execute("""DELETE FROM email_order WHERE reference NOT IN (SELECT reference FROM email_pending)
-                AND reference NOT IN (SELECT reference FROM email_enrollment)
-                AND reference NOT IN (SELECT value FROM email_enrollment,json_each(email_enrollment.replaced))""")
             if link and link["reference"]:
                 if link["state"] in ("left","declined"):
                     return link["state"]
@@ -154,17 +148,10 @@ class _Attempt:
                     # active reference before committing, keeping its proof.
                     db.execute("UPDATE arrival_link SET reference=?",(row["reference"],))
                     db.execute("UPDATE email_enrollment SET workspace=?",(link["workspace"],))
-                    ref, cutoff, expires, generation, uncertain = self.challenge
-                    db.execute("INSERT OR IGNORE INTO email_pending VALUES(?,?,?)", (ref,cutoff,expires))
-                    if generation:
-                        # On renumbering, preserve the new pre-dispatch cutoff
-                        # even if this challenge's signed receipt is lost.
-                        db.execute("UPDATE email_pending SET sequence=?,expires=? WHERE reference=?",
-                                   (cutoff,expires,ref))
-                        db.execute("""INSERT INTO email_order(reference,attempt_generation,uncertain) VALUES(?,?,?)
-                            ON CONFLICT(reference) DO UPDATE SET attempt_generation=excluded.attempt_generation,
-                            uncertain=excluded.uncertain""",
-                            (ref,generation,int(uncertain)))
+                    # The cutoff and its namespace survive loss of the receipt.
+                    db.execute("""INSERT INTO email_pending(reference,sequence,expires,generation) VALUES(?,?,?,?)
+                        ON CONFLICT(reference) DO UPDATE SET sequence=excluded.sequence,
+                        expires=excluded.expires,generation=excluded.generation""", self.challenge)
                 self.serial = link["serial"]
 
     def __call__(self, packet):
@@ -182,9 +169,8 @@ class _Attempt:
     def poll(self, reader):
         with self.store() as db:
             link, row = wire._link(db), _row(db)
-            pending = dict(db.execute("SELECT reference,sequence FROM email_pending"))
-            ordering = {r["reference"]: (r["generation"],r["attempt_generation"],r["uncertain"],r["proof_floor"])
-                        for r in db.execute("SELECT * FROM email_order")}
+            pending = {ref:(sequence,generation) for ref,sequence,generation in
+                       db.execute("SELECT reference,sequence,generation FROM email_pending")}
         if link["state"] in ("submitted","placed"):
             return wire._send(self,"status",{},self,observe=True)["state"]
         if row["joining"]:
@@ -201,10 +187,9 @@ class _Attempt:
         if len(generations)>1 or any(type(g) is not int or not 0<=g<2**32 for g in generations):
             raise ValueError(_HELD)
         generation = next(iter(generations), 0)
-        if messages and not generation and ordering:
+        if messages and not generation and (row["generation"] or any(g for _,g in pending.values())):
             raise ValueError(_HELD)  # An established IMAP order cannot lose its namespace.
-        original = ordering.get(current[1], (0,0,0,0))[0]
-        renumbered = bool(generation and current[1] and generation!=original)
+        renumbered = bool(generation and current[1] and generation!=row["generation"])
         sequence = 0 if renumbered else row["sequence"]
         records, latest, proof_sequences = {}, sequence, {}
         replaced = set(json.loads(row["replaced"]))
@@ -246,21 +231,19 @@ class _Attempt:
             self.code_deadline = invite["expires"]
             changed = target!=current
             ref = target[1]
-            prior, attempt, uncertain, floor = ordering.get(ref, (0,0,0,0))
             reset = renumbered and not changed
-            old_attempt = bool(generation and ref in pending and attempt!=generation)
-            old_replaced = bool(generation and changed and ref in replaced and prior!=generation)
-            uncertain = old_attempt or old_replaced or bool(ref in pending and uncertain)
             cutoff = sequence
-            if generation and ref in pending and attempt==generation:
-                cutoff = pending[ref]
-            elif reset or old_attempt or old_replaced:
-                cutoff = max(latest,proof_sequences.get(target,0))
+            if ref in pending:
+                before, namespace = pending[ref]
+                cutoff = before if namespace==generation else 0
+            elif reset or renumbered and ref in replaced:
+                # The old cutoff cannot order mail in a new namespace. The
+                # signed current challenge, not a later local expiry, decides
+                # whether an exact proof for this previously attempted ref works.
+                cutoff = 0
             elif changed:
-                # Earlier clients could prematurely mark an active challenge
-                # replaced. A fresh signed receipt can recover that reference.
-                cutoff = pending.get(ref,invite["sequence"] if ref in replaced else
-                                     max(latest,proof_sequences.get(target,0)))
+                # A fresh challenge still establishes a pre-dispatch cutoff.
+                cutoff = invite["sequence"] if ref in replaced else max(latest,proof_sequences.get(target,0))
             proofs = [m for m,t in records.values() if m["stage"]=="proof" and t==target
                       and m["fingerprint"]==self.mark and m["sequence"]>cutoff]
             expires, failed = row["proof"], row["failed"]
@@ -268,7 +251,7 @@ class _Attempt:
                     and (failed or row["checked"]+60>now)):
                 return "delivery failed" if failed else "awaiting proof"
             if changed or reset:
-                self.challenge = ref,cutoff,invite["expires"],generation,uncertain
+                self.challenge = ref,cutoff,invite["expires"],generation
             try:
                 receipt = agent_email_invite.request(self,invite["token"],self)
             except wire.Superseded:
@@ -281,26 +264,19 @@ class _Attempt:
             if receipt["state"]!="claimed" and not self.clock()<expires<=invite["expires"]+59:
                 return "waiting"
             failed = receipt["state"]=="delivery_failed"
-            if reset:
-                floor = max(floor,row["proof"])
-            if uncertain or reset and not row["proof"]:
-                floor = max(floor,expires)
             with self.store(write=True) as db:
                 if changed:
                     replaced.discard(target[1])
                     if current[1]:
                         replaced.add(current[1])
                     db.execute("UPDATE arrival_link SET reference=?",(target[1],))
-                    db.execute("""UPDATE email_enrollment SET reference=?,sequence=?,expires=?,replaced=?""",
-                               (target[1],cutoff,invite["expires"],json.dumps(sorted(replaced))))
+                    db.execute("""UPDATE email_enrollment SET reference=?,sequence=?,expires=?,replaced=?,generation=?""",
+                               (target[1],cutoff,invite["expires"],json.dumps(sorted(replaced)),generation))
                 elif reset:
-                    db.execute("UPDATE email_enrollment SET sequence=?,expires=?", (cutoff,invite["expires"]))
+                    db.execute("UPDATE email_enrollment SET sequence=?,expires=?,generation=?",
+                               (cutoff,invite["expires"],generation))
                 if changed or reset:
                     db.execute("DELETE FROM email_pending WHERE reference=?",(ref,))
-                if generation:
-                    db.execute("""INSERT INTO email_order(reference,generation,proof_floor) VALUES(?,?,?)
-                        ON CONFLICT(reference) DO UPDATE SET generation=excluded.generation,
-                        attempt_generation=0,uncertain=0,proof_floor=excluded.proof_floor""", (ref,generation,floor))
                 db.execute("UPDATE email_enrollment SET proof=?,failed=?,checked=?,joining=0",(expires,failed,now))
             if receipt["state"]=="claimed":
                 return wire.call(self,"status",{},self)["state"]
@@ -309,10 +285,6 @@ class _Attempt:
             return "check onboarding"
         if failed:
             return "delivery failed"
-        # A copied old proof cannot become new just because its UID did. Wait
-        # for the server to confirm a later proof, then keep the new cutoff.
-        if generation and expires<=floor:
-            return "awaiting proof"
         codes = {m["token"]:m["expires"] for m in proofs if m["expires"] in (expires,expires//60*60)}
         if not codes:
             return "awaiting proof"

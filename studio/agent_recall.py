@@ -201,14 +201,19 @@ def observation_text(item):
     return line if line and _safe("observation",line) else ""
 
 
+def _attribution(record):
+    """Existing source labels are searchable, without rewriting the original words."""
+    return "\n".join(filter(None,(record.get("claimed_sender"),record.get("recipient"))))
+
+
 def observation_search_text(item, *, line=None):
-    """Rank the existing visible source projection, including claimed attribution."""
+    """Rank the existing visible source projection and its attribution."""
     body=item["body"]
     if body.get("withheld"):
         return ""
     if line is None:
         line=observation_text(item)
-    return "\n".join(filter(None,(body.get("claimed_sender"),line)))
+    return "\n".join(filter(None,(_attribution(body),line)))
 
 
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None):
@@ -280,7 +285,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"))
-            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender") if k in body})
+            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender","recipient") if k in body})
             if body.get("superseded"):
                 meta["superseded"]=True
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
@@ -704,7 +709,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only):
             if key == exclude or only is not None and key not in only:
                 continue
-            attribution=meta.get("claimed_sender","") if query else ""
+            attribution=_attribution(meta) if query else ""
             score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
             if query and not score:
                 continue

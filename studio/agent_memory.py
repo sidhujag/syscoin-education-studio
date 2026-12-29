@@ -1285,7 +1285,7 @@ def _observation_detail(db, origins, focus, links, terms):
                                     who=_source_who(opened["body"]),
                                     at=opened["body"].get("at",opened["observed"]),
                                     audience=opened["body"].get("audience","private"),text=excerpt,
-                                    **{k:opened["body"][k] for k in ("direction","speech","timing") if k in opened["body"]}))
+                                    **{k:opened["body"][k] for k in ("direction","speech","timing","recipient") if k in opened["body"]}))
     # Provide the strongest matching passages first and keep the same small
     # per-reminder detail budget. No new copy is persisted.
     return sorted(details,key=lambda d:(len(terms & agent_recall._terms(d["text"])),d["at"]),
@@ -1326,7 +1326,7 @@ def _matched_sources(db, query, focus, links, terms, origins, count, *, exclude_
                   who=_source_who(item["body"]),at=item["body"].get("at",item["observed"]),
                   source_id=item["id"],thought=excerpt,tentative=True,pending=item["pending"],
                   audience=item["body"].get("audience","private"),
-                  **{k:item["body"][k] for k in ("direction","speech","timing") if k in item["body"]})
+                  **{k:item["body"][k] for k in ("direction","speech","timing","recipient") if k in item["body"]})
         if item["pending"]:
             # The durable attention disposition has not been chosen. Use the
             # same exact current source pin as recent conversation context.

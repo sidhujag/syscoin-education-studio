@@ -28091,6 +28091,61 @@ test("Private video · static portrait is audio-only and cannot be reopened by s
   assert.deepEqual(await p.evaluate(()=>[probe.requests.length,probe.picks.length,probe.video(),probe.sent.filter(raw=>JSON.parse(raw).type!=="studio.display.ack").length]),[1,0,null,0]);
 });
 
+for(const [width,height,dir] of [[568,280,"ltr"],[568,280,"rtl"],[600,240,"ltr"],[600,240,"rtl"],[320,240,"ltr"]])
+test("Private video · short landscape portrait does not cover call controls "+width+"x"+height+" "+dir,async t=>{
+ const {p,posts}=await screenCall(t,{width,mode:"camera",motion:{portrait:"p01"}});
+ await callUpdate(p,{agent_camera_id:"cam1",agent_camera:true});
+ await p.locator(".call-room canvas").waitFor();
+ const expand=p.locator("#expand-chat");
+ if(await expand.isVisible()&&await expand.getAttribute("aria-pressed")!=="true")await expand.click();
+ await p.setViewportSize({width,height});
+ await p.evaluate(dir=>{document.documentElement.dir=dir;},dir);
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const check=()=>p.locator("#call-bar").evaluate(bar=>{
+   const controls=[...bar.querySelectorAll("#call-tools button,#call-controls button")].filter(b=>b.getClientRects().length);
+   const bad=controls.flatMap(b=>{
+     const r=b.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+     const target=document.elementFromPoint(x,y);
+     return b.contains(target)&&r.width>=44&&r.height>=44?[]:[{id:b.id,target:target?.id||target?.tagName,r:r.toJSON()}];
+   });
+   const media=document.querySelector("#call-media").getBoundingClientRect();
+   const detail=document.querySelector("#detail");
+   return {bad,controls:controls.map(e=>e.id),media:media.toJSON(),chat:[detail.clientWidth,detail.clientHeight],root:document.documentElement.scrollWidth};
+ });
+ const first=await check();console.log("CALL_LANDSCAPE",JSON.stringify({width,height,dir,first}));
+ assert.ok(first.controls.includes("hangup")&&first.controls.includes("mute")&&first.media.width>0);
+ assert.deepEqual(first.bad,[],JSON.stringify(first));
+ await p.locator("#call-more").press("Enter");
+ const open=await check();console.log("CALL_LANDSCAPE_MORE",JSON.stringify({width,height,dir,open}));
+ assert.ok(open.controls.length>first.controls.length);
+ // More can extend the narrow bar past the viewport; each current control
+ // must still be pointer-reachable by its ordinary local scroll.
+ for(const id of open.controls){
+   const control=p.locator("#"+id);await control.scrollIntoViewIfNeeded();
+   const hit=await control.evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+   assert.ok(hit,id);
+ }
+ if(width>540){
+   await p.locator("#call-more").press("Enter");
+   await p.locator("#profile-toggle").press("Enter");
+   await p.waitForSelector('#detail[data-side="profile"]');
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const profile=await check();console.log("CALL_LANDSCAPE_PROFILE",JSON.stringify({width,height,dir,profile}));
+   assert.ok(profile.controls.includes("hangup")&&profile.controls.includes("mute"));
+   assert.deepEqual(profile.bad,[],JSON.stringify(profile));
+   await p.locator("#side-close").press("Enter");
+   await p.waitForSelector('#detail[data-side=""]');
+   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+   const closed=await check();assert.deepEqual(closed.bad,[],JSON.stringify(closed));
+   await callUpdate(p,{presentation_id:"example",presentation:{title:"Fictional work",steps:[{title:"Review",text:"Inspect the sample result."}]}});
+   await p.locator("#call-presentation .stage-player").waitFor();
+   const paired=await check();console.log("CALL_LANDSCAPE_STAGE",JSON.stringify({width,height,dir,paired}));
+   assert.deepEqual(paired.bad,[],JSON.stringify(paired));
+ }
+ assert.equal(await p.inputValue("#draft"),"");
+ assert.deepEqual(posts.filter(x=>x.op!=="voice"),[]);
+ assert.equal(posts.filter(x=>x.body.action==="start").length,1);
+});
 for(const [width,height] of [[320,432],[390,844],[1180,540]])test("Private video · call controls while sharing and typing at "+width+"×"+height,async t=>{
   const {p,share,handlers,posts}=await screenCall(t,{width,mode:"camera"});
   await p.setViewportSize({width,height});

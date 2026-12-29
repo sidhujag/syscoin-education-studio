@@ -1066,6 +1066,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         items=page.items;before=page.before;
       }
       apps()?.updateQuestion(page,items);
+      const answers=apps()?.rememberResponses(feed);
       const rows=thread||items.length?[write.skip]:[],next=new Map();
       function keep(key,version,create){
         const prior=drawn.get(key);
@@ -1106,6 +1107,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
+      answers?.();
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
       write.el.hidden=false;write.sync();

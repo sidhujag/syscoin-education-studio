@@ -1520,9 +1520,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const shell=apps();
     shell?.updateQuestion(list);
-    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
+    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell,list.group?.revision]);
     if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);
+    const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
     const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
@@ -1559,7 +1560,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
-        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required]);
+        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
@@ -1606,6 +1607,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       old.remove();
     }
     entries.forEach((article,i)=>{if(box.children[i]!==article)box.insertBefore(article,box.children[i]||null);});
+    answers?.();
     if(!entries.length)box.append(node("p","empty",active?.group?"No messages yet.":"Your private conversation will appear here."));
     // Task chips affect row height. Finish the row before restoring the
     // anchor or the latest lines can be pushed below the composer.

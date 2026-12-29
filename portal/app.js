@@ -3071,7 +3071,7 @@ function openQuote(id,reply){
 function openPage(cursor,trail=[],preferred=null,keyboard=false,target){
   // The history pager replaces only this log. Ask before changing the return
   // path or detaching a response, leaving other open readers untouched.
-  if(privateResponse($("messages"))&&!confirm("Discard unsent private responses?"))return false;
+  if(apps?.canReplace($("messages"))===false)return false;
   if(target)inboxTarget=target;
   pageTrail=trail;
   meetRead=null;

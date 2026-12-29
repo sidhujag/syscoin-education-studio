@@ -1019,7 +1019,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="";
   // A linked reply belongs to a page in the current channel, not just to
   // its first network request. Only an explicit action renews reader intent.
-  let requestedReply,restorePage,reload;
+  let requestedReply,restorePage,reload,restoreAnswers;
   const motion=watchReaderScroll({events:log,focused:()=>document.activeElement===log?log:null,
     position:()=>log.scrollTop,limit:()=>Math.max(0,log.scrollHeight-log.clientHeight)});
   log.addEventListener("focusout",e=>{
@@ -1039,7 +1039,9 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   const files=mediaViewer(api,changed,{
     root:log,removed(event,id){remove($("messages"),event,id);removed(event,id);}
   });
-  const hasDraft=()=>!!(input.value||pending||apps()?.hasDraft(log));
+  const hasAnswers=()=>!!(restoreAnswers||apps()?.hasDraft(log));
+  const canReplace=()=>apps()?.canReplace(log,!!restoreAnswers)!==false;
+  const hasDraft=()=>!!(input.value||pending||hasAnswers());
   // Archiving a native channel does not change the membership revision.
   // Wait for both the channel and the thread to clear the posting restriction.
   const restricted=g=>g?.status?.restore_required===true;
@@ -1201,11 +1203,11 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   }
   function suspend(temporary=false){
     request=null;
-    if(!temporary)requestedReply=restorePage=null;
+    if(!temporary)requestedReply=restorePage=restoreAnswers=null;
     else{
       // Hide private rows immediately. A new audience, cursor or refusal
       // discards both the saved position and any outstanding reply target.
-      if(page)restorePage=rememberReader();
+      if(page){restorePage=rememberReader();restoreAnswers=apps()?.rememberResponses(log);}
       if(requestedReply&&reload&&document.activeElement===reload)requestedReply.follow=true;
       if(log.contains(document.activeElement))log.focus({preventScroll:true});
     }
@@ -1218,12 +1220,18 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
   }
   function canLeave(){
     if(sending)return false;
-    return !hasDraft()||confirm(pending?"Delivery is unconfirmed. Leave without checking this reply?":"Discard the unsent thread reply?");
+    if(!input.value&&!pending)return canReplace();
+    if(pending)return confirm(hasAnswers()?"Delivery is unconfirmed. Leave without checking this reply and discard private responses?":
+      "Delivery is unconfirmed. Leave without checking this reply?");
+    return confirm(hasAnswers()?"Discard the unsent thread reply and private responses?":"Discard the unsent thread reply?");
   }
+  // A page change retires only these inline answers. The reply composer,
+  // main conversation and any separate Apps reader keep their own drafts.
+  const canPage=before=>before===cursor||canReplace();
   function pageButton(label,before){
     const channel=thread(),parent=root,at=cursor;
     const action=button(label,()=>{
-      if(!current()||!action.isConnected||!log.contains(action)||thread()!==channel||root!==parent||cursor!==at)return;
+      if(!current()||!action.isConnected||!log.contains(action)||thread()!==channel||root!==parent||cursor!==at||!canPage(before))return;
       // Pointer activation can leave focus elsewhere. Give the log this read
       // only while the reader stays there, and retire the action immediately.
       log.focus({preventScroll:true});
@@ -1258,12 +1266,13 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     const edited=edits.handoff(next,log);
     edits.observe(next,log);
     const restore=page?rememberReader():restorePage;
+    const answers=restoreAnswers||apps()?.rememberResponses(log);
     const previous=new Map([...log.children].map(n=>[n.key,n]));
     const retrying=reload&&document.activeElement===reload;
     if(retrying)log.focus({preventScroll:true});
     const focus=requestedReply?.id;
     const follow=retrying||requestedReply?.follow&&document.activeElement===log&&!motion.snapshot();
-    requestedReply=restorePage=reload=null;
+    requestedReply=restorePage=restoreAnswers=reload=null;
     const divider=dividerFor(next);
     // The divider compares page boundaries. Inline cards then bind to the
     // validated thread they are being drawn in, including on the first read.
@@ -1291,6 +1300,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       old.remove();
     }
     entries.forEach((entry,i)=>{if(entry!==log.children[i])log.insertBefore(entry,log.children[i]||null);});
+    answers?.();
     decorate(log,rows);readAt=Date.now();controls();
     if(focus){
       const target=messageAt(log,focus);
@@ -1303,10 +1313,10 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     seen();
   }
   function unavailable(transient){
-    // Retain only the reading position and the requested reply across
-    // transport failures. Retire both on a refusal or scope change.
-    if(!transient)requestedReply=restorePage=null;
-    else if(page)restorePage=rememberReader();
+    // Hide all rows on a failed read. Only a fresh matching page can
+    // recover the reader's position and unsent answers after transport loss.
+    if(!transient)requestedReply=restorePage=restoreAnswers=null;
+    else if(page){restorePage=rememberReader();restoreAnswers=apps()?.rememberResponses(log);}
     if(transient&&reload?.isConnected)return controls();
     const focused=document.activeElement!==log&&log.contains(document.activeElement);
     clearPage();
@@ -1373,14 +1383,15 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     load();
   }
   function open(id,focus,info,audience=group){
-    if(root&&root!==id&&!canLeave())return;
+    const before=focus&&info?.latest!==focus?focus+1:null;
+    if(root&&!(root===id?canPage(before):canLeave()))return;
     group=audience;
     if(!root||id!==root){
       text("thread-edit-status","");
       suspend();input.value="";clearNotice();mentions.clear();pending=reviewed=cursor=null;root=id;
     }
     show();log.focus({preventScroll:true});
-    load(focus&&info?.latest!==focus?focus+1:null,focus||null);
+    load(before,focus||null);
   }
   input.onbeforeinput=e=>mentions.before(e);
   input.oninput=()=>{
@@ -1443,7 +1454,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     receipt.event=saved.event_id;notice=receipt;controls();settled();
     if(!cursor&&page?.items.some(item=>item.id===saved.event_id)){
       if(!log.contains(document.activeElement))log.scrollTop=log.scrollHeight;
-    }else load(null,null,true);
+    }else if(!cursor||!hasAnswers())load(null,null,true);
     posted();
   };
   log.onscroll=seen;

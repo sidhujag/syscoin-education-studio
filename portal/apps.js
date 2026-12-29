@@ -2221,11 +2221,28 @@ export function createApps(host){
       if(render?.hasDraft?.()&&(!scope||scope.contains(slot)))return true;
     return false;
   }
+  // A fresh row can replace an editor even when only a byline or reply
+  // count changed. Hand off the existing inputs once, within this reader.
+  // Recheck permission on the newly mounted row before showing any answer.
+  function rememberResponses(scope){
+    const held=new Map(),entry=session;
+    for(const [slot,render] of cards)
+      if(scope.contains(slot)&&render?.hasDraft?.())held.set(slot.dataset.appEvent,render.answer());
+    if(held.size)return ()=>{
+      if(entry===session)for(const [slot,render] of cards){
+        const answer=held.get(slot.dataset.appEvent);
+        if(answer&&slot.isConnected&&scope.contains(slot))render?.restoreAnswer?.(answer);
+      }
+      held.clear();
+    };
+  }
   // Only explicit navigation can ask. Session and access changes still
   // retire the editor immediately.
+  function canReplace(scope,other=false){
+    return !other&&!hasDraft(scope)||confirm("Discard unsent private responses?");
+  }
   function canDiscard(scope){
-    if(!hasDraft(host.root)&&(!scope||!hasDraft(scope)))return true;
-    if(!confirm("Discard unsent private responses?"))return false;
+    if(!canReplace(host.root,scope&&hasDraft(scope)))return false;
     // A participant's Back stack can reattach this very pane. Honor the
     // discard while its editors are still mounted, including on an unchanged read.
     if(scope)for(const [slot,render] of cards)
@@ -3241,6 +3258,10 @@ export function createApps(host){
     if(!full){
       render.hasDraft=()=>editing?.fields.form.isConnected&&filled(editing.draft);
       render.discardDraft=clearEditor;
+      render.answer=()=>({action:editing.action,draft:editing.draft,revision:bound.revision,projection});
+      render.restoreAnswer=answer=>{
+        if(!editing&&answer.revision===bound.revision&&answer.projection===projection)restoreAnswer(answer);
+      };
     }
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;
@@ -3259,8 +3280,8 @@ export function createApps(host){
     };
     cards.set(slot,render);
     render();
-    const restored=view?.responseDraft;
-    if(restored){
+    if(view?.responseDraft)restoreAnswer(view.responseDraft);
+    function restoreAnswer(restored){
       const index=c.actions?.findIndex(action=>action.id===restored.action);
       // A submitted draft leaves the view before dispatch. An exact
       // reauthorization may still restore an independent, unsent one.
@@ -3447,7 +3468,7 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,canDiscard,
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,canReplace,canDiscard,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current

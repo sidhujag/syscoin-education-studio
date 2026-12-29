@@ -3116,6 +3116,106 @@ test("Private response · navigation protects the owner log before paging",async
   assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
 });
 
+async function ownerPrivateThread(t,width){
+  const data=await mount(t,{width,height:760}),{p,dm,history,channel,human,card}=data;
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
+  const reads=[],warnings=[],posts=[],state={};
+  p.on("dialog",d=>{warnings.push(d.message());return state.accept?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=conversation**",route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(!q.has("root"))return route.fallback();
+    const before=q.get("before");reads.push(before);
+    if(state.fail){state.fail=false;return route.fulfill({status:503,json:{error:"Unavailable"}});}
+    const root=history.at(-1),item={...history[16],id:before?40:41,body:before?"Earlier":"Latest",
+      reply:{id:root.id,member_id:root.member_id,body:root.body}};
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root,items:[item],before:before?null:41}});
+  });
+  await p.route("**/api/studio?op=group-message",route=>{
+    posts.push(route.request().postDataJSON());return route.fulfill({json:{event_id:42}});
+  });
+  await dm();
+  const room=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await room.isVisible())await p.locator("#rail-toggle").click();
+  await room.click();await p.fill("#draft","Channel draft");
+  const source=p.locator('#messages [data-message="39"]');
+  await chooseMessageAction(source,"Reply in thread");
+  const log=p.locator(".discussion-list"),row=log.locator('[data-message="39"]');
+  const choice=button(row,"Choose build"),field=row.getByLabel("Build",{exact:true});
+  await choice.waitFor();
+  return {...data,source,state,reads,warnings,posts,log,field,choice,reply:p.locator("#discussion-draft")};
+}
+
+for(const [width,fail] of [[1180,false],[390,true]])test("Private response · thread page discard and recovery at "+width,async t=>{
+  const {p,log,state,field,choice,reply,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,width);
+  const earlier=button(log,"Earlier replies"),latest=button(log,"Back to latest");
+  await choice.click();await field.fill("Monday");await reply.fill("Reply draft");
+  state.fail=fail;await earlier.press("Enter");
+  assert.deepEqual(reads,[null]);assert.equal(await field.inputValue(),"Monday");
+  state.accept=true;await earlier.press("Enter");
+  if(fail)await button(log,"Reload thread").press("Enter");
+  await log.locator('[data-message="40"]').waitFor();
+  await choice.click();assert.equal(await field.inputValue(),"");await field.fill("Tuesday");
+  state.accept=false;await latest.press("Enter");
+  assert.deepEqual(reads,fail?[null,"41","41"]:[null,"41"]);assert.equal(await field.inputValue(),"Tuesday");
+  assert.equal(await reply.inputValue(),"Reply draft");assert.equal(await p.inputValue("#draft"),"Channel draft");
+  // Saving plain text while reading an older page must not replace its editor.
+  await p.locator("#discussion-send").press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#discussion-draft").value);
+  assert.equal(await field.inputValue(),"Tuesday");assert.ok(await latest.isVisible());
+  assert.deepEqual(posts.map(r=>[r.reply_to,r.body]),[[39,"Reply draft"]]);
+  state.accept=true;await latest.press("Enter");await log.locator('[data-message="41"]').waitFor();
+  await choice.click();assert.equal(await field.inputValue(),"");
+  assert.deepEqual(warnings,Array(4).fill("Discard unsent private responses?"));
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+for(const change of ["unchanged","replaced","membership"])
+test("Private response · thread passive read and retry · "+change,async t=>{
+  const {p,log,state,field,choice,source,card,channel,warnings,posts,requests,writes}=await ownerPrivateThread(t,1180);
+  await button(source,"Choose build").click();const other=source.getByLabel("Build",{exact:true});await other.fill("Channel only");
+  await choice.click();await field.fill("Thread only");
+  state.fail=true;await p.clock.fastForward(9000);
+  const reload=button(log,"Reload thread");await reload.waitFor();assert.equal(await field.count(),0);
+  assert.equal(await other.inputValue(),"Channel only");
+  if(change==="membership"){
+    channel.revision++;await p.clock.fastForward(9000);
+  }else{
+    if(change==="replaced")card.stamp="new projection";
+    await reload.press("Enter");
+  }
+  await choice.waitFor();
+  if(change==="unchanged"){
+    assert.equal(await field.inputValue(),"Thread only");assert.equal(await other.inputValue(),"Channel only");
+  }else{
+    assert.equal(await field.count(),0);assert.equal(await other.count(),0);
+    await choice.click();assert.equal(await field.inputValue(),"");
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+test("Private response · thread metadata and older participant rows keep separate answers",async t=>{
+  const {p,card,history,channel,requests,writes}=await mount(t,{role:"participant",width:390,paged:true});
+  const main=p.locator(".ph-main"),current=main.locator('[data-message="39"]'),old=main.locator('[data-message="8"]');
+  await current.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";history[7].app_card={...card,event:8,stamp:"another question"};
+  channel.app_revision++;await p.clock.fastForward(6100);
+  const field=row=>row.getByLabel("Build",{exact:true});
+  const answer=row=>field(row).evaluate(el=>el.selectedOptions[0].label);
+  await button(current,"Choose build").click();await field(current).selectOption({label:"A"});
+  await button(main,"Earlier messages").click();
+  await button(old,"Choose build").click();await field(old).selectOption({label:"B"});
+  history.at(-1).discussion={root:39,count:1,latest:40,participants:["eng"],member_id:"eng",body:history.at(-1).body};
+  channel.app_revision++;await p.clock.fastForward(6100);
+  await current.getByText("1 reply",{exact:true}).waitFor();
+  assert.equal(await answer(current),"A");assert.equal(await answer(old),"B");
+  channel.revision++;await p.clock.fastForward(6100);
+  await field(current).waitFor({state:"detached"});assert.equal(await field(old).count(),0);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
 async function privateReply(t,width){
   const data=await mount(t,{role:"participant",width,height:760});
   const {p,history,card,human,channel}=data,main=p.locator(".ph-main"),side=p.locator(".ph-side");

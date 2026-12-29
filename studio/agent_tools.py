@@ -1,4 +1,4 @@
-"""Portable pure tools. Callers supply a trusted identity and a write transaction.
+"""Worker-local pure tools. Callers supply a trusted identity and a write transaction.
 
 Revisions must preserve earlier cases. Once a tool has a team release,
 its replacement stays a draft until independent approval. Artifacts never
@@ -52,6 +52,7 @@ def install(db):
 
 
 def _hosted(db):
+    """A legacy SQLite roster is never a worker's personal store."""
     return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_members'").fetchone())
 
 
@@ -59,19 +60,10 @@ def _actor(db, actor):
     if not isinstance(actor, str) or not _KEY.fullmatch(actor):
         raise ValueError("Choose an authenticated tool user.")
     if _hosted(db):
-        from . import org_skills
-        org_skills._member(db, actor)
-    elif (db.execute("SELECT 1 FROM sqlite_master WHERE name='person'").fetchone()
-          and not db.execute("SELECT 1 FROM person WHERE actor=?", (actor,)).fetchone()):
+        raise ValueError("Use a personal tool store.")
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='person'").fetchone()
+            and not db.execute("SELECT 1 FROM person WHERE actor=?", (actor,)).fetchone()):
         raise ValueError("Choose the current local identity.")
-
-
-def _reviewer(db, row):
-    if _hosted(db):
-        from . import org_skills
-        who = org_skills._member(db, row["author"])
-        return org_skills._reviewer(db, dict(row, sector=who["sector"]))
-    return row["reviewer"]
 
 
 def _plain(text, maximum, *, allow_empty=False):
@@ -232,8 +224,7 @@ def restore_review_cases(db, actor, tool_id, version, cases, *, now):
     """Recover a pre-upgrade suite from the original reviewer, without granting an approval."""
     _actor(db, actor)
     row, manifest = _version(db, tool_id, version)
-    if (actor == row["author"] or actor != row["reviewer"] or actor != _reviewer(db, row)
-            or row["state"] not in ("checked", "approved") or not _supported(db, row, now)):
+    if actor == row["author"] or actor != row["reviewer"] or row["state"] not in ("checked", "approved"):
         raise ValueError("Choose a current review of your own.")
     _review_cases(db, row, manifest, cases)
     install(db)
@@ -258,7 +249,7 @@ def _history(db, tool_id, prior, contract, now):
             continue
         if manifest["contract"] != contract:
             raise ValueError("Use a separate tool name for a different contract.")
-        if not _supported(db, row, now) or not json.loads(row["validation"])["ok"]:
+        if not json.loads(row["validation"])["ok"]:
             raise ValueError("Earlier tool evidence is unavailable.")
         cases = manifest["tests"]
         if row["state"] == "approved":
@@ -352,14 +343,8 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
             return dict(interrupted, historical=True)
         if not wasm.engine_path():
             return interrupted
-    # A receiving Studio has only been asked to *submit* this program.
-    # Defer every run and do not install it on the author's hosted seat.
-    deferred = origin == "transfer" and _hosted(db)
-    if deferred:
-        check = dict(ok=None, total=None, passed=None, draft_for=tool["shared"] if tool else 0)
-    else:
-        check = _measure(manifest, manifest["tests"], unavailable=unavailable,
-                         defer_unavailable=defer_unavailable)
+    check = _measure(manifest, manifest["tests"], unavailable=unavailable,
+                     defer_unavailable=defer_unavailable)
     if check["ok"] and tool and tool["shared"]:
         # Freeze this proposal without making it callable, even by the author.
         # The reviewer owns the replay and sees the independent scores.
@@ -382,9 +367,7 @@ def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_un
     db.execute("""INSERT INTO agent_tool_versions
         (tool,version,parent,manifest,digest,origin,created,validation,state)
         VALUES(?,?,?,?,?,?,?,?,?)""", (tool_id, version, parent, wasm.canonical(manifest),
-        digest, origin, now, wasm.canonical(check), "private" if deferred or check["ok"] else "failed"))
-    if deferred:
-        return dict(id=tool_id, version=version, digest=digest, deferred=True)
+        digest, origin, now, wasm.canonical(check), "private" if check["ok"] else "failed"))
     if check["ok"] and not check.get("draft_for"):
         db.execute("UPDATE agent_tools SET personal=? WHERE id=?", (version, tool_id))
     result = dict(check, id=tool_id, version=version, name=name, author=actor, digest=digest,
@@ -417,8 +400,7 @@ def _revise(db, actor, proposal, card, *, objective, request_id, now):
             raise ValueError("A revision cannot silently change an existing expected result.")
     # Only this internal private write preflight can supply a checked suite.
     # The isolated guest has no database access; other paths validate fresh.
-    checked = (None if card.get("shared") or _hosted(db) else
-               (card["id"], card["version"], contract, previous))
+    checked = None if card.get("shared") else (card["id"], card["version"], contract, previous)
     result = _author(db, actor, proposal, "authored", objective=objective, request_id=request_id,
                      now=now, defer_unavailable=True, checked_history=checked)
     return result, len(by_input) - len(previous)
@@ -474,49 +456,26 @@ def submit(db, actor, tool_id, version, *, now, reviewer=None):
     """Share a candidate for checking. No other agent can run it yet."""
     _actor(db, actor)
     row, _ = _version(db, tool_id, version)
-    current = _reviewer(db, row)
-    target = current if reviewer is None else reviewer
+    target = row["reviewer"] if reviewer is None else reviewer
     if (row["author"] != actor or not _current_proposal(db, row, now) or row["state"] != "private"
-            or not target or actor == target or _hosted(db) and target != current):
+            or not target or actor == target):
         raise ValueError("Submit your current private version to an independent reviewer.")
     _actor(db, target)
-    if _hosted(db):
-        from . import org_skills
-        org_skills.submit_portable(db, row)
     db.execute("""UPDATE agent_tool_versions SET reviewer=?,state='pending',fallback=?
                   WHERE tool=? AND version=?""", (target, row["shared"], tool_id, version))
     _log(db, row, actor, now, "submit", "Independent review requested.", fallback=row["shared"])
     return target
 
 
-def _supported(db, row, now):
-    """Recheck the original grant even on the ordinary hosted worker path."""
-    if not _hosted(db):
-        return True
-    from . import org_skills
-    return org_skills.portable_supported(db, row, now)
-
-
-def _remaining(db, row, proof):
-    if not _hosted(db):
-        # A standalone registry has one assigned reviewer and no Studio access.
-        return () if row["state"] == "approved" else (row["reviewer"],)
-    from . import org_skills
-    return org_skills.portable_reviews(db, row, proof)
-
-
 def _review_status(db, row, now):
     """Use the same live proposal and evidence for the inbox, author and decision."""
     _actor(db, row["author"])
-    if (not _supported(db, row, now) or row["shared"] != row["fallback"]
-            or not _current_proposal(db, row, now)):
+    if row["shared"] != row["fallback"] or not _current_proposal(db, row, now):
         return None, ()
-    if row["reviewer"] != _reviewer(db, row):
-        raise ValueError("A fresh review is required on the current reporting line.")
     proof = _proof(db, row, now) if row["state"] == "checked" else None
     if row["state"] != "pending" and not proof:
         return None, ()
-    return proof, _remaining(db, row, proof)
+    return proof, (row["reviewer"],)
 
 
 def _independent(db, row, actor, now):
@@ -549,8 +508,7 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
     if seen.intersection(inputs):
         raise ValueError("Supply previously unseen cases.")
     if json.loads(row["validation"])["ok"] is None:
-        # The first reviewer's authorized evaluation owns the receiving
-        # workspace's test run. A failed replay stops before the holdout.
+        # Recheck an older untested transfer locally before the blind cases.
         examples = manifest["tests"]
         calibration = _measure(manifest, examples)
         calibration["draft_for"] = row["fallback"]
@@ -627,7 +585,7 @@ def _proof(db, row, now=None):
 
 def approve(db, actor, tool_id, version, *, now, reason):
     row, manifest = _version(db, tool_id, version)
-    proof, pending = _independent(db, row, actor, now)
+    proof, _ = _independent(db, row, actor, now)
     if row["state"] != "checked" or not proof:
         raise ValueError("A passing independent evaluation is required.")
     install(db)
@@ -637,9 +595,6 @@ def approve(db, actor, tool_id, version, *, now, reason):
         trial = db.execute("SELECT result FROM agent_tool_runs WHERE ref=?", (row["evidence"],)).fetchone()
         if json.loads(trial[0])["regression"]["suite_sha256"] != wasm.digest(cases):
             raise ValueError("The previous cases changed. Submit a new candidate.")
-    if len(pending) > 1:
-        _log(db, row, actor, now, "endorse", reason, evidence=proof, fallback=row["fallback"])
-        return None
     _log(db, row, actor, now, "approve", reason, evidence=proof, fallback=row["fallback"])
     db.execute("UPDATE agent_tool_versions SET state='approved' WHERE tool=? AND version=?",
                (tool_id, version))
@@ -660,21 +615,19 @@ def reject(db, actor, tool_id, version, *, now, reason):
 
 
 def _approved(db, row, now):
-    if row["state"] != "approved" or not _supported(db, row, now):
+    if row["state"] != "approved":
         return False
     try:
         _actor(db, row["author"])
         _actor(db, row["reviewer"])
-        if row["reviewer"] == row["author"] or row["reviewer"] != _reviewer(db, row):
+        if row["reviewer"] == row["author"]:
             return False
         proof = _proof(db, row, now)
-        if not proof or _remaining(db, row, proof):
-            return False
     except (ValueError, KeyError, TypeError):
         return False
     return bool(proof and db.execute("""SELECT 1 FROM agent_tool_decisions WHERE tool=? AND version=?
         AND actor=? AND digest=? AND evidence=? AND fallback=? AND decision='approve'""",
-        (row["id"], row["version"], "coordinator" if _hosted(db) else row["reviewer"],
+        (row["id"], row["version"], row["reviewer"],
          row["digest"], proof, row["fallback"])).fetchone())
 
 
@@ -694,7 +647,7 @@ def _fallback(db, row, now, *, shared):
         except ValueError:
             break
         if (_approved(db, row, now) if shared or row["state"] == "approved" else
-                _supported(db, row, now) and row["state"] in ("private", "pending", "checked")
+                row["state"] in ("private", "pending", "checked")
                 and _private_ready(db, row, now)):
             return row["version"]
     return 0  # Disabled is always a safe rollback target.
@@ -764,7 +717,7 @@ def _available(db, actor, row, shared_only, now):
     if row["shared"] == row["version"] and _approved(db, row, now):
         return "shared"
     if (not shared_only and not row["shared"] and actor == row["author"] and row["personal"] == row["version"]
-            and row["state"] in ("private", "pending", "checked") and _supported(db, row, now)
+            and row["state"] in ("private", "pending", "checked")
             and _private_ready(db, row, now)):
         return "personal"
     return None
@@ -812,8 +765,6 @@ def versions(db, actor, *, review=False, now=None, reader_metadata=True):
     for row in db.execute(_JOIN + "WHERE " + selector + " ORDER BY v.created DESC,v.version DESC", (actor,)):
         try:
             row, manifest = _checked_version(row)
-            if not _supported(db, row, now):
-                continue
             if review:
                 _, pending = _independent(db, row, actor, now)
         except ValueError:
@@ -913,7 +864,7 @@ def comparison(db, actor, usage_ref, *, now):
     if _available(db, actor, row, False, now):
         return "current"
     if (row["author"] == actor and row["state"] in ("private", "pending", "checked")
-            and _supported(db, row, now) and _private_ready(db, row, now)):
+            and _private_ready(db, row, now)):
         return "historical"
     raise ValueError("This check is unavailable.")
 
@@ -922,7 +873,7 @@ def implementation(db, actor, tool_id, version, *, now=None):
     """The current reviewer can audit the implementation without receiving test data."""
     _actor(db, actor)
     row, manifest = _version(db, tool_id, version)
-    if row["author"] == actor and row["state"] != "withdrawn" and _supported(db, row, now):
+    if row["author"] == actor and row["state"] != "withdrawn":
         return dict(manifest=manifest, digest=row["digest"])
     _independent(db, row, actor, now)
     return dict(manifest={k:v for k,v in manifest.items() if k!="tests"},
@@ -939,7 +890,7 @@ def publish(db, actor, tool_id, version, *, now=None):
 
 
 def import_candidate(db, actor, data, *, objective, request_id, now):
-    """Stage a Studio import for independent retesting. Private imports run locally."""
+    """Import a selected artifact and retest it on this worker."""
     if type(data) is not dict or set(data) != {"manifest", "digest"}:
         raise ValueError("Only a selected artifact may be transferred.")
     manifest = _verified(data["manifest"], data["digest"])
@@ -951,7 +902,7 @@ def export_state(db, actor):
     """Private artifacts and author evaluations only. Studio is never a personal backup."""
     _actor(db, actor)
     data = {"format": 1, "author": actor, "versions": [], "receipts": []}
-    if not installed(db) or _hosted(db):
+    if not installed(db):
         return data
     for row in db.execute(_JOIN + "WHERE t.author=? ORDER BY t.id,v.version", (actor,)):
         manifest = _verified(json.loads(row["manifest"]), row["digest"])
@@ -979,7 +930,7 @@ def export_state(db, actor):
 def restore_state(db, actor, data):
     """No evaluation, trust import, member creation or external effect during restore."""
     _actor(db, actor)
-    if (_hosted(db) or type(data) is not dict or set(data) != {"format", "author", "versions", "receipts"}
+    if (type(data) is not dict or set(data) != {"format", "author", "versions", "receipts"}
             or type(data["receipts"]) is not list or data["format"] != 1 or data["author"] != actor or type(data["versions"]) is not list):
         raise ValueError("Choose the agent's own private tool archive.")
     install(db)

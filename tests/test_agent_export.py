@@ -46,7 +46,7 @@ class Export(TestCase):
                          "agent_apps", "agent_app_tools", "agent_app_turn", "sdk", "source_ref",
                          "agent_release", "agent_peer_review", "agent_skill",
                          "agent_actions", "agent_social", "agent_memory", "agent_managed"} <= names)
-        legacy = {("agent", "agent_migration"), ("agent_cli", "agent_migration"), ("agent_tools", "org_skills")}
+        legacy = {("agent", "agent_migration"), ("agent_cli", "agent_migration")}
         for path in modules:
             self.assertEqual(path.read_bytes(), (ROOT / "studio" / path.name).read_bytes())
             self.assertFalse(path.stem.startswith(("org_", "cloud_")), path)

@@ -171,6 +171,19 @@ class Registry(TestCase):
         with self.assertRaises(ValueError):
             tools.implementation(self.db, "maker", ids[4], 1)
 
+    def test_legacy_roster_is_not_a_private_tool_store(self):
+        key, version = self.candidate()
+        args = (self.db, "maker", key, version, BLIND[0]["input"])
+        self.db.execute("SAVEPOINT personal")
+        self.db.execute("CREATE TABLE org_members(id TEXT PRIMARY KEY)")
+        with patch.object(wasm, "run", side_effect=AssertionError("Used a roster as a private store")):
+            with self.assertRaisesRegex(ValueError, "personal tool store"):
+                tools.execute(*args, **self.request("use"))
+            with self.assertRaisesRegex(ValueError, "personal tool store"):
+                tools.export_state(self.db, "maker")
+        self.db.execute("ROLLBACK TO personal")
+        self.assertEqual(tools.execute(*args, **self.request("use"))["value"], BLIND[0]["output"])
+
     def test_complete_contract_author_tests_and_different_runtime_output(self):
         key, version = self.candidate()
         artifact = tools.publish(self.db, "maker", key, version)

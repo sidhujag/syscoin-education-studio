@@ -66,8 +66,6 @@ def fingerprint(artifact):
 
 
 def _local(db, actor):
-    if tools._hosted(db):
-        raise ValueError("Use a personal tool store.")
     tools._actor(db, actor)
     if (db.execute("SELECT 1 FROM sqlite_master WHERE name='person'").fetchone()
             and db.execute("SELECT paused FROM person WHERE actor=?", (actor,)).fetchone()[0]):

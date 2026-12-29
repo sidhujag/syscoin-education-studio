@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -96,7 +96,12 @@ const progressInStatus=(el,text,slow)=>showProgress(el,text,slow,{announce:false
 const declined="Studio declined this change.";
 const unavailable="This operation is no longer available to you.";
 function row(title,subtitle,run,name){
-  const b=button("",run,"ap-row");
+  const b=button("",event=>{
+    // WebKit may leave focus on the dialog after a click or tap. Give
+    // Back the same row and reading position as a keyboard activation.
+    b.focus({preventScroll:true});
+    return run(event);
+  },"ap-row");
   if(name)b.append(logo(name));
   const copy=node("span","ap-copy");
   copy.append(...labelPair(title,subtitle));
@@ -556,11 +561,24 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
     return {form};
   }
   const change=app?.native&&tool.effect==="change";
-  const run=button(interaction?(interaction.again?"Send another privately":"Send privately"):change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
+  const run=button(interaction?"Send privately":change?"Review change":app.native?"View privately":"Run privately",null,"ap-primary");
   form.id="app-inputs-"+id();
   run.type="submit";run.setAttribute("form",form.id);
+  let responseState;
   if(interaction){
-    form.append(div("consent",icon("lock"),hint((interaction.again?"This sends a separate response privately to ":"Your answers go privately to ")+interaction.author+". Do not enter passwords or secrets.")));
+    const to=interaction.author+". Do not enter passwords or secrets.";
+    const consent=hint("Your answers go privately to "+to);
+    form.append(div("consent",icon("lock"),consent));
+    responseState=(again,pending)=>{
+      // Re-enabling even the same label after a refusal needs a new press.
+      setButtonDestination(run,pending?"pending":again);
+      run.disabled=pending;
+      if(again){
+        run.textContent="Send another privately";
+        consent.textContent="This sends a separate response privately to "+to;
+      }
+    };
+    responseState(interaction.again,false);
   }else if(app.native){
     run.dataset.returnKey="native-operation";
     if(!change)form.append(div("consent",icon("lock"),hint("Only you see the details. Studio saves a receipt.")));
@@ -584,7 +602,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
   // Review and confirmation occupy opposite halves of the footer. A rapid
   // second tap in the same place cannot commit a change.
   const actions=change?div("actions",run,hint(tool.fresh?"Requires a recent sign-in.":"Nothing changes until you confirm.")):run;
-  return {form,run,actions};
+  return {form,run,actions,responseState};
 }
 function changeReview(app,tool,args,submit,edit,retry,choice){
   const form=node("form","ap-box");
@@ -625,8 +643,69 @@ export function createApps(host){
     accepts:e=>!!contactPane()?.contains(e.target)});
   frame.setAttribute("role","region");frame.ariaLabel="Apps";
   body.append(main);frame.append(top,tabs,body,bar);host.root.replaceChildren(frame);
+  // A fixed footer must leave room for the whole focused control, including
+  // a wrapped disclosure. Measure from the panel so moving the actions into
+  // the form cannot itself create enough apparent room to pin them again.
+  let footerFrame;
+  function placeFormActions(){
+    const box=main.querySelector(".ap-settings");
+    if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
+    const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
+    // Measure the reserved row, independent of the space currently
+    // available to the scrollable text inside it.
+    const controls=main.querySelectorAll(".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)");
+    // A fractional field origin can span one more row than its CSS height.
+    // At an exact fit an integral scroll offset can clip either edge.
+    const pane=box.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    if(bar.parentElement!==pane){
+      pane.append(bar);
+      settingsReader?.resize();
+    }
+  }
+  function scheduleFormLayout(){
+    if(footerFrame!==undefined||!main.querySelector(".ap-settings"))return;
+    footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
+  }
+  const formSizes=new ResizeObserver(scheduleFormLayout);
+  const formOpen=new MutationObserver(placeFormActions);
+  // Reparenting a button during a key press would discard its focus.
+  bar.addEventListener("focusout",scheduleFormLayout);
+  let settingsReader,movingFocus=null,restoredOffscreen=null;
+  // A focused save notice can grow without resizing the panel. Reuse the
+  // same reader so a deliberate scroll away still takes precedence.
+  const noticeSize=new ResizeObserver(()=>settingsReader?.resize());
+  function stopSettingsReader(){
+    noticeSize.disconnect();
+    settingsReader?.close();settingsReader=null;
+  }
+  // A failed access check can replace an open form without navigating.
+  // End its observers and pending frame whenever its content is retired.
+  function replaceContent(...children){
+    stopSettingsReader();
+    formSizes.disconnect();
+    formOpen.disconnect();
+    if(footerFrame!==undefined)cancelAnimationFrame(footerFrame);
+    footerFrame=undefined;
+    main.replaceChildren(...children);
+  }
+  body.addEventListener("focusout",()=>{if(!movingFocus)stopSettingsReader();});
+  body.addEventListener("focusin",({target,relatedTarget})=>{
+    // A form footer can shorten the entire pane, including controls
+    // reached above the form while its operations were still loading.
+    if(movingFocus||target===body||!target.matches(":focus-visible")||
+       !main.querySelector(".ap-settings,.ap-setting-status"))return;
+    // A notice taking focus back from its detail is still the same
+    // reading position. Only fresh navigation should reveal it offscreen.
+    const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
+    const revealOrigin=target===restoredOffscreen?false:returning?undefined:true;
+    settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
+    settingsReader?.follow();
+    if(target.matches(".ap-setting-status"))noticeSize.observe(target);
+  });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
-  const cards=new Map(),contactChecks=new WeakMap();
+  const cards=new Map(),contactChecks=new WeakMap(),questions=new Map();
+  let readOrder=0;
+  const questionRead=host.questionRead||(()=>++readOrder);
   let receiptReader;
   function releaseReceiptReader(job){
     if(!receiptReader||job&&receiptReader.job!==job)return;
@@ -672,14 +751,14 @@ export function createApps(host){
     finishCheck(true);
     serial++;clearTimeout(timer);stack.length=0;origin=null;reloadSearch=null;
     document.removeEventListener("visibilitychange",visibility);
-    main.replaceChildren();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
+    replaceContent();top.replaceChildren();tabs.replaceChildren();bar.replaceChildren();host.hide();
   }
   function clear(){
     session++;pinRead++;discovery=false;close();
     releaseReceiptReader();installs.clear();
     for(const map of [drafts,calls,sends,votes])map.clear();
     for(const slot of cards.keys())slot.replaceChildren();
-    cards.clear();
+    cards.clear();questions.clear();
   }
   function resize(){
     expanded=!expanded;
@@ -705,6 +784,7 @@ export function createApps(host){
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
+    v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
   }
   function push(view,replace=false,focus){
@@ -736,7 +816,7 @@ export function createApps(host){
     if(document.hidden){
       stopMatchFocus();stopProvider();
       if(current()?.kind==="provider")current().opened=false;
-      remember();serial++;clearTimeout(timer);reloadSearch=null;main.replaceChildren();tabs.replaceChildren();bar.replaceChildren();return;
+      remember();serial++;clearTimeout(timer);reloadSearch=null;replaceContent();tabs.replaceChildren();bar.replaceChildren();return;
     }
     if(valid(origin))refresh();
     else close();
@@ -805,20 +885,20 @@ export function createApps(host){
       return;
     }
     if(v.kind==="card"&&v.card.mode==="interactive"){
-      const token=serial;
-      const relevant=()=>change===accessRead&&current()===v&&live(token);
+      const token=serial,read=questionRead(),previous=v.card;
+      const relevant=()=>change===accessRead&&current()===v&&live(token)&&!superseded(previous,read);
       try{
-        const c=await currentCard(v.card);
+        const c=await currentCard(previous);
         if(!relevant())return;
-        // The current card, not a cached draft, authorizes retaining inputs.
-        if(c&&v.projection===JSON.stringify(c)&&main.querySelector(".ap-slot"))return;
-        serial++;main.replaceChildren();bar.replaceChildren();
-        if(c)presentCard(v,c);
-        else {dropResponse(v);delete v.projection;main.append(hint("This shared item is no longer available."));}
+        updateInline(previous,c,read);
+        refreshQuestion(v,c);
       }catch(e){
         if(!relevant())return;
+        if(cardUnavailable(e))updateInline(previous,null,read);
+        const owned=ownsQuestionFocus();
         serial++;dropResponse(v);delete v.projection;bar.replaceChildren();
-        main.replaceChildren(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
+        replaceContent(hint(message(e)),button("Try again",()=>refresh(),"ap-retry"));
+        if(owned)recoverFocus(top.querySelector(".ap-heading"));
       }
       return;
     }
@@ -845,13 +925,13 @@ export function createApps(host){
         }while(before!==settingsChange);
         v=current();
         if(next.revision!==app.revision)throw Object.assign(Error("This installation changed. Open it again from Apps."),{status:409});
-        const sameAccess=next.enabled===app.enabled&&
+        const sameAccess=next.enabled===app.enabled&&next.preference_stamp===app.preference_stamp&&
           ["invoke","present","subscribe"].every(key=>next.permissions[key]===app.permissions[key])&&
           next.view_stamp===(v.viewStamp||app.view_stamp);
         // Cards, forms and their review can share the same app object.
         // One current check covers that opening, including the Back stack.
         for(const page of stack)if(page.app===app)page.observed=change;
-        Object.assign(app,next,{view_stamp:next.view_stamp});
+        Object.assign(app,next,{view_stamp:next.view_stamp,preference_stamp:next.preference_stamp});
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
         if(sameAccess&&main.childElementCount&&!(v.fromCard&&!app.enabled)){
@@ -871,7 +951,9 @@ export function createApps(host){
         // A response can move the form to its receipt during the lookup.
         v=current();
         if(definite(e))forget(app);
+        const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
         const token=++serial;
+        const previous=document.activeElement,follow=document.hasFocus()&&host.root.contains(previous);
         bar.replaceChildren();
         top.querySelectorAll(".ap-pin,.ap-pin+[role=status]").forEach(node=>node.remove());
         const {submission}=v;
@@ -882,7 +964,9 @@ export function createApps(host){
         if(submission?.pending)submission.resume=error=>{
           if(error&&live(token))notice.textContent=declined;
         };
-        main.replaceChildren(notice,button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
+        replaceContent(notice,button("Browse apps",()=>push({kind:"directory",title:"Apps"},true)));
+        if(refusal&&refusal.textContent!==notice.textContent)main.prepend(refusal);
+        if(follow&&document.activeElement===document.body){notice.tabIndex=-1;notice.focus();}
         return;
       }
     }
@@ -902,7 +986,8 @@ export function createApps(host){
     // A refused preference follows only this exact opening through its readback.
     const refusal=v.preferenceRefusal?.token===serial?v.preferenceRefusal.info:null;
     delete v.preferenceRefusal;
-    paint(true,undefined,refusal);
+    if(v.app?.id)repaintAccess(refusal);
+    else paint(true);
   }
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
@@ -951,7 +1036,7 @@ export function createApps(host){
     const app=v.target,installed=v.installed,previous=installs.get(app);
     const review=()=>{
       v.changed=true;
-      main.replaceChildren(status("This setup changed. Check the current app and review it again."),
+      replaceContent(status("This setup changed. Check the current app and review it again."),
         button("Review shared apps",back));
     };
     if(v.changed&&!previous)return review();
@@ -1034,33 +1119,114 @@ export function createApps(host){
     if(live(serial)&&(current().kind==="managed"||current().kind==="install"&&current().target===app))paint();
   }
 
-  function pinControl(app){
-    const pin=toolButton("pin",app.pinned?"Unpin app":"Pin app",()=>preference(app,{pinned:!app.pinned},pin));
-    pin.classList.add("ap-pin");pin.ariaPressed=String(app.pinned);
+  // Pin and Follow stay mounted as independent settings change. Bind
+  // each press to the action shown on that particular control.
+  function showPin(pin,app){
+    setButtonDestination(pin,!!app.pinned);
+    pin.ariaPressed=String(app.pinned);
+    pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
     pin.dataset.panelControl=app.pinned?"unpin":"pin";
+  }
+  function pinControl(app){
+    const pin=toolButton("pin","",()=>preference(app,{pinned:!app.pinned},pin));
+    pin.classList.add("ap-pin");showPin(pin,app);
     top.querySelector(".ap-size").before(pin);
+  }
+  // Size the row for the whole interaction, including a delayed or lost
+  // reply. Only the live wording contributes text or an announcement.
+  function settingSlot(control,labels,slow){
+    const copy=node("span","ap-setting-copy"),value=node("span","ap-setting-value");
+    copy.append(value);
+    for(const label of labels){
+      const size=node("span",label===slow?"still-loading":"");
+      size.ariaHidden="true";
+      size.dataset.measure=label;
+      copy.append(size);
+    }
+    control.replaceChildren(copy);
+    return value;
+  }
+  function showFollow(follow,app){
+    setButtonDestination(follow,!!app.subscribed);
+    follow.dataset.returnKey=app.subscribed?"unfollow":"follow";
+    const labels=["Follow updates","Unfollow updates"];
+    const value=follow.querySelector(".ap-setting-value")||settingSlot(follow,labels);
+    const label=app.subscribed?labels[1]:labels[0];
+    if(value.textContent!==label)value.textContent=label;
+  }
+  function followStatus(app,on=app.subscribed){
+    return !on?"No longer following.":app.native?
+      "Following new changes privately.":"Following shared updates.";
+  }
+  function updateSettingNotice(note,text,{error=false}={}){
+    const focused=note.contains(document.activeElement)&&main.contains(note);
+    const visible=focused&&document.hasFocus()&&elementPlacement(note)?.full;
+    const value=note.querySelector(".ap-setting-value")||note;
+    if(focused&&note!==document.activeElement){
+      note.tabIndex=-1;
+      note.focus({preventScroll:true});
+    }
+    // Follow reserves a row even when Settings is closed. For controls
+    // without that row, the status itself is the focused reader.
+    if(error&&main.contains(note)){
+      const detail=value===note?note:node("span","");
+      detail.classList.add("ap-setting-detail");
+      detail.textContent=text;
+      if(detail!==note){
+        detail.setAttribute("role","region");
+        detail.setAttribute("aria-label","Save error");
+        value.replaceChildren(detail);
+      }
+      // A plain status holds the disabled button's place until the
+      // preference settles. A nested explanation is its own reader.
+      detail.tabIndex=detail===note?-1:0;
+      // Home and End belong to the focused explanation. Its scroll range
+      // can change or disappear during a resize without another focus event.
+      detail.onkeydown=e=>{
+        if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+        if(e.key!=="Home"&&e.key!=="End")return;
+        e.preventDefault();
+        if(!elementPlacement(detail)?.full)detail.scrollIntoView({block:"center",behavior:"instant"});
+        detail.scrollTop=e.key==="Home"?0:detail.scrollHeight;
+      };
+    }else value.textContent=text;
+    if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   function syncPreferences(app){
     const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
-    function clearNotice(control){
+    function refreshNotice(control,text){
       const note=control.nextElementSibling;
-      if(!control.disabled&&note?.getAttribute("role")==="status")note.remove();
+      if(control.disabled||note?.getAttribute("role")!=="status")return;
+      delete note.dataset.returnKey;
+      updateSettingNotice(note,text);
+      // Tab retires the keyboard anchor. A pointer press or dock
+      // transfer can also blur it, without ending the interaction.
+      note.onkeydown=event=>{
+        if(event.key!=="Tab"||!event.isTrusted)return;
+        requestAnimationFrame(()=>{
+          if(!event.defaultPrevented&&note.isConnected&&!note.contains(document.activeElement)&&
+            !main.querySelector(":active"))note.remove();
+        });
+      };
     }
     if(pin){
-      if(pin.ariaPressed!==String(app.pinned))clearNotice(pin);
-      pin.ariaPressed=String(app.pinned);
-      pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
-      pin.dataset.panelControl=app.pinned?"unpin":"pin";
+      if(pin.ariaPressed!==String(app.pinned))refreshNotice(pin,app.pinned?"Pinned.":"Unpinned.");
+      showPin(pin,app);
     }
     if(follow){
-      const text=app.subscribed?"Unfollow updates":"Follow updates";
-      if(follow.textContent!==text){
-        clearNotice(follow);
-        follow.textContent=text;
-      }
+      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))refreshNotice(follow,followStatus(app));
+      showFollow(follow,app);
     }
   }
-  function paint(returning=false,focus=true,refusal){
+  function repaintAccess(refusal){
+    // Rebuild only the focus we are replacing. A native Tab may have
+    // reached a persistent panel, the chat, or the browser itself.
+    const active=document.activeElement;
+    const replace=document.hasFocus()&&[top,tabs,main,bar].some(box=>box!==active&&box.contains(active));
+    const headerFocus=top.contains(active)?active.dataset.panelControl:null;
+    paint(true,replace,{headerFocus,refusal});
+  }
+  function paint(returning=false,focus=true,{headerFocus,refusal}={}){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
     const token=++serial,v=current();
@@ -1072,8 +1238,9 @@ export function createApps(host){
     // The outgoing heading or button can still own focus until it is detached.
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
-    const headerFocus=refusal&&returning&&top.contains(document.activeElement)?document.activeElement.dataset.panelControl:null;
-    clearTimeout(timer);reloadSearch=null;main.replaceChildren();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    const followRefusal=focus&&refusal&&refusal.contains(document.activeElement)&&elementPlacement(refusal)?.full;
+    clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    if(bar.parentElement!==frame)frame.append(bar);
     const title=node("h2","ap-heading",v.title);
     title.tabIndex=-1;title.title=v.title;
     if(v.app?.provider)title.dataset.provider=v.app.provider;
@@ -1107,32 +1274,48 @@ export function createApps(host){
     // Lists show progress alongside the search field.
     if(!["directory","shared","updates","results"].includes(v.kind))
       main.append(showProgress(loading,"Loading…","Still loading…"));
-    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal),
+    // Content is interactive before its final read settles. A new focus
+    // or a real scroll (even back to the top) supersedes the saved view.
+    const returnReader=returning&&document.activeElement?
+      watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
+    const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
     Promise.resolve().then(()=>live(token)&&render[v.kind](v,token)).catch(e=>{
       if(!live(token))return;
       // Tools can be offline while local results and consent still work.
       bar.replaceChildren();
-      if(v.kind!=="app")main.replaceChildren();
+      if(v.kind!=="app")replaceContent();
       const checkingReceipt=v.kind==="result"&&v.app.native&&v.source;
       if(checkingReceipt)main.append(heading("Receipt "+receiptRef({request_id:v.source})));
       const notice=checkingReceipt&&!definite(e)?
         "Couldn’t check this receipt. Trying again won’t submit another request.":message(e);
       main.append(hint(notice),button("Try again",()=>paint(),"ap-retry"));
     }).finally(()=>{
+      const restore=returnReader?.reveal();
+      returnReader?.close();
       if(!live(token))return;
       loading.remove();
       if(recover)recoverFocus(main.querySelector(".ap-retry")||title);
-      if(returning){
+      if(restore){
         // Only reopen the freshly authorized view. Retain no old JSON.
         const details=v.jsonOpen&&main.querySelector(".ap-json");
         if(details){details.open=true;details.ontoggle?.();}
+        // A grant can be renewed with the same permissions. Restore only
+        // a matching action in the newly authorized panel, before scrolling.
+        const control=v.focus&&document.activeElement===title?
+          Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus):null;
+        const section=control?.closest(".ap-settings");
+        if(section)section.open=true;
         body.scrollTop=v.scroll||0;
-        if(v.focus&&document.activeElement===title){
-          const control=Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus);
-          control?.focus({preventScroll:true});
-          if(v.caret&&control?.selectionStart!=null)control.setSelectionRange(...v.caret);
+        if(followRefusal&&!elementPlacement(refusal)?.full)
+          refusal.scrollIntoView({block:"nearest",behavior:"instant"});
+        if(control&&document.activeElement===title){
+          // Reinstating an offscreen focus must not undo a previous scroll.
+          if(v.focusVisible===false)restoredOffscreen=control;
+          try{control.focus({preventScroll:true});}
+          finally{restoredOffscreen=null;}
+          if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
         }
       }
     });
@@ -1456,11 +1639,15 @@ export function createApps(host){
     const member=contactMember(id);
     if(!member||labelNode&&labelNode.textContent!==member.name)return [];
     const eligible=()=>contactMember(id)?.name===member.name;
-    const info=status(),direct=button(title||(profile?"Open profile":"Message"),async()=>{
+    let pressedWhileDisabled=false;
+    const info=status(),direct=button(title||(profile?"Open profile":"Message"),async e=>{
+      if(e.detail&&pressedWhileDisabled)return;
       if(!live(token)||!direct.isConnected||direct.disabled||direct.hidden)return;
       if(!eligible()){check();return;}
       const current=()=>live(token)&&direct.isConnected&&!direct.hidden;
-      const focused=document.activeElement===direct;
+      // WebKit can leave focus on the dialog after a tap or click. Let the
+      // pending status track that action until focus moves elsewhere.
+      const focused=document.activeElement===direct||document.activeElement===host.root;
       const reveal=focused&&elementPlacement(direct)?.full;
       const pane=direct.closest(".ap-scroll,.ap-bar");
       progressInStatus(info,"Opening…","Still opening…");
@@ -1505,12 +1692,19 @@ export function createApps(host){
     },cls);
     function updateLabel(){
       const label=host.memberLabel?.(id,member.name)||member.name;
-      if(labelNode&&labelNode.textContent!==label)labelNode.textContent=label;
+      if(labelNode)setMemberName(labelNode,label);
       if(!profile)direct.ariaLabel="Message "+label;
     }
     updateLabel();
     direct.dataset.returnKey=(profile?"profile:":"message:")+id;
     direct.dataset.contact=id;
+    // A second press can blur the pending status. It can also click a
+    // re-enabled button if the read fails before the pointer comes up.
+    direct.onpointerdown=e=>{
+      if(!e.isPrimary||e.button!==0)return;
+      pressedWhileDisabled=direct.disabled;
+      if(pressedWhileDisabled)e.preventDefault();
+    };
     // The status may fall below a short pane even when the original
     // control was completely visible. Move only its own scrollport.
     function revealStatus(pane){
@@ -1602,7 +1796,7 @@ export function createApps(host){
           if(!live(token))return;
           if(definite(e)){
             const follow=opening.owned();
-            main.replaceChildren(hint(message(e)));bar.replaceChildren();
+            replaceContent(hint(message(e)));bar.replaceChildren();
             if(follow&&[document.body,host.root].includes(document.activeElement))top.firstElementChild.focus({preventScroll:true});
             return;
           }
@@ -1628,7 +1822,7 @@ export function createApps(host){
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
-      if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+author.name}));
+      if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
       if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
       return;
     }
@@ -1732,18 +1926,35 @@ export function createApps(host){
     const view=current(),{observed,fromCard}=view;
     main.querySelector(".ap-preference-refusal")?.remove();
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
-    control.disabled=true;
-    const info=progressInStatus(status(),"Saving…","Still saving. Please wait…");
+    const info=status(),saving="Saving…",slow="Still saving. Please wait…";
+    info.classList.add("ap-setting-status");
+    const checking="Checking the current setting…",changed="This setting changed again.";
+    const value="subscribed" in values?settingSlot(info,[
+      saving,slow,checking,changed,followStatus(app,false),followStatus(app,true)
+    ],slow):info;
+    progressInStatus(value,saving,slow);
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
     control.after(info);
-    function reveal(){
-      // Only follow a control the user is still interacting with.
-      if(main.contains(control)&&[control,document.body].includes(document.activeElement)){
-        const area=body.getBoundingClientRect(),pos=control.getBoundingClientRect();
-        if(pos.top<area.bottom&&pos.bottom>area.top)info.scrollIntoView({block:"nearest"});
-      }
+    // Disabling the focused button first drops the keyboard position.
+    // Keep Tab anchored here until the user chooses another destination.
+    // WebKit can leave focus on the surrounding dialog after a tap.
+    if(document.hasFocus()&&(document.activeElement===control||document.activeElement===host.root)){
+      info.tabIndex=-1;info.focus({preventScroll:true});
     }
-    reveal();
+    control.disabled=true;
+    let removeInfo=false;
+    const onStatus=()=>document.hasFocus()&&document.activeElement===info;
+    const inView=()=>elementPlacement(info)?.full;
+    const feedback=text=>updateSettingNotice(info,text);
+    // A matching read after a lost response confirms exactly the same
+    // choice. Keep the same feedback and keyboard position in both cases.
+    function confirmed(){
+      if("subscribed" in values)feedback(followStatus(app));
+      else removeInfo=true;
+    }
+    // Activation moves focus to the status before the browser necessarily
+    // reveals the button. Show it now. Later updates respect scrolling away.
+    if(onStatus())info.scrollIntoView({block:"nearest",behavior:"instant"});
     try{
       const guard=fromCard&&values.enabled?{from_event:fromCard.event}:{};
       const preference=app.preference_stamp?{preference_stamp:app.preference_stamp}:{};
@@ -1759,21 +1970,17 @@ export function createApps(host){
       }
       if(!live(token))return;
       if(reconcile&&!matches()){
-        info.textContent="This setting changed again. The current setting is shown.";
-        reveal();return;
+        feedback(changed);
+        return;
       }
-      if("pinned" in values){
-        app.pinned=item.pinned;
+      if("pinned" in values||"subscribed" in values){
+        if("pinned" in values)app.pinned=item.pinned;
+        else app.subscribed=item.subscribed;
         syncPreferences(app);
-        info.remove();
-      }else if("subscribed" in values){
-        app.subscribed=item.subscribed;
-        syncPreferences(app);
-        info.textContent=!item.subscribed?"No longer following.":app.native?
-          "Following new changes privately.":"Following shared updates.";
+        confirmed();
       }else{
         if(!reconcile)Object.assign(app,item);
-        paint(true);
+        repaintAccess();
       }
     }catch(e){
       if(entry!==session)return;
@@ -1786,7 +1993,7 @@ export function createApps(host){
         // The previously reviewed grant no longer matches. Read the current
         // settings before a new deliberate choice, never resend this one.
         if(live(token)){
-          info.textContent=message(e);reveal();
+          updateSettingNotice(info,message(e),{error:true});
           if(view.kind==="app")view.preferenceRefusal={token,info};
         }
         try{
@@ -1800,27 +2007,39 @@ export function createApps(host){
       // A missing response can mean the preference is already saved. Read
       // the current state, including disabled apps, without a second write.
       if(!definite(e)){
-        if(live(token)){info.textContent="Checking the current setting…";reveal();}
+        if(live(token)){
+          if(control.dataset.returnKey)info.dataset.returnKey=control.dataset.returnKey;
+          feedback(checking);
+        }
         // Rechecking a shared post rebuilds its access panel. Carry the
         // notice only to that review, and show it only if still disabled.
         if(fromCard&&values.enabled&&current()?.fromCard===fromCard)current().checkEnable=true;
         if(current()?.app?.id===app.id)await currentAccess(token,true);
         else catalog().catch(()=>{});
         if("enabled" in values)host.changed?.(null);
-        if(live(token)&&matches()){
-          info.remove();return;
-        }
+        if(live(token)&&matches())return confirmed();
       }
       if(!live(token))return;
-      info.textContent=message(e);
-      reveal();
+      updateSettingNotice(info,message(e),{error:true});
     }finally{
       control.disabled=false;
-      if(live(token)&&document.activeElement===document.body)control.focus({preventScroll:true});
+      // Only the settled explanation belongs in the tab order, including
+      // one carried into the refreshed view. Leave newer focus alone.
+      if(main.contains(info)&&info.classList.contains("ap-setting-detail"))info.tabIndex=0;
+      // A short pane may only fit the reply. Keep it as the keyboard
+      // anchor until Shift+Tab so focus never jumps to a hidden retry.
+      if(live(token)&&onStatus()&&(removeInfo||!main.contains(info)||inView()&&elementPlacement(control)?.full)){
+        control.focus({preventScroll:true});
+      }
+      if(removeInfo)info.remove();
     }
   }
   function settings(app){
     const box=node("details","ap-settings"),access=app.permissions;
+    // The shell can host several workspaces. Observe only this open view.
+    for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
+    // A queued toggle event may arrive after Tab has already reached Run.
+    formOpen.observe(box,{attributes:true,attributeFilter:["open"]});
     box.append(node("summary","","Access & updates"),hint(app.native?
       access.invoke?"Private views are for you. Review each change before confirming.":"You can’t use this app right now.":line(
         access.invoke?"Run privately":"No run permission",
@@ -1829,8 +2048,8 @@ export function createApps(host){
     if(access.subscribe){
       box.append(hint(app.native?"See new changes privately in Find & apps → Updates. Following starts now and sends no alerts.":
         "Follow changes to shared items you can see. Find them under Find & apps → Updates."));
-      const follow=button(app.subscribed?"Unfollow updates":"Follow updates",
-        ()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
+      const follow=button("",()=>preference(app,{subscribed:!app.subscribed},follow),"ap-follow");
+      showFollow(follow,app);
       box.append(follow);
     }else if(!app.native)box.append(hint("Following shared updates isn’t available for this app."));
     const wider=app.native&&app.off_label&&app.off_notice;
@@ -1855,10 +2074,11 @@ export function createApps(host){
       disable.replaceWith(review);
       cancel.focus({preventScroll:true});
     },"ap-link");
+    disable.dataset.returnKey="disable";
     box.append(disable);
     return box;
   }
-  async function appPage(v,token,refusal){
+  async function appPage(v,token,refusal,loading){
     if(v.fromCard&&!v.app.enabled){
       // An installation can still allow a different operation. Check the
       // shared event itself before offering to enable it for this one.
@@ -1907,9 +2127,10 @@ export function createApps(host){
       main.append(button(v.fromCard.mode==="form"?"Back to form":v.fromCard.mode==="live"?"Back to poll":"Back to snapshot",back,"ap-primary"));
       return;
     }
-    if(a.description)main.append(hint(a.description));
+    if(a.description)main.append(node("p","ap-hint ap-description",a.description));
     if(!a.enabled){
       const enable=button("Enable app",()=>preference(a,{enabled:true},enable),"ap-primary");
+      enable.dataset.returnKey="enable";
       const native=a.off_label?"Enabling this app won’t restore expired approvals. Request fresh approval before using it again.":
         a.off_notice||"Your existing permissions still apply. Review changes before confirming.";
       const allowed=a.native?native:a.permissions.invoke?(a.permissions.present?
@@ -1925,7 +2146,9 @@ export function createApps(host){
     const historyTitle=a.native?"My receipts":"My results";
     const historyButton=button(historyTitle,()=>push({kind:"results",title:historyTitle,app:a}),"ap-link");
     historyButton.dataset.returnKey="results";
-    main.append(div("between",a.permissions.invoke?historyButton:hint("Personal settings"),settings(a)));
+    // Settings are usable while operations load. Keep progress below them
+    // so its removal cannot move a button during a press.
+    main.append(div("between",a.permissions.invoke?historyButton:hint("Personal settings"),settings(a)),loading);
     if(!a.permissions.invoke){
       main.append(hint("You can’t run operations on this installation."));
       return;
@@ -2114,6 +2337,12 @@ export function createApps(host){
     }
     if(!run)return;
     bar.append(actions,note);
+    // Place a late action before first paint. The size observer handles
+    // later changes, but otherwise the footer can cover the focused field
+    // for a frame while the operation description arrives.
+    placeFormActions();
+    // An already docked bar also takes space when it gains its actions.
+    settingsReader?.resize();
     const returned=current().returned;
     delete current().returned;
     const previous=calls.get(key)??(returned?.key===key&&returned);
@@ -2171,7 +2400,7 @@ export function createApps(host){
       main.append(progressInStatus(status(),"Submitting…","Still waiting. You can check My receipts."));
       submission.resume=error=>{
         if(!live(token))return;
-        if(error)main.replaceChildren(status(app.enabled&&app.permissions.invoke?message(error):declined));
+        if(error)replaceContent(status(app.enabled&&app.permissions.invoke?message(error):declined));
         else paint(true);
       };
       return;
@@ -2204,7 +2433,7 @@ export function createApps(host){
       async function cancel(){
         if(!ready())return;
         job.pending=true;
-        main.replaceChildren(status("Cancelling…"));bar.replaceChildren();
+        replaceContent(status("Cancelling…"));bar.replaceChildren();
         try{
           const {item}=await host.api({action:"cancel_pending",...identity(app),request_id:source});
           if(calls.get(key)!==job)return;
@@ -2212,7 +2441,7 @@ export function createApps(host){
           if(live(token))push({kind:"result",title:app.name,app,source,checked:item},true);
         }catch(e){
           if(!live(token))return;
-          main.replaceChildren(status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive."));
+          replaceContent(status(definite(e)?message(e):"Cancellation is unconfirmed. The original request may still arrive."));
           bar.append(check);recoverFocus(check);
         }finally{
           settle(job);
@@ -2304,7 +2533,7 @@ export function createApps(host){
     ++serial;
     view.opened=false;
     stopProvider();
-    main.replaceChildren(status(text));
+    replaceContent(status(text));
     const exit=button("Back to Studio",back);
     bar.replaceChildren(exit);
     if(retry)bar.append(button("Open again",()=>paint()));
@@ -2327,7 +2556,7 @@ export function createApps(host){
     },"ap-primary");
     open.dataset.providerReceipt="";
     const note=status("Check the receipt to see whether this request finished. This won’t run it again.");
-    main.replaceChildren(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
+    replaceContent(div("identity",logo(v.provider.name),div("copy",node("strong","",appSource(v.provider)),
       hint(v.tool.title||label(v.tool.name)))),heading("Private request"),note);
     bar.replaceChildren(button("Back to Studio",back),open);
     if(record.pending){
@@ -2534,12 +2763,15 @@ export function createApps(host){
     if(launcher)launch(view,launcher);
     else push(view,justShared);
   }
-  async function currentCard({event,destination,app,revision,mode,tool,version}){
-    const {items}=await host.api({action:"shared",destination,events:[event]});
-    return items.find(row=>row.event===event&&row.app===app&&row.revision===revision&&
+  function sameCard({event,destination,app,revision,mode,tool,version},row){
+    return row?.event===event&&row.app===app&&row.revision===revision&&
       (mode!=="form"&&mode!=="interactive"||row.mode===mode&&
        (mode!=="form"||row.tool===tool&&row.version===version)&&
-       row.destination.thread===destination.thread&&row.destination.root===destination.root));
+       row.destination.thread===destination.thread&&row.destination.root===destination.root);
+  }
+  async function currentCard(card){
+    const {items}=await host.api({action:"shared",destination:card.destination,events:[card.event]});
+    return items.find(row=>sameCard(card,row));
   }
   // Keep invitations distinct from personal directory calls. Studio checks
   // the reference again during discovery and at the dispatch boundary.
@@ -2551,11 +2783,124 @@ export function createApps(host){
     if(!c?.can_fill||!c.stamp||c.stamp!==card.stamp)
       throw Object.assign(Error("This form changed. Reopen it from the chat."),{status:410});
   }
+  // A private delivery receipt can change independently of the signed
+  // question. Every other field must match before keeping an answer.
+  function responseProjection({sent,...card}){return JSON.stringify(card);}
+  const cardUnavailable=e=>[401,403,404,409,410].includes(e?.status);
+  // An event number alone is not permission to display a question. Keep
+  // only ordering and destination here. A projection can be reused only
+  // from a mounted reader of that exact message, never from an answer.
+  function sameQuestion(scope,card){
+    return scope&&card?.mode==="interactive"&&scope.event===card.event&&
+      scope.thread===card.destination.thread&&scope.root===card.destination.root;
+  }
+  function superseded(card,order){
+    const latest=questions.get(card.event);
+    return sameQuestion(latest,card)&&latest.order>order;
+  }
+  function mountedQuestion(scope){
+    if(scope.present)for(const [slot,render] of cards){
+      if(!slot.isConnected||render?.confirmed!==scope)continue;
+      const card=render?.question?.();
+      if(sameQuestion(scope,card))return card;
+    }
+  }
+  // After two reads disagree, confirm just that event once. A temporary
+  // failure here cannot replace a newer successful read or its editor.
+  async function recheck(v,scope){
+    if(!v||v!==current()||!live(serial)||checking||scope.rechecking||!sameQuestion(scope,v.card))return;
+    scope.rechecking=true;
+    const token=serial,previous=v.card,order=questionRead();
+    let next;
+    try{next=await currentCard(previous);}
+    catch(e){if(!cardUnavailable(e))return;}
+    if(!live(token)||v!==current()||questions.get(scope.event)!==scope)return;
+    updateInline(previous,next,order);
+    refreshQuestion(v,next);
+  }
+  function updateInline(previous,next,order){
+    if(previous.mode!=="interactive")return;
+    const {event,destination:{thread,root}}=previous;
+    paintQuestion({event,thread,root},next,order);
+  }
+  // The channel and its discussion can both display the same question,
+  // even if the full reader has never been opened.
+  function paintQuestion({event,thread,root},next,order){
+    const scope={event,thread,root,order,present:!!next};
+    questions.set(event,scope);
+    if(!next)votes.delete(event);
+    for(const slot of cards.keys()){
+      if(!slot.isConnected||slot.dataset.appFull!=="false"||slot.dataset.appEvent!==String(event))continue;
+      const rendered=cards.get(slot)?.question?.();
+      if(rendered&&!sameQuestion(scope,rendered))continue;
+      if(!next)cards.set(slot,null);
+      if(host.paint)host.paint(slot,next);
+      else if(next)card(slot,next);
+      else slot.replaceChildren();
+      // An unchanged projection keeps its existing editor and caret.
+      const render=cards.get(slot);
+      if(render)render.confirmed=scope;
+    }
+  }
+  function ownsQuestionFocus(){
+    return main.contains(document.activeElement)||bar.contains(document.activeElement);
+  }
+  function refreshQuestion(v,c){
+    if(c&&cards.get(main.querySelector(".ap-slot"))?.refresh?.(c))return;
+    const owned=ownsQuestionFocus(),title=top.querySelector(".ap-heading");
+    replaceContent();bar.replaceChildren();
+    if(c){
+      if(title&&c.name!==v.title)title.textContent=title.title=v.title=c.name;
+      presentCard(v,c);
+    }
+    else {
+      votes.delete(v.card.event);dropResponse(v);delete v.projection;
+      main.append(hint("This shared item is no longer available."));
+    }
+    if(owned)recoverFocus(title);
+  }
+  function updateQuestion(page,retained=[],orders){
+    const v=current();
+    function observe(post,order,checked=true){
+      const event=post.id,latest=questions.get(event),next=post.app_card;
+      const reading=v?.kind==="card"&&v.card.mode==="interactive"&&v.card.event===event&&live(serial);
+      if(!reading&&!latest&&next?.mode!=="interactive")return;
+      if(next&&(next.event!==event||latest&&!sameQuestion(latest,next)||reading&&!sameCard(v.card,next)))return;
+      // A delayed chat page still owns the rest of the conversation. Keep
+      // only the newer, confirmed question in its matching message row.
+      if(latest&&order<=latest.order){
+        if(order===latest.order)return;
+        const card=mountedQuestion(latest);
+        if(card&&!post.held&&!post.simulated)post.app_card=card;
+        else delete post.app_card;
+        if(reading&&JSON.stringify(next)!==JSON.stringify(card))recheck(v,latest);
+        return;
+      }
+      if(!checked)return;
+      if(latest)paintQuestion(latest,next,order);
+      else updateInline(reading?v.card:next,next,order);
+      // A confirmed question can precede the first full render. A page
+      // that omits this post provides no information about it.
+      if(reading&&order>=v.opened)refreshQuestion(v,sameCard(v.card,next)?next:null);
+    }
+    const order=questionRead(page);
+    if(page.root)observe(page.root,order);
+    for(const post of page.items){
+      orders?.set(post,{order,checked:true});
+      observe(post,order);
+    }
+    // A participant can have older posts mounted outside this page. They
+    // keep the order of their own read, even when rendered together.
+    for(const post of retained){
+      const earlier=orders?.get(post);
+      if(earlier&&earlier.order!==order)observe(post,earlier.order,earlier.checked);
+    }
+  }
   function presentCard(v,c){
     if(c.mode==="interactive"){
       // A hidden full card keeps only its existing local editor map. Never
       // restore fields until this exact current projection is reauthorized.
-      const projection=JSON.stringify(c);
+      const projection=responseProjection(c);
       if(v.projection!==projection||!c.can_respond)dropResponse(v);
       v.card=c;v.projection=projection;
     }
@@ -2565,8 +2910,23 @@ export function createApps(host){
     card(slot,c,true,v);
   }
   async function detail(v,token){
-    const c=await currentCard(v.card);
-    if(!live(token))return;
+    const previous=v.card,interactive=previous.mode==="interactive";
+    const read=interactive?questionRead():0;
+    if(interactive)v.opened=read;
+    const relevant=()=>live(token)&&(!interactive||!superseded(previous,read));
+    let c;
+    try{c=await currentCard(previous);}
+    catch(e){
+      if(!relevant())return;
+      if(cardUnavailable(e))updateInline(previous,null,read);
+      throw e;
+    }
+    if(!relevant()){
+      if(interactive&&live(token)&&superseded(previous,read))recheck(v,questions.get(previous.event));
+      return;
+    }
+    updateInline(previous,c,read);
+    if(interactive){refreshQuestion(v,c);return;}
     if(!c){
       dropResponse(v);main.append(hint("This shared item is no longer available."));return;
     }
@@ -2669,6 +3029,15 @@ export function createApps(host){
     }
     return toggle;
   }
+  // Opening People or a thread retires the panel but may leave the same
+  // inline card in place. Recheck its source and current audience.
+  function sameInlineSource(slot,bound){
+    if(!bound.destination||slot.dataset.appFull==="true"||!slot.isConnected)return false;
+    const now=host.origin(slot);
+    return valid(now)&&now.source===bound.source&&now.revision===bound.revision&&
+      now.readOnly===bound.readOnly&&now.destination?.thread===bound.destination.thread&&
+      now.destination?.root===bound.destination.root;
+  }
   // An inline card receives only the current chat projection. Reading or
   // voting on it never calls a provider. Reuse the same ID after a lost ACK.
   function card(slot,c,full=false,view){
@@ -2678,6 +3047,12 @@ export function createApps(host){
       pruning=true;
       queueMicrotask(()=>{
         for(const el of cards.keys())if(!el.isConnected)cards.delete(el);
+        // Retire ordering metadata along with its reader and inline row.
+        if(questions.size){
+          const visible=new Set([...cards.keys()].map(el=>Number(el.dataset.appEvent)));
+          for(const event of questions.keys())
+            if(!visible.has(event)&&current()?.card?.event!==event)questions.delete(event);
+        }
         pruning=false;
       });
     }
@@ -2735,12 +3110,16 @@ export function createApps(host){
         slot.dataset.appStamp=c.stamp;time.textContent=when(c.updated);
       }
       const job=votes.get(c.event),changed=job&&job.body.stamp!==c.stamp;
+      const disabled=!!job&&(job.pending||!changed);
       for(const [index,b] of options.entries()){
         const selected=c.choice===index;
+        // A press started while saving cannot become a new vote or
+        // withdrawal when the acknowledgement enables this same button.
+        setButtonDestination(b,JSON.stringify([c.stamp,selected,disabled]));
         b.lastChild.textContent=c.counts[index];
         b.ariaPressed=String(selected);
         b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
-        b.ariaDisabled=String(!!job&&(job.pending||!changed));
+        b.ariaDisabled=String(disabled);
       }
       notice.textContent="";
       if(job?.pending)notice.textContent="Saving vote…";
@@ -2762,16 +3141,8 @@ export function createApps(host){
       const job={pending:true,body:retry?.body||{action:"vote",event:c.event,stamp,choice,request_id:id()}};
       function mounted(){
         if(valid(context))return true;
-        // A discussion changes the panel epoch but leaves the channel
-        // mounted. Recheck that exact source and audience before updating.
-        if(!context.destination)return false;
         for(const inline of cards.keys()){
-          if(!inline.isConnected||inline.dataset.appFull==="true"||
-             inline.dataset.appEvent!==String(c.event)||inline.dataset.appStamp!==stamp)continue;
-          const now=host.origin(inline);
-          if(valid(now)&&now.source===context.source&&now.revision===context.revision&&
-             now.readOnly===context.readOnly&&now.destination?.thread===context.destination.thread&&
-             now.destination?.root===context.destination.root)return true;
+          if(inline.dataset.appEvent===String(c.event)&&inline.dataset.appStamp===stamp&&sameInlineSource(inline,context))return true;
         }
         return false;
       }
@@ -2796,6 +3167,7 @@ export function createApps(host){
   // A generic attachment submits one answer to its signed author. No app
   // lookup, tool execution, provider view, or room-visible form result.
   function interactiveCard(slot,c,full,entry,view){
+    if(cards.get(slot)?.refresh?.(c))return;
     const choices=c.actions||[],interactive=!!choices.length;
     // The signed IDs select the responses. Keep authored labels unless two
     // choices look alike; then make their exact IDs visible in both places.
@@ -2813,7 +3185,9 @@ export function createApps(host){
     const box=div("card",header,resultBody(c),hint(c.audience));
     box.setAttribute("role","group");box.ariaLabel=line(c.name,"Shared by "+c.author);
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
-    let sent=c.sent===true,editing=null;
+    const readerPort=()=>notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed");
+    const receiptOwner=Symbol();
+    let sent=c.sent===true,editing=null,submitted=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full){
       const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
@@ -2821,17 +3195,42 @@ export function createApps(host){
     }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
-    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&valid(bound);
+    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
+      (valid(bound)||sameInlineSource(slot,bound));
     for(const action of choices){
       const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
     }
+    const projection=view?.projection??responseProjection(c);
+    // An uncertain send belongs only to its original question. Never offer
+    // its Retry button beside a replacement that reused the event number.
+    const previous=votes.get(c.event);
+    if(previous?.question&&previous.question!==projection)votes.delete(c.event);
+    render.confirmed=questions.get(c.event);
+    render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
+    render.refresh=next=>{
+      if(!mounted()||projection!==responseProjection(next))return false;
+      // The full reader may outlive its inline launcher. A successful
+      // read also confirms a reused editor, including receipt-only changes.
+      render.confirmed=questions.get(c.event);
+      // This flag confirms a prior answer, never a particular pending
+      // request. Preserve its Retry, the editor, selection and launcher.
+      if(next.sent===true&&!sent){
+        sent=true;
+        editing?.fields.responseState?.(sent,!!editing.fields.run.disabled);
+        if(!notice.textContent)notice.textContent=editing?
+          "Another response was sent. Your draft is unsent.":"You already sent a response.";
+      }
+      return true;
+    };
     cards.set(slot,render);
     render();
     const restored=view?.responseDraft;
     if(restored){
       const index=c.actions?.findIndex(action=>action.id===restored.action);
-      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond&&!votes.get(c.event))
+      // A submitted draft leaves the view before dispatch. An exact
+      // reauthorization may still restore an independent, unsent one.
+      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond)
         choose(c.actions[index],buttons[index],restored.draft);
       else dropResponse(view);
     }
@@ -2843,83 +3242,151 @@ export function createApps(host){
     }
     function choose(action,trigger,restoredDraft){
       const job=votes.get(c.event),context=host.origin(slot);
-      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done)return;
+      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restoredDraft)return;
       if(editing?.action===action.id&&editing.fields.form.isConnected){
         focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
         return;
       }
       if(editing?.draft.size&&editing.fields.form.isConnected){
         notice.textContent="Finish or cancel this response before choosing another.";
-        if(document.activeElement===trigger)focus(editing.cancel);
+        // Reveal the warning and its action together. If both cannot fit,
+        // keep Cancel in reach. A tap need not focus the choice in WebKit.
+        notice.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        focus(editing.cancel);
         return;
       }
-      if(job?.done)votes.delete(c.event);
-      notice.textContent="";
+      if(job?.done&&!restoredDraft)votes.delete(c.event);
+      notice.style.minHeight="";notice.textContent="";
       if(!restoredDraft)dropResponse(view);
       const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        draft,values=>{
-          if(!fields.form.isConnected||!mounted())return;
+        draft,(values,run)=>{
+          if(!fields.form.isConnected||!mounted()||run.disabled)return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
             notice.textContent="Choose a smaller answer.";return;
           }
-          send({action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
+          send(run,{action:"respond",event:c.event,stamp:c.stamp,button:action.id,values,request_id:id()});
         },null,{author:c.author,again:sent});
       labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
+        if(editing?.cancel!==cancel||!cancel.isConnected)return;
         const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
       },"ap-link");
       editing={action:action.id,draft,fields,cancel};
-      if(view)view.responseDraft={action:action.id,draft};
+      showEditor();
+      if(restoredDraft&&job)render();
+      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
+    }
+    function showEditor(){
+      const {action,draft,fields,cancel}=editing;
+      if(view)view.responseDraft={action,draft};
       editor.replaceChildren(fields.form);
       if(fields.run)editor.append(fields.run);
       editor.append(cancel);
-      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
     }
     function render(attempt,item,error){
       const job=votes.get(c.event),prior=document.activeElement;
+      // A retry can come from either copy of the card. Only the original
+      // editor may recover a rejected answer, and only for this request.
+      if(submitted&&submitted.body===attempt?.body&&(!job||job.done)){
+        if(attempt.correctable&&mounted()&&c.can_respond&&!host.origin(slot).readOnly&&c.stamp===attempt.body.stamp)
+          editing=submitted.editor;
+        submitted=null;
+      }
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
-        buttons.forEach(b=>b.disabled=!c.can_respond||!!job&&!job.done);
+        const blocked=!!job&&!job.done;
+        buttons.forEach(b=>{
+          setButtonDestination(b,blocked);
+          b.disabled=!c.can_respond||blocked;
+        });
+        // Only the editor that submitted becomes a receipt. Another copy of
+        // this card can have a different unsent answer, even for the same choice.
+        if(job?.done)sent=true;
+        editing?.fields.responseState?.(sent,blocked);
         if(!job){
-          notice.textContent=error|| (sent?"You already sent a response.":"");
+          // Reattach a refused answer before handing off focus to its
+          // notice so the reader sees the final layout.
+          const other=editing&&attempt&&editing.fields.form.isConnected;
+          if(editing&&!other)showEditor();
+          notice.textContent=other?"Your draft is unsent. The other response was declined.":
+            error|| (sent?"You already sent a response.":"");
           return notice;
         }
-        if(job.done)sent=true;
-        dropResponse(view);editing=null;editor.replaceChildren();
-        notice.textContent=job.done?"Sent privately.":job.pending?"Sending privately…":"Delivery unconfirmed.";
-        let retry;
-        if(!job.done&&!job.pending){
-          retry=button("Retry same response",()=>send(job.body,job),"ap-link");notice.append(" ",retry);
+        if(!editing)editor.replaceChildren();
+        else if(job.done||job.pending){
+          notice.textContent=job.done?"Another response was sent. Your draft is unsent.":
+            "Sending another response. Your draft is unsent.";
+          return notice;
         }
-        return retry||notice;
+        if(job.done||job.pending){
+          notice.textContent=job.done?"Sent privately.":"Sending privately…";
+          return notice;
+        }
+        const retry=button("Retry",e=>send(e.currentTarget,job.body,job),"ap-link");
+        retry.ariaLabel=retry.title="Retry same response";
+        notice.replaceChildren(node("bdi","",editing?"Your draft is unsent. Delivery of the other response is unconfirmed.":"Delivery unconfirmed.")," ",retry);
+        return retry;
       }
       if(parked){
         // This exact attempt owns the receipt only until its first blur.
-        parked.reader.beforeApply();parked.reader.handoff(draw());
+        parked.reader.beforeApply();
+        // Replacing a pending notice can temporarily shorten the reader.
+        // If focus should stay put, keep the same reading position too.
+        const top=parked.port.scrollTop;
+        parked.reader.handoff(draw(),()=>{parked.port.scrollTop=top;});
         releaseReceiptReader(attempt);return;
       }
-      if(job===attempt&&job?.pending&&attempt.body.stamp===c.stamp&&mounted()&&
+      if(job===attempt&&job?.pending&&job.owner===receiptOwner&&attempt.body.stamp===c.stamp&&mounted()&&
          (editor.contains(prior)||prior!==notice&&notice.contains(prior))){
-        const hold={job:attempt,notice};
-        const port=notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed")||document.scrollingElement;
-        const reader=ownedReader(prior,{port,current:()=>receiptReader===hold&&mounted()});
+        const port=readerPort()||document.scrollingElement;
+        const hold={job:attempt,notice,port};
+        const contact=prior.matches("button:not(:focus-visible)")&&elementPlacement(prior);
+        const reader=ownedReader(prior,{port,revealOrigin:contact?.visible,current:()=>receiptReader===hold&&mounted(),
+          onResize:()=>{notice.style.minHeight="";}});
         if(reader){
           releaseReceiptReader();hold.reader=reader;receiptReader=hold;
           // The first status is empty and hidden. Populate it while the
           // editor still owns focus. A Retry already has a visible status:
           // park before replacing its focused child.
+          const edge=contact?.visible?Math.max(contact.rect.top,contact.clip.top):null;
+          // Reserve room for outward rounding when a fractional line box
+          // would otherwise fill the reader to both edges.
+          notice.style.minHeight=edge===null?"":Math.max(0,Math.min(contact.rect.bottom,contact.clip.bottom-1)-edge)+"px";
           if(!notice.textContent)notice.textContent="Sending privately…";
-          reader.park(notice,draw);return;
+          reader.park(notice,()=>{
+            draw();
+            // Keep the visible part of a tapped button under its receipt
+            // so a second tap cannot hit Open as the form shrinks.
+            if(edge!==null&&document.activeElement===notice){
+              const delta=notice.getBoundingClientRect().top-edge;
+              if(delta<0)port.scrollTop+=Math.round(delta);
+            }
+          });return;
         }
       }
       draw();
     }
-    async function send(body,retry){
+    async function send(control,body,retry){
       const prior=votes.get(c.event),context=host.origin(slot);
-      if(!mounted()||context.readOnly||(retry?prior!==retry||retry.pending:!!prior))return;
+      // A surviving editor now explicitly offers a separate response. A
+      // repeated press on a retired submitter cannot claim that editor.
+      const another=prior?.done&&sent&&editing?.fields.run===control&&!control.disabled&&control.getClientRects().length;
+      if(!mounted()||context.readOnly||(retry?prior!==retry||retry.pending:prior&&!another))return;
       if(!retry&&(!c.can_respond||body.stamp!==c.stamp))return;
-      const job={pending:true,body};
+      // WebKit can focus the surrounding reader, dialog or receipt on tap.
+      // Hand this press to its button before the editor shrinks under it.
+      const focused=document.activeElement;
+      if(focused===notice||focused===readerPort()||focused===control.closest("dialog"))
+        control.focus({preventScroll:true});
+      // Keep the detached editor local until the original request settles.
+      // A replacement panel cannot hydrate fields from an unresolved send.
+      if(!retry&&editing){
+        submitted={body,editor:editing};
+        if(view)delete view.responseDraft;
+        editing=null;
+      }
+      const job={pending:true,body,owner:receiptOwner,question:projection};
       votes.set(c.event,job);updateVotes(job);
       try{
         const result=await host.api(body);
@@ -2932,6 +3399,7 @@ export function createApps(host){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
         if(definite(e))votes.delete(c.event);
+        job.correctable=[400,422].includes(e?.status);
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }
@@ -2939,12 +3407,23 @@ export function createApps(host){
   function updateVotes(job,item,error){
     for(const [slot,render] of cards){
       if(!slot.isConnected){cards.delete(slot);continue;}
-      if(slot.dataset.appEvent===String(job.body.event))render(job,item,error);
+      if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,refresh,active:()=>!!current(),escape,close,clear,
-    relocateReceipt(focus,setup){
-      return receiptReader&&receiptReader.notice===focus?receiptReader.reader.relocate(setup):setup();
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,
+    tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
+    relocateFocus(focus,setup){
+      // The dialog briefly blurs on a dock change. Preserve the current
+      // reader only for the synchronous transfer of this same control.
+      movingFocus=focus;
+      try{
+        if(receiptReader&&receiptReader.notice===focus)return receiptReader.reader.relocate(setup);
+        if(settingsReader&&body.contains(focus))return settingsReader.relocate(setup);
+        return setup();
+      }finally{
+        movingFocus=null;
+        if(document.activeElement!==focus)stopSettingsReader();
+      }
     },
     watchContacts(){
       const focused=document.activeElement;

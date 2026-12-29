@@ -14,6 +14,20 @@ from .agent_store import digest, encode, identifier
 _BOARD_BYTES = 240_000
 
 
+def install_work_indexes(db):
+    """Select current and completion-day roots without walking the goal archive."""
+    # A deployment reopens the same native workspace. Avoid taking a table
+    # lock for index DDL on subsequent cold starts.
+    names = ("org_peer_current_opportunity", "org_peer_closed_opportunity")
+    indexes = db.relation_kinds(*names)
+    if all(indexes.get(name) == "i" for name in names):
+        return
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_current_opportunity
+        ON org_peer_entries(goal,id) WHERE kind='opportunity' AND state IN ('open','claimed')""")
+    db.execute("""CREATE INDEX IF NOT EXISTS org_peer_closed_opportunity
+        ON org_peer_entries(goal,changed,id) WHERE kind='opportunity' AND state='closed'""")
+
+
 def install(db):
     access.install(db)
     db.execute("""CREATE TABLE IF NOT EXISTS org_peer_entries(
@@ -23,6 +37,7 @@ def install(db):
         circle TEXT NOT NULL, details TEXT NOT NULL, state TEXT NOT NULL,
         title_key TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', changed BIGINT NOT NULL DEFAULT 0)""")
     db.execute("CREATE INDEX IF NOT EXISTS org_peer_goal ON org_peer_entries(goal,id)")
+    install_work_indexes(db)
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_references ON org_peer_entries(goal,kind,target)
                   WHERE kind='contribution' OR kind='evidence'""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_peer_contribution_author
@@ -72,14 +87,15 @@ def _entry_state(state, present, target, parent):
     return state
 
 
-def _tool_review(db, item, author, details, state, previous):
+def _tool_review(db, item, author, details, state, previous, *, review_path=None):
     if state in ("pending", "checked") and "replaces" in details:
         if not previous or previous["state"] != "active":
             state = "held"
     review = None
     if state in ("pending", "checked", "active"):
         try:
-            review = methods.status(db, item, author, details, state)
+            review = (methods.status(db, item, author, details, state, review_path=review_path)
+                      if review_path else methods.status(db, item, author, details, state))
         except ValueError:
             state = "held"
     return state, review
@@ -124,25 +140,36 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
-    def __init__(self, scope, *, opportunities=None, references=False, reference=None, author=None, formats=None, task_order=False, defer_tasks=False):
+    def __init__(self, scope, *, opportunities=None, descendants=None, references=False, reference=None,
+                 author=None, formats=None, task_order=False, defer_tasks=False):
         self.scope = scope
         self._defer_tasks = defer_tasks
-        # Only owner headlines need receipt order beyond the shared projection.
+        # Owner headlines and Work labels need exact current receipt order.
         self.task_receipts = {} if task_order and scope.owner else None
         self.records, self.details, self.circles, self.claims = {}, {}, {}, {}
         self.feedback, self._validations = {}, {}
         self._stale_authors = set()
         self._drafts = set()
-        if not access.installed(scope.db):
+        if opportunities is not None and descendants is None:
+            # Resolve both relations in this workspace with one catalog read.
+            # A matching name elsewhere cannot index a branch in this schema.
+            relations = scope.db.relation_kinds("org_peer_entries", "org_peer_references")
+            if relations.get("org_peer_entries") not in ("r","p"):
+                return
+        elif not access.installed(scope.db):
             return
         # Work summaries need whole branches, including superseded versions.
         # Reference search needs only active public versions, their original
         # parents and all evidence, including negative or withdrawn checks.
         params = dict(goal=scope.goal)
         branch, prefix, source = "", "", "org_peer_entries"
-        if opportunities is not None:
+        if opportunities is not None and descendants is not None:
+            # Owner headlines already resolved both generations in this snapshot.
+            params["entries"] = [*opportunities, *descendants]
+            branch = "AND e.id = ANY(%(entries)s::bigint[])"
+        elif opportunities is not None:
             params["roots"] = list(opportunities)
-            if not scope.db.execute("SELECT to_regclass('org_peer_references') IS NOT NULL").fetchone()[0]:
+            if relations.get("org_peer_references") != "i":
                 # With no target index, read the current goal once rather
                 # than scanning the same archive for each branch level.
                 prefix = "WITH goal_entries AS MATERIALIZED (SELECT * FROM org_peer_entries WHERE goal=%(goal)s) "
@@ -173,6 +200,15 @@ class Board:
                 SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         hidden = []
+        # A read-only Board owns one exact transaction snapshot. Reused
+        # author routes are facts within this read, never cached authority
+        # for a writer, another Board, or a later transaction.
+        review_paths = {}
+        def read_review_path(db, author):
+            if author not in review_paths:
+                review_paths[author] = org_tool_review.path(db, author)
+            return review_paths[author]
+        review_path = read_review_path if scope.db.repeatable_snapshot else None
         # Only opportunities can be reserved. A null key avoids a claim
         # index lookup for every contribution and evidence row in a branch.
         for row in scope.db.execute(f"""{prefix}SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
@@ -204,7 +240,8 @@ class Board:
             state = _entry_state(state, present, target, parent)
             review = None
             if d.get("format")=="tool" and row["audience"]=="studio":
-                state, review = _tool_review(scope.db, item, author, d, state, self.records.get(d.get("replaces")))
+                state, review = _tool_review(scope.db, item, author, d, state, self.records.get(d.get("replaces")),
+                                             review_path=review_path)
                 # Publication changes the shared history. A private review
                 # or its cancellation must not change anyone's assignment.
                 if state!="active" and not methods.published(scope.db,item,d):

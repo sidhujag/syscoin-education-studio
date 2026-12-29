@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, ownedReader, displayMark } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -12,13 +12,14 @@ await Promise.all(["/apps.css","/apps-shell.css"].map(href=>new Promise((resolve
 
 function glyph(kind){
   return pathIcon({
+    add:"M4 12h16M12 4v16",
     pin:"M15 3l6 6-3 1-4 5-1 5-9-9 5-1 5-4zM8 16l-5 5",
     file:"M20 11l-8.5 8.5a6 6 0 1 1-8.5-8.5l8-8a4 4 0 1 1 5.7 5.7l-8 8a2 2 0 0 1-2.9-2.8L13 7",
     shared:"M3 5h18v12H10l-5 4v-4H3zM7 9h10M7 13h6"
   }[kind]||"M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z");
 }
 
-export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson,members,memberLabel}){
+export function appShell({owner,allowed,api,target,changed,knowledge,openReference,openPerson,members,memberLabel,questionRead}){
   const chat=$("detail"),root=node("dialog","apps-host"),menu=node("dialog","apps-chooser");
   const nav=node("div","apps-nav"),sources=new WeakMap(),projections=new WeakMap();
   let epoch=0,retired=false,returnTo,active,picker,guest,expanded=false,leaving=false;
@@ -42,7 +43,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     return !!now&&now.destination?.thread===o.destination?.thread&&now.destination?.root===o.destination?.root&&
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
-  const panel=createApps({root,origin,current,show,hide,pins,changed,revision:()=>revision,
+  const panel=createApps({root,origin,current,show,hide,pins,changed,paint,questionRead,revision:()=>revision,
     owner,knowledge,openReference,openPerson,rememberApp,members,memberLabel,
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
@@ -60,6 +61,15 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     rememberApp(app);
     panel.open(app,launcher);
   }
+  // Native focus can leave a partially visible shortcut clipped. Keep a
+  // pressed target still and respect the reader's scroll on catalog refresh.
+  let restoringPin=false;
+  function revealPin(pin){
+    pin.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  nav.addEventListener("focusin",({target})=>{
+    if(!restoringPin&&target.matches(".apps-pin:not(:active)"))revealPin(target);
+  });
   function pins(items){
     if(!alive())return;
     const key=JSON.stringify(items);
@@ -94,7 +104,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(focused){
       const next=focused.isConnected?focused:directory;
       if(next.getClientRects().length){
-        if(document.activeElement!==next)next.focus({preventScroll:true});
+        if(document.activeElement!==next){
+          restoringPin=true;
+          try{next.focus({preventScroll:true});}finally{restoringPin=false;}
+        }
         if(prior?.visible){
           const now=elementPlacement(next);
           const displaced=now&&["left","right","top","bottom"].some(edge=>
@@ -102,7 +115,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           // A reader may intentionally leave even a sliver of the focused
           // shortcut in view. Unrelated refreshes must not realign it.
           if(now&&!now.full&&(next!==focused||prior.full||displaced))
-            next.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+            revealPin(next);
         }
       }
     }
@@ -116,20 +129,87 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     else if(rail)box.prepend(nav);
     else $("human-channels").before(nav);
   }
+  const compact=matchMedia("(max-width:750px)");
+  function syncMention(plus){
+    const mention=plus.parentElement?.querySelector(".ph-mention");
+    if(!mention)return;
+    // Transfer focus before hiding the inline control, including late Apps setup.
+    const replace=compact.matches&&document.activeElement===mention;
+    if(replace)plus.focus({preventScroll:true});
+    plus.classList.toggle("apps-compact",compact.matches);
+    if(replace)revealLauncher(plus);
+    const available=compact.matches&&!mention.hidden&&!mention.disabled;
+    plus.ariaLabel=plus.title=available?"Mentions and apps":"Use an app";
+    if(picker?.plus!==plus||!picker.mention)return;
+    if(!available&&document.activeElement===picker.mention)picker.search.focus({preventScroll:true});
+    picker.mention.hidden=!available;
+  }
+  function syncMentions(){
+    for(const plus of guest?.space.querySelectorAll(".ph-box .apps-add")||[])syncMention(plus);
+  }
   function composer(box,source,attach=null){
     const prior=box.querySelector(".apps-add");
-    if(prior&&sources.has(prior))return;
+    if(prior&&sources.has(prior))return syncMention(prior);
     prior?.remove();
-    const plus=button("+",()=>choose(plus,attach),"apps-add apps-source");
-    plus.ariaLabel=plus.title="Use an app";
+    const plus=button("",()=>choose(plus,attach),"apps-add apps-source");
+    plus.append(glyph("add"));
+    plus.ariaLabel=plus.title=attach&&!attach.hidden?"Attachments and apps":"Use an app";
     plus.setAttribute("aria-haspopup","dialog");plus.setAttribute("aria-expanded","false");
     sources.set(plus,source);
+    const replace=attach&&document.activeElement===attach;
     box.prepend(plus);
+    const mention=box.querySelector(".ph-mention");
+    if(mention){
+      observer.observe(mention,{attributes:true,attributeFilter:["hidden","disabled"]});
+      syncMention(plus);
+    }
+    if(replace)plus.focus({preventScroll:true});
+    if(attach)plus.onblur=e=>{
+      if(!e.relatedTarget)queueMicrotask(()=>recoverLauncher(plus));
+    };
   }
-  function dismiss(){
+  // A late failure or a narrower layout can replace the focused plus
+  // while the chooser is open. Leave newer focus and other composers alone.
+  function recoverLauncher(plus){
+    if(leaving||!alive()||document.activeElement!==document.body||plus.form!==$("send")||plus.clientWidth)return;
+    if($("remove-failed").clientWidth)$("remove-failed").focus();
+    else if(!$("send").clientWidth)focusChatReader();
+  }
+  // Only reveal a launcher that actually regained focus on dismissal.
+  function revealLauncher(launcher){
+    if(!launcher||launcher!==document.activeElement)return;
+    const place=elementPlacement(launcher);
+    if(!place||place.full)return;
+    const composer=launcher.closest(".ph-compose");
+    const target=composer&&composer.offsetHeight<=place.clip.bottom-place.clip.top?composer:launcher;
+    target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  // WebKit can tab backwards into a previous modal. Cover it only while
+  // the new modal is open, then release it before restoring the launcher.
+  const covered=new WeakMap();
+  function showLayer(box,launcher){
+    const prior=launcher?.closest("dialog:modal");
+    box.showModal();
+    if(prior&&!prior.inert){
+      covered.set(box,prior);
+      prior.inert=true;
+    }
+  }
+  function closeLayer(box,launcher){
+    const prior=covered.get(box);
+    if(prior){
+      covered.delete(box);
+      prior.inert=false;
+    }
+    closeDialog(box,launcher);
+  }
+  function dismiss(restore=false){
     if(!picker)return;
-    clearTimeout(picker.timer);picker.stopReading?.();picker.plus.setAttribute("aria-expanded","false");
-    picker=null;menu.close();menu.replaceChildren();
+    const {plus,scope}=picker;
+    clearTimeout(picker.timer);picker.stopReading?.();picker.motion?.close();plus.setAttribute("aria-expanded","false");
+    picker=null;closeLayer(menu,plus);menu.replaceChildren();
+    recoverLauncher(plus);
+    if(restore&&current(scope))revealLauncher(plus);
   }
   function choose(plus,attach){
     const scope=origin(plus);
@@ -150,11 +230,113 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     list.setAttribute("aria-live","polite");
     const browse=action("Browse apps",()=>panel.open(null,plus),"apps-browse");
     const shared=action("Shared in this chat",()=>panel.shared(plus),"apps-shared");
-    if(!menu.childElementCount&&matchMedia("(pointer:coarse)").matches)browse.autofocus=true;
+    const findFirst=!menu.childElementCount&&!matchMedia("(pointer:coarse)").matches;
     browse.prepend(glyph());shared.prepend(glyph("shared"));
-    menu.append(search,list,browse,shared);
     plus.setAttribute("aria-expanded","true");
-    menu.showModal();position();
+    // A tap in WebKit can leave focus on the surrounding dialog. Give
+    // the native chooser the same return target as keyboard activation.
+    plus.focus({preventScroll:true});
+    // Start at Attach or the dialog itself. Adding Search after opening
+    // avoids summoning a touch keyboard or focusing a distant footer.
+    showLayer(menu,plus);
+    const mention=plus.parentElement.querySelector(".ph-mention");
+    if(mention){
+      const row=node("div","apps-search-row");
+      const pick=action("",()=>{
+        if(!compact.matches||mention.hidden||mention.disabled||!plus.isConnected)return;
+        plus.parentElement.querySelector("textarea").focus();
+        mention.click();
+      },"apps-mention");
+      pick.ariaLabel=pick.title=mention.ariaLabel;
+      pick.append(mention.querySelector("svg").cloneNode(true));
+      view.mention=pick;view.search=search;
+      syncMention(plus);
+      row.append(pick,search);menu.append(row);
+    }else menu.append(search);
+    menu.append(list,browse,shared);
+    if(findFirst)search.focus({preventScroll:true});
+    position();
+    const selection=()=>{
+      const field=document.activeElement;
+      return list.contains(field)||field===browse||field===shared||field===view.mention?field:null;
+    };
+    const nested=()=>list.scrollHeight>list.clientHeight;
+    const inView=({rect,clip})=>rect.top+rect.height/2>=clip.top&&rect.top+rect.height/2<=clip.bottom;
+    const layout=()=>[innerWidth,innerHeight,nested()].join(":");
+    let away,gestureLayout;
+    const release=()=>{away=null;};
+    // Browsing with the wheel leaves keyboard focus behind. Show a hidden
+    // selection on the first press, then require a new press to open it.
+    const guardOpen=e=>{
+      if(e.key!==" "&&(e.key!=="Enter"||e.type==="keyup"))return;
+      const row=selection();
+      if(!row?.matches("button")||e.target!==row)return;
+      if(e.repeat){e.preventDefault();return;}
+      const place=elementPlacement(row);
+      if(place&&inView(place))return;
+      e.preventDefault();
+      away=null;view.motion.reset();
+      row.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    };
+    for(const area of [list,browse,shared,view.mention].filter(Boolean)){
+      area.onfocusout=release;
+      area.onkeydown=area.onkeyup=guardOpen;
+    }
+    view.motion=watchReaderScroll({events:menu,focused:selection,
+      position:()=>menu.scrollTop+list.scrollTop,
+      limit:()=>menu.scrollHeight-menu.clientHeight+list.scrollHeight-list.clientHeight,
+      accepts:()=>{gestureLayout=layout();return true;},
+      sampled:(_,motion)=>{
+        // A small wheel movement can leave the selection in plain view.
+        // Only follow a different row once the reader has moved away.
+        const row=selection();
+        // Rotation itself can clamp the previous scroll offset before
+        // the resize listener runs. That isn't another reader gesture.
+        if(!row||motion!==row||gestureLayout!==layout())return;
+        const place=elementPlacement(row);
+        if(!place)return;
+        if(inView(place)){away=null;return;}
+        // At a menu boundary the reader is looking at Attach and Search
+        // or the two footer actions. Keep that edge when the menu shrinks.
+        if(menu.scrollTop<=0&&list.scrollTop<=0){away={row};return;}
+        if(!nested()&&menu.scrollHeight-menu.clientHeight-menu.scrollTop<1){
+          away={row,mark:shared};return;
+        }
+        const {clip}=place;
+        const bounds=list.getBoundingClientRect();
+        const top=Math.max(clip.top,bounds.top),bottom=Math.min(clip.bottom,bounds.bottom);
+        // The midpoint can land between two buttons. Keep the nearest
+        // visible result as the reading position even in that gap.
+        let mark=null,distance=Infinity;
+        const middle=(top+bottom)/2;
+        if(top<bottom)for(const item of list.querySelectorAll("button")){
+          const box=item.getBoundingClientRect();
+          if(box.bottom<=top)continue;
+          if(box.top>=bottom)break;
+          const delta=box.top+box.height/2-middle;
+          if(Math.abs(delta)<distance){mark=item;distance=Math.abs(delta);}
+          if(delta>=0)break;
+        }
+        away={row,mark};
+      }});
+    const revealMark=mark=>{
+      if(mark===shared){list.scrollTop=list.scrollHeight;menu.scrollTop=menu.scrollHeight;return;}
+      const place=elementPlacement(mark);
+      if(place&&!inView(place))mark.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    };
+    view.keepReading=field=>{
+      // A resize can clamp both scrollers. Retire the old gesture even
+      // if a second rotation later restores the very same dimensions.
+      if(gestureLayout&&gestureLayout!==layout()){
+        gestureLayout=null;
+        view.motion.reset();
+      }else view.motion.focused();
+      if(away?.row!==field)return false;
+      // The catalog may settle before the menu receives its new height.
+      // Check the same reading position again after the menu is laid out.
+      revealMark(away.mark);
+      return true;
+    };
     let reading;
     view.pendingStatus=field=>reading?.status===field;
     const stopReading=view.stopReading=()=>{reading?.reader.close();reading=null;};
@@ -165,12 +347,18 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       }
       stopReading();
       const status=showProgress(node("small"),"Looking for apps…","Still looking for apps…");
+      // A resize can clip the selection before its event is delivered.
+      // Only a deliberate scroll transfers attention to a different app.
+      view.motion.focused();
+      const prior=away?.row===focused?away:null;
       const reader=list.contains(focused)&&ownedReader(focused,{port:menu,current:()=>view===picker&&current(scope),
+        revealOrigin:focused.matches(".apps-result")?!prior:undefined,
         // The list and the menu can scroll independently. Their current
         // intersection may be shorter than a row that fits both scrollports.
         revealHeight:el=>Math.min(menu.clientHeight,list.contains(el)?list.clientHeight:Infinity)+.5});
-      if(!reader){list.replaceChildren(status);return;}
-      reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop};
+      if(!reader){list.replaceChildren(status);alignFooter();return;}
+      reading={reader,status,query,key:focused.dataset.app,scroll:list.scrollTop,
+        browsing:prior&&{key:prior.mark?.dataset.app,end:prior.mark===shared,top:menu.scrollTop}};
       // Keep only the loading status, not a stale callable catalog row.
       list.append(status);reader.park(status,()=>{
         for(const child of [...list.children])if(child!==status)child.remove();
@@ -181,19 +369,42 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       const focused=document.activeElement===reading.status;
       reading.reader.beforeApply();return focused;
     }
+    // Loading and replacing the results also moves the two persistent
+    // actions below them, without moving focus or resizing the window.
+    function alignFooter(){
+      if(document.activeElement===browse||document.activeElement===shared)position();
+    }
     function restoreReading(focused){
-      if(!reading)return;
-      const {reader,key,scroll}=reading;
-      const next=[...list.querySelectorAll(".apps-result")].find(row=>row.dataset.app===key)||search;
-      reader.handoff(next,()=>{list.scrollTop=scroll;});
+      if(!reading)return alignFooter();
+      const {reader,key,scroll,browsing}=reading;
+      const rows=[...list.querySelectorAll(".apps-result")];
+      const next=rows.find(row=>row.dataset.app===key)||search;
+      reader.handoff(next,moved=>{
+        list.scrollTop=scroll;
+        if(moved||!browsing||next===search)return;
+        // Short viewports scroll the menu, tall ones the result list.
+        // Follow the visible app across a reorder or change of scrollport.
+        menu.scrollTop=browsing.top;
+        const mark=browsing.end?shared:rows.find(row=>row.dataset.app===browsing.key);
+        away={row:next,mark};
+        revealMark(mark);
+      });
       // A deliberately re-focused loading status also retires, but does
       // not inherit the old result's focus ownership or reading offset.
       if(focused&&document.activeElement===document.body&&current(scope))search.focus({preventScroll:true});
       stopReading();
+      if(focused&&document.activeElement===search)position();
+      else alignFooter();
     }
     async function find(){
       const query=search.value.trim(),turn=++serial;
       const valid=()=>view===picker&&turn===serial&&current(scope);
+      const retry=()=>{
+        if(!valid())return;
+        // Keep the original query and position it against the new loading
+        // row, not the outgoing results or failure message.
+        search.focus({preventScroll:true});find();position();
+      };
       pending(query);
       try{
         const page=await panel.catalog({query});
@@ -216,22 +427,32 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           list.append(row);
         }
         if(page.warming||page.partial){
-          const again=button("Search again",()=>{
-            if(valid()){search.focus();find();}
-          },"apps-retry");
+          const again=button("Search again",retry,"apps-retry");
           list.append(node("small","",page.warming?"More matches may appear shortly.":"Showing text matches only."),again);
         }else if(!seen.size)list.append(node("small","",query?"No matching apps.":"No apps available."));
         restoreReading(focused);
       }catch{
         if(valid()){
-          const focused=beforeReading();list.replaceChildren(action("Couldn’t load apps. Try again",()=>choose(plus,attach)));restoreReading(focused);
+          const focused=beforeReading();
+          list.replaceChildren(button("Couldn’t load apps. Try again",retry,"apps-retry"));
+          restoreReading(focused);
         }
       }
     }
     let serial=0;
-    search.oninput=()=>{++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();view.timer=setTimeout(find,120);};
+    search.oninput=()=>{
+      ++serial;clearTimeout(view.timer);stopReading();list.replaceChildren();
+      position();
+      view.timer=setTimeout(find,120);
+    };
     search.onkeydown=e=>{
-      if(e.key==="ArrowDown"&&!e.isComposing&&!e.altKey&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey)list.querySelector("button")?.focus();
+      if(e.key!=="ArrowDown"||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+      const first=list.querySelector("button");
+      if(first){
+        // Moving focus already reveals the result. A second, native scroll
+        // would tuck its name behind the search field.
+        e.preventDefault();first.focus();
+      }
     };
     view.refresh=()=>{clearTimeout(view.timer);find();};
     find();
@@ -250,7 +471,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // Resizing doesn't fire focusin again. Bring just the active field
     // back above the fixed actions without disturbing the underlying chat.
     const field=document.activeElement;
-    if(root.open&&root.contains(field)&&field.matches("input,textarea,select")){
+    if(root.open&&root.contains(field)&&field.matches("input,textarea,select")&&!panel.tracksSettings(field)){
       field.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }
     if(!picker)return;
@@ -276,16 +497,29 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // A parked catalog read already owns its focus and viewport lifetime.
     // Its reader, not this generic resize reveal, decides whether to scroll.
     if(menu.open&&field!==menu&&menu.contains(field)&&field.getClientRects().length&&!picker.pendingStatus?.(field)){
+      if(field.matches("button")){
+        if(picker.keepReading?.(field))return;
+        const reveal=()=>{
+          if(field===document.activeElement&&picker&&!picker.keepReading?.(field)&&!elementPlacement(field)?.full)
+            field.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+        };
+        reveal();
+        requestAnimationFrame(reveal);
+        return;
+      }
       const r=field.getBoundingClientRect(),bounds=menu.getBoundingClientRect();
-      const top=bounds.top+menu.clientTop,bottom=top+menu.clientHeight;
+      // Keep the focus ring clear of the rounded edge, including when
+      // scaled rows land on fractional pixels.
+      const gap=Math.max(0,Math.min(5,Math.floor((menu.clientHeight-r.height)/2)));
+      const top=bounds.top+menu.clientTop+gap,bottom=top+menu.clientHeight-2*gap;
       if(r.top<top&&r.bottom<=bottom)menu.scrollTop+=Math.floor(r.top-top);
       else if(r.bottom>bottom&&r.top>=top)menu.scrollTop+=Math.ceil(r.bottom-bottom);
     }
   }
-  menu.oncancel=e=>{e.preventDefault();dismiss();};
+  menu.oncancel=e=>{e.preventDefault();dismiss(true);};
   menu.onclick=e=>{
     const r=menu.getBoundingClientRect();
-    if(e.target===menu&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss();
+    if(e.target===menu&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dismiss(true);
   };
 
   // Chat rows, composers and any existing side panel stay mounted. Dock
@@ -295,42 +529,59 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const restore=Array.from(logs).filter(box=>box.clientHeight).map(rememberPosition);
     fn();for(const reset of restore)reset();
   }
-  function dock(){
+  function dockTarget(){
     if(!active?.destination||expanded)return null;
-    if(guest)return innerWidth>1030&&guest.side.hidden&&guest.space;
+    if(guest)return guest.side.hidden&&guest.space;
     if(!chat.open||chat.dataset.side||chat.classList.contains("rail-only"))return null;
-    return innerWidth>=1000&&chat;
+    return chat;
   }
-  function layout(){
+  function layout(event){
     if(!active)return;
-    const host=dock(),modal=!host;
+    const modal=!dockTarget()||(guest?innerWidth<=1030:innerWidth<1000);
     root.classList.toggle("apps-expanded",expanded);
     if(root.open&&modal===full())return;
-    const focus=root.contains(document.activeElement)?document.activeElement:null;
-    panel.relocateReceipt(focus,()=>preserve(()=>{
-      root.close();
+    // While a modal covers the conversation, preserve a fully visible card
+    // launcher. A docked panel leaves the chat free for independent reading.
+    const launcher=returnTo?.launcher;
+    if(launcher?.closest(".apps-inline"))returnTo.reveal=modal&&elementPlacement(launcher)?.full;
+    // Reopening a dock after another dialog closes must leave focus at
+    // that dialog’s return target.
+    const keep=root.contains(document.activeElement)||!modal&&event?.type==="close";
+    const focus=keep?document.activeElement:null;
+    panel.relocateFocus(focus,()=>preserve(()=>{
+      closeLayer(root);
       // A modal can enter the top layer from its own conversation. Keep its
       // parent stable so resizing never reloads an open provider document.
       const parent=active.destination&&(guest?.space||chat.open&&chat)||document.body;
       if(root.parentNode!==parent)parent.append(root);
-      if(modal)root.showModal();else root.show();
+      // A dock can lose its space while the reader is in a newer dialog.
+      // Keep the form mounted and let that dialog finish first.
+      const above=Array.from(document.querySelectorAll("dialog:modal")).find(box=>
+        !box.contains(root)&&!box.contains(launcher));
+      if(above){above.addEventListener("close",layout,{once:true});return;}
+      if(modal)showLayer(root,launcher);else root.show();
       focus?.focus({preventScroll:true});
       if(focus?.contentWindow)focus.contentWindow.postMessage({jsonrpc:"2.0",method:"ui/notifications/sandbox-focus"},"*");
       position();
     }));
   }
   function show(wide,launcher){
-    if(launcher){returnTo=launcher;active=origin(launcher);}
+    if(launcher){returnTo={launcher};active=origin(launcher);}
     expanded=wide;layout();
   }
   function hide(){
-    const focus=returnTo;
+    const {launcher:focus,reveal}=returnTo||{};
     const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
     returnTo=active=null;
-    preserve(()=>{root.close();document.body.append(root);});
+    preserve(()=>{closeLayer(root,focus);document.body.append(root);});
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
-      (focus?.getClientRects().length?focus:fallback)?.focus({preventScroll:true});
+      const target=focus?.getClientRects().length?focus:fallback;
+      if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
+      else{
+        target?.focus({preventScroll:true});
+        if(target?.matches(".apps-add")||reveal&&target===focus)revealLauncher(target);
+      }
     }
   }
   function leave(){
@@ -343,11 +594,14 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       if(plus)plus.ariaLabel=plus.title=attach.hidden?"Use an app":"Attachments and apps";
     }
     if(picker&&!current(picker.scope))dismiss();
+    if(!owner)syncMentions();
     if(active&&!current(active))leave();
-    if(active&&!full()&&!dock())leave();
+    // A narrower chat can hide the rail before the window resize arrives.
+    // Keep the same app mounted for the switch from dock to dialog.
+    if(active&&!full()&&!dockTarget())leave();
     placeNav();
   }
-  function resize(){layout();position();}
+  function resize(){syncMentions();layout();position();}
   function escape(e){
     if(e.key!=="Escape"||e.isComposing||e.defaultPrevented||!root.open||menu.open)return;
     if(e.target.matches?.('input[role="combobox"][aria-expanded="true"]'))return;
@@ -374,18 +628,27 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   function paint(slot,card){
     if(!slot)return;
-    const key=JSON.stringify(card);
+    const key=JSON.stringify(card??null);
     if(projections.get(slot)===key)return;
     projections.set(slot,key);
-    const prior=document.activeElement,owned=slot.contains(prior)&&slot.dataset.appEvent===String(card.event);
-    const focus=owned&&slot.dataset.appStamp===card.stamp&&prior.dataset.returnKey;
+    const prior=document.activeElement,event=slot.dataset.appEvent;
+    const owned=slot.contains(prior)&&event!==undefined&&(!card||event===String(card.event));
+    const focus=owned&&slot.dataset.appStamp===card?.stamp&&prior.dataset.returnKey;
     const reveal=owned&&elementPlacement(prior)?.full;
-    panel.card(slot,card);
+    let fallback;
+    if(card)panel.card(slot,card);
+    else{
+      // The withdrawn question leaves only this message to read. A held
+      // key must not activate a different action or move to another post.
+      fallback=node("p","",slot.fallback||"This shared item is no longer available.");
+      fallback.tabIndex=-1;
+      slot.replaceChildren(fallback);
+    }
     // A changed projection can retire an action or an editor. Never use a
     // button position as identity, or move focus from a different reader.
     if(owned&&!prior.isConnected&&document.activeElement===document.body){
       const controls=[...slot.querySelectorAll("[data-return-key]")].filter(el=>!el.disabled&&el.ariaDisabled!=="true"&&el.getClientRects().length);
-      const target=controls.find(el=>el.dataset.returnKey===focus)||controls.find(el=>el.dataset.returnKey==="open-card");
+      const target=fallback||controls.find(el=>el.dataset.returnKey===focus)||controls.find(el=>el.dataset.returnKey==="open-card");
       target?.focus({preventScroll:true});
       if(reveal&&target===document.activeElement&&!elementPlacement(target)?.full)
         target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
@@ -394,29 +657,52 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   // A participant can keep older pages above the live page. Recheck those
   // projections in batches only after the host signals a change. No per-card
   // polling and no cached private fields on an unavailable or denied read.
+  const orders=new WeakMap();
   async function earlier(rows,valid){
-    const groups=new Map(),cards=new Map();
+    const groups=new Map(),cards=new Map(),reads=new Map();
+    let retry=false;
     for(const row of rows){
-      if(!row.app_card)continue;
-      const dest=row.app_card.destination,key=JSON.stringify(dest);
+      // A failed batch removes the display, not the reference needed
+      // to check this event again. Never keep its data or input fields.
+      const dest=row.app_card?.destination??orders.get(row)?.destination;
+      if(!dest)continue;
+      const key=JSON.stringify(dest);
       if(!groups.has(key))groups.set(key,{destination:dest,ids:[]});
       groups.get(key).ids.push(row.id);
     }
     for(const {destination,ids} of groups.values()){
       while(ids.length&&alive()&&valid()){
         const events=ids.splice(0,50);
-        let cursor=0;
+        let cursor=0,order;
         try{
           do{
+            order=questionRead();
+            // A failed batch cannot confirm a withdrawal. Keep its start
+            // so it cannot erase a later successful read of the same row.
+            for(const event of events)if(!cursor||event<cursor)reads.set(event,{order,checked:false,destination});
             const page=await api({action:"shared",destination,events,cursor});
             for(const card of page.items)if(events.includes(card.event))cards.set(card.event,card);
+            // Only this slice of the descending page was actually checked.
+            for(const event of events)
+              if((!cursor||event<cursor)&&(!page.next||event>=page.next))reads.get(event).checked=true;
             if(!page.next||cursor&&page.next>=cursor)break;
             cursor=page.next;
           }while(alive()&&valid());
-        }catch{break;}
+        }catch(error){
+          if(!error.status||error.status>=500||error.status===408||error.status===429)retry=true;
+          for(const event of ids)reads.set(event,{order,checked:false,destination});
+          break;
+        }
       }
     }
-    return rows.map(row=>row.app_card?{...row,app_card:cards.get(row.id)}:row);
+    const earlier=rows.map(row=>{
+      const destination=row.app_card?.destination??orders.get(row)?.destination;
+      if(!destination)return row;
+      const next={...row,app_card:cards.get(row.id)};
+      if(reads.has(row.id))orders.set(next,reads.get(row.id));
+      return next;
+    });
+    return {rows:earlier,retry};
   }
   check();panel.catalog().catch(()=>{});
   return {
@@ -433,6 +719,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // A workspace with no preferences yet omits its revision. Keep that
     // first snapshot distinct from a shell that has never had a snapshot.
     watchContacts:panel.watchContacts,
+    updateQuestion(page,retained){panel.updateQuestion(page,retained,orders);},
     changed(value=null,reader){
       const stale=revision!==undefined&&revision!==value;
       revision=value;
@@ -453,13 +740,27 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     updateCard(row,card){paint(row.querySelector(".apps-inline"),card);},
     clear(){
+      // Only a closing modal owns a return to its launcher. A reader may
+      // have scrolled away while the launcher itself still had focus.
+      const field=document.activeElement;
+      const launcher=menu.contains(field)?picker?.plus:full()&&root.contains(field)?returnTo?.launcher:null;
       retired=true;observer.disconnect();leave();panel.clear();
       window.removeEventListener("resize",resize);
       window.visualViewport?.removeEventListener("resize",position);
       window.visualViewport?.removeEventListener("scroll",position);
       document.removeEventListener("keydown",escape,true);
       nav.remove();root.remove();menu.remove();
-      for(const el of document.querySelectorAll(".apps-add"))el.remove();
+      // Withdrawing Apps restores the inline action in this composer only.
+      for(const plus of document.querySelectorAll(".apps-add")){
+        const mention=plus===document.activeElement&&plus.classList.contains("apps-compact")&&
+          plus.parentElement.querySelector(".ph-mention");
+        plus.remove();
+        if(mention&&document.activeElement===document.body&&!mention.hidden&&!mention.disabled&&
+           mention.getClientRects().length&&readContext(sources.get(plus))?.destination){
+          mention.focus({preventScroll:true});
+          if(plus===launcher)revealLauncher(mention);
+        }
+      }
       for(const el of document.querySelectorAll(".apps-inline"))el.replaceWith(node("p","",el.fallback));
     }
   };

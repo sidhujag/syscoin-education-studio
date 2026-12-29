@@ -7,6 +7,13 @@ from .agent_store import digest
 from .client_dialogue import mail_text
 
 
+class AudienceChanged(store.Conflict):
+    """The request has no receipt and its audience is out of date."""
+
+    def __init__(self):
+        super().__init__("Membership changed. Check the recipients and try again.")
+
+
 def current(db, actor, event):
     """A removed participant's old request cannot wake a responder on re-entry."""
     return org_people._installed(db) and db.execute("""SELECT 1 FROM org_chat_log l
@@ -60,7 +67,9 @@ def post(db, now, actor, data):
         reply = org_people_view.verify_reply(db, now, actor, room, data["reply_to"])
     group = org_chat._group(db, room)
     if revision != group["revision"]:
-        raise store.Conflict("Membership changed. Check the recipients and try again.")
+        # An exact replay already returned above. A caller may safely keep
+        # editing this unsent draft, but must review the new recipients.
+        raise AudienceChanged()
     event = store.event(db, now, actor, "group", subject(db, actor), body, reply_to=reply)
     db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s)", (event, f"group:{room}"))
     responders = org_replies.group_post(db, now, group, actor, event, body, reply, mentions=data.get("mentions"))

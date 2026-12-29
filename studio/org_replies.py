@@ -175,7 +175,7 @@ def _bare_tag(body, name):
     return org_roster._name_key(body.strip(" ,.!?？")) in ("@"+name,"@"+name.split()[0])
 
 
-def branch_reader(db, now, *, committed=False):
+def branch_reader(db, now, *, committed=False, retain_authors=False):
     """Reuse exact room/stay checks only for one caller's read snapshot."""
     from . import org_people_view as view
     names, rooms = None, {}
@@ -189,15 +189,16 @@ def branch_reader(db, now, *, committed=False):
         for scope, parents in branches.items():
             room, after = scope
             if scope not in rooms:
-                rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names,committed=committed)
+                rooms[scope] = view._Room(db, now, dict(id=room, joined_after=after), names,
+                                          committed=committed, retain_authors=retain_authors)
             result[scope] = rooms[scope].discussion.visible(parents)
         return result
     return visible
 
 
-def visible_branches(db, now, branches, *, committed=False):
+def visible_branches(db, now, branches, *, committed=False, retain_authors=False):
     """Batch ancestry checks for the same channel and membership boundary."""
-    return branch_reader(db,now,committed=committed)(branches)
+    return branch_reader(db,now,committed=committed,retain_authors=retain_authors)(branches)
 
 
 def visible_parent(db, now, room, parent, joined_after, *, read=None, committed=False):
@@ -207,13 +208,14 @@ def visible_parent(db, now, room, parent, joined_after, *, read=None, committed=
 
 
 def group_post(db, now, group, sender, event, body, reply, *, question=None, opening=False,
-               explicit_only=False, directory_text=None, mentions=None):
+               explicit_only=False, directory_text=None, mentions=None, owner_edit=False):
     """Only tag current members. An open question has one designated responder."""
     people=list(db.execute("""SELECT m.id,m.name,m.rank,c.joined_after,r.member_id IS NOT NULL AS reader
         FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
         LEFT JOIN org_reading r ON r.member_id=m.id WHERE c.group_id=%s AND m.active=1
         ORDER BY m.rank='staff',m.id!=%s,m.ordinal""",(group["id"],group["creator"])))
     human=sender.startswith("human-")
+    eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
     if mentions is not None:
         # Explicit composer/SDK selection is authority only for current room
         # members, never an instruction to resolve names in prose. Human
@@ -229,6 +231,15 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
         targets=set(mentions)-{p["id"] for p in participants}
         if not targets:
             return []
+    elif owner_edit:
+        # A text edit carries the still-open request, never a new addressee
+        # inferred from prose. A selected short name followed by an ordinary
+        # word can spell someone else's full name. Only explicit recipient IDs
+        # above can redirect or reopen an answered request.
+        targets={r[0] for r in db.execute("""SELECT member FROM org_chat_routes
+            WHERE event=%s AND room=%s AND answer IS NULL""",(reply,group["id"]))} & eligible
+        if not targets:
+            return []
     elif human or "@" in body:
         from . import org_people
         participants=org_people.people(db,group["id"])
@@ -240,7 +251,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
             return []
     else:
         targets=_mentions(db,body,people)
-    eligible={p["id"] for p in people if p["id"]!=sender and (not p["reader"] or org_readers._neutral(body))}
     tagged = bool(targets)
     # An owner sharing a channel preview may be addressing only the people
     # in the room. Never assign that upload to an agent by implication.

@@ -40,16 +40,19 @@ def install(db):
 
 
 def _visible(db, work_ids, *, check_briefs=True):
+    return _visibility(db, work_ids, reviews=org_review_links.installed(db),
+                       briefs=check_briefs and db.table_exists("org_brief_links"))
+
+
+def _visibility(db, work_ids, *, reviews, briefs):
     """Use the creation events of the exact revisions, never a nearby task."""
     clauses = []
-    if org_review_links.installed(db):
-        # Staffing and review already nest this predicate inside several
-        # queries. Join the receipts so SQLite 3.40 can parse the full query.
+    if reviews:
         clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_events e
             JOIN org_review_events l ON l.event=e.id
             LEFT JOIN org_sessions ON {org_review_links.current_source(db)}
             WHERE e.kind='work' AND e.work_id IN ({work_ids}) AND org_sessions.id IS NULL)""")
-    if check_briefs and db.table_exists("org_brief_links"):
+    if briefs:
         clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_brief_links l
             JOIN org_briefs_workflow b ON b.project_id=l.project_id
             WHERE l.family='work' AND l.ref IN ({work_ids})
@@ -62,26 +65,27 @@ def _failure(db, work, actor):
         {_PAIR}""",(work,actor)).fetchone()
 
 
-def _eligible(db):
-    if not db.table_exists("org_simulated_work"):
+def _eligible(db, tables):
+    if "org_simulated_work" not in tables:
         return "FALSE"
+    visible = _visibility(db, "f.id,w.id", reviews="org_review_events" in tables,
+                          briefs="org_brief_links" in tables)
     return f"""w.ok=1 AND w.kind=f.kind AND w.kind IN ('program','chart')
             AND w.member_id=f.member_id AND w.source_code!='' AND f.source_code!=''
             AND w.source_code!=f.source_code AND (f.input_data IS JSON)
             AND (w.input_data IS JSON) AND (w.output IS JSON)
             AND NOT EXISTS(SELECT 1 FROM org_simulated_work WHERE id IN (w.id,f.id))
-            AND {_visible(db,'f.id,w.id')}"""
+            AND {visible}"""
 
 
-def _executed(db, *, recheck=False):
+def _executed(eligible, tables):
     replay = "FALSE"
-    if db.table_exists("org_calculation_replays"):
+    if "org_calculation_replays" in tables:
         # Keep the first execution intact. A checked owner receipt includes
         # a fresh execution of the original failure, even after a timeout.
-        passed = "(r.passed=1 OR c.method='owner')" if recheck else "r.passed=1"
-        replay = f"""EXISTS(SELECT 1 FROM org_calculation_replays r
-                         WHERE r.work=w.id AND r.failed=f.id AND {passed})"""
-    return f"({_eligible(db)} AND (w.input_data=f.input_data OR {replay}))"
+        replay = """EXISTS(SELECT 1 FROM org_calculation_replays r
+                         WHERE r.work=w.id AND r.failed=f.id AND (r.passed=1 OR c.method='owner'))"""
+    return f"({eligible} AND (w.input_data=f.input_data OR {replay}))"
 
 
 def _owner_result(failed):
@@ -91,20 +95,31 @@ def _owner_result(failed):
                AND method='owner' ORDER BY id DESC LIMIT 1"""
 
 
-def _verified(db):
-    # Old snapshots may have no check receipts. An execution alone never suffices.
-    if not installed(db):
-        return "FALSE"
-    return f"""EXISTS(SELECT 1 FROM org_calculation_checks c
+def _review_conditions(db):
+    # Eligibility and verification share one view of the optional tables.
+    # Resolve them for this projection only, including on a legacy workspace.
+    tables = db.existing_tables("org_calculation_checks", "org_calculation_replays",
+                                "org_simulated_work", "org_review_events", "org_brief_links")
+    eligible = _eligible(db, tables)
+    if "org_calculation_checks" not in tables:
+        return eligible, None
+    verified = f"""EXISTS(SELECT 1 FROM org_calculation_checks c
         LEFT JOIN org_calculation_checks choice ON choice.id=({_owner_result('f.id')})
         WHERE c.id=(SELECT max(id) FROM org_calculation_checks WHERE work=w.id)
-          AND c.failed=f.id AND c.status='checked' AND {_executed(db,recheck=True)}
+          AND c.failed=f.id AND c.status='checked' AND {_executed(eligible, tables)}
           AND (c.cases::jsonb->0->>'origin')='failure'
           AND (c.method='owner' OR choice.id IS NULL)
           AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(c.cases::jsonb) AS j(value)
                          WHERE (j.value->'passed') IS DISTINCT FROM 'true'::jsonb
                             OR (j.value->'actual') IS NULL
                             OR (j.value->'expected') IS NULL))"""
+    return eligible, verified
+
+
+def _verified(db):
+    # Old snapshots may have no check receipts. An execution alone never suffices.
+    _, verified = _review_conditions(db)
+    return verified or "FALSE"
 
 
 def supported_work(db, *, handoff=False):
@@ -210,15 +225,14 @@ def capture(db, actor, now, work, replay):
                    label+f" ran locally. A repair of Work #{failed['id']} is unconfirmed.",ident)
 
 
-def _latest(db, work):
-    if installed(db):
-        return db.execute("SELECT * FROM org_calculation_checks WHERE work=%s ORDER BY id DESC LIMIT 1",
-                          (work,)).fetchone()
-
-
 def cards(db, actor, *, work=None, limit=6, before=None):
     """A bounded review of eligible artifacts only. Never copy source, body or reader data."""
-    ready = installed(db)
+    # New members and contributors without saved work cannot have repairs.
+    # Use the author index before inspecting optional receipt tables.
+    if not db.execute("SELECT 1 FROM org_work WHERE member_id=%s LIMIT 1", (actor,)).fetchone():
+        return []
+    eligible, verified = _review_conditions(db)
+    ready = verified is not None
     filters = []
     args = [actor]
     for clause, value in ((" AND w.id=%s", work), (" AND w.id<%s", before)):
@@ -226,13 +240,14 @@ def cards(db, actor, *, work=None, limit=6, before=None):
             filters.append(clause)
             args.append(value)
     rows = db.execute(f"""SELECT w.id AS work,w.version AS repaired_version,
-        f.id AS failed_work,f.version AS failed_version,{_verified(db)} AS checked
+        f.id AS failed_work,f.version AS failed_version,{verified or 'FALSE'} AS checked
         FROM org_work w JOIN org_work f ON f.id=({_FIRST})
-        WHERE w.member_id=%s{''.join(filters)} AND {_eligible(db)}
+        WHERE w.member_id=%s{''.join(filters)} AND {eligible}
         ORDER BY w.id DESC LIMIT %s""", (*args,limit))
     result = []
     for ident, version, failed, prior, checked in rows:
-        row = _latest(db, ident)
+        row = db.execute("SELECT * FROM org_calculation_checks WHERE work=%s ORDER BY id DESC LIMIT 1",
+                         (ident,)).fetchone() if ready else None
         status = "checked" if checked else "mismatch" if row and row["status"]=="mismatch" else "unconfirmed"
         method = row["method"] if row else "none"
         requirement = checks.requirement(method)

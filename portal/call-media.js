@@ -1,4 +1,4 @@
-import {$, node, pathIcon, elementPlacement} from "./ui.js";
+import {$, node, pathIcon, elementPlacement, ownedReader} from "./ui.js";
 import {portraitImage} from "./portraits.js";
 import {createPortrait} from "./presence.js";
 import {createStage} from "./stage.js";
@@ -108,40 +108,32 @@ export function meetVideoSettings(api,member){
     if(r.top<top||r.height>bottom-top)pane.scrollTop+=Math.floor(r.top-top);
     else if(r.bottom>bottom)pane.scrollTop+=Math.ceil(r.bottom-bottom);
   }
-  function progressFocus(trigger,copy){
-    let owned=document.activeElement===trigger,reveal=owned&&visibleOwner(trigger);
-    status.textContent=copy;
-    if(!owned)return null;
-    status.tabIndex=-1;focusInPane(status,reveal);owned=document.activeElement===status;
-    if(!owned)return null;
-    const moved=()=>{owned=false;};
-    status.addEventListener("blur",moved,{once:true});
-    let scroll=pane.scrollTop;
-    const release=()=>status.removeEventListener("blur",moved);
-    return {check(){reveal=reveal&&pane.scrollTop===scroll;},drawn(){
-      if(owned&&document.activeElement===status)focusInPane(status,reveal);
-      scroll=pane.scrollTop;
-    },finish(target){
-      release();
-      if(owned&&document.activeElement===status&&target&&!target.hidden&&!target.disabled)focusInPane(target,reveal);
-    },release};
+  function progressFocus(trigger,setup){
+    // The status can wrap past the entire pane at large text sizes. Reveal
+    // its nearest readable lines even when the full control cannot fit.
+    const reader=ownedReader(trigger,{port:pane,current:active,
+      revealOrigin:visibleOwner(trigger),revealHeight:()=>Infinity});
+    if(reader)reader.park(status,setup);
+    else setup();
+    return reader;
   }
-  async function read(submitted,handoff=null,fromRetry=false){
-    if(!active()){handoff?.release();return;}
+  async function read(submitted,reader=null,fromRetry=false){
+    if(!active()){reader?.close();return;}
     const id=person.id,turn=++generation;
     const current=()=>generation===turn&&active();
-    const copy=submitted?"Checking saved settings…":"Loading settings…";
-    if(handoff){handoff.check();status.textContent=copy;}
-    else if(fromRetry)handoff=progressFocus(retry,copy);
-    else status.textContent=copy;
-    saved=null;options.hidden=retry.hidden=save.hidden=confirm.hidden=true;
-    handoff?.drawn();
-    if(!submitted&&!handoff)reveal();
+    const loading=()=>{
+      status.textContent=submitted?"Checking saved settings…":"Loading settings…";
+      saved=null;options.hidden=retry.hidden=save.hidden=confirm.hidden=true;
+    };
+    if(reader)reader.relocate(loading);
+    else if(fromRetry)reader=progressFocus(retry,loading);
+    else loading();
+    if(!submitted&&!reader)reveal();
     const at=pane.scrollTop,focus=document.activeElement;
     // Reopening the same member during a save must not read ahead of it.
     const pending=writing.get(id);
     if(pending)await pending.catch(()=>{});
-    if(!current()){handoff?.release();return;}
+    if(!current()){reader?.close();return;}
     try{
       const data=await api("voice",{action:"visuals",member:id});
       if(!current())return;
@@ -153,14 +145,14 @@ export function meetVideoSettings(api,member){
         else if(data.revision>submitted.revision)message="Confirmed.";
         else message="Save unconfirmed. Current choices shown.";
       }
-      handoff?.check();display(data,message);
-      if(handoff)handoff.finish(submitted?status:!camera.disabled?camera:!present.disabled?present:summary);
+      reader?.beforeApply();display(data,message);
+      if(reader)reader.handoff(submitted?status:!camera.disabled?camera:!present.disabled?present:summary);
       else if(!submitted&&pane.scrollTop===at&&document.activeElement===focus)reveal();
     }catch{
       if(!current())return;
-      handoff?.check();status.textContent=submitted?"Save unconfirmed. Check the settings.":"Couldn’t load settings.";
-      retry.hidden=false;handoff?.finish(retry);
-    }finally{handoff?.release();}
+      reader?.beforeApply();status.textContent=submitted?"Save unconfirmed. Check the settings.":"Couldn’t load settings.";
+      retry.hidden=false;reader?.handoff(retry);
+    }finally{reader?.close();}
   }
   panel.ontoggle=()=>panel.open?read():close();
   retry.onclick=()=>read(undefined,null,true);
@@ -169,25 +161,27 @@ export function meetVideoSettings(api,member){
     if(!active()||document.hidden||!saved||save.disabled||writing.has(person.id)||same(saved,choice()))return;
     const turn=generation,{revision,binding}=saved;
     const request={action:"visuals",member:person.id,revision,binding,...choice()};
-    let handoff=progressFocus(save,"Saving…");
-    save.disabled=camera.disabled=present.disabled=confirm.hidden=true;
+    let reader=progressFocus(save,()=>{
+      status.textContent="Saving…";
+      save.disabled=camera.disabled=present.disabled=confirm.hidden=true;
+    });
     const pending=api("voice",request);
     writing.set(request.member,pending);
     try{
       const data=await pending;
       if(turn!==generation||!active())return;
       if(!valid(data)||data.binding!==binding||data.revision!==revision+1||!same(data,request))throw Error();
-      handoff?.check();display(data,"Saved.");handoff?.finish(status);
+      reader?.beforeApply();display(data,"Saved.");reader?.handoff(status);
     }catch(error){
       if(turn!==generation||!active())return;
       if(error.status===428){
-        handoff?.check();display(saved,"Confirm your sign-in before enabling video.");
-        confirm.hidden=false;handoff?.finish(confirm);
+        reader?.beforeApply();display(saved,"Confirm your sign-in before enabling video.");
+        confirm.hidden=false;reader?.handoff(confirm);
       }else if(error.status===400||error.status===403){
-        handoff?.check();display(saved,"Not saved. Check this agent’s Meet voice permission.");handoff?.finish(status);
-      }else{read(request,handoff);handoff=null;}
+        reader?.beforeApply();display(saved,"Not saved. Check this agent’s Meet voice permission.");reader?.handoff(status);
+      }else{read(request,reader);reader=null;}
     }finally{
-      handoff?.release();writing.delete(request.member);
+      reader?.close();writing.delete(request.member);
     }
   };
   return {show,close};

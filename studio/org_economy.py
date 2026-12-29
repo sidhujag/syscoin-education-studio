@@ -123,7 +123,7 @@ def _valid(db,row,measurement):
 
 def _winners(db, *, tasks=None):
     """One live contributor per adopter, field and objective. Rollback restores eligible history."""
-    if not installed(db) or tasks is not None and not tasks:
+    if (tasks is not None and not tasks) or not installed(db):
         return {}
     where = " AND task=ANY(%s::text[])" if tasks is not None else ""
     params = (sorted(tasks),) if tasks is not None else ()

@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,renderedEndGap} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,renderedEndGap,elementPlacement} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -92,7 +92,7 @@ export function threadFiles({root,api,name,jump}){
   const keys=Object.keys(categories);
   let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),readerFocus;
   const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
-  const viewer=mediaViewer(request,null,null,{root:null,readOnly:true});
+  const viewer=mediaViewer(request,null,{root:null,readOnly:true});
   tabs.setAttribute("role","tablist");tabs.ariaLabel="Conversation attachments";
   panel.id=(root.id||"thread-files")+"-page";panel.setAttribute("role","tabpanel");
   status.setAttribute("role","status");
@@ -134,14 +134,37 @@ export function threadFiles({root,api,name,jump}){
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
-  function parkReaderFocus(control){
+  // A resize can hide a focused page button without the reader moving.
+  // Follow it only for this focus lifetime, using the same scroll and
+  // resize-clamp rules as the pending read.
+  let pagerView,pagerWatch;
+  const pagerPosition=control=>({control,reveal:true,...panePosition()});
+  function samplePager(){
+    const control=document.activeElement;
+    if(!pagerControl(control))return;
+    if(fullyVisible(control))pagerView=pagerPosition(control);
+    else if(pagerView?.control===control)rememberPanePosition(pagerView);
+    else pagerView=null;
+  }
+  nav.addEventListener("focusin",event=>{
+    // Enter may arrive before the browser scrolls a newly focused button
+    // into view. Track this position so a later reader move still wins.
+    pagerView=pagerPosition(event.target);
+    if(pagerWatch)return;
+    pagerWatch=new AbortController();
+    const options={passive:true,signal:pagerWatch.signal};
+    root.addEventListener("scroll",samplePager,options);
+    window.addEventListener("resize",samplePager,options);
+  });
+  nav.addEventListener("focusout",clearPager);
+  function clearPager(){
+    pagerWatch?.abort();pagerWatch=null;pagerView=null;
+  }
+  function parkReaderFocus(control,explicitReveal=false){
     if(document.activeElement!==control||
        !pagerControl(control)&&category!=="links"&&!fileDetailControl(control))return;
     clearReaderFocus();
-    const parked={control,category,reveal:fullyVisible(control),...panePosition(),clampEnd:null,
-      // An expanded file can shrink the list above the reader; leave its
-      // native row anchor alone rather than restoring an obsolete offset.
-      nativeAnchor:fileDetailControl(control)&&!!control.closest(".shelf-work[open]"),
+    const parked={control,category,reveal:explicitReveal||fullyVisible(control),...panePosition(),clampEnd:null,
       moved:()=>{if(readerFocus===parked)clearReaderFocus();},
       resized:()=>{
         if(readerFocus!==parked)return;
@@ -165,7 +188,7 @@ export function threadFiles({root,api,name,jump}){
     const same=next.scroll===parked.scroll;
     const clamp=next.viewport!==parked.viewport&&parked.scroll>next.limit&&
       next.scroll<parked.scroll&&Math.abs(next.scroll-next.limit)<=1;
-    parked.reveal=parked.reveal&&!parked.readerMoved&&(same||clamp);
+    if(parked.readerMoved||!(same||clamp))parked.reveal=parked.followPager=false;
     parked.clampEnd=parked.reveal&&(clamp||same&&next.viewport===parked.viewport&&next.limit===parked.clampEnd)?next.limit:null;
     Object.assign(parked,next);
   }
@@ -180,7 +203,10 @@ export function threadFiles({root,api,name,jump}){
     // closer to the unrounded rendered end as reaching the boundary,
     // not as departing from it. A near-end step away is different.
     const gap=renderedEndGap(root,shell);
-    if(gap!==null&&Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
+    if(gap===null)return;
+    if(Math.abs(gap)<Math.abs(gap-step))parked.scroll=next.scroll;
+    // A later rebound to the same offset must not erase a sampled departure.
+    else if(Math.abs(gap)>Math.abs(gap-step))parked.reveal=parked.followPager=false;
   }
   const boundaryWheelWindow=500; // Same bounded wheel-motion window as watchReaderScroll.
   function acceptReaderGesture(parked,event,dir,from,sample){
@@ -229,15 +255,23 @@ export function threadFiles({root,api,name,jump}){
       tabs.querySelector('[data-category="'+parked.category+'"]');
     target.focus({preventScroll:true});
     if(document.activeElement!==target)return;
-    if(parked.reveal&&!fullyVisible(target)){
+    // Restoring parked focus is not a new navigation. Carry forward
+    // only the same pager's intent when the reader left it out of view.
+    if(pagerView&&!parked.reveal&&!fullyVisible(target))
+      pagerView.reveal=target===control&&parked.followPager;
+    // The shelf records reader movement. The landing button must also
+    // fit the visible viewport and any ancestors that clip the shelf.
+    if(parked.reveal&&(!fullyVisible(target)||pagerControl(target)&&!elementPlacement(target)?.full)){
       target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-      const r=target.getBoundingClientRect(),b=root.getBoundingClientRect();
-      const top=Math.max(0,b.top+root.clientTop),bottom=Math.min(innerHeight,b.top+root.clientTop+root.clientHeight);
-      // Nearest can round a fitting target fractionally beyond the pane.
+      if(!pagerControl(control)||!pagerControl(target)||document.activeElement!==target)return;
+      // Nearest can round a fitting button past the pane or a clipping ancestor.
+      const placement=elementPlacement(target);
+      if(!placement)return;
+      const {rect:r,clip:{top,bottom}}=placement;
       const delta=r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
-      if(pagerControl(control)&&pagerControl(target)&&document.activeElement===target&&
-         r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
-    }else if(!parked.reveal&&!parked.readerMoved&&!parked.nativeAnchor&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
+      if(r.height<=bottom-top&&delta&&Math.abs(delta)<=1)root.scrollTop+=delta;
+      samplePager();
+    }else if(!parked.reveal&&!parked.readerMoved&&!parked.anchored&&root.scrollTop!==parked.scroll)root.scrollTop=parked.scroll;
   }
   function dispose(){
     scope?.abort();scope=null;busy=again=false;
@@ -245,8 +279,17 @@ export function threadFiles({root,api,name,jump}){
     entries.clear();viewer.reset();list.replaceChildren();
   }
   function reset(){
-    clearReaderFocus();dispose();thread=category="";pages=[];next=0;
+    clearPager();clearReaderFocus();dispose();thread=category="";pages=[];next=0;
     status.textContent="";shell.remove();
+  }
+  function readingAnchor(rows){
+    if(readerFocus?.reveal||root.scrollTop<=0)return;
+    for(const [id,row] of entries){
+      if(!elementPlacement(row)?.visible)continue;
+      if(rows.has(id))return row;
+      // If the clipped control's own row vanished, keep its old offset.
+      if(readerFocus&&row.contains(readerFocus.control))return;
+    }
   }
   function render(items){
     rememberReaderScroll();
@@ -299,9 +342,15 @@ export function threadFiles({root,api,name,jump}){
         }
       }
     }
+    // An unchanged page needs no layout measurements or DOM edits.
+    if(rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if((category==="links"&&active.matches(".shelf-link,.shelf-entry .shelf-jump")||fileDetailControl(active))&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
+    // Scrolling away from a focused control before or during a poll
+    // has the same meaning. Preserve the first visible row that survives.
+    const anchor=readingAnchor(rows);
+    const top=anchor&&anchor.getBoundingClientRect().top;
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
     entries=rows;
     let i=0;
@@ -309,13 +358,27 @@ export function threadFiles({root,api,name,jump}){
       if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
       i++;
     }
+    if(anchor){
+      if(readerFocus)readerFocus.anchored=true;
+      const shift=anchor.getBoundingClientRect().top-top;
+      // Native anchoring may move partway, or removing rows may briefly
+      // clamp the pane before insertions. Correct only the remaining drift.
+      // A fractional correction can settle one pixel later in WebKit,
+      // after focus returns. Complete it in the same layout.
+      if(Math.abs(shift)>1)root.scrollBy({top:Math.round(shift),behavior:"instant"});
+    }
   }
-  async function load(path,keep=false){
+  async function load(path,keep=false,revealTarget=null){
     if(!thread)return;
     const active=document.activeElement;
     const pager=pagerControl(active);
     const link=category==="links"&&!keep&&list.contains(active)&&active.matches(".shelf-link,.shelf-entry .shelf-jump");
-    const parked=pager||link?parkReaderFocus(active):null;
+    // A poll can disable a resized, partially visible button. Preserve
+    // the next keyboard action without scrolling during the poll.
+    if(keep&&pager)samplePager();
+    const followPager=keep&&pager&&pagerView?.control===active&&pagerView.reveal;
+    const parked=pager||link?parkReaderFocus(active,active===revealTarget):null;
+    if(parked)parked.followPager=followPager;
     if(!keep){
       dispose();scope=new AbortController();
       pages=path;next=0;older.hidden=newer.hidden=true;
@@ -361,9 +424,20 @@ export function threadFiles({root,api,name,jump}){
     }
     return load([]);
   }
-  newer.onclick=()=>load(pages.slice(0,-1));
-  older.onclick=()=>load([...pages,next]);
-  retry.onclick=()=>load(pages);
+  function turnPage(event,path){
+    // WebKit doesn't focus buttons on click. Give explicit page actions
+    // the same focus handoff for touch, mouse and keyboard.
+    const trigger=event?.isTrusted?event.currentTarget:null;
+    trigger?.focus({preventScroll:true});
+    // A direct tap can hit a partially visible control. Keyboard focus
+    // may remain on it after the reader has intentionally scrolled away.
+    samplePager();
+    const reveal=event?.detail>0||pagerView?.reveal;
+    return load(path,false,reveal?trigger:null);
+  }
+  newer.onclick=event=>turnPage(event,pages.slice(0,-1));
+  older.onclick=event=>turnPage(event,[...pages,next]);
+  retry.onclick=event=>turnPage(event,pages);
   return {
     reset,
     removed(event,id){

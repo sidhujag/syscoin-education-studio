@@ -24,6 +24,9 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
   const caller=$("call"),bar=$("call-bar"),hangup=$("hangup"),label=$("call-status");
   const status=value=>text("call-status",value);
   const focus=target=>target.focus({preventScroll:true});
+  // A short chat closes its tools before dispatching the call action.
+  // Resolve the visible launcher again after a rotation or a late receipt.
+  const launcher=()=>caller.clientWidth?caller:$("chat-tools");
   const openChat=()=>$("detail").open;
   const callFocused=()=>openChat()&&bar.contains(document.activeElement);
   // The Live event can precede the negotiated answer. Never offer capture
@@ -63,7 +66,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     }});
   }
   function view(call) {
-    const launch=call&&openChat()&&document.activeElement===caller;
+    const launch=call&&!caller.hidden&&openChat()&&document.activeElement===launcher();
     caller.hidden=!!call||!member;
     caller.disabled=inMeet||finishing.has(member?.id);
     hangup.hidden=!call;
@@ -98,6 +101,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       }catch{}finally{checking=false;}
     },250);
   }
+  const endLabel=c=>c.interrupted?"Call interrupted.":"Call ended.";
   // A poll can refresh the profile while the last call events are in flight.
   function finalStatus(c,message){
     if(!active&&finishing.get(member?.id)===c)status(message);
@@ -108,15 +112,15 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     clearTimeout(c.drain);
     c.peer?.close();
     if(c.started){
-      if(!confirmed&&c.ready)finalStatus(c,"Call ended. Final usage unconfirmed.");
+      if(!confirmed&&(c.ready||c.remoteClosed))finalStatus(c,endLabel(c)+" Final usage unconfirmed.");
       c.queue.finally(()=>end(c,confirmed&&!c.unsaved)).catch(()=>{
-        finalStatus(c,"Call ended. Studio could not confirm the final update.");
+        finalStatus(c,endLabel(c)+" Studio could not confirm the final update.");
       }).finally(()=>{
         finishing.delete(c.member.id);view(active);
         // Only return the parked focus to this same open chat. A later
         // interaction or a different call must not inherit the old handoff.
         if(c.parked&&openChat()&&!active&&member?.id===c.member.id&&
-           document.activeElement===label&&!caller.hidden&&!caller.disabled)focus(caller);
+           document.activeElement===label&&!caller.hidden&&!caller.disabled)focus(launcher());
       });
     }
   }
@@ -141,7 +145,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     if(focused){
       // The final usage receipt may temporarily disable the launcher. Park
       // on the actual status rather than the body or a disabled action.
-      if(!caller.hidden&&!caller.disabled)focus(caller);
+      if(!caller.hidden&&!caller.disabled)focus(launcher());
       else {c.parked=true;focus(label);}
     }
     if(c.ready&&!confirmed&&!c.remoteClosed&&c.events?.readyState==="open"){
@@ -176,7 +180,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     }).catch(()=>{
       c.unsaved=true;
       if(active===c)close("Call connection lost.");
-      else finalStatus(c,"Call ended. Final update unconfirmed.");
+      else finalStatus(c,endLabel(c)+" Final update unconfirmed.");
     }).finally(()=>{c.polling=false;});
   }
   function localControl(raw){
@@ -198,7 +202,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
     }
     if(raw.length>512)throw new Error();
     const fields={"session.started":["session"],"session.resumed":["session"],
-      "session.closed":["usage","reason"],"session.usage.updated":["usage"],error:["status"]};
+      "session.closed":["usage","reason","status"],"session.usage.updated":["usage"],error:["status"]};
     if(!Object.hasOwn(fields,e.type)||Object.keys(e).some(k=>k!=="type"&&!fields[e.type].includes(k)))
       throw new Error();
     if(Object.hasOwn(e,"session")&&(!e.session||Object.keys(e.session).length!==1||
@@ -224,19 +228,33 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
   function message(c, raw){
     if(c.finished||c!==active&&!c.ending)return;
     const e=localControl(raw);
-    if(c.ending&&!["session.closed","session.usage.updated"].includes(e.type))return;
+    const receipt=e.type==="session.usage.updated"||e.type==="session.closed";
+    if(c.ending){
+      if(!receipt)return;
+    }else if(!c.relayQualified&&!(c.ready&&receipt)){
+      // Keep receipts in order on a previously qualified call even during
+      // a relay recheck. All other controls still wait for qualification.
+      c.relayPending??=[];
+      if(c.relayPending.length>=32)throw new Error();
+      c.relayPending.push(raw);
+      return;
+    }
     if(e.type==="session.started"){
       c.ready=true;clearTimeout(c.timeout);view(c);
       status("On the call · "+c.member.name);
     }else if(e.type==="session.resumed"){
       c.media?.resume();
-    }else if(e.type==="session.usage.updated"||e.type==="session.closed"){
+    }else if(receipt){
       const seconds=e.usage?.seconds;
       const confirmed=Number.isSafeInteger(seconds)&&seconds>=(c.seconds??0);
       if(confirmed)c.seconds=seconds;
       if(e.type==="session.usage.updated")return;
-      if(c.ending)finish(c,confirmed);
-      else {c.remoteClosed=true;close("Call ended.",confirmed);}
+      c.remoteClosed=true;
+      c.interrupted=e.status==="interrupted"||e.reason==="connection_lost";
+      if(c.ending){
+        if(c.interrupted&&confirmed)finalStatus(c,endLabel(c));
+        finish(c,confirmed);
+      }else close(endLabel(c),confirmed);
     }else if(e.type==="studio.display"){
       displayControl(c,e);
     }else if(e.type==="error"){
@@ -365,16 +383,7 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
         if(["closed","failed"].includes(peer.connectionState))lost();
       };
       c.events=events;
-      events.onmessage=e=>{
-        try{
-          if(!c.relayQualified&&!c.ending){
-            localControl(e.data); // Never queue a private/provider payload.
-            c.relayPending??=[];
-            if(c.relayPending.length>=32)throw new Error();
-            c.relayPending.push(e.data);
-          }else message(c,e.data);
-        }catch{lost();}
-      };
+      events.onmessage=e=>{try{message(c,e.data);}catch{lost();}};
       events.onclose=events.onerror=lost;
       c.started=true;
       if(Date.now()/1000>=c.transport.expires)throw new Error();
@@ -461,7 +470,8 @@ export function voicePanel(api,speaker=()=>{},sessionEnd=()=>Infinity,portrait=(
       member=person;
       view(active);
       bar.hidden=!person;
-      if(focused&&document.activeElement===document.body)focus($("close"));
+      // Some browsers keep focus on the hidden call control until layout.
+      if(focused&&(document.activeElement===document.body||document.activeElement?.closest("[hidden]")))focus($("close"));
       if(person){
         caller.setAttribute("aria-label","Call "+person.name);
         caller.title="Private call with "+(person.avatar?(person.voiceProvider==="anam"?"Anam":"the agent’s own renderer"):"OpenAI Live")+

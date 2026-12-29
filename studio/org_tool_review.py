@@ -25,9 +25,9 @@ def start(db, kind, key, version, author, digest):
                (kind, str(key), version, author, digest, org_store.compact(managers)))
 
 
-def remaining(db, kind, key, version, author, digest, votes):
+def remaining(db, kind, key, version, author, digest, votes, *, review_path=None):
     """Check the roster, the original request and the ordered prefix of decisions."""
-    managers = path(db, author)
+    managers = (review_path or path)(db, author)
     if not db.execute(
             """SELECT 1 FROM org_tool_reviews WHERE kind=%s AND tool=%s AND version=%s
                AND author=%s AND digest=%s AND reviewers=%s""",

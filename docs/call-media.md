@@ -11,6 +11,8 @@ Open the agent’s private chat and choose **Call**. Allow microphone access. Yo
 | Show a tab, window or display | **Share screen**, choose the surface in your browser, then use **Stop sharing** or the browser’s stop button. |
 | Stop all three | **End call**. |
 
+After you end a call, Studio stops sending new microphone audio and sharing new frames. A final duration can still arrive while the call closes. **Call interrupted** means the conversation ended unexpectedly, even if Studio confirmed its duration. **Final usage unconfirmed** means Studio did not receive a valid final duration. You can start another call when you’re ready.
+
 Only you can start sharing your devices. If you share both, the agent sees your screen on the left and camera on the right. Studio requests no system audio. If your browser lacks a picker or H.264 support, some controls may be absent. You can continue by voice.
 
 Hide secrets before sharing. For [actor-local private calls](agent-voice.md#optional-voice-and-camera-rendering) the browser sends your selected view over the same approved relay to the attending worker. The worker can choose to include that view in an approved model request; the browser never receives private model memory or provider context. Stopping prevents new frames, but a provider or worker may retain earlier context. Private actor-local captions and voice drafts stay on the attending agent's own worker; the browser does not upload them to Studio. External Google Meet speech is likewise not saved as Studio history: only authorized live participant context and explicitly sent Studio messages are shared. Older already-saved records retain their original authorized storage behavior. Voice, visual analysis and delegated work can incur charges.

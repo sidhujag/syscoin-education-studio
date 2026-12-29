@@ -76,6 +76,8 @@
 }
 @container chat (max-height:560px){
   #detail #call-bar.live{max-height:62%}
+  /* Let a long status yield room before it pushes the controls out. */
+  #detail #call-bar.live #call-status{flex-shrink:1;min-height:1lh;overflow:auto}
 }
 @container chat (max-width:540px) and (max-height:540px){
   /* Let the draft keep its lines. A short viewport needs the participants
@@ -117,6 +119,27 @@
   #call-visual :is(.call-room :is(canvas,video),.call-preview video){height:100%;min-height:0;max-height:100%}
 }
 
+/* Reserve the buttons' row from microphone permission through hangup.
+   The status follows them when sharing tools need the full width. */
+@container chat (max-height:280px){
+  #detail #chat-main #call-bar:has(#hangup:not([hidden])){
+    display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(46px,1fr);
+    /* Give the call and sharing notices room for all their lines. */
+    grid-auto-rows:max-content;
+    align-items:center;min-height:47px;padding-block:0;
+    &:not(.live){max-height:62%;overflow:auto}
+    & >*{grid-column:1/-1}
+    & #call-tools{grid-row:1}
+    & #call-tools button:focus-visible{outline-offset:-3px}
+    /* Separate the controls from the transcript's touch targets. */
+    & + #chat{padding-block-start:8px}
+    &:has(#call-screen[hidden]){
+      & #call-tools{grid-column:2}
+      & #call-status{grid-area:1/1;min-height:0;max-height:100%;overflow:auto}
+    }
+  }
+}
+
 #meet-video{margin-top:6px;font-size:14px}
 #meet-video summary{padding:11px 0;min-height:44px;color:var(--mint);cursor:pointer}
 #meet-video summary:focus-visible{outline-offset:-2px;border-radius:6px}
@@ -126,4 +149,4 @@
 #meet-video .row{margin-top:6px;flex-wrap:wrap;gap:8px}
 #meet-video-status{flex:1 0 74px;color:var(--fg)}
 #meet-video button{min-height:44px;padding:8px 12px}
-#meet-video-confirm{display:inline-block;padding-block:11px}
+#meet-video-confirm{display:inline-block;min-height:44px;padding-block:11px;scroll-margin-block:6px}

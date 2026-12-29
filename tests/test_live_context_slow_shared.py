@@ -92,8 +92,13 @@ class SlowShared(TestCase):
                 if stop:
                     worker.cancel()
                     await asyncio.gather(worker,return_exceptions=True)
-                    await relay.abort()
-                    release_validate.set()
+                    closing=asyncio.create_task(relay.abort())
+                    try:
+                        await asyncio.wait([closing],timeout=.1)
+                        self.assertFalse(closing.done())
+                    finally:
+                        release_validate.set()
+                        await asyncio.wait_for(closing,3)
                     await asyncio.sleep(.1)
                     self.assertFalse(relay.context_seen)
                     self.assertFalse(any(call.args[0]["type"]=="session.thinking.append"

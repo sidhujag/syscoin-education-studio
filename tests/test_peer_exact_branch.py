@@ -7,7 +7,7 @@ from unittest.mock import patch
 from studio import org_peers, org_store as store
 from studio.agent_store import digest
 from tests.borrowed_fixture import setup_fixture
-from tests.native_pg_metrics import measure_reads,index_exists
+from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 from tests.test_peer_records import evidence, recipe, records
 from tests.test_agent_peer_tools import echo
 
@@ -60,6 +60,21 @@ class ExactBranch(TestCase):
 
     def test_exact_fetch_and_review_do_not_project_unrelated_goal_archive(self):
         self.check()
+
+    def test_missing_index_uses_same_plan_with_temp_namesake(self):
+        t=self.fixture()
+        ref=t.post(t.dan,recipe(t.key))
+        actor=t.bob.sync()["actor"]
+        with t.p.db() as db:
+            scope=org_peers._current(db,actor,t.p.now)
+            db.execute("DROP INDEX org_peer_references")
+            with trace_statements() as before:
+                expected=org_peers._contribution_board(scope,ref).fetch(ref)
+            db.execute("CREATE TEMP TABLE org_peer_references (id bigint) ON COMMIT DROP")
+            with trace_statements() as after:
+                actual=org_peers._contribution_board(scope,ref).fetch(ref)
+        self.assertEqual(expected,actual)
+        self.assertEqual(before,after)
 
 
     def test_exact_signed_task_and_review_decisions_ignore_archive(self):

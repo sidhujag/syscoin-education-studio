@@ -58,6 +58,12 @@ def revoke_captures(db,agent):
         ticket TEXT PRIMARY KEY,binding TEXT NOT NULL)""")
     db.execute("""INSERT OR IGNORE INTO agent_live_revoked SELECT ticket,binding
         FROM agent_live_calls WHERE seat=? AND state IN ('ready','unknown','open')""",(seat,))
+    # Settlement precedes the final observer check. Fence only the original
+    # still-attached session in this window, never previously closed history.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
+        db.execute("""INSERT OR IGNORE INTO agent_live_revoked SELECT c.ticket,c.binding
+            FROM agent_direct_observers d JOIN agent_live_calls c ON c.ticket=d.ticket AND c.session=d.session
+            WHERE c.seat=? AND c.state='ended' AND d.state='attached'""",(seat,))
 
 
 def _revoked(db,call):
@@ -192,6 +198,21 @@ def _row(db, ticket):
     row = db.execute("SELECT * FROM agent_live_calls WHERE ticket=?", (ticket,)).fetchone()
     _require(row)
     return row
+
+
+class _CallAgent(Agent):
+    def __init__(self,path,record):
+        super().__init__(path)
+        self._ticket,self._binding=record["ticket"],digest(record)
+
+    def _requested(self,db,message):
+        # A second call can open after terminal settlement while this
+        # worker drains. Check inside the serial allocation transaction.
+        # Read-only voice probes reuse the serial and skip this hook.
+        call=_row(db,self._ticket)
+        _require(call["binding"]==self._binding and call["state"]=="open"
+                 and int(time.time())<call["expires"] and not _revoked(db,call))
+        super()._requested(db,message)
 
 
 @dataclass(frozen=True, repr=False)
@@ -334,9 +355,9 @@ class Grant:
                         WHERE ticket=? AND binding=? AND state='ready'""",
                        (int(time.time()), self.ticket, digest(self._record)))
 
-    def current(self,db=None):
+    def current(self,db=None,*,ended=False):
         try:
-            self._check(False,db=db)
+            self._check(False,db=db,ended=ended)
             return True
         except (ValueError, OSError):
             return False
@@ -397,16 +418,28 @@ class Grant:
                 return False
             # A fresh renderer request has not exposed this cache yet. Reopen
             # the exact local observations, not just the source category.
-            return not pins or {item["id"]:item["body_stamp"] for item in
-                attention.open_ids(db,self._agent,list(pins))}==pins
+            if pins and {item["id"]:item["body_stamp"] for item in
+                    attention.open_ids(db,self._agent,list(pins))}!=pins:
+                return False
+            if isinstance(pins,agent_call_memory.ContextPins) and pins.recent is not None:
+                # Reuse this last local check after the signed proof. A new
+                # observation can arrive without changing any original pin.
+                current=attention.observations(db,self._agent,authority[1],limit=12,
+                    exclude_ticket=self._record.get("ticket"))
+                return pins.recent==(authority,{item["id"]:item["body_stamp"] for item in current})
+            return True
 
     def context_fresh(self,pins):
-        """Reopen exact authority for newly exposed or changed shared context."""
+        """True authorizes this fragment. None means the proof was temporarily unavailable."""
         from .agent_studio_turn import read_current
         try:
             return read_current(lambda:self.source_snapshot(pins,[]),self.current)[0]==pins
-        except (OSError,ValueError,TypeError,KeyError):
+        except (wire.Superseded,wire.StaleSequence,wire.SequenceRejected):
+            return None
+        except (wire.ResponseRejected,ValueError,TypeError,KeyError):
             return False
+        except OSError:
+            return None
 
     def local_recall_allowed(self):
         return self.context_access()
@@ -536,13 +569,12 @@ class Grant:
     def end_observer(self,session,*,closed):
         from . import agent_call_memory
         with self._agent.store(write=True) as db:
-            agent_call_memory.end_direct(db,self._record,session,closed=closed)
+            # A pause or local withdrawal can race the signed response.
+            agent_call_memory.end_direct(db,self._record,session,closed=closed and self.current(db,ended=True))
 
     def observer_current(self, *, ended=False):
         """Check exact local and workspace authority, including after terminal receipt."""
-        try:
-            self._check(False,ended=ended)
-        except (ValueError,OSError):
+        if not self.current(ended=ended):
             return False
         transport=wire.https(self._cfg.origin)
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True),transport)
@@ -615,11 +647,11 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         _require(cfg.voice_socket is True and record["channel"] == "Studio call"
                  and isinstance(connection, client_stream.Snapshot)
                  and all(record[k] == getattr(connection, k) for k in _SEAT))
-    parent = agent = Agent(fleet.slot(slot))
+    parent = agent = _CallAgent(fleet.slot(slot),record)
     hiring._parent(parent, cfg)
     if record["identity"] != parent.identity:
         slot, actor = _child_slot(parent, cfg, record, socket=connection is not None)
-        agent = Agent(fleet.slot(slot))
+        agent = _CallAgent(fleet.slot(slot),record)
         _require(actor == agent.actor)
     ticket, channel = record["ticket"], record["channel"]
     request = "live:" + digest([agent.identity, ticket])

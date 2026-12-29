@@ -1,4 +1,4 @@
-import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll, ownedReader } from "./ui.js";
+import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination } from "./ui.js";
 import { storyboardPanel } from "./storyboard.js";
 import { researchEvidence } from "./research.js";
 
@@ -374,9 +374,19 @@ export function drawWork(items,actions,previous=expandedWork()){
 // can resolve it. Keep text and the request ID across a lost response.
 export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
   let current;
+  // Session-only drafts. A fresh detail read must match the original
+  // question, recipient, recommendation and linked work before restoring.
+  const drafts=new Map();
   const validId=value=>Number.isSafeInteger(value)&&value>0;
+  // A temporary response cannot settle an outstanding decision. Use the
+  // same classification for the read and the user-initiated write.
+  const temporary=status=>!status||status===408||status===429||status>=500;
+  const waitAdvice="Wait before retrying.";
   function close(){
     if(current){
+      current.layout.disconnect();
+      current.controlReader?.close();
+      current.pendingReader?.close();
       current.dialog.close();current.dialog.remove();current=null;
     }
   }
@@ -385,56 +395,169 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       ["id","revision","lead_id","title","work_id","work_version","question","recommendation","route"]
         .every(key=>!(key in source)||source[key]===card[key]);
   }
+  function listed(inbox,source){
+    return !inbox||inbox.latest.some(row=>row.kind==="decision"&&row.thread==="decision:"+source.id&&
+      row.id===source.revision&&row.sender===source.lead_id&&row.title===source.title);
+  }
   function check(inbox,cards){
+    for(const [id,{source}] of drafts)
+      if(!memberName(source.lead_id)||!listed(inbox,source)||cards&&!cards.some(row=>matches(source,row)))drafts.delete(id);
     if(!current||current.changed)return;
     const source=current.source;
-    if(inbox&&!inbox.latest.some(row=>row.kind==="decision"&&row.thread==="decision:"+source.id&&
-       row.id===source.revision&&row.sender===source.lead_id&&row.title===source.title))return current.stale();
+    if(!current.contact()||!listed(inbox,source))return current.stale();
     if(cards){
       const card=cards.find(row=>matches(source,row));
       if(!card)return current.stale();
       current.source=card;
     }
   }
-  async function open(source,inbox,cards){
+  async function open(source,inbox,cards,returnFocus){
     if(!ready()||current)return;
-    const {id,revision}=source,who=memberName(source.lead_id);
-    let data,request,pinned,unconfirmed=false;
-    const dialog=node("dialog","site-request"),content=node("div"),status=showProgress(node("p"),"Loading…","Still loading the decision…");
+    const {id,revision,lead_id}=source;
+    const author=node("bdi"),recipient=node("bdi");
+    // An edit can be rejected while a previous answer is still in flight
+    // at the server. Only this dialog, with its pinned question and recipient,
+    // may reuse those requests. Never persist them as drafts.
+    const unconfirmed=new Map();
+    let who,data,pinned,last,serial=0;
+    const dialog=node("dialog","site-request"),content=node("div","decision-body"),status=node("p");
+    const progress=(initial,slow)=>showProgress(status,initial,slow,{announce:false});
+    const loading=()=>progress("Loading…","Still loading the decision…");
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea"),retry=node("button","quiet","Retry");
     retry.type="button";
-    const item=current={source,dialog,stale(){
+    const item=current={source,dialog,contact(){
+      // A namesake can join while the owner types. Update only the labels
+      // for this exact lead, preserving the question, answer and request.
+      const label=memberName(lead_id);
+      if(!label)return false;
+      if(label!==who)author.textContent=recipient.textContent=who=label;
+      return true;
+    },stale(){
+      drafts.delete(id);
       item.changed=true;
+      const retiring=content.contains(document.activeElement)||document.activeElement===send;
+      // Move focus before removing the field or hiding/disabling Send.
+      // WebKit can keep a hidden control focused after the layout changes.
+      if(retiring&&!item.sending&&(document.activeElement!==send||unconfirmed.size!==1))
+        later.focus({preventScroll:true});
+      if(item.sending&&retiring){
+        // The reader may have returned to linked work while the write
+        // was pending. That summary is about to leave the dialog too.
+        item.pendingReader?.close();
+        item.pendingReader=ownedReader(document.activeElement,{port:dialog,current:live});
+        item.pendingReader?.park(status);
+      }
       content.replaceChildren();
       input.value="";input.disabled=true;
       if(item.sending)return;
-      // A successful write also removes its source. Only replay the exact
-      // original request, on demand, to retrieve its idempotent receipt.
-      send.disabled=!unconfirmed;
-      send.textContent=unconfirmed?"Retry same answer":"Send decision";
-      later.textContent=unconfirmed?"Close":"Later";
+      // A successful write also removes its source. With the text hidden
+      // we cannot ask the owner to pick between several possible answers.
+      item.replay=unconfirmed.size===1?unconfirmed.values().next().value:null;
+      updateActions();
+      send.hidden=unconfirmed.size>1;
+      // A conflict can leave the opposite answer as the only retry. The
+      // action itself must identify it even when the notice is offscreen.
+      const numbered=item.replay&&serial>1;
+      send.textContent=numbered?"Retry answer "+item.replay.number:item.replay?"Retry same answer":"Send decision";
+      later.textContent=unconfirmed.size?"Close":"Later";
       const reader=retry.isConnected?ownedReader(retry,{port:dialog,current:live}):null;
-      const draw=()=>{status.textContent=unconfirmed?"Answer unconfirmed. Check "+who+"’s private chat or retry the original answer.":
-        "This request is no longer current. Check Work before answering.";};
-      if(reader){reader.park(status,draw);reader.beforeApply();reader.handoff(later);}
+      const draw=()=>{
+        const check="Check "+who+"’s private chat";
+        if(!unconfirmed.size)status.textContent="This request is no longer current. Check Work before answering.";
+        else if(!item.replay)status.textContent="Multiple answers unconfirmed. "+check+".";
+        else{
+          const answer=numbered?"Answer "+item.replay.number:"Answer";
+          const caution=item.replay.limited?waitAdvice:item.replay.error?"Retry declined.":"";
+          // Keep the instruction on the line immediately above the action.
+          // A short reader may only have room for that line and the buttons.
+          const guidance=caution?check+".\n"+caution:
+            numbered?check+" before resending.":check+" or retry the original answer.";
+          status.textContent=answer+" unconfirmed. "+guidance;
+        }
+      };
+      if(reader){reader.park(status,draw);if(reader.beforeApply())reader.handoff(later);}
       else draw();
+      if(retiring&&document.activeElement===document.body)later.focus({preventScroll:true});
     }};
     const live=()=>item===current;
-    function dismiss(){
-      if(item.sending)return;
+    // A press on a draft must not become a retry of an earlier answer
+    // when refresh retires the question. Keep private text out of the key.
+    let draftRevision=0;
+    function attemptFor(body){
+      return unconfirmed.get(body)??(last?.request.body===body?last:null);
+    }
+    function feedback(body){
+      const attempt=attemptFor(body),error=attempt?.error;
+      if(!unconfirmed.size)return error||"";
+      if(unconfirmed.has(body)){
+        const which=serial>1?"Answer "+attempt.number:"Answer";
+        if(error)return which+" unconfirmed. "+error;
+        return "No confirmation received for answer "+attempt.number+"."+
+          (attempt.limited?"\n"+waitAdvice:" Send retries it.");
+      }
+      const warning=unconfirmed.size>1?"Multiple answers unconfirmed.":"Earlier answer unconfirmed.";
+      return body?warning+" "+(error||"Send uses your edit."):warning;
+    }
+    function updateActions(){
+      const pending=!!item.sending,body=input.value.trim();
+      input.disabled=pending||!!item.changed;
+      later.disabled=pending;
+      send.disabled=pending||(item.changed?!item.replay:!body);
+      setButtonDestination(send,send.disabled?null:item.replay?.request.request_id??draftRevision);
+      setButtonDestination(later,pending?null:item.changed&&unconfirmed.size?"close":"later");
+      // Match the same trimmed answer used on submit. Announce a change of
+      // action only once, even if the field has scrolled above the buttons.
+      if(last&&!pending&&!item.changed){
+        const message=feedback(body);
+        if(status.textContent!==message)status.textContent=message;
+      }
+    }
+    // Native dialog dismissal restores a surviving launcher. A live board
+    // can replace it while the prompt is open. Only that invocation may
+    // recover the origin, never an account teardown or superseding prompt.
+    function finish(){
+      if(!live())return;
       close();
-      if(unconfirmed)notice("Answer unconfirmed. Check "+who+"’s private chat.");
+      if(document.activeElement===document.body)returnFocus?.();
+    }
+    function dismiss(){
+      if(!live()||item.sending)return;
+      if(!item.changed&&!unconfirmed.size&&data&&input.value.trim())
+        drafts.set(id,{source:data,body:input.value});
+      finish();
+      if(unconfirmed.size)notice("Answer unconfirmed. Check "+who+"’s private chat.");
     }
     dialog.setAttribute("aria-label","Owner decision");
     dialog.oncancel=e=>{e.preventDefault();dismiss();};
     later.type="button";later.onclick=dismiss;
-    send.type="submit";send.disabled=true;
-    input.required=true;input.rows=3;input.maxLength=1200;
-    input.oninput=()=>{send.disabled=item.changed||!input.value.trim();};
+    send.type="submit";updateActions();
+    input.required=true;input.rows=3;input.maxLength=1200;input.dir="auto";
+    input.setAttribute("aria-describedby","decision-scope");
+    input.oninput=()=>{draftRevision++;updateActions();};
+    status.id="decision-status";
     status.setAttribute("role","status");
+    loading();
     buttons.append(later,send);form.append(content,status,buttons);dialog.append(form);
     document.body.append(dialog);dialog.showModal();later.focus();
+    // Labels, progress and errors can wrap inside a fixed-height dialog.
+    // Follow the actual form layout, keeping any deliberate scroll-away.
+    item.layout=new MutationObserver(()=>{
+      item.controlReader?.resize();
+      item.pendingReader?.resize();
+    });
+    item.layout.observe(form,{subtree:true,childList:true,attributeFilter:["open"]});
+    function watchControl(control,revealOrigin){
+      item.controlReader?.close();
+      item.controlReader=ownedReader(control,{port:dialog,current:live,revealOrigin});
+      item.controlReader?.follow();
+    }
+    // WebKit can dispatch focusin before scrolling a newly tabbed button
+    // into view. A parked handoff already owns its reveal decision.
+    form.addEventListener("focusin",({target})=>{
+      if(target.matches(":is(summary,button):focus-visible"))
+        watchControl(target,true);
+    });
     check(inbox,cards);
     async function read(trigger){
       if(!live()||item.changed||!ready()||trigger&&!trigger.isConnected)return;
@@ -442,42 +565,75 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       // just as reopening did; a later submitted receipt keeps this pin.
       pinned=version();
       const reader=trigger?ownedReader(trigger,{port:dialog,current:live}):null;
-      const loading=()=>showProgress(status,"Loading…","Still loading the decision…");
+      item.pendingReader=reader;
       if(reader)reader.park(status,loading);
       else if(trigger)loading();
       try{data=await api("briefing",null,"&item=decision:"+id);}
       catch(e){
         if(!live()||item.changed){reader?.close();return;}
-        reader?.beforeApply();
+        // The error stays on the parked status. If the reader scrolled
+        // away, retain it there until they explicitly navigate again.
+        const resume=reader?.beforeApply();
         status.textContent=e.message||"Couldn’t load this request.";
-        if(!e.status||e.status===408||e.status===429||e.status>=500){
-          status.append(" ",retry);reader?.handoff(retry);
-        }else reader?.handoff(later);
+        if(temporary(e.status)){
+          status.append(" ",retry);
+          if(resume)reader.handoff(retry);
+        }else{
+          drafts.delete(id);
+          if(resume)reader.handoff(later);
+        }
         return;
       }
       if(!live()||item.changed){reader?.close();return;}
-      reader?.beforeApply();
+      const resume=reader?.beforeApply();
       const direct=data.route==="direct"&&revision===id&&data.recommendation==="";
       if(!matches(item.source,data)||!validId(id)||!validId(revision)||(!direct&&revision<=id)||!data.lead_id){
-        item.stale();reader?.handoff(later);return;
+        item.stale();if(resume)reader.handoff(later);return;
       }
       const linked=data.work?validId(data.work_id)&&validId(data.work_version):data.work_id===0&&data.work_version===0;
-      if(!linked){item.stale();reader?.handoff(later);return;}
+      if(!linked){item.stale();if(resume)reader.handoff(later);return;}
       item.source=data;
-      content.append(node("small","",who+" · Decision #"+id),node("h2","",data.title),
-         node("p","",data.question));
-      if(!direct)content.append(node("strong","","Coordinator’s recommendation"),node("p","",data.recommendation));
+      const draft=drafts.get(id);
+      drafts.delete(id);
+      if(draft&&matches(draft.source,data)&&matches(data,draft.source)){
+        input.value=draft.body;updateActions();
+      }
+      const by=node("small"),question=node("h2","",data.question);
+      by.append(author," · Decision #"+id);
+      if(data.title&&data.title!==data.question)by.append(" · ",node("bdi","",data.title));
+      question.dir="auto";question.tabIndex=-1;
+      content.append(by,question);
+      if(!direct){
+        const advice=node("p","",data.recommendation);
+        advice.dir="auto";content.append(node("strong","","Coordinator’s recommendation"),advice);
+      }
       if(data.work){
         const work=node("details","trace");
         work.append(node("summary","","Work #"+data.work_id+" · Revision "+data.work_version+" · "+data.work.title),
                     node("p","answer",data.work.body));
         content.append(work);
       }
-      const label=node("label","","Your answer to "+who);
-      label.append(input);
-      content.append(label,node("small","","Private direction only. Permissions and external systems stay unchanged."));
+      const label=node("label"),destination=node("span","","Your answer to ");
+      destination.append(recipient);
+      label.append(destination,input);
+      const scope=node("small","","Private direction only. Permissions and external systems stay unchanged.");
+      scope.id="decision-scope";
+      content.append(label,scope);
       status.textContent="";
-      reader?.handoff(input);
+      // On a short screen the initial Later button can be below the fold
+      // once the question loads. Start at the question, without opening a
+      // software keyboard or interfering with an explicit Retry handoff.
+      if(!trigger&&document.activeElement===later&&dialog.scrollHeight>dialog.clientHeight)
+        question.focus({preventScroll:true});
+      if(resume)reader.handoff(input);
+      // Native focus may expose just the first caret in a short dialog.
+      // A retry already owns its handoff. Only a new focus should reveal
+      // the field unconditionally, then let the reader scroll away.
+      if(document.activeElement===input)watchControl(input);
+      input.onfocus=()=>{
+        input.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        watchControl(input);
+      };
       // A deliberate return to the parked status cannot reacquire the old
       // keyboard handoff. Keep that current focus meaningful instead.
       if(document.activeElement===status){
@@ -489,34 +645,49 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     await read();
     form.onsubmit=async e=>{
       e.preventDefault();
-      if(!live()||!ready()||!data||item.sending||(item.changed&&!unconfirmed))return;
-      const body=item.changed?request.body:input.value.trim();
+      if(!live()||!ready()||!data||item.sending)return;
+      const body=item.changed?item.replay?.request.body:input.value.trim();
       if(!body)return;
-      if(request?.body!==body){
-        unconfirmed=false;
-        request={request_id:crypto.randomUUID(),version:pinned,event_id:id,
-          revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body};
-      }
-      item.sending=send.disabled=later.disabled=input.disabled=true;
-      showProgress(status,"Sending…","Still sending…");
+      last=attemptFor(body)??{number:++serial,request:{request_id:crypto.randomUUID(),version:pinned,event_id:id,
+        revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body}};
+      const {request}=last;
+      // Keep keyboard focus in the dialog before disabling the submitter.
+      // A later Tab or scroll still belongs to the user.
+      if(e.submitter===send&&document.activeElement!==send)send.focus({preventScroll:true});
+      item.pendingReader=ownedReader(send,{port:dialog,current:live});
+      // A reader can keep the loading notice above the question. Submission
+      // feedback belongs next to Send. Move it before park gives it focus.
+      if(status.nextElementSibling!==buttons)buttons.before(status);
+      send.setAttribute("aria-describedby",status.id);
+      const pending=()=>{
+        item.sending=true;updateActions();
+        progress("Sending…","Still sending…");
+      };
+      if(item.pendingReader)item.pendingReader.park(status,pending);
+      else pending();
       try{
         const receipt=await api("decision",request);
         if(receipt?.ok!==true||receipt.version!==request.version||receipt.question_id!==id||
            receipt.member_id!==request.member_id||!validId(receipt.event_id)||
            receipt.event_id<=revision||("request_id" in receipt&&receipt.request_id!==request.request_id))
           throw Error("No matching decision receipt.");
-        if(live()){close();notice("Decision sent to "+who+".");}
+        if(live()){finish();notice("Decision sent to "+who+".");}
       }catch(e){
         if(!live())return;
-        item.sending=later.disabled=false;
-        unconfirmed=e.status!==409&&(unconfirmed||!e.status||e.status>=500);
+        const resume=item.pendingReader?.beforeApply();
+        item.sending=false;
+        // A conflict ends just the attempted request. Other refusals do
+        // not settle a previous attempt, including an identical replay.
+        const uncertain=temporary(e.status);
+        last.limited=e.status===429;
+        last.error=!uncertain&&e.status>=400&&e.status<500?e.message:"";
+        if(e.status===409)unconfirmed.delete(body);
+        else if(uncertain)unconfirmed.set(body,last);
         if(e.status===409||item.changed)item.stale();
-        else{
-          send.disabled=input.disabled=false;
-          status.textContent=unconfirmed?"No confirmation received. Retry the same answer to check.":e.message;
-        }
-      }finally{refresh();}
+        else updateActions();
+        if(resume)item.pendingReader.handoff(send.disabled?later:send);
+      }finally{item.pendingReader?.close();refresh();}
     };
   }
-  return {open,close,check};
+  return {open,close(){drafts.clear();close();},check};
 }

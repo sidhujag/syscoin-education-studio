@@ -1,17 +1,53 @@
-import {$,node,elementPlacement} from "./ui.js";
+import {$,node,elementPlacement,focusChatReader,watchReaderScroll} from "./ui.js";
 
 // Keep both reading positions, including "at latest", across viewport and
 // pane reflows. Don't carry a saved position into a different conversation.
-function follow(box){
+function follow(box,{mediaOnly=false,navigation=false}={}){
   const id=row=>row.dataset.message||row.dataset.threadRoot;
   const atEnd=()=>box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  let width,height,top,end,anchor,offset;
+  let width,height,top,end,anchor,offset,keepFocus,article,articleHeight,tabbed;
+  const mediaControl=target=>target?.matches(".chat-file :is(video,audio,.delete-file,.photo-preview)");
+  function focusedControl(){
+    const target=document.activeElement;
+    return target!==box&&box.contains(target)&&(!mediaOnly||mediaControl(target))?target:null;
+  }
+  const motion=watchReaderScroll({events:box,focused:focusedControl,
+    position:()=>box.scrollTop,limit:()=>Math.max(0,box.scrollHeight-box.clientHeight)});
+  const paneResized=()=>width!==box.clientWidth||height!==box.clientHeight;
+  const changed=()=>paneResized()||articleHeight!==article?.offsetHeight;
+  // Follow the bottom controls on tall recordings. When only one row
+  // fits, keep the adjacent Remove target and playback row together.
+  function controlOffset(target,{rect,clip}){
+    const height=clip.bottom-clip.top;
+    const next=target.nextElementSibling?.getBoundingClientRect();
+    if(rect.height>height){
+      if(target.matches(".photo-preview"))return Math.round((rect.top+rect.bottom-clip.top-clip.bottom)/2);
+      const bottom=Math.ceil(rect.bottom-clip.bottom);
+      if(!target.matches("video")||!next||next.height>height)return bottom;
+      const row=rect.top+(rect.height-next.height)/2;
+      return Math.min(bottom,Math.floor(row-clip.top));
+    }
+    const warning=target.matches(".delete-file")&&next&&next.bottom-rect.top<height;
+    const bottom=warning?Math.max(rect.bottom,next.bottom):rect.bottom;
+    if(bottom>clip.bottom)return Math.ceil(bottom-clip.bottom);
+    if(rect.top<clip.top)return Math.floor(rect.top-clip.top);
+    return 0;
+  }
+  function inView(target){
+    const placement=elementPlacement(target);
+    return placement&&(placement.full||target.matches("video,.photo-preview")&&controlOffset(target,placement)===0);
+  }
   function save(){
+    keepFocus=inView(focusedControl());
+    articleHeight=article?.offsetHeight;
     width=box.clientWidth;height=box.clientHeight;top=box.scrollTop;
+    if(mediaOnly||navigation)return;
     end=atEnd()&&!!box.querySelector("[data-message],[data-thread-root]");
     const previous=anchor;
     anchor=null;
-    if(end)return;
+    // Even at the end, distinguish a direct scroll from native anchoring
+    // before revealing a focused control during reflow.
+    if(end&&!keepFocus)return;
     const edge=box.getBoundingClientRect().top;
     for(const row of box.children){
       if(!id(row))continue;
@@ -29,32 +65,218 @@ function follow(box){
   box.addEventListener("scroll",()=>{
     // The browser can clamp a pinned log at an intermediate width before
     // the final pane layout. Keep that new bottom distinct from a scroll up.
-    if(box.clientHeight&&((width===box.clientWidth&&height===box.clientHeight)||(end&&atEnd())))save();
+    if(box.clientHeight&&(!changed()||end&&atEnd()&&!mediaControl(focusedControl())))save();
   },{passive:true});
-  new ResizeObserver(()=>{
-    if(!box.clientHeight)return;
-    // Don't undo a scroll that arrived in the same frame as a keyboard resize.
+  let photoOrigin;
+  function revealPhoto(target,placement=elementPlacement(target)){
+    if(placement&&!placement.full)box.scrollTop+=controlOffset(target,placement);
+  }
+  // Capture a direct tap on the photo edge before a cached original
+  // can open the viewer and take focus.
+  box.addEventListener("click",event=>{
+    const active=event.target.closest(".photo-preview");
+    if(!active)return;
+    const placement=elementPlacement(active);
+    if(!placement?.visible)return;
+    if(!event.detail&&!placement.full){
+      // Native focus can align a tall photo to either pane edge. Center
+      // that fresh choice, but leave a scrolled reader where it is.
+      const {rect,clip}=placement;
+      const aligned=Math.abs(rect.top-clip.top)<=.5||Math.abs(rect.bottom-clip.bottom)<=.5;
+      if(motion.focused()||!aligned)return;
+    }
+    motion.reset();
+    revealPhoto(active,placement);
+    save();
+  },true);
+  // Tab can reach a button in the new layout before the resize observer
+  // runs. Its visible position supersedes the previous reading anchor.
+  box.addEventListener("focusin",({target,relatedTarget})=>{
+    if(target.closest(":popover-open"))return;
+    if(mediaOnly&&!mediaControl(target))return;
+    // The inactive reader can reflow while its image is open. Follow only
+    // the launcher the browser actually returned to when the viewer closed.
+    if(target===photoOrigin&&relatedTarget?.closest("#photo-view"))revealPhoto(target);
+    photoOrigin=null;
+    keepFocus=target!==box&&inView(target);
+    // Text zoom can reflow messages after the pane has settled.
+    article=navigation?target:target.closest("article");
+    articleHeight=article?.offsetHeight;
+    if(article)resize.observe(article);
+    // When focus returns to the reader, adopt its current position
+    // before a pending resize can restore the old one.
+    if(keepFocus||target===box)save();
+  });
+  // WebKit may reveal the new target between focusin and Tab release,
+  // with its scroll event still pending when a resize starts.
+  box.addEventListener("keyup",e=>{
+    if(e.key==="Tab"&&e.target===focusedControl()){tabbed=e.target;save();}
+  });
+  box.addEventListener("focusout",({target})=>{
+    // Losing keyboard focus can shrink the pane before focusout runs.
+    // Preserve the launcher's last visible position only if the reader
+    // hasn't moved since that measurement.
+    photoOrigin=target.matches(".photo-preview")&&
+      (inView(target)||keepFocus&&box.scrollTop===top&&paneResized())?target:null;
+    if(article)resize.unobserve(article);
+    article=articleHeight=tabbed=undefined;
+  });
+  const resize=new ResizeObserver(()=>{
+    if(!box.clientHeight||!changed())return;
+    // The top-layer menu places its own command. Moving the log now can
+    // hide its trigger, closing the menu while the reader is using it.
+    const active=focusedControl(),file=mediaControl(active);
+    if(active?.closest(":popover-open"))return save();
+    // Widening can expose a pending status the reader already passed.
+    // Only restore through that status if still pinned at the new limit.
+    // A scroll away or native anchoring can land before this observer.
+    const limit=box.scrollHeight-box.clientHeight,clamped=top>limit;
+    const reading=anchor&&!end&&!keepFocus&&paneResized()&&clamped;
+    if(reading&&box.scrollTop<limit)return save();
+    if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
+    const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
+    const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
+    // A focused message can shrink before its resize notification. If the
+    // saved row hasn't moved within the log, a newer scroll away from the
+    // bottom is the reader's position, even when the old offset no longer
+    // fits. A clamp alone would have left the reader at the new bottom.
+    if(row&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<limit&&
+       Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save();
+    // Native anchoring can move the log while keeping the same message
+    // in view. Respect a gesture or a direct scroll to another message
+    // even if its scroll event hasn't arrived yet.
+    const moved=box.scrollTop!==top&&!clamped&&
+      (motion.snapshot()||!rect||rect.bottom<=edge||rect.top>=edge+box.clientHeight);
+    // A refresh can close a menu and then grow its message. Keep the
+    // returned trigger in view through that reflow. On an actual pane
+    // resize, a reader following the tail still follows it after Escape.
+    const action=active&&(active===tabbed||active.matches("button,a[href]")&&
+      (!active.popoverTargetElement||!paneResized()));
+    if((file||action)&&keepFocus&&!motion.snapshot()){
+      // Reveal only in this pane, leaving outer panels alone.
+      const placement=elementPlacement(active);
+      if(!moved&&placement&&placement.clip.bottom>placement.clip.top){
+        const delta=controlOffset(active,placement);
+        if(delta)box.scrollTop+=delta;
+      }
+      return save();
+    }
+    if(mediaOnly||navigation)return save();
     if(end){
       // An incoming post can hide the intermediate scroll event. If the
       // saved position no longer fits the new width the browser clamped it.
-      if(box.scrollTop>=top||(width!==box.clientWidth&&top>box.scrollHeight-box.clientHeight))
+      if(box.scrollTop>=top||(width!==box.clientWidth&&clamped))
         box.scrollTop=box.scrollHeight;
-    }else if(anchor&&(box.scrollTop===top||width!==box.clientWidth)){
-      const row=Array.from(box.children).find(n=>id(n)===anchor);
-      if(row){
-        const r=row.getBoundingClientRect();
-        // A wider column can make the current reply much shorter. Keep
-        // its last line visible if the old offset would hide it completely.
-        const target=offset+r.height<=0?22-r.height:offset;
-        box.scrollTop+=r.top-box.getBoundingClientRect().top-target;
+    }else if(rect&&!moved){
+      // A wider column can make the current reply much shorter. Keep
+      // its last line visible if the old offset would hide it completely.
+      const target=offset+rect.height<=0?22-rect.height:offset;
+      box.scrollTop+=rect.top-edge-target;
+    }
+    // While reading history, its first row can stay put while a focused
+    // control moves past an edge. Preserve deliberate following of the
+    // newest message and never scroll an outer reader.
+    const control=!file&&!end&&anchor&&keepFocus&&!moved&&active;
+    if(control){
+      const rect=control.getBoundingClientRect(),bounds=box.getBoundingClientRect();
+      const first=bounds.top+box.clientTop,last=Math.min(bounds.bottom,first+box.clientHeight);
+      if(rect.height<=last-first){
+        // Round outwards so fractional line heights leave the full hit area.
+        if(rect.top<first)box.scrollTop+=Math.floor(rect.top-first);
+        else if(rect.bottom>last)box.scrollTop+=Math.ceil(rect.bottom-last);
       }
     }
     save();
-  }).observe(box);
+  });
+  resize.observe(box);
+}
+
+function compactTools(modal){
+  const more=$("chat-tools"),tools=$("chat-actions");
+  const open=()=>more.getAttribute("aria-expanded")==="true";
+  let last;
+  const close=restore=>{
+    if(!open())return;
+    if(restore)more.focus({preventScroll:true});
+    more.setAttribute("aria-expanded","false");
+  };
+  more.onclick=()=>{
+    if(open())close(true);
+    else{
+      more.focus({preventScroll:true});
+      more.setAttribute("aria-expanded","true");
+    }
+  };
+  // Return from secondary dialogs to the visible launcher. The original
+  // controls still handle the actions, including their permission checks.
+  modal.addEventListener("click",event=>{
+    if(tools.contains(event.target))last=event.target.closest("button");
+    if(!more.contains(event.target))close(tools.contains(event.target));
+  },true);
+  modal.addEventListener("focusin",event=>{
+    if(tools.contains(event.target))last=event.target;
+    // WebKit focuses the dialog between a tap and its eventual click.
+    else if(event.target!==more&&event.target!==modal)close(false);
+  });
+  modal.addEventListener("keydown",event=>{
+    if(open()&&event.key==="Escape"){
+      event.preventDefault();event.stopPropagation();close(true);
+    }
+  },true);
+  // A viewport change can retire either the launcher or an inline tool.
+  // Transfer only that control's focus, never a newer focus or dialog.
+  function transfer(from){
+    if(!modal.open||!document.hasFocus()||from.getClientRects().length)return;
+    const actual=document.activeElement;
+    if(actual!==from&&actual!==document.body)return;
+    const to=from===more?[last,...tools.children,$("close")].find(el=>el?.clientWidth&&!el.disabled):more;
+    if(to?.clientWidth)to.focus({preventScroll:true});
+  }
+  for(const el of [more,...tools.children])el.addEventListener("blur",event=>{
+    if(!event.relatedTarget&&!el.getClientRects().length)queueMicrotask(()=>transfer(el));
+  });
+  modal.addEventListener("close",()=>{last=null;close(false);});
+  new ResizeObserver(()=>{
+    if(!more.clientWidth)close(false);
+    const active=document.activeElement;
+    if(active===more||tools.contains(active))transfer(active);
+  }).observe(more);
 }
 
 export function sizeChat({resize}){
   const modal=$("detail"),side=$("chat-side"),body=$("chat-body");
+  compactTools(modal);
+  // Use the same Close thread button in both layouts, directly before
+  // the thread reader in the tab order. Leave notices with the reader.
+  const context=$("thread-context"),header=context.closest(".chat-head");
+  const exit=$("side-close"),sideHeader=exit.parentElement;
+  function placeExit(){
+    // A hidden title cannot tell us if the exit fits. Keep it in
+    // place while Chats covers the thread, then measure on return.
+    if(modal.classList.contains("rail-only"))return;
+    const next=modal.dataset.side==="discussion"&&context.getClientRects().length?header:sideHeader;
+    if(exit.parentElement===next)return;
+    if(next.moveBefore)next.moveBefore(exit,null);
+    else{
+      const focused=document.activeElement===exit;
+      next.append(exit);
+      if(focused)exit.focus({preventScroll:true});
+    }
+  }
+  // Move before layout observers run. Moving a button between observed
+  // headers inside a resize callback can invalidate that same delivery.
+  new MutationObserver(placeExit).observe(modal,{attributeFilter:["open","class","data-side","style"]});
+  window.addEventListener("resize",placeExit);
+  // WebKit can deliver focus before resize. Put the exit in its
+  // current header before the browser scrolls to the focused control.
+  $("side-discussion").addEventListener("focusin",placeExit,true);
+  const main=$("chat-main");
+  main.addEventListener("focusout",e=>{
+    if(e.relatedTarget||modal.dataset.side!=="discussion")return;
+    queueMicrotask(()=>{
+      if(!main.clientWidth&&modal.dataset.side==="discussion"&&document.activeElement===document.body)focusChatReader();
+    });
+  });
   const expand=$("expand-chat"),desktop=matchMedia("(min-width:860px)"),compactHeader=matchMedia("(max-width:405px)");
   const corner=node("button","chat-size"),bar=node("div","side-size");
   corner.type="button";
@@ -77,6 +299,7 @@ export function sizeChat({resize}){
     const full=autoFull()||modal.classList.contains("maximized");
     if(expand.getAttribute("aria-pressed")===String(full))return;
     expand.setAttribute("aria-pressed",String(full));
+    expand.dataset.tool=full?"Restore":"Maximize";
     expand.title=expand.ariaLabel=full?"Restore chat":"Maximize chat";
   }
   function setSize(w,h){
@@ -90,6 +313,8 @@ export function sizeChat({resize}){
     if(autoFull())setSize(Math.min(innerWidth*.92,1460),Math.min(innerHeight*.9,920));
   }
   function change(grip,{w,h},dx,dy){
+    // Arrow keys and drags move the visible edge in physical coordinates.
+    if(getComputedStyle(grip).direction==="rtl")dx=-dx;
     if(grip===bar){
       const width=clamp(w-dx,minSide,maxSide())+"px";
       if(modal.dataset.side==="knowledge")modal.style.setProperty("--knowledge-width",width);
@@ -112,6 +337,8 @@ export function sizeChat({resize}){
       syncSize();
     };
     grip.ondblclick=reset;
+    // A native drag can take over a later resize and swallow the release.
+    grip.ondragstart=e=>e.preventDefault();
     grip.onkeydown=e=>{
       if(e.key==="Enter"||e.key==="Home"||e.key===" ")reset();
       else{
@@ -132,7 +359,14 @@ export function sizeChat({resize}){
       grip.onlostpointercapture=()=>{grip.onpointermove=null;};
     };
   }
+  // A primary press may blur the keyboard-focused button before click.
+  // Keep that same button in place until its action runs.
+  $("messages").addEventListener("mousedown",e=>{
+    if(!e.button&&e.target.closest("button:focus-visible"))e.preventDefault();
+  });
   for(const log of [$("messages"),modal.querySelector(".discussion-list")])follow(log);
+  follow($("side-shared"),{mediaOnly:true});
+  follow($("rail-scroll"),{navigation:true});
   let width;
   const observer=new ResizeObserver(()=>{
     if(side.offsetWidth){
@@ -162,6 +396,9 @@ export function sizeChat({resize}){
     }
   }
   view?.addEventListener("resize",keyboard);
+  // WebKit may deliver visual viewport resize and measure the picker
+  // before window resize. Use the current header for those measurements.
+  view?.addEventListener("resize",placeExit);
   view?.addEventListener("scroll",keyboard);
   if(view)keyboard();
   // Desktop grips and the compact rail header retire at different widths.

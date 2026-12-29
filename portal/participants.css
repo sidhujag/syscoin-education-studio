@@ -3,25 +3,44 @@ body:has(#participant-home:not([hidden])){--ph-rail:238px;background:#111917}
 body:has(#participant-home:not([hidden])) main.shell{width:100%;padding:0}
 body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 @media (min-width:751px){
+  /* Keep focus until layout hands the disappearing button to the heading. */
+  #participant-home .ph-mobile:not(:focus){display:none}
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))){
-    position:absolute;inset:0 auto auto 0;width:var(--ph-rail);background:#0d1513;border-color:#293632;
-    border-right:1px solid #293632;
+    position:absolute;top:0;inset-inline-start:0;z-index:1;width:var(--ph-rail);background:#0d1513;border-color:#293632;
+    border-inline-end:1px solid #293632;
   }
   body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) .mast{
-    min-height:63px;width:100%;gap:4px;padding:0 12px 0 16px;
+    /* Keep room for the focus outline when enlarged text fills a row. */
+    min-height:63px;width:100%;gap:6px 4px;padding-block:6px;padding-inline:12px 9px;flex-wrap:wrap;
   }
-  body:has(#participant-home:not([hidden])) .brand{font-size:16px;gap:3px}
-  body:has(#participant-home:not([hidden])) .brand img{width:25px;height:25px}
-  body:has(#participant-home:not([hidden])) #profile .quiet{font-size:13px;padding-inline:6px}
-  body:not(:has(>header nav:not([hidden]))) #participant-home .ph-sidebar{padding-top:64px}
-  body:has(#participant-home:not([hidden])):not(:has(>header nav:not([hidden]))) :is(#alert,#participant-home>.ph-notice:not(:empty)){margin-left:var(--ph-rail)}
+  body:has(#participant-home:not([hidden])) .brand{font-size:14px;gap:3px;flex-wrap:wrap;max-width:100%}
+  body:has(#participant-home:not([hidden])) .brand img{width:21px;height:21px;margin:0}
+  body:has(#participant-home:not([hidden])) #profile .quiet{font-size:13px;padding-inline:4px;max-width:100%;overflow-wrap:anywhere}
+  body:has(#participant-home:not([hidden]))>header:not(:has(nav:not([hidden]))) #profile{max-width:100%}
+  /* The brand and Sign out can take separate lines at large text sizes.
+     Keep the directory's scrollable area below the entire header. */
+  body:not(:has(>header nav:not([hidden]))) #participant-home{
+    --ph-min:max(315px,calc(var(--ph-mast,64px) + 112px));
+  }
+  body:not(:has(>header nav:not([hidden]))) #participant-home .ph-sidebar{margin-top:var(--ph-mast,64px)}
+  body:has(#participant-home:not([hidden])):not(:has(>header nav:not([hidden]))) :is(#alert,#participant-home>.ph-notice:not(:empty)){margin-inline-start:var(--ph-rail)}
 }
 #participant-home{
   --ph-gutter:24px;--muted:#a2b4ac;--mint:#82ebbe;--hair:#293632;--fg:#edf6f1;
   --ph-warm:#ebc89c;
   color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
   display:flex;flex-direction:column;
-  height:calc(100dvh - var(--ph-top,0px));min-height:315px;
+  --ph-min:315px;
+  height:calc(100dvh - var(--ph-top,0px));min-height:var(--ph-min);
+}
+/* A separate scroll range follows the workspace floor while the browser
+   resizes. A reader scrolling the page never moves this range. */
+#participant-home .ph-viewport{
+  position:fixed;inset:0 auto auto 0;inline-size:1px;block-size:100dvh;
+  overflow:hidden;visibility:hidden;pointer-events:none;
+}
+#participant-home .ph-viewport::before{
+  content:"";display:block;block-size:calc(var(--ph-top,0px) + var(--ph-min));
 }
 #participant-home :is(button,small,strong,span,time){overflow-wrap:anywhere}
 #participant-home button{
@@ -31,13 +50,12 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home button:enabled:hover{color:var(--mint);background:#21392f}
 #participant-home :focus-visible{outline-offset:-2px}
 #participant-home svg{width:19px;height:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
-#participant-home .ph-mobile{display:none}
 #participant-home .ph-space{
   flex:1;display:flex;min-height:0;overflow:hidden;
 }
 #participant-home .ph-sidebar{
   display:flex;flex-direction:column;flex:none;width:var(--ph-rail);
-  background:#0d1513;border-right:1px solid var(--hair);
+  background:#0d1513;border-inline-end:1px solid var(--hair);
   overflow:auto;overscroll-behavior-x:contain;scrollbar-width:thin;
 }
 /* An unusually tall identity/search header must not squeeze the directory
@@ -76,7 +94,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   display:flex;flex-wrap:wrap;gap:3px 8px;justify-content:space-between;flex:none;
   padding:8px;border-top:1px solid var(--hair);
 }
-#participant-home .ph-pages .ph-inline{min-height:36px;text-decoration:none}
+#participant-home .ph-pages .ph-inline{min-height:36px;text-decoration:none;scroll-margin-block:6px}
 #participant-home .ph-label{
   display:block;font-size:12px;font-weight:550;letter-spacing:0;color:var(--muted);
 }
@@ -116,6 +134,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
    Keep the feed and composer usable in short views; the complete title
    stays in the workspace row, accessible heading and composer label. */
 #participant-home .ph-chat>.ph-head .ph-heading{min-width:0}
+/* While the message list has focus, keep a changing member count
+   from anchoring the page to a partially visible header button. */
+#participant-home .ph-chat>.ph-head:has(~ .ph-feed:focus){overflow-anchor:none}
 #participant-home .ph-chat>.ph-head h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #participant-home .ph-chat .ph-thread-context{display:flex;align-items:baseline;gap:.35em;min-width:0}
 #participant-home .ph-thread-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -123,6 +144,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home :is(.ph-people,.ph-control){flex:none;min-width:40px;min-height:40px;padding:6px}
 #participant-home .ph-control{color:var(--muted)}
 #participant-home .ph-people{gap:7px;padding-inline:9px}
+#participant-home :is(.ph-head>button,.ph-identity>.ph-mobile){scroll-margin-block:8px}
 #participant-home .ph-content{padding:16px var(--ph-gutter) 24px}
 #participant-home .ph-title{margin-block:4px 20px;font-size:21px;font-weight:500;line-height:1.3}
 #participant-home .ph-task{
@@ -133,6 +155,16 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-task .ph-label{color:var(--mint)}
 #participant-home .ph-link{color:var(--mint);margin-top:16px;border-color:#3f624f}
 #participant-home .ph-empty{padding:32px 12px;text-align:center;font-size:14px}
+/* The sticky row takes the feed's top padding. Wheel and swipe still scroll
+   messages. Keep room for the 44px button and a pixel above and below it. */
+#participant-home .ph-chat:has(.ph-shortcut){overflow:auto}
+#participant-home .ph-feed:has(.ph-shortcut){min-height:46px;padding-top:0}
+#participant-home .ph-shortcut{position:sticky;top:0;z-index:1;height:4px;margin-inline:calc(-1 * var(--ph-gutter));pointer-events:none}
+#participant-home .ph-skip{
+  position:absolute;inset:1px 8px auto;margin-inline:auto;width:fit-content;max-width:calc(100% - 16px);
+  min-height:44px;padding-block:0;line-height:1.25;pointer-events:auto;background:var(--surface);color:var(--mint);
+}
+#participant-home .ph-skip:not(:focus){clip-path:inset(50%);pointer-events:none}
 #participant-home .ph-feed{
   padding:4px max(var(--ph-gutter),50% - 370px) 12px;overflow-anchor:none;
 }
@@ -149,7 +181,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-strip{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 #participant-home .ph-visuals small:empty{display:none}
 #participant-home .ph-preview{
-  padding:6px 10px;min-height:36px;gap:6px;line-height:1.4;font-size:13px;
+  padding:6px 10px;min-height:44px;gap:6px;line-height:1.4;font-size:13px;
   background:#172e27;border-color:#35584a;color:#c8e6d7;
 }
 #participant-home .ph-preview svg{width:17px;height:17px;color:var(--mint)}
@@ -180,58 +212,196 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   border:0;border-left:2px solid #537c66;border-radius:0;font-size:13px;color:var(--muted);
 }
 #participant-home .ph-older{display:flex;margin:10px auto;font-size:13px;color:var(--mint);border-color:var(--hair)}
-#participant-home .ph-compose{flex:none;width:min(100%,788px);align-self:center;padding:8px 18px 14px;position:relative}
+/* Let a growing draft move up without pulling the page away from its actions. */
+#participant-home .ph-compose{flex:none;overflow-anchor:none;width:min(100%,788px);align-self:center;padding:8px 18px 14px;position:relative}
 #participant-home .ph-box{
   display:flex;align-items:end;padding:7px;gap:6px;border:1px solid #374942;border-radius:17px;background:#1b2723;
 }
-#participant-home .ph-box:focus-within{border-color:#6cc6a3}
-#participant-home .ph-box textarea{
-  flex:1;resize:none;line-height:22px;min-height:40px;max-height:124px;align-self:center;
-  padding:9px 2px;font-size:16px;background:none;border:0;border-radius:0;outline:none;text-overflow:ellipsis;
+@media not (forced-colors:active){
+  #participant-home .ph-box:focus-within{border-color:#6cc6a3}
 }
-#participant-home .ph-box .ph-control{height:40px;font-size:18px}
+#participant-home .ph-box textarea{
+  --field-height:40px;
+  flex:1;resize:none;line-height:max(22px,1.2em);min-height:max(var(--field-height),1lh);max-height:124px;align-self:center;
+  /* Center one line beside the controls. Larger text gets the spare space,
+     so the observed content box also reflects a font-only resize. */
+  padding:max(0px,calc((var(--field-height) - 1lh)/2)) 2px;
+  font-size:16px;background:none;border:0;border-radius:0;outline:none;text-overflow:ellipsis;
+}
+#participant-home .ph-box .ph-control{height:40px}
+#participant-home .ph-box .ph-control svg{display:block;width:20px;height:20px}
 #participant-home .ph-box .ph-control:last-child{border-radius:13px;background:var(--mint);color:#0e241c}
 #participant-home .ph-box .ph-control:last-child:disabled{opacity:.42}
 #participant-home .ph-box .ph-control:last-child:enabled:hover{background:#cef9df}
 #participant-home .ph-box .ph-control:last-child svg{width:21px;height:21px;stroke-width:2.1}
 #participant-home .ph-visibility{display:block;text-align:center;font-size:12px;padding-top:5px}
-#participant-home .ph-notice:not(:empty)~.ph-visibility{display:none}
+#participant-home .ph-compose:has(.ph-reviewed,.ph-notice:not(:empty)) .ph-visibility{display:none}
+#participant-home .ph-reviewed{
+  display:grid;align-content:center;text-align:center;overflow-wrap:anywhere;
+  padding:4px 8px;font-size:13px;line-height:1.3;color:var(--muted);
+}
+#participant-home .ph-box:has(.ph-reviewed){
+  flex-wrap:wrap;align-items:center;
+  &:has(.after-draft){flex-wrap:wrap-reverse}
+  & .ph-reviewed{order:-2;flex:1 0 calc(100% - 50px)}
+  & .ph-control:last-child{order:-1;width:44px}
+}
 #participant-home .ph-counter{align-self:center;color:var(--ph-warm)}
 #participant-home .ph-counter:empty,#participant-home .ph-notice:empty{display:none}
 #participant-home .ph-notice{
   padding:9px 12px;margin:6px 0;background:#29372c;color:#f2dbb2;border-radius:10px;font-size:14px;
   overflow:auto;max-height:22dvh;
 }
+/* While the message list is empty, let its status use the space. */
+#participant-home .ph-notice:has(+ .ph-feed:empty){
+  max-height:none;padding:4px 8px;line-height:1.2;margin-bottom:2px;
+}
 #participant-home .ph-inline{padding:4px 6px;color:var(--mint);text-decoration:underline;text-underline-offset:3px}
+/* Let a long audience scroll separately from the decision. */
+#participant-home .ph-compose .ph-notice{
+  max-height:max(112px,26dvh);margin:0 0 4px;padding:4px 10px;line-height:1.3;
+}
+#participant-home .ph-notice:has(.ph-prompt){
+  display:flex;flex-direction:column;max-height:none;
+}
+#participant-home .ph-prompt{
+  min-height:2em;margin:2px 0;padding-inline:2px;overflow:auto;line-height:2;scrollbar-width:thin;
+  /* Leave room for the decision and show whole lines above it. */
+  max-height:max(56px,30dvh - 56px);
+}
+/* Keep the focus stroke clear of accents at either edge of the reader. */
+#participant-home .ph-prompt:focus-visible{outline-offset:0;scroll-margin-block:2px}
+/* Use the bounded fallback above if the browser cannot round to a line. */
+@supports (height:round(nearest,1px,1lh)){
+  /* Leave room for tall fallback fonts and align text to whole scroll offsets. */
+  #participant-home .ph-prompt{
+    line-height:round(up,2em,1px);min-height:1lh;max-height:round(nearest,max(56px,30dvh - 56px),1lh);
+  }
+  /* A changed audience needs a heading and at least one recipient. */
+  #participant-home .ph-prompt:has(.recipient-list){min-height:2lh}
+}
+#participant-home .ph-options{display:flex;flex:none;gap:4px;align-items:center}
+/* A second tap after approval must clear the newly enabled Send:
+   its 44px target, the editor inset and a gap for touch adjustment. */
+#participant-home .ph-notice:has(.recipient-list) .ph-options{
+  max-width:calc(100% - 68px);margin-inline-end:auto;
+}
+#participant-home .ph-options button{min-height:44px;scroll-margin-block:1px;padding:0 8px;line-height:1.15;text-decoration:none}
+#participant-home .ph-options button:first-child{background:#1b2723}
 #participant-home .ph-choices{
   position:absolute;bottom:100%;left:var(--ph-gutter);right:var(--ph-gutter);
-  max-height:28dvh;overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
+  /* The absolute list sits above its composer. Keep space for two
+     enlarged lines but stop at the space left by the actual draft. */
+  max-height:max(46px,min(100dvh - 100%,max(100px,1.4em + 26px,28dvh)));
+  overflow:auto;padding:5px;border:1px solid #456956;border-radius:12px;
   background:var(--surface);box-shadow:0 10px 24px #030c094d;
 }
-#participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:40px}
+#participant-home .ph-pick{display:flex;width:100%;justify-content:start;min-height:44px;padding:6px}
+#participant-home .ph-pick:has(.mention-preview){display:block}
+#participant-home .ph-pick+.ph-pick{margin-top:4px}
 #participant-home .ph-selected{color:var(--mint);background:#234135}
 #participant-home .ph-side{--ph-gutter:18px}
-@media (min-width:751px) and (max-width:1030px){
+@media (max-width:1030px){
   #participant-home .ph-main:has(+ .ph-side:not([hidden])){display:none}
   #participant-home .ph-side{flex:1;border:0}
 }
 @media (max-width:750px){
-  body:has(#participant-home:not([hidden]) .ph-space:not([hidden]) .ph-sidebar[hidden])>header:not(:has(nav:not([hidden]))){display:none}
+  /* A compact pane can lay out before the matchMedia change handler
+     hides the directory. Reserve the whole width for the visible pane. */
+  body:has(#participant-home:not([hidden]) .ph-space:not([hidden])>:is(.ph-main,.ph-side):not([hidden]))>header:not(:has(nav:not([hidden]))),
+  #participant-home .ph-sidebar:has(~ :is(.ph-main,.ph-side):not([hidden])){display:none}
   #participant-home{--ph-gutter:17px}
+  /* With the site header hidden the conversation needs less height.
+     Keep the whole composer inside a short landscape viewport. */
+  #participant-home:has(.ph-space>:is(.ph-main,.ph-side):not([hidden])){--ph-min:280px}
   #participant-home .ph-sidebar,#participant-home .ph-side{flex:1;width:100%;border:0}
-  #participant-home .ph-mobile{display:inline-flex}
   #participant-home .ph-search input{font-size:16px}
-  #participant-home .ph-head{min-height:60px;padding:8px;gap:5px}
+  #participant-home .ph-head{padding-inline:8px;gap:5px}
+  /* Keep the same heading height above an empty message list. Otherwise
+     rotation can shift the page while the list holds keyboard focus. */
+  #participant-home .ph-head:not(:has(~ .ph-feed:empty)){min-height:60px;padding-block:8px}
   #participant-home .ph-people{font-size:13px}
-  #participant-home :is(.ph-control,.ph-people,.ph-nav,.ph-preview){min-height:42px;min-width:42px}
+  #participant-home :is(.ph-control,.ph-people,.ph-nav){min-height:42px;min-width:42px}
   #participant-home .ph-compose{padding:6px 10px max(9px,env(safe-area-inset-bottom))}
+  /* Put Review and Confirm at opposite ends. Leave room for native
+     touch adjustment even when the second tap lands on the new row. */
+  #participant-home .ph-compose .ph-notice:has(.ph-review){
+    flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding-block:0;
+    & .ph-prompt{margin:0;line-height:1.3;min-height:0;max-height:none}
+    & .ph-options{min-width:44px;max-width:25%}
+    & .ph-review{min-width:44px;padding-inline:4px;background:transparent;font-weight:600}
+  }
+  #participant-home .ph-notice:has(.recipient-list) .ph-options{max-width:calc(75% - 20px)}
   #participant-home .ph-visibility{font-size:11px}
   #participant-home .ph-box{gap:4px;padding:7px}
   #participant-home .ph-meta .ph-reply{min-width:40px;right:-8px;height:38px;top:-10px}
   #participant-home .ph-message>.ph-reply{min-height:42px}
   #participant-home .ph-content{padding:12px}
 }
+@media (any-pointer:coarse){
+  #participant-home .ph-pages .ph-inline,#participant-home>.ph-notice>button{min-width:44px;min-height:44px}
+  #participant-home>.ph-notice:has(>button){
+    display:flex;align-items:center;gap:8px;padding-block:4px;flex:none;max-height:none;line-height:1.2;
+  }
+  #participant-home>.ph-notice>button{flex:none;max-width:50%}
+  #participant-home .ph-feed :is(.ph-older,.ph-reply,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
+  #participant-home .ph-meta:has(.ph-reply){min-height:44px;padding-right:48px}
+  #participant-home .ph-meta .ph-reply{top:0;right:0}
+  #participant-home :is(.ph-head>button,.ph-identity>.ph-mobile){min-height:44px;min-width:44px}
+  /* Oversized channel details can scroll before they push the composer out. */
+  #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}
+  /* Keep the message and its recovery action together, even with a draft open. */
+  #participant-home .ph-chat:has(>.ph-notice>button){overflow:auto}
+  #participant-home .ph-chat>.ph-notice:has(>button){
+    display:flex;align-items:center;gap:8px;flex:none;max-height:none;padding-block:4px;line-height:1.2;
+  }
+  #participant-home .ph-chat>.ph-notice>button{
+    flex:none;min-width:44px;min-height:44px;max-width:50%;scroll-margin-block:1lh;
+  }
+  #participant-home .ph-feed:has(.ph-skip:focus){min-height:calc(var(--ph-skip-height,44px) + 2px)}
+  #participant-home .ph-box .ph-control{min-width:44px;min-height:44px}
+  #participant-home .ph-box textarea{--field-height:44px;min-width:44px}
+}
 @media (max-height:520px){
   #participant-home .ph-visibility{display:none}
   #participant-home .ph-box textarea{max-height:64px}
+}
+/* Remove spare padding first. Let the draft use up to 64px after
+   the two-line picker and the editor borders. */
+@media (max-height:204px){
+  #participant-home .ph-compose:has(.ph-choices:not([hidden])){padding-block:0 env(safe-area-inset-bottom)}
+  #participant-home .ph-choices:not([hidden])~.ph-box{padding-block:0}
+  #participant-home .ph-choices:not([hidden])~.ph-box textarea{max-height:clamp(44px,100dvh - 102px,64px);padding:0 .125em}
+}
+@media (max-height:240px){
+  #participant-home .ph-prompt{max-height:round(nearest,25dvh,1lh)}
+  /* Two 42px lines leave room for the decision and one draft line. */
+  #participant-home .ph-prompt:has(.recipient-list){line-height:round(up,clamp(1.5em,42px,2em),1px)}
+}
+/* Short chats need room for the header, message shortcut, review,
+   decision and one enlarged draft line, even between rotations. */
+@media (max-height:380px){
+  #participant-home .ph-compose .ph-notice:has(.recipient-list){padding-inline:6px}
+  #participant-home .ph-compose .ph-notice:has(.ph-prompt){padding-block:0;margin-bottom:0}
+  #participant-home .ph-compose:has(.ph-options,.ph-reviewed){padding-block:0 env(safe-area-inset-bottom)}
+  #participant-home .ph-compose:has(.ph-options,.ph-reviewed) .ph-box{padding-block:0}
+  /* Keep two ordinary lines. Scale the side inset with the type so
+     the editor also measures a font change at its capped height. */
+  #participant-home .ph-compose:has(.ph-options,.ph-reviewed) .ph-box textarea{max-height:44px;padding:0 .125em}
+}
+/* Pair the reader and decision only if their actual words fit.
+   Enlarged control text can differ from the surrounding notice. */
+@media (max-height:204px){
+  #participant-home .ph-compose .ph-notice:has(.recipient-list){
+    container:audience / inline-size;flex-flow:row-reverse wrap;column-gap:4px;padding-inline:4px;
+    &>*{flex:1 1 100%;min-width:0}
+    @container audience (width < 200dvh){
+      &>*{flex-basis:min-content}
+      /* Short words alone do not make a readable column at text zoom. */
+      & .ph-prompt{min-width:min(100%,9ch);overflow-wrap:break-word;min-height:clamp(2lh,round(down,100dvh - 50px,1lh),3lh)}
+      & .ph-confirm-detail{display:none}
+      & button>span{overflow-wrap:inherit}
+      & button{overflow-wrap:break-word;padding-inline:2px;width:100%}
+    }
+  }
 }

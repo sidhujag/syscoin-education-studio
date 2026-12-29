@@ -109,11 +109,21 @@ class Result:
         return next(self._cursor)
 
 
+def relation_kinds(connection, *names):
+    """Resolve tables and indexes in this workspace together, including uncommitted DDL."""
+    return {row[0]: row[1] for row in connection.execute("""SELECT relname,relkind FROM pg_catalog.pg_class
+        WHERE relnamespace=to_regnamespace(quote_ident(current_schema()))
+        AND relname=ANY(%s::name[])""", (list(names),))}
+
+
 class Database:
     """Scoped connection; statements use psycopg's native SQL and parameters."""
-    def __init__(self, pg, *, write=False, vectors=None, scoped=False):
+    def __init__(self, pg, *, write=False, vectors=None, scoped=False, repeatable_snapshot=False):
         self._pg, self.write, self.vectors = pg, write, vectors
         self.scoped = scoped
+        # Only the workspace entry point that establishes an independent
+        # REPEATABLE READ READ ONLY transaction can enable snapshot caches.
+        self.repeatable_snapshot = bool(repeatable_snapshot and not write)
         self._valid = True
 
     def _check(self):
@@ -182,6 +192,12 @@ class Database:
         return bool(self.execute("""SELECT 1 FROM pg_catalog.pg_class c
             WHERE c.relnamespace=to_regnamespace(quote_ident(current_schema()))
             AND c.relname=%s AND c.relkind IN ('r','p')""",(name,)).fetchone())
+
+    def relation_kinds(self, *names):
+        return relation_kinds(self, *names)
+
+    def existing_tables(self, *names):
+        return {name for name, kind in self.relation_kinds(*names).items() if kind in ("r", "p")}
 
 
 # PostgreSQL's durable revision is a wake hint only. A transaction changing

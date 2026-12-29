@@ -130,6 +130,7 @@ class Live(TestCase):
         self.posts, self.commands, self.urls, self.out, self.errors = [], [], [], [], []
         self.browser=[]
         self.browser_pcm=[]
+        self.close_on_pcm=False
         self.addCleanup(self.assertEqual,self.errors,[])
         self.fail_open = self.decline = self.reject_hint = False
         self.sid = SESSION
@@ -144,7 +145,11 @@ class Live(TestCase):
             self.assertFalse(camera)
             class Peer:
                 async def send(peer,event): self.browser.append(event)
-                async def output_pcm(peer,pcm,*,start_ms=None): self.browser_pcm.append(pcm)
+                async def output_pcm(peer,pcm,*,start_ms=None):
+                    self.browser_pcm.append(pcm)
+                    if self.close_on_pcm:
+                        # The fake playback sink has now consumed the bytes.
+                        self.ws.put_nowait(self.terminal)
                 async def run(peer,live,relay):
                     await relay.pump(lambda: asyncio.sleep(3600))
             yield Peer(),audio_sdp(screen="m=video " in offer,answer=True)
@@ -244,7 +249,8 @@ class Live(TestCase):
         self.assertNotIn(NOTE,str(self.out))
         self.assertNotIn("Never send echoed config",str(self.out))
 
-    def test_primary_pcm_local_captions_and_usage_without_private_browser_payload(self):
+    def _primary_pcm(self,*,preloaded):
+        self.close_on_pcm=not preloaded
         async def forward(data):
             await self.studio(data)
             if data["type"]=="private":
@@ -252,15 +258,24 @@ class Live(TestCase):
                 self.ws.put_nowait(event("session.input_transcript.delta",start_ms=0,end_ms=0,delta="context only"))
                 self.ws.put_nowait(event("session.output_transcript.delta",start_ms=40,end_ms=80,delta="local output"))
                 self.ws.put_nowait(event("session.output_audio.delta",delta="AQI="))
-                self.ws.put_nowait(self.terminal)
+                if preloaded:
+                    self.ws.put_nowait(self.terminal)
         self.exercise(self.packet(),emit=forward)
         self.assertEqual(self.grant.observer,(SESSION,"closed"))
         self.assertEqual([r["delta"] for r in self.grant.observations],["local spoken input","local output"])
         self.assertEqual(self.grant.observations[1]["type"],sdk.client_live.OUTPUT_DRAFT)
-        self.assertEqual(self.browser_pcm,[bytes((1,2))])
+        self.assertEqual([r for r in self.grant.receipts if r[1]],[({"seconds":9},True)])
         self.assertFalse(any("delta" in r for r in self.browser))
         self.assertEqual([r["type"] for r in self.out],["private"])
         self.assertEqual((len(self.posts),len(self.urls)),(0,1))
+
+    def test_primary_pcm_local_captions_and_usage_without_private_browser_payload(self):
+        self._primary_pcm(preloaded=False)
+        self.assertEqual(self.browser_pcm,[bytes((1,2))])
+
+    def test_preloaded_terminal_suppresses_primary_pcm(self):
+        self._primary_pcm(preloaded=True)
+        self.assertEqual(self.browser_pcm,[])
 
     def test_primary_terminal_after_revocation_withholds(self):
         async def forward(data):
@@ -309,6 +324,40 @@ class Live(TestCase):
             self.exercise(self.packet())
         self.assertEqual(len({c["event_id"] for c in self.commands if c["type"]=="session.thinking.append"}),2)
         self.assertEqual(self.out[0]["type"],"private")
+
+    def _before_private_context_ack(self,frame):
+        original=self.send
+        async def send(data):
+            command=json.loads(data)
+            if command["type"]=="session.thinking.append":
+                self.ws.put_nowait(frame)
+                if frame["type"]=="error":
+                    self.commands.append(command)
+                    return
+            await original(data)
+        with patch.object(self,"send",send):
+            self.exercise(self.packet())
+
+    def test_private_usage_before_context_ack_survives_unmetered_close(self):
+        self.terminal.pop("usage")
+        self._before_private_context_ack(event("session.usage.updated",usage=dict(seconds=3)))
+        self.assertEqual([msg["type"] for msg in self.out],["private"])
+        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":3},False),
+                                             ({"closed":True},True)])
+
+    def test_private_rate_limit_before_context_ack_cools_and_drains_once(self):
+        self._before_private_context_ack(event("error",error=dict(
+            type="rate_limit_error",code="rate_limit_exceeded",message=KEY)))
+        self.assertEqual(self.out,[dict(type="error",status="unknown")])
+        self.assertEqual([item["type"] for item in self.commands],
+                         ["session.start","session.thinking.append","session.close"])
+        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":9},True)])
+        self.assertEqual(self.grant.pauses,[60])
+
+    def test_private_invalid_usage_before_context_ack_never_opens_media(self):
+        self._before_private_context_ack(event("session.usage.updated",usage=dict(seconds="3")))
+        self.assertEqual(self.out,[dict(type="error",status="unknown")])
+        self.assertEqual(self.grant.receipts,[({"session_id":SESSION},False),({"seconds":9},True)])
 
     def test_lost_primary_paid_start_is_not_retried_or_released(self):
         self.fail_open=True

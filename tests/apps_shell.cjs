@@ -11,6 +11,11 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
 after(()=>browser?.close());
 
 const button=(page,name)=>page.getByRole("button",{name,exact:true});
+const {nextAction,resizeViewport,scrollUp}=require("./support/draft_reader.cjs");
+async function chooseMessageAction(row,name){
+  await row.locator(".message-more").click();
+  await row.getByRole("menuitem",{name,exact:true}).click();
+}
 const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
@@ -76,6 +81,8 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
     try{
       const req=route.request(),u=new URL(req.url());
       assert.equal(u.origin,origin);
+      // WebKit routes locally created preview URLs through this handler.
+      if(u.protocol==="blob:"&&req.resourceType()==="image")return route.continue();
       if(u.pathname!=="/api/studio"){
         assert.match(u.pathname,/^\/(?:[\w-]+\.(js|css|svg)|(?:p01|team)\.png)?$/);
         assets.push(u.pathname);
@@ -142,6 +149,1147 @@ test("No Apps setting leaves chat, media and network alone",async t=>{
   await dm();assert.ok(await p.isVisible("#attach"));
   assert.equal(await p.locator(".apps-nav,.apps-add,.apps-host").count(),0);
   assert.equal(assets.some(path=>path.includes("apps")),false);assert.deepEqual(requests,[]);
+});
+
+async function choosePhoto(p,apps,bad=false){
+  const launch=apps?"#send .apps-add":"#attach";
+  const picker=p.waitForEvent("filechooser");
+  await p.locator(launch).press("Enter");
+  if(apps)await p.locator(".apps-file").press("Enter");
+  const png=await p.evaluate(()=>document.createElement("canvas").toDataURL().split(",")[1]);
+  await (await picker).setFiles({name:"sample.png",mimeType:"image/png",
+    buffer:bad?Buffer.from("broken image"):Buffer.from(png,"base64")});
+  await p.waitForSelector(bad?"#remove-failed":"#attachments img[src]");
+}
+for(const apps of [false,true])for(const kind of ["rotate","remove","failure","partial"])
+test("Attachment keyboard · "+kind+" with Apps "+(apps?"on":"off"),async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:180});await dm();
+  const launch=apps?"#send .apps-add":"#attach";
+  const draft="Send after review";await p.fill("#draft",draft);
+  await choosePhoto(p,apps,kind==="failure");
+  if(kind==="rotate"){
+    await p.locator("#preview-access").press("Enter");await p.waitForSelector("#preview-details");
+    await p.setViewportSize({width:390,height:670});await p.waitForSelector("#preview-scope");
+    await p.keyboard.press("Escape");await p.locator("#preview-details").waitFor({state:"hidden"});
+  }else{
+    if(kind==="partial"){
+      await choosePhoto(p,apps);
+      await p.locator("#attachments img[src]").nth(1).waitFor();
+    }
+    await p.locator(kind==="failure"?"#remove-failed":".thumb .remove").first().focus();
+    await p.keyboard.down("Enter");
+    await p.waitForFunction(n=>document.querySelectorAll(".thumb").length===n&&document.querySelector("#failed-file").hidden,kind==="partial"?1:0);
+  }
+  await p.waitForSelector(launch+":focus");
+  if(kind!=="rotate"){
+    await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+    assert.equal(await p.isVisible(".apps-chooser"),false);
+  }
+  await nextAction(p);await p.waitForSelector("#draft:focus");
+  assert.equal(await p.inputValue("#draft"),draft);assert.deepEqual(writes,[]);
+});
+for(const prior of ["attach","draft"])
+test("Attachment keyboard · slow Apps load while focused on "+prior,async t=>{
+  const ready=Promise.withResolvers();t.after(()=>ready.resolve());
+  const {p,writes}=await mount(t,{width:320,height:480,styleGate:ready.promise});
+  await p.locator('#branches [data-member="eng"]').click();
+  await p.waitForSelector("#attach");await p.fill("#draft","Keep the caption");await p.focus("#"+prior);
+  assert.equal(await p.evaluate(()=>document.activeElement.id),prior);
+  ready.resolve();await p.waitForSelector("#send .apps-add");
+  await p.waitForSelector(prior==="attach"?"#send .apps-add:focus":"#draft:focus");
+  assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,568])for(const target of ["launcher","menu","draft"])
+test("Attachment keyboard · failure after moving to "+target+" at "+width,async t=>{
+  const {p,dm,writes}=await mount(t,{width,height:240});await dm();
+  const launch=p.locator("#send .apps-add"),menu=p.locator(".apps-chooser");
+  await p.fill("#draft","Keep the caption");
+  // Transfer focus after staging, before the browser reports the decode failure.
+  await p.locator("#files").evaluate((input,target)=>{
+    input.addEventListener("change",()=>{
+      if(target==="draft")return;
+      const plus=input.form.querySelector(".apps-add");
+      plus.focus();
+      if(target==="menu")plus.click();
+    },{once:true});
+  },target);
+  await p.setInputFiles("#files",{name:"late.png",mimeType:"image/png",buffer:Buffer.from("invalid")});
+  await p.waitForSelector("#remove-failed");
+  if(width===568){
+    assert.ok(await launch.isVisible());
+    await p.setViewportSize({width:320,height:240});
+  }
+  await launch.waitFor({state:"hidden"});
+  if(target==="menu"){
+    assert.ok(await menu.isVisible());await p.keyboard.press("Escape");
+    await menu.waitFor({state:"hidden"});
+  }
+  await p.waitForSelector(target==="draft"?"#draft:focus":"#remove-failed:focus");
+  assert.ok(await p.locator("#draft").evaluate(el=>el.clientWidth>=44),"Room for a caption");
+  await p.locator("#remove-failed").press("Enter");await p.waitForSelector("#send .apps-add:focus");
+  assert.equal(await p.inputValue("#draft"),"Keep the caption");assert.deepEqual(writes,[]);
+});
+
+async function enlargeComposerText(p,scale=2,scope="#detail"){
+  await p.locator(scope+","+scope+" *").evaluateAll((els,scale)=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=scale*sizes[i]+"px";el.style.fontFamily="monospace";});
+  },scale);
+}
+async function touchTarget(p,selector){
+  return p.locator(selector).evaluate(async el=>{
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+    const touch=(x,y)=>el.contains(document.elementFromPoint(x,y));
+    return b.width>=44&&b.height>=44&&Array.from({length:44},(_,i)=>i-21.5).every(d=>touch(x,y+d)&&touch(x+d,y));
+  });
+}
+
+test("Shared card · returning after rotation keeps a visible launcher in reach",async t=>{
+  const {p,dm,requests,writes}=await mount(t,{width:390,height:410});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const open='#messages [data-message="39"] .ap-open',pane=p.locator("#messages");
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+  await p.waitForSelector(".file-rejection");
+  await p.focus(open);assert.ok(await touchTarget(p,open+":focus"));
+  const view=async()=>{
+    await p.keyboard.press("Enter");await p.waitForSelector(".apps-host[open] .ap-card");
+  };
+  const close=async()=>{await p.keyboard.press("Escape");await p.waitForSelector(open+":focus");};
+  await view();await p.setViewportSize({width:568,height:180});
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await close();
+  assert.ok(await touchTarget(p,open+":focus"));
+
+  // A reader can scroll to an earlier post without changing focus.
+  const b=await pane.boundingBox();
+  await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-320);
+  await p.waitForFunction(sel=>document.querySelector(sel).getBoundingClientRect().top>innerHeight,open);
+  const top=await pane.evaluate(el=>el.scrollTop);
+  await view();await close();
+  assert.equal(await pane.evaluate(el=>el.scrollTop),top);
+  assert.deepEqual(requests.filter(r=>r.action==="shared").map(r=>r.events),[[39],[39]]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const scale of [1,3])
+test("Attachment keyboard · backward from Attach shows the focused action at "+scale+"×",async t=>{
+  const {p,dm,writes,requests}=await mount(t,{width:320,height:610});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");await draft.fill("Road 26");await choosePhoto(p,true,true);
+  if(scale>1)await enlargeComposerText(p,scale,"#send");
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+  await p.waitForSelector(".file-rejection");await draft.focus();
+  await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  await p.setViewportSize({width:320,height:240});await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  await p.setViewportSize({width:320,height:180});
+  assert.ok(await touchTarget(p,"#remove-failed"));
+  const r=await p.locator("#remove-failed").boundingBox();
+  await p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);
+  await p.waitForSelector("#send .apps-add:focus");
+
+  await nextAction(p,true);
+  const open="#messages .ap-open:focus-visible";
+  assert.ok(await touchTarget(p,open));
+  assert.equal(requests.some(r=>r.action==="shared"),false);
+  if(scale===1)await p.keyboard.press("Enter");
+  else{
+    const b=await p.locator(open).boundingBox();
+    await p.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);
+  }
+  await p.waitForSelector(".apps-host[open]");await p.keyboard.press("Escape");
+  assert.ok(await touchTarget(p,open));
+  await nextAction(p);assert.ok(await touchTarget(p,"#send .apps-add:focus"));
+  await nextAction(p);assert.ok(await touchTarget(p,"#draft:focus"));
+  await p.keyboard.type("5");assert.equal(await draft.inputValue(),"Road 5");
+  assert.deepEqual(writes,[]);assert.equal(requests.some(r=>["vote","call"].includes(r.action)),false);
+
+  // Traverse the Profile even on hosts where buttons are in the default Tab order.
+  await p.focus("#profile-methods");await nextAction(p);
+  const summary="#member-inspection > summary:focus-visible";
+  assert.ok(await touchTarget(p,summary));
+  await enlargeComposerText(p,1.5,"#member-inspection");
+  assert.ok(await touchTarget(p,summary));
+});
+
+for(const apps of [false,true])
+test("Attachment keyboard · doubled text and mixed photos with Apps "+(apps?"on":"off"),async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:670});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await p.fill("#draft","Check photo");
+  await choosePhoto(p,apps);await choosePhoto(p,apps,true);
+  await enlargeComposerText(p);
+  for(const height of [670,541,240,180]){
+    await p.setViewportSize({width:320,height});await p.keyboard.insertText(".");
+    for(const selector of [".thumb .remove","#remove-failed","#post","#draft","#preview-access"])
+      assert.ok(await touchTarget(p,selector),selector+" at "+height);
+    assert.ok(await p.locator("#draft").evaluate(el=>el.clientWidth>=4*parseFloat(getComputedStyle(el).fontSize)),
+      "Keep at least four em for the caption at "+height);
+  }
+  await p.locator("#remove-failed").tap();await p.waitForSelector("#failed-file",{state:"hidden"});
+  assert.ok(await touchTarget(p,apps?"#send .apps-add":"#attach"));
+  assert.equal(await p.inputValue("#draft"),"Check photo....");assert.deepEqual(writes,[]);
+});
+
+for(const scale of [1,3])
+test("Attachment keyboard · a short profile keeps mixed photo controls clear of Close at "+scale+"×",async t=>{
+  const {p,dm,writes}=await mount(t,{apps:false,width:320,height:610});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  await choosePhoto(p,false);await choosePhoto(p,false,true);
+  if(scale>1)await enlargeComposerText(p,scale,"#send");
+  const draft=p.locator("#draft"),remove=p.locator("#remove-failed");
+  await p.setViewportSize({width:320,height:180});
+  await remove.focus();await nextAction(p);await p.keyboard.type("Check");
+  assert.ok(await touchTarget(p,"#draft:focus"));
+  assert.ok(await touchTarget(p,"#remove-failed"));
+  // A tap on a clipped center can land on the profile instead.
+  const r=await remove.boundingBox();
+  await p.touchscreen.tap(r.x+r.width/2,r.y+r.height/2);
+  await remove.waitFor({state:"hidden"});assert.equal(await p.locator("#attachments img").count(),1);
+  await p.setViewportSize({width:320,height:240});await p.focus("#side-close");
+  assert.ok(await touchTarget(p,"#side-close:focus"));
+  const close=await p.locator("#side-close").boundingBox();
+  await p.touchscreen.tap(close.x+close.width-7,close.y+close.height/2);
+  await p.waitForSelector("#chat-side",{state:"hidden"});
+  assert.equal(await draft.inputValue(),"Check");assert.deepEqual(writes,[]);
+});
+
+test("Owner draft reader · typing during a page scroll keeps the edited line visible",async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
+  const draft=p.locator("#draft");
+  const text=Array.from({length:20},(_,i)=>String(i)).join("\n");
+  await draft.fill(text);await p.keyboard.type(".");
+  await p.keyboard.press("PageUp");await p.keyboard.type("K");
+  // Page Up can move the caret or scroll the textarea, depending on the platform.
+  const result=await draft.evaluate(async el=>{
+    let last=el.scrollTop,stable=0;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(done=>requestAnimationFrame(done));
+      stable=last===el.scrollTop?stable+1:0;last=el.scrollTop;
+    }
+    const style=getComputedStyle(el),line=parseFloat(style.lineHeight);
+    const row=el.value.slice(0,el.selectionStart).split("\n").length-1;
+    const y=parseFloat(style.paddingTop)+(row+.5)*line-el.scrollTop;
+    return {active:document.activeElement===el,stable,caret:el.selectionStart,
+      text:el.value,visible:y>=0&&y<=el.clientHeight,scrollable:el.clientHeight<el.scrollHeight};
+  });
+  assert.ok(result.active&&result.scrollable&&result.stable===8&&result.visible);
+  assert.equal(result.caret,result.text.indexOf("K")+1);
+  assert.equal(result.text.replace("K",""),text+".");assert.deepEqual(writes,[]);
+});
+
+test("Attachment keyboard · a page key does not scroll the active caption out of view",async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:610});await dm();
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");
+  await draft.fill("C");await choosePhoto(p,true);await choosePhoto(p,true,true);
+  await enlargeComposerText(p,3);
+  await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.waitForSelector(".file-rejection");
+  for(const height of [539,540,541])await p.setViewportSize({width:320,height});
+  await p.locator("#remove-failed").focus();await nextAction(p);
+  assert.ok(await draft.evaluate(el=>document.activeElement===el));
+  await p.keyboard.press("PageUp");await p.keyboard.type("K");
+  // Native scrolling can continue past the next character.
+  assert.ok(await p.locator("#chat").evaluate(async el=>{
+    let last=el.scrollTop,stable=0;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(done=>requestAnimationFrame(done));
+      stable=last===el.scrollTop?stable+1:0;last=el.scrollTop;
+    }
+    return stable===8;
+  }),"Chat scroll settled");
+  for(const selector of ["#draft:focus","#remove-failed","#post"])assert.ok(await touchTarget(p,selector),selector);
+  assert.match(await draft.inputValue(),/^(CK|KC)$/);assert.deepEqual(writes,[]);
+});
+
+for(const [width,height,dir,scale,empty,center] of [[320,180,"rtl",3,true],[340,239,"ltr",2.25,true],
+  [480,900,"ltr",3,true,true],[320,650,"rtl",1,false]])
+test("Attachment keyboard · clearing a failed photo leaves the caption editable at "+width+"×"+height,async t=>{
+  const {p,dm,writes}=await mount(t,{width,height:Math.max(240,height)});await dm();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const draft=p.locator("#draft");
+  await draft.fill("Road 26");await enlargeComposerText(p,scale);
+  await choosePhoto(p,true,true);
+  if(empty){
+    await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
+    await p.waitForSelector(".file-rejection");
+  }
+  await p.setViewportSize({width,height});await draft.focus();
+  const readable=()=>draft.evaluate(el=>{
+    const s=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");
+    ctx.font=s.fontSize+" "+s.fontFamily;
+    const space=el.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight);
+    return space>=2*ctx.measureText("M").width;
+  });
+  assert.ok(await touchTarget(p,"#remove-failed"));assert.ok(await readable());
+  const r=await p.locator("#remove-failed").boundingBox();
+  const x=center?r.width/2:dir==="rtl"?r.width-4:4;
+  const tap=()=>p.touchscreen.tap(Math.floor(r.x+x),Math.floor(r.y+(center?r.height/2:4)));
+  await tap();await p.waitForSelector("#remove-failed",{state:"hidden"});await tap();
+  assert.equal(await p.isVisible(".apps-chooser[open],.apps-host[open]"),false);
+  await draft.focus();await p.keyboard.type("!");
+  assert.equal(await draft.inputValue(),"Road 26!");assert.ok(await readable());
+  await choosePhoto(p,true);assert.equal(await p.isVisible(".file-rejection"),false);
+  assert.equal(await draft.inputValue(),"Road 26!");assert.deepEqual(writes,[]);
+});
+
+for(const scope of ["#send .composer-bar",":is(#failed-file,#draft)"])
+test("Attachment keyboard · a locally enlarged caption stays readable through failed photo removal at "+scope,async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:610});await dm();
+  await choosePhoto(p,true);await choosePhoto(p,true,true);
+  await enlargeComposerText(p,3,scope);
+  await p.setInputFiles("#files",{name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("notes")});
+  await p.waitForSelector(".file-rejection");await p.setViewportSize({width:320,height:180});
+  const draft=p.locator("#draft");
+  const typeCaption=async text=>{
+    await p.keyboard.insertText(text);
+    assert.equal(await draft.inputValue(),text);
+    assert.ok(await draft.evaluate(el=>{
+      const s=getComputedStyle(el),ctx=document.createElement("canvas").getContext("2d");
+      ctx.font=s.fontSize+" "+s.fontFamily;
+      return el.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)>=ctx.measureText(el.value).width;
+    }),"Room for the typed caption");
+    assert.ok(await touchTarget(p,"#draft:focus"));
+  };
+  await p.locator("#remove-failed").focus();await nextAction(p);await typeCaption("田");
+  await p.locator("#remove-failed").press("Enter");await draft.selectText();await typeCaption("26");
+  assert.equal(await p.locator("#attachments img").count(),1);assert.deepEqual(writes,[]);
+});
+
+for(const [apps,good,dir,inset,refusal=true,scale=3,center=false] of [
+  [true,false,"ltr",4],[false,true,"rtl",4],[false,false,"ltr",2],
+  [true,false,"ltr",2,false],[false,false,"rtl",2,false],[true,false,"ltr",2,false,2,true]
+])
+test("Attachment keyboard · repeating Remove "+(refusal?"beside a refusal":"on a lone failure at "+scale+"×")+
+  " preserves the caption with Apps "+(apps?"on":"off")+" at "+inset+"px",async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:610});await dm();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");await draft.fill("Road 26");
+  if(good)await choosePhoto(p,apps);
+  await choosePhoto(p,apps,true);await enlargeComposerText(p,scale,"#send");
+  if(refusal){
+    await p.setInputFiles("#files",{name:"notes.md",mimeType:"text/plain",buffer:Buffer.from("note")});
+    await p.waitForSelector(".file-rejection");
+  }
+  await draft.focus();
+  await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  await p.setViewportSize({width:320,height:240});
+  await p.tap("#emoji");await p.waitForSelector("#emoji-tray");
+  await p.setViewportSize({width:320,height:180});
+  assert.ok(await touchTarget(p,"#remove-failed"));
+  const r=await p.locator("#remove-failed").boundingBox();
+  const x=center?r.width/2:dir==="ltr"?4:r.width-4;
+  const tap=()=>p.touchscreen.tap(r.x+x,r.y+inset);
+  const person=await p.locator("#person").innerText();
+  let opened=0;p.on("filechooser",()=>opened++);
+  await tap();await p.waitForSelector("#remove-failed",{state:"hidden"});
+  await tap();
+  assert.equal(await p.locator("#person").innerText(),person);
+  assert.equal(await draft.inputValue(),"Road 26");
+  assert.ok(await p.isVisible(apps?"#send .apps-add:focus":"#attach:focus"));
+  await nextAction(p);assert.ok(await touchTarget(p,"#draft:focus"));
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[5,7,"backward"]);
+  assert.equal(opened,0);
+  await p.keyboard.type("5");assert.equal(await draft.inputValue(),"Road 5");
+  assert.equal(await p.locator("#attachments img[src]").count(),good?1:0);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [width,scale,dir] of [[500,2,"ltr"],[452,2.25,"rtl"]])
+test("Attachment keyboard · repeating inline Remove keeps the selected caption at "+width+" "+dir,async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:610});await dm();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft");
+  await draft.fill("Road 26");await choosePhoto(p,true,true);await enlargeComposerText(p,scale,"#send");
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  await resizeViewport(p,width,205);await p.clock.runFor(200);
+  const launch="#send .apps-add",remove="#remove-failed";
+  for(const sel of [launch,remove,"#draft","#post"])assert.ok(await touchTarget(p,sel),sel);
+  const r=await p.locator(remove).boundingBox(),tap=()=>p.touchscreen.tap(r.x+r.width/2,r.y+4);
+  await tap();await p.waitForSelector(remove,{state:"hidden"});await p.clock.runFor(145);
+  const field=await draft.boundingBox();
+  assert.ok(dir==="ltr"?field.x>=r.x+r.width:field.x+field.width<=r.x);
+  await tap();await p.clock.runFor(100);
+  for(const sel of [launch+":focus","#draft","#emoji","#post"])assert.ok(await touchTarget(p,sel),sel);
+  // Opening a split pane after removal must leave room to return to the draft.
+  await resizeViewport(p,501,240);await p.clock.runFor(200);
+  for(const sel of [launch+":focus","#draft","#emoji","#post"])assert.ok(await touchTarget(p,sel),sel);
+  await nextAction(p);assert.ok(await touchTarget(p,"#draft:focus"));
+  assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[5,7,"backward"]);
+  await p.keyboard.type("!");assert.equal(await draft.inputValue(),"Road !");
+  assert.deepEqual(writes,[]);
+});
+
+for(const [width,apps,photos=0,corner] of [[320,true],[320,false],[340,true],[320,true,1],[501,true,2,true]])
+test("Attachment keyboard · repeating Remove "+(corner?"in RTL":"after scrolling to it")+" at "+width+" with Apps "+(apps?"on":"off")+(photos?" beside a photo":""),async t=>{
+  const {p,dm,writes}=await mount(t,{apps,width:320,height:610});await dm();
+  if(corner)await p.evaluate(()=>document.documentElement.dir="rtl");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const draft=p.locator("#draft"),launch=apps?"#send .apps-add":"#attach";
+  await draft.fill("Road 26");
+  for(let i=0;i<photos;i++)await choosePhoto(p,apps);
+  await choosePhoto(p,apps,true);await enlargeComposerText(p,2,"#send");
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(5,7,"backward"));
+  await p.setViewportSize({width,height:180});await p.clock.runFor(200);
+  if(!corner){
+    const pane=p.locator("#chat");
+    await p.waitForFunction(()=>document.getElementById("chat").scrollTop>0);
+    const box=await pane.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/3);await p.mouse.wheel(0,-120);
+    await p.waitForFunction(()=>document.getElementById("chat").scrollTop===0);
+  }
+  assert.ok(await touchTarget(p,"#remove-failed"));
+  const r=await p.locator("#remove-failed").boundingBox();
+  const x=corner?2:r.width/2,y=photos?r.height-(corner?2:4):r.height/2;
+  const tap=()=>p.touchscreen.tap(r.x+x,r.y+y);
+  let opened=0;p.on("filechooser",()=>opened++);
+  await tap();await p.waitForSelector("#remove-failed",{state:"hidden"});await p.clock.runFor(70);
+  await tap();await p.clock.runFor(120);
+  assert.equal(opened,0);assert.equal(await p.locator(".apps-chooser[open]").count(),0);
+  assert.equal(await p.locator("#preview-details[open]").count(),0);
+  assert.ok(await touchTarget(p,launch+":focus"));
+  if(photos)for(const sel of ["#preview-access","#emoji","#post","#draft"])
+    assert.ok(await touchTarget(p,sel),sel);
+  await nextAction(p);assert.ok(await touchTarget(p,"#draft:focus"));
+  await p.keyboard.type("5");assert.equal(await draft.inputValue(),"Road 5");
+  assert.deepEqual(writes,[]);
+});
+
+test("Attachment keyboard · zooming after a refusal leaves the draft and reason clear of Apps",async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
+  await p.fill("#draft","Road 26");await choosePhoto(p,true,true);
+  await p.setInputFiles("#files",{name:"empty.png",mimeType:"image/png",buffer:Buffer.alloc(0)});
+  const reason=p.locator(".file-rejection");await reason.waitFor();
+  await p.setViewportSize({width:318,height:180});await p.focus("#draft");
+  await enlargeComposerText(p,3);
+  assert.ok(await touchTarget(p,"#draft"));
+  await p.setViewportSize({width:480,height:900});
+  assert.ok(await touchTarget(p,"#send .apps-add"));
+  assert.ok(await reason.evaluate(el=>{
+    const r=el.getBoundingClientRect(),plus=document.querySelector("#send .apps-add").getBoundingClientRect();
+    return el.contains(document.elementFromPoint(plus.x+plus.width/2,r.y+r.height/2));
+  }));
+  assert.equal(await p.inputValue("#draft"),"Road 26");assert.deepEqual(writes,[]);
+});
+
+for(const route of ["draft","quote","photo","preview"])
+test("Attachment keyboard · a quoted reply keeps the focused "+route+" reachable on resize",async t=>{
+  const {p,dm,writes}=await mount(t,{width:390,height:696});await dm();
+  await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
+  await p.locator("#profile-toggle").press("Enter");await p.waitForSelector("#side-close");
+  const photo=route==="photo"||route==="preview",caption=photo?"Check these photos.":"";
+  if(photo){await p.fill("#draft",caption);await choosePhoto(p,true);}
+  await resizeViewport(p,390,355);
+  const target={draft:"#draft",quote:"#quote button",photo:".thumb .remove",preview:"#preview-access"}[route];
+  if(route==="preview"){
+    await p.locator(target).tap();await p.waitForSelector("#preview-details");
+  }else await p.locator(target).focus();
+  await resizeViewport(p,320,180);
+  if(route==="preview")await p.keyboard.press("Escape");
+  await p.waitForSelector(target+":focus");assert.ok(await touchTarget(p,target));
+  assert.ok(await p.isVisible("#quote"));assert.equal(await p.inputValue("#draft"),caption);
+  assert.equal(await p.locator(".thumb img[src]").count(),Number(photo));assert.deepEqual(writes,[]);
+});
+
+for(const close of ["Escape","outside","panel","file picker"])
+test("Attachment keyboard · shrinking an open Apps chooser returns to a reachable launcher via "+close,async t=>{
+  const {p,dm,writes}=await mount(t,{width:320,height:240});await dm();
+  await p.fill("#draft","Keep this private.");await choosePhoto(p,true);
+  if(close==="Escape")await enlargeComposerText(p);
+  const launch="#send .apps-add";
+  await p.locator(launch).tap();await p.waitForSelector(".apps-chooser[open]");
+  if(close==="panel"){
+    await p.locator(".apps-result").first().click();await p.waitForSelector(".apps-host .ap-form");
+  }
+  await p.setViewportSize({width:320,height:180});
+  if(close==="file picker"){
+    const file=p.waitForEvent("filechooser");
+    await p.locator(".apps-file").tap();await (await file).setFiles([]);
+  }else if(close==="outside")await p.touchscreen.tap(2,4);
+  else await p.keyboard.press("Escape");
+  await p.waitForSelector(launch+":focus");assert.ok(await touchTarget(p,launch));
+  await nextAction(p);await p.waitForSelector("#draft:focus");
+  assert.ok(await touchTarget(p,"#draft"));
+  assert.equal(await p.inputValue("#draft"),"Keep this private.");
+  assert.equal(await p.locator(".thumb img[src]").count(),1);assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"])for(const close of ["Escape","outside"])for(const status of [200,503])
+test("Apps chooser · return to "+role+" after shrinking via "+close+" with pending "+status,async t=>{
+  const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:240});
+  const owner=role==="owner";if(owner)await dm();
+  const target=(owner?"#send":".ph-main")+" .apps-add",launcher=p.locator(target);
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser"),search=menu.getByRole("searchbox");
+  await draft.fill("Bring the revised field guide.");
+  if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  const started=Promise.withResolvers(),release=Promise.withResolvers(),done=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="catalog"||data.query!=="Guide")return route.fallback();
+    started.resolve();await release.promise;
+    await route.fulfill({status,json:status===503?{error:"Unavailable."}:{items:[{...app,id:"old-guide"}],pins:[],next:null}});
+    done.resolve();
+  });
+  await launcher.tap();await menu.locator(".apps-result").first().waitFor();
+  await search.fill("Guide");await p.clock.fastForward(185);await started.promise;
+  await p.setViewportSize({width:320,height:180});
+  if(close==="outside")await p.touchscreen.tap(2,4);
+  else{
+    await p.keyboard.press("Escape");
+    // Some browsers consume the first Escape to clear a native search.
+    if(await menu.isVisible()){assert.equal(await search.inputValue(),"");await p.keyboard.press("Escape");}
+  }
+  await menu.waitFor({state:"hidden"});
+  assert.ok(await launcher.evaluate(el=>el===document.activeElement));
+  assert.ok(await touchTarget(p,target));assert.equal(await launcher.getAttribute("aria-expanded"),"false");
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el===document.activeElement]);
+  assert.equal(await draft.inputValue(),"Bring the revised field guide.");
+  await draft.focus();await draft.evaluate(el=>el.setSelectionRange(6,12,"backward"));
+  const chosen=await selection();assert.ok(chosen.at(-1));
+  release.resolve();await done.promise;
+  await p.clock.fastForward(300);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.deepEqual(await selection(),chosen);assert.equal(await menu.isVisible(),false);
+  await launcher.tap();await menu.locator(".apps-result").first().waitFor();
+  assert.equal(await search.inputValue(),"");assert.equal(await menu.locator('[data-app="old-guide"]').count(),0);
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["tools","call","vote","share"].includes(r.action)));
+});
+const {readMiddle}=require("./support/draft_reader.cjs");
+for(const destination of ["direct message","channel","thread"])
+test("Owner draft reader · keep a passage in a "+destination+" through rotation and refresh",async t=>{
+  const {p,dm,writes}=await mount(t,{width:390,height:680});
+  await dm();
+  if(destination!=="direct message"){
+    if(!await p.isVisible('#chat-rail [data-thread="group:8"]'))await p.locator("#rail-toggle").click();
+    await p.locator('#chat-rail [data-thread="group:8"]').click();
+    const row=p.locator('#messages [data-message="38"]');
+    await row.waitFor();
+    if(destination==="thread"){
+      await chooseMessageAction(row,"Reply in thread");
+      await p.locator(".discussion-list .discussion-root").waitFor();
+    }
+  }
+  const draft=p.locator(destination==="thread"?"#discussion-draft":"#draft");
+  const text=Array.from({length:32},(_,i)=>`Day ${i+1}. Take the next left at the bridge.`).join("\n");
+  const settle=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await draft.click();await p.keyboard.insertText(text);await settle();
+  const check=await readMiddle(draft);
+  if(destination==="direct message")await p.locator("#emoji").click();
+  await p.setViewportSize({width:320,height:240});await settle();
+  if(destination==="direct message"){
+    await p.keyboard.press("Escape");await p.locator("#emoji-tray").waitFor({state:"hidden"});await settle();
+  }
+  await check();
+  const read=p.waitForResponse(r=>r.url().includes(destination==="direct message"?"op=messages":"op=conversation&"));
+  await p.clock.fastForward(6500);await read;await settle();await check();
+  assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.selectionStart===el.value.length));
+  await p.keyboard.insertText("!");await settle();
+  assert.equal(await draft.inputValue(),text+"!");
+  assert.ok(await draft.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+  assert.deepEqual(writes,[]);
+});
+
+test("Owner draft reader · keep a passage only with its parked conversation",async t=>{
+  const {p,dm,writes}=await mount(t,{width:1180,height:760});await dm();
+  const draft=p.locator("#draft");
+  const text=Array.from({length:24},(_,i)=>`Day ${i+1}. Please check the morning notes.`).join("\n");
+  await draft.fill(text);
+  const check=await readMiddle(draft);
+  await p.locator('#chat-rail [data-thread="group:8"]').click();
+  await p.waitForFunction(()=>document.querySelector("#draft").placeholder.includes("Infrastructure"));
+  assert.equal(await draft.inputValue(),"");
+  await draft.fill(text.replaceAll("Day","May"));
+  await p.setViewportSize({width:320,height:240});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await draft.evaluate(el=>el.scrollHeight-el.clientHeight-el.scrollTop<=1));
+  if(!await p.isVisible('#chat-rail [data-thread="dm:eng"]'))await p.locator("#rail-toggle").click();
+  await p.locator('#chat-rail [data-thread="dm:eng"]').click();
+  await p.waitForFunction(text=>document.querySelector("#draft").value===text,text);
+  await check();
+  assert.deepEqual(writes,[]);
+});
+
+for(const mode of ["near end","backward","middle","reading"])test("Apps chooser · keep a participant's place through rewrapping · "+mode,async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:390,height:680});
+  const draft=p.locator(".ph-main textarea");
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await draft.tap();
+  const text="Take the footpath to the east entrance.\n".repeat(28)+"Meet at noon.";
+  await p.keyboard.insertText(text);
+  await p.keyboard.press("ArrowLeft");
+  if(mode==="middle")for(let i=0;i<20;i++)await p.keyboard.press("ArrowUp");
+  if(mode==="backward"||mode==="middle")await p.keyboard.press("Shift+ArrowLeft");
+  await settle();
+  const place=()=>draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection,document.activeElement===e]);
+  const before=await place();assert.ok(before[3]);assert.ok(before[1]<text.length);
+  if(mode==="middle")assert.ok(before[0]>0&&before[0]<text.length-100);
+  if(mode==="reading"){await draft.evaluate(e=>e.scrollTop=0);await settle();}
+  await p.setViewportSize({width:320,height:180});await settle();
+  assert.deepEqual(await place(),before);assert.equal(await draft.inputValue(),text);
+  if(mode==="reading")assert.equal(await draft.evaluate(e=>e.scrollTop),0);
+  else if(mode==="middle"){
+    // Measure the active line with a native control independent of the scroll helper.
+    const visible=await draft.evaluate(e=>{
+      const copy=e.cloneNode(),s=getComputedStyle(e);
+      Object.assign(copy.style,{position:"fixed",visibility:"hidden",height:"1px",minHeight:"0",width:e.offsetWidth+"px"});
+      e.after(copy);
+      try{
+        copy.value=e.value.slice(0,e.selectionStart)+"M";
+        const y=copy.scrollHeight-parseFloat(s.paddingBottom)-parseFloat(s.lineHeight)/2;
+        return y>=e.scrollTop&&y<=e.scrollTop+e.clientHeight;
+      }finally{copy.remove();}
+    });
+    assert.ok(visible);
+  }else assert.ok(await draft.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1));
+  assert.deepEqual(writes,[]);
+});
+
+for(const [width,height] of [[320,240],[568,205]])test("Apps chooser · retain participant caret and actions after rotation from "+width,async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width,height});
+  const draft=p.locator(".ph-main textarea");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  await draft.tap();
+  const lines=Array.from({length:62},(_,i)=>(i+1)+". Review the entrance near the water.").join("\n");
+  const text=lines.slice(0,1130)+"\nEnd";
+  await p.keyboard.insertText(text.slice(0,94));await p.keyboard.insertText(text.slice(94));
+  assert.equal(await p.locator(".ph-main .ph-counter").innerText(),"66");
+  assert.ok(await draft.evaluate(e=>e.selectionStart===e.value.length&&e.scrollHeight-e.scrollTop-e.clientHeight<=parseFloat(getComputedStyle(e).lineHeight)));
+  await p.keyboard.press("Shift+ArrowLeft");
+  const selection=()=>draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection,document.activeElement===e]);
+  const before=await selection();
+  await p.setViewportSize({width:320,height:180});
+  assert.ok(await button(p.locator(".ph-main .ph-box"),"Mention an agent").isHidden());
+  for(const target of [".apps-add","textarea",'[aria-label="Send message"]'])
+    assert.ok(await touchTarget(p,".ph-main .ph-box "+target),target);
+  assert.deepEqual(await selection(),before);assert.equal(await draft.inputValue(),text);
+  assert.ok(await draft.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<=1));
+  await p.evaluate(()=>scrollTo(0,0));await p.waitForFunction(()=>scrollY===0);
+  await p.setViewportSize({width:350,height:210});
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await p.evaluate(()=>scrollY),0);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote","tools"].includes(r.action)));
+});
+
+for(const method of ["typing","pasting"])
+test("Apps chooser · participant actions stay in reach during "+method,async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width:320,height:180});
+  const target=".ph-main .apps-add",draft=p.locator(".ph-main textarea");
+  await p.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+  assert.ok(await touchTarget(p,target));
+  await draft.tap();
+  const text="Could you send me the two latest photos of the footbridge this week?";
+  if(method==="typing")await p.keyboard.type(text,{delay:12});
+  else await p.keyboard.insertText(text);
+  assert.ok(await touchTarget(p,target));
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.scrollHeight>el.clientHeight));
+  for(const control of ["textarea",'[aria-label="Send message"]'])
+    assert.ok(await touchTarget(p,".ph-main .ph-box "+control),control);
+  await p.locator(target).tap();await p.locator(".apps-chooser").waitFor();
+  assert.ok(await touchTarget(p,".apps-chooser .apps-mention"));
+  await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
+  assert.ok(await touchTarget(p,target));
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(writes,[]);
+  assert.deepEqual(requests.filter(r=>["call","share","vote","tools"].includes(r.action)),[]);
+});
+
+for(const [width,height,reply] of [[320,180,false],[390,640,true]])
+test("Apps chooser · mention an agent at the participant caret in a "+(reply?"reply":"message"),async t=>{
+  const {p,writes,requests}=await mount(t,{role:"participant",width,height});
+  const main=p.locator(".ph-main"),pane=reply?p.locator(".ph-side"):main;
+  if(reply){
+    await main.locator("textarea").fill("Keep the channel draft.");
+    await main.locator('[data-message="38"] .ph-reply').click();
+  }
+  const draft=pane.locator("textarea"),plus=pane.locator(".apps-add");
+  const menu=p.getByRole("dialog",{name:"Add to chat",exact:true}),mention=button(menu,"Mention an agent");
+  const selected=pane.locator(".ph-choices .ph-selected"),text="Please check.";
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  await draft.fill(text);await draft.evaluate(el=>el.setSelectionRange(7,12,"backward"));
+  const before=await selection();assert.deepEqual(before,[text,7,12,"backward"]);
+  await button(pane,"Mentions and apps").waitFor();
+  assert.equal(await plus.getAttribute("aria-haspopup"),"dialog");
+  await plus.tap();await menu.waitFor();
+  assert.equal(await plus.getAttribute("aria-expanded"),"true");
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  assert.equal(await plus.getAttribute("aria-expanded"),"false");
+  assert.ok(await plus.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await selection(),before);
+  await nextAction(p);assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  await draft.evaluate(el=>el.setSelectionRange(7,7));
+  if(reply){await plus.tap();await mention.tap();}
+  else{
+    await nextAction(p,true);assert.ok(await plus.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await menu.waitFor();await nextAction(p);
+    assert.ok(await mention.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+  }
+  await menu.waitFor({state:"hidden"});await selected.waitFor();
+  assert.equal(await plus.getAttribute("aria-expanded"),"false");
+  assert.ok(await draft.evaluate(el=>el===document.activeElement&&el.selectionStart===7&&el.selectionEnd===7));
+  assert.equal(await draft.inputValue(),text);
+  assert.equal(await selected.innerText(),"@Sam");
+  await p.keyboard.press("Enter");assert.equal(await draft.inputValue(),"Please @Sam check.");
+  await draft.fill("");await p.keyboard.type("@Sa");await selected.waitFor();
+  assert.ok(await menu.isHidden());await p.keyboard.press("Escape");
+  assert.equal(await draft.inputValue(),"@Sa");assert.ok(await selected.isHidden());
+  if(reply)assert.equal(await main.locator("textarea").inputValue(),"Keep the channel draft.");
+  assert.deepEqual(writes,[]);assert.ok(requests.every(r=>r.action==="catalog"));
+});
+
+test("Apps chooser · moving Mention between the composer and chooser keeps keyboard focus",async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:751,height:640});
+  const box=p.locator(".ph-main .ph-box"),draft=box.locator("textarea"),mention=button(box,"Mention an agent");
+  const menu=p.locator(".apps-chooser"),search=menu.getByRole("searchbox");
+  await draft.fill("Check the plans.");await mention.focus();
+  await resizeViewport(p,750,640);
+  await box.locator(".apps-add:focus").waitFor();await p.keyboard.press("Enter");
+  await search.waitFor();await nextAction(p,true);
+  assert.ok(await button(menu,"Mention an agent").evaluate(el=>el===document.activeElement));
+  await resizeViewport(p,751,640);
+  await menu.locator("input:focus").waitFor();assert.ok(await button(menu,"Mention an agent").isHidden());
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  await nextAction(p);assert.ok(await mention.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Check the plans.");assert.deepEqual(writes,[]);
+});
+
+for(const focus of ["launcher","reading","draft","messages"])
+test("Composer · late Apps withdrawal keeps participant focus · "+focus,async t=>{
+  const ready=Promise.withResolvers();t.after(()=>ready.resolve());
+  const {p,user,requests,writes}=await mount(t,{role:"participant",width:320,height:640,styleGate:ready.promise});
+  const main=p.locator(".ph-main"),draft=main.locator("textarea"),feed=main.locator(".ph-feed");
+  const mention=button(main,"Mention an agent"),plus=button(main,"Mentions and apps");
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection,el.scrollTop,scrollY]);
+  await draft.fill("Check the plans.");await draft.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+  await mention.focus();const direct=await mention.elementHandle(),before=await selection();
+  assert.deepEqual(before.slice(0,4),["Check the plans.",2,8,"backward"]);
+  assert.ok(await direct.evaluate(el=>el===document.activeElement));
+  ready.resolve();await main.locator(".apps-add:focus").waitFor();
+  assert.ok(await plus.isVisible());assert.deepEqual(await selection(),before);
+  if(focus==="draft")await draft.focus();
+  if(focus==="messages")await feed.focus();
+  const top=focus==="launcher"?null:await feed.evaluate(el=>{el.scrollTop=Math.floor(el.scrollHeight/2);return el.scrollTop;});
+  if(top!==null)assert.ok(top>0);
+  user.apps=false;await p.clock.fastForward(6500);
+  await main.locator(".apps-add").waitFor({state:"detached"});await mention.waitFor();
+  const target=focus==="draft"?draft:focus==="messages"?feed:direct;
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await selection(),before);
+  if(top!==null)assert.equal(await feed.evaluate(el=>el.scrollTop),top);
+  assert.deepEqual(writes,[]);assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+for(const close of ["Escape","withdrawal"])
+test("Apps chooser · a rotated participant reply reveals its return control after "+close,async t=>{
+  const {p,user,requests,writes}=await mount(t,{role:"participant",width:390,height:640});
+  const main=p.locator(".ph-main"),draft=p.locator(".ph-side textarea"),menu=p.locator(".apps-chooser");
+  await main.locator("textarea").fill("Keep the channel draft.");
+  await main.locator('[data-message="38"] .ph-reply').click();
+  await draft.fill("Check these plans.");await draft.evaluate(el=>el.setSelectionRange(6,11,"backward"));
+  const selection=()=>draft.evaluate(el=>[el.value,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  const before=await selection();assert.deepEqual(before,["Check these plans.",6,11,"backward"]);
+  const plus=p.locator(".ph-side .apps-add"),target=close==="Escape"?".ph-side .apps-add":".ph-side .ph-mention";
+  const original=await p.locator(target).elementHandle();
+  const withdraw=async()=>{
+    user.apps=false;await p.clock.fastForward(6500);await plus.waitFor({state:"detached"});
+  };
+  await plus.tap();await menu.locator(".apps-result").first().waitFor();
+  await resizeViewport(p,320,180);await nextAction(p);
+  assert.ok(await touchTarget(p,".apps-chooser .apps-mention:focus"));
+  if(close==="Escape")await p.keyboard.press("Escape");else await withdraw();
+  await menu.waitFor({state:"hidden"});
+  assert.ok(await touchTarget(p,target+":focus"));
+  assert.ok(await original.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await selection(),before);
+  if(close==="Escape"){
+    // A later withdrawal must respect a reader who already moved on.
+    const feed=p.locator(".ph-side .ph-feed");
+    await feed.focus();await p.evaluate(()=>scrollTo(0,0));await withdraw();
+    assert.ok(await feed.evaluate(el=>el===document.activeElement&&scrollY===0));
+  }
+  assert.deepEqual(await selection(),before);
+  assert.equal(await main.locator("textarea").inputValue(),"Keep the channel draft.");
+  assert.deepEqual(writes,[]);assert.ok(requests.every(r=>r.action==="catalog"));
+});
+
+test("Composer · a phone without Apps keeps the direct mention action",async t=>{
+  const {p,requests,writes}=await mount(t,{role:"participant",apps:false,width:320,height:640});
+  const main=p.locator(".ph-main"),draft=main.locator("textarea");
+  await draft.fill("Ask");assert.equal(await main.locator(".apps-add").count(),0);
+  assert.ok(await touchTarget(p,'.ph-main .ph-box [aria-label="Mention an agent"]'));
+  await button(main,"Mention an agent").tap();await button(main,"@Sam").tap();
+  assert.equal(await draft.inputValue(),"Ask @Sam ");
+  assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
+});
+
+test("Apps chooser · return from the open app to a participant in a shorter window",async t=>{
+  const {p,writes}=await mount(t,{role:"participant",width:320,height:240});
+  const target=".ph-main .apps-add",draft=p.locator(".ph-main textarea");
+  await draft.fill("Still working on this.");
+  await p.locator(target).tap();await p.locator(".apps-result").first().click();
+  await p.waitForSelector(".apps-host .ap-form");await p.setViewportSize({width:320,height:180});
+  await p.keyboard.press("Escape");await p.waitForSelector(target+":focus");
+  assert.ok(await touchTarget(p,target));
+  await nextAction(p);
+  assert.ok(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Still working on this.");assert.deepEqual(writes,[]);
+});
+
+for(const route of ["menu","launcher","draft","panel"])
+test("Attachment keyboard · rotation into thread from "+route,async t=>{
+  const {p,dm,writes}=await mount(t,{width:1180,height:410});
+  await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
+  const row=p.locator('#messages [data-message="38"]');
+  await row.waitFor();await p.fill("#draft","Channel text");
+  await chooseMessageAction(row,"Reply in thread");
+  await p.waitForSelector(".discussion-list .discussion-root");await p.fill("#discussion-draft","Thread text");
+  const trigger=p.locator("#send .apps-add");
+  if(route==="launcher")await trigger.focus();
+  else if(route==="draft")await p.focus("#draft");
+  else{
+    await trigger.press("Enter");await p.waitForSelector(".apps-chooser");
+    if(route==="panel"){
+      await p.locator(".apps-result").first().click();await p.waitForSelector(".apps-host .ap-form");
+    }
+  }
+  await p.setViewportSize({width:320,height:240});await p.waitForSelector("#send",{state:"hidden"});
+  if(route==="panel"||route==="menu"){
+    await p.keyboard.press("Escape");await p.waitForSelector(route==="panel"?".apps-host":".apps-chooser",{state:"hidden"});
+  }
+  await p.waitForSelector(".discussion-list:focus");
+  assert.equal(await p.inputValue("#discussion-draft"),"Thread text");
+  assert.equal(await p.inputValue("#draft"),"Channel text");assert.deepEqual(writes,[]);
+});
+
+for(const doubled of [false,true])
+test("Apps chooser · the selected result stays usable after rotation"+(doubled?" at twice the text size":""),async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:385,height:571});await dm();
+  const items=Array.from({length:9},(_,i)=>({...app,id:"row"+i,name:"Build status "+i}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  if(doubled)await p.locator(".apps-chooser,.apps-chooser *").evaluateAll(els=>{
+    const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    els.forEach((el,i)=>{el.style.fontSize=2*sizes[i]+"px";el.style.fontFamily="monospace";});
+  });
+  await nextAction(p);await p.waitForSelector(".apps-chooser input:focus");await p.keyboard.press("ArrowDown");
+  await nextAction(p);await nextAction(p);
+  const selector='.apps-result[data-app="row2"]:focus';
+  await p.waitForSelector(selector);
+  await resizeViewport(p,320,180);
+  assert.ok(await touchTarget(p,selector));
+  const row=p.locator(selector);
+  assert.ok(await row.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  const {x,y,width,height}=await row.boundingBox();
+  await p.touchscreen.tap(x+width/2,y+height/2);await p.waitForSelector(".apps-host .ap-form");
+  assert.equal(requests.find(d=>d.action==="tools").app,"row2");assert.deepEqual(writes,[]);
+});
+
+const visibleResults=menu=>menu.evaluate(e=>[...e.querySelectorAll(".apps-result")].filter(row=>{
+  const b=row.getBoundingClientRect();return row.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+}).map(row=>row.dataset.app));
+
+for(const [height,away,key] of [[571,false,"Enter"],[270,true,"Tab"],[571,true,"Enter"],[571,true,"Space"]])
+test("Apps chooser · rotate after scrolling "+(away?"away to read":"over the selected row")+" then "+key,async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:385,height});await dm();
+  const items=Array.from({length:10},(_,i)=>({...app,id:"task"+i,name:"Review "+i,provider:"Team"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  await p.locator(".apps-chooser input").press("ArrowDown");await nextAction(p);await nextAction(p);
+  const selected='.apps-result[data-app="task2"]:focus',menu=p.locator(".apps-chooser");
+  await p.waitForSelector(selected);
+  await p.waitForFunction(async s=>(await import("/ui.js")).elementPlacement(document.querySelector(s))?.full,selected);
+  await p.waitForTimeout(330);
+  const r=await p.locator(selected).boundingBox();
+  const offset=()=>menu.evaluate(e=>e.scrollTop+e.querySelector(".apps-found").scrollTop);
+  const before=await offset();await p.mouse.move(r.x+25,r.y+r.height/2);await p.mouse.wheel(0,away?900:4);
+  await p.waitForFunction(y=>{const m=document.querySelector(".apps-chooser");return m.scrollTop+m.querySelector(".apps-found").scrollTop>y;},before);
+  await p.waitForTimeout(200);
+  const hit=()=>p.locator(selected).evaluate(e=>{const b=e.getBoundingClientRect();return e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));});
+  assert.equal(await hit(),!away);
+  const reading=await visibleResults(menu);
+  await p.setViewportSize({width:320,height:180});await p.waitForTimeout(220);
+  assert.equal(await hit(),!away);
+  assert.ok((await visibleResults(menu)).some(id=>reading.includes(id)));
+  if(key==="Tab"){
+    await nextAction(p);
+    await p.waitForSelector('.apps-result[data-app="task3"]:focus');
+  }else if(away){
+    await p.keyboard.down(key);await p.keyboard.down(key);await p.keyboard.up(key);
+    assert.ok(await hit());assert.ok(!requests.some(d=>d.action==="tools"));
+  }
+  await p.waitForFunction(async()=>{const e=document.activeElement;return e.matches(".apps-result")&&(await import("/ui.js")).elementPlacement(e)?.full;});
+  await p.keyboard.press(key==="Tab"?"Enter":key);await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key==="Tab"?"task3":"task2"]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [index,large] of [[6,true],[14,false]])
+test("Apps chooser · reading an earlier result survives a return to the same narrow layout"+(large?" at double size":""),async t=>{
+  const small={width:320,height:180};
+  const {p,dm,state,app,requests,writes}=await mount(t,small);await dm();
+  const items=Array.from({length:31},(_,i)=>({...app,id:"line"+String(i+1).padStart(2,"0"),name:"Log "+(i+1),provider:"Yard "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const menu=p.locator(".apps-chooser"),draft=p.locator("#draft");
+  await draft.fill("Wait for my review.");await choosePhoto(p,true);
+  const image=await p.getAttribute("#attachments img","src");
+  await p.locator("#send .apps-add").tap();await menu.locator(".apps-result").last().waitFor();
+  if(large)await p.locator(".apps-chooser,.apps-chooser *").evaluateAll(els=>{
+    const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    els.forEach((e,i)=>{e.style.fontSize=sizes[i]*2+"px";e.style.fontFamily="monospace";});
+  });
+  await menu.locator("input").press("ArrowDown");
+  for(let i=0;i<index;i++)await nextAction(p);
+  const selected=menu.locator(".apps-result:focus"),key=items[index].id;
+  await p.waitForTimeout(320);
+  assert.equal(await selected.getAttribute("data-app"),key);
+  const b=await selected.boundingBox();await p.mouse.move(b.x+40,b.y+b.height/2);
+  for(let i=0;i<3;i++){await p.mouse.wheel(0,-155);await p.waitForTimeout(120);}
+  const reading=await visibleResults(menu);
+  assert.ok(reading.length&&!reading.includes(key));
+  for(const size of [{width:1210,height:810},small]){
+    // WebKit may expose new dimensions before delivering the resize.
+    // Wait for that event, then check the rows without polling for a match.
+    await resizeViewport(p,size.width,size.height);
+    const rows=await visibleResults(menu);
+    assert.ok(rows.some(id=>reading.includes(id))&&!rows.includes(key));
+    assert.equal(await selected.getAttribute("data-app"),key);
+  }
+  await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.ok((await visibleResults(menu)).includes(key));assert.ok(!requests.some(d=>d.action==="tools"));
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key]);
+  assert.equal(await draft.inputValue(),"Wait for my review.");assert.equal(await p.getAttribute("#attachments img","src"),image);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [height,to,away] of [[180,180,true],[650,180,true],[180,650,true],[560,180,false]])
+test("Apps chooser · catalog refresh keeps "+(away?"the reading position":"the selection")+" at "+height+"→"+to,async t=>{
+  const {p,dm,channel,app,state,requests,writes}=await mount(t,{width:height===180?320:390,height});await dm();
+  const items=Array.from({length:31},(_,i)=>({...app,id:"item"+i,name:"Report "+i,provider:"Studio"}));
+  const gate=Promise.withResolvers();t.after(()=>gate.resolve());
+  let refresh=false;
+  state.hook=async d=>{
+    if(d.action!=="catalog")return null;
+    if(refresh&&away)await gate.promise;
+    return {items,pins:[],next:null};
+  };
+  const menu=p.locator(".apps-chooser"),draft=p.locator("#draft");
+  await draft.fill("Check this first.");await p.locator("#send .apps-add").tap();
+  await p.locator(".apps-result").first().waitFor();await menu.locator("input").press("ArrowDown");
+  const index=away?4:1,key=items[index].id;
+  for(let i=0;i<index;i++)await nextAction(p);
+  await p.waitForTimeout(300);
+  assert.ok((await visibleResults(menu)).includes(key));
+  if(away){
+    const b=await menu.locator(".apps-result:focus").boundingBox();
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,470);
+    await p.waitForFunction(()=>{const m=document.querySelector(".apps-chooser");return m.scrollTop+m.querySelector(".apps-found").scrollTop>360;});
+    await p.waitForTimeout(180);
+  }
+  const seen=await visibleResults(menu);assert.equal(seen.includes(key),!away);
+  if(to!==height)items.unshift(...items.splice(-5));
+  refresh=true;channel.app_revision++;await p.clock.fastForward(6500);
+  if(away){
+    await menu.locator(".apps-found>small:focus").waitFor();
+    assert.equal(await menu.locator(".apps-result").count(),0);await p.keyboard.press("Enter");
+  }
+  await p.setViewportSize({width:to===180?320:390,height:to});gate.resolve();
+  await menu.locator('.apps-result[data-app="'+key+'"]:focus').waitFor();
+  await p.waitForTimeout(250);
+  assert.ok((await visibleResults(menu)).some(id=>away?seen.includes(id):id===key));
+  if(away){
+    channel.app_revision++;await p.clock.fastForward(6500);await p.waitForTimeout(200);
+    const current=await visibleResults(menu);
+    assert.ok(current.some(id=>seen.includes(id)));assert.ok(!current.includes(key));
+    await p.keyboard.press("Enter");assert.ok((await visibleResults(menu)).includes(key));
+  }
+  assert.ok(!requests.some(d=>d.action==="tools"));await p.keyboard.press("Enter");
+  await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[key]);
+  assert.equal(await draft.inputValue(),"Check this first.");assert.deepEqual(writes,[]);
+});
+
+for(const [role,browse,top] of [
+  ["owner",false],["participant",false],["owner",true],["owner",false,true],["participant",false,true]
+])
+test("Apps chooser · "+(top?"top":"bottom")+" edge of "+(browse?"Browse apps":"the first result")+" for "+role,async t=>{
+  const {p,dm,state,app,requests,writes}=await mount(t,{role,width:320,height:240});
+  if(role==="owner")await dm();
+  const items=Array.from({length:19},(_,i)=>({...app,id:"tool-"+i,name:"Reports "+i,provider:"Studio"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");
+  await draft.fill("Check the forecast first.");
+  await p.locator((role==="owner"?"#send":".ph-main")+" .apps-add").tap();
+  const first=p.locator(".apps-result").first();
+  await first.waitFor();
+  const target=browse?p.locator(".apps-browse"):first;
+  if(browse){
+    await target.focus();
+    await p.setViewportSize({width:568,height:200});
+  }
+  if(top){
+    const search=p.locator(".apps-chooser input[type=search]");
+    const r=await search.boundingBox();
+    await p.touchscreen.tap(r.x+r.width/2,r.y+r.height-.25);
+    assert.ok(await search.evaluate(e=>e===document.activeElement));
+    assert.ok(!requests.some(r=>r.action==="tools"));
+    await p.keyboard.press("ArrowDown");
+  }
+  const {x,y}=await target.evaluate(async(el,top)=>{
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    const r=el.getBoundingClientRect();
+    return {x:r.left+r.width/2,y:top?r.top+.125:r.top+Math.floor(r.height)-.5};
+  },top);
+  await p.touchscreen.tap(x,y);
+  if(browse){
+    await p.locator(".apps-host .ap-row").first().waitFor();
+    assert.equal(await p.locator(".apps-host .ap-heading").innerText(),"Find & apps");
+  }else await p.locator(".apps-host .ap-form").waitFor();
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),browse?[]:[items[0].id]);
+  assert.deepEqual(writes,[]);
+  assert.equal(await draft.inputValue(),"Check the forecast first.");
+});
+
+for(const height of [180,240])test("Apps chooser · open a participant catalog at the top at "+height,async t=>{
+  const {p,state,app,writes}=await mount(t,{role:"participant",width:320,height});
+  const items=Array.from({length:10},(_,i)=>({...app,id:"entry-"+i,name:"App "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  const menu=p.locator(".apps-chooser"),draft=p.locator(".ph-main textarea");
+  await draft.fill("Save this draft.");
+  for(let i=0;i<2;i++){
+    await p.locator(".ph-main .apps-add").tap();
+    await menu.locator(".apps-result").first().waitFor();
+    await p.clock.runFor(100);
+    const top=await menu.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      return {focus:document.activeElement.className||document.activeElement.tagName,
+        search:elementPlacement(el.querySelector("input"))?.full,
+        result:elementPlacement(el.querySelector(".apps-result"))?.full};
+    });
+    assert.deepEqual(top,{focus:"apps-chooser",search:true,result:true});
+    await nextAction(p);assert.ok(await button(menu,"Mention an agent").evaluate(el=>el===document.activeElement));
+    assert.ok(await touchTarget(p,".apps-chooser .apps-mention:focus"));
+    await nextAction(p);await menu.locator("input:focus").waitFor();
+    await menu.locator(".apps-shared").focus();
+    await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+    assert.equal(await draft.inputValue(),"Save this draft.");
+  }
+  assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"])for(const retry of [true,false])
+test("Apps chooser · Search while results change for "+role+(retry?" after a failed refresh":""),async t=>{
+  const {p,dm,app,state,requests,channel,writes}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  const search=menu.getByRole("searchbox"),rows=menu.locator(".apps-result");
+  await draft.fill("Keep this for review.");
+  if(owner)await choosePhoto(p,true);
+  const image=owner&&await p.getAttribute("#attachments img","src");
+  const items=Array.from({length:24},(_,i)=>({...app,id:"note"+i,name:"Notes "+(i+1)}));
+  state.hook=d=>d.action==="catalog"?{items:items.filter(a=>a.name.startsWith(d.query||"")),pins:[],next:null}:null;
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();await rows.last().waitFor();
+  const samples=[];
+  const check=async value=>{
+    const point=await search.evaluate(async el=>{
+      const {elementPlacement}=await import("/ui.js");
+      const r=el.getBoundingClientRect(),hit=el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      return {full:elementPlacement(el)?.full,hit,active:el===document.activeElement,value:el.value};
+    });
+    assert.equal(point.value,value);assert.ok(point.active);samples.push(point);
+  };
+  if(retry){
+    await search.press("ArrowDown");for(let i=0;i<4;i++)await nextAction(p);
+    const row=rows.nth(4);assert.ok(await row.evaluate(e=>e===document.activeElement));
+    const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,470);
+    await p.waitForFunction(()=>document.querySelector(".apps-chooser").scrollTop>400);
+    const gate=Promise.withResolvers();t.after(()=>gate.resolve());
+    let failOnce=true;
+    await p.route("**/api/studio?op=apps",async route=>{
+      if(!failOnce||route.request().postDataJSON().action!=="catalog")return route.fallback();
+      failOnce=false;
+      await gate.promise;await route.fulfill({status:503,json:{error:"Unavailable."}});
+    });
+    channel.app_revision++;await p.clock.fastForward(6500);
+    await menu.locator(".apps-found>small:focus").waitFor();
+    gate.resolve();await menu.getByRole("button",{name:/Try again/}).waitFor();await check("");
+  }else{
+    await search.focus();
+  }
+  const start=requests.length;
+  for(const [text,query] of [["Notes","Notes"],[" 1","Notes 1"]]){
+    await p.keyboard.type(text);await check(query);await p.clock.fastForward(160);
+    await menu.locator('[data-app="note10"]').waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await check(query);
+  }
+  assert.ok(samples.every(p=>p.full&&p.hit),JSON.stringify(samples));
+  assert.deepEqual(requests.slice(start).filter(d=>d.action==="catalog").map(d=>d.query),["Notes","Notes 1"]);
+  await p.keyboard.press("ArrowDown");
+  await menu.locator('[data-app="note0"]:focus').waitFor();
+  await p.keyboard.press("Enter");await p.locator(".ap-form").waitFor();
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),["note0"]);
+  assert.equal(await draft.inputValue(),"Keep this for review.");
+  if(owner)assert.equal(await p.getAttribute("#attachments img","src"),image);
+  assert.deepEqual(writes,[]);
+});
+
+test("Apps chooser · ArrowDown from search leaves the first result in view",async t=>{
+  const {p,dm,state,app,writes,requests}=await mount(t,{width:390,height:650});await dm();
+  const items=Array.from({length:12},(_,i)=>({...app,id:"entry"+i,name:"Report "+i,provider:"Team"}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.locator("#send .apps-add").tap();await p.locator(".apps-result").first().waitFor();
+  await p.locator(".apps-chooser input").press("ArrowDown");
+  const first=p.locator('.apps-result[data-app="entry0"]:focus');await first.waitFor();
+  // Wait out the browser's native key scroll, which starts after focus moves.
+  await p.waitForTimeout(450);
+  assert.ok(await first.evaluate(async el=>(await import("/ui.js")).elementPlacement(el)?.full));
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),["entry0"]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const [index,refresh,end] of [[1,false,false],[2,true,false],[2,false,true],[2,true,true]])
+test("Apps chooser · scrolling to "+(end?"footer":"search")+" before rotation"+(refresh?" and refresh":""),async t=>{
+  const {p,dm,state,app,channel,writes,requests}=await mount(t,{width:393,height:270});await dm();
+  const items=Array.from({length:10},(_,i)=>({...app,id:"list"+i,name:"Review "+i,provider:"Team "+i}));
+  state.hook=d=>d.action==="catalog"?{items,pins:[],next:null}:null;
+  await p.fill("#draft","Keep this draft.");await p.locator("#send .apps-add").tap();
+  const menu=p.locator(".apps-chooser"),search=menu.locator("input");
+  await menu.locator(".apps-result").first().waitFor();
+  await menu.locator(".apps-result strong,.apps-result small").evaluateAll(els=>{
+    for(const e of els)e.style.font=(e.tagName==="STRONG"?"30":"24")+"px/1.3 monospace";
+  });
+  await search.press("ArrowDown");
+  for(let i=0;i<index;i++)await nextAction(p);
+  const row=menu.locator('.apps-result[data-app="list'+index+'"]:focus');
+  await row.waitFor();await p.waitForTimeout(400);assert.ok(await menu.evaluate(e=>e.scrollTop>0));
+  const b=await menu.boundingBox();await p.mouse.move(b.x+30,b.y+b.height/2);await p.mouse.wheel(0,end?1600:-1600);
+  const atEdge=end=>{
+    const m=document.querySelector(".apps-chooser");
+    return end?m.scrollHeight-m.clientHeight-m.scrollTop<1:m.scrollTop<=0;
+  };
+  await p.waitForFunction(atEdge,end);
+  await p.waitForTimeout(140);assert.ok(!(await visibleResults(menu)).includes(items[index].id));
+  if(refresh){channel.app_revision++;await p.clock.fastForward(6500);}
+  await p.setViewportSize({width:320,height:180});await p.waitForTimeout(300);await row.waitFor();
+  assert.ok(await p.evaluate(atEdge,end));
+  const controls=menu.locator(end?".apps-browse,.apps-shared":".apps-file,input");
+  assert.equal(await controls.count(),2);
+  assert.ok(await controls.evaluateAll(els=>els.every(e=>{
+    const r=e.getBoundingClientRect();
+    return Array.from({length:44},(_,i)=>e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2-21.5+i))).every(Boolean);
+  })));
+  await nextAction(p);await menu.locator('.apps-result[data-app="list'+(index+1)+'"]:focus').waitFor();
+  await p.keyboard.press("Enter");await p.waitForSelector(".apps-host .ap-form");
+  assert.deepEqual(requests.filter(d=>d.action==="tools").map(d=>d.app),[items[index+1].id]);
+  assert.deepEqual(writes,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
 
 // Test real JSON on both sides of the browser boundary. Parsing either body
@@ -275,8 +1423,9 @@ test("A catalog refresh preserves the focused pin by app ID, then falls back on 
   assert.equal(await button(p,"Find & apps").evaluate(el=>document.activeElement===el),true);
 });
 
-for(const offscreen of [false,true])test("Narrow pin refresh preserves focus visibility or intentional scroll · "+(offscreen?"offscreen":"visible"),async t=>{
+for(const [offscreen,dir,input] of [[false,"ltr","focus"],[true,"ltr","focus"],[false,"ltr","tab"],[true,"ltr","tab"],[false,"rtl","tab"],[true,"rtl","tab"]])test("Narrow pin refresh preserves focus visibility or intentional scroll · "+(offscreen?"offscreen":"visible")+(input==="focus"?"":" · "+dir+" "+input),async t=>{
   const {p,app,channel,state}=await mount(t,{width:320,height:640});
+  if(dir==="rtl")await p.evaluate(()=>document.documentElement.dir="rtl");
   app.pinned=true;
   const others=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}));
   let items=[app,...others];
@@ -288,7 +1437,7 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
     const box=el.getBoundingClientRect(),clip=el.closest("#nav").getBoundingClientRect();
     return box.left>=clip.left-.5&&box.right<=clip.right+.5;
   };
-  await pin.focus();
+  if(input==="tab"){await button(p,"Find & apps").focus();await nextAction(p);assert.ok(await pin.evaluate(el=>el===document.activeElement));}else await pin.focus();
   assert.ok(await pin.evaluate(inNav));
   const poll=async()=>{
     const res=p.waitForResponse(r=>r.url().includes("op=snapshot"));
@@ -297,7 +1446,7 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
   };
   let priorScroll;
   if(offscreen){
-    await nav.evaluate(el=>{el.scrollLeft=el.scrollWidth;});
+    await nav.evaluate(el=>{el.scrollLeft=getComputedStyle(el).direction==="rtl"?-el.scrollWidth:el.scrollWidth;});
     priorScroll=await nav.evaluate(el=>el.scrollLeft);
     assert.ok(!await pin.evaluate(inNav));
     items=[app,...others.slice().reverse()];
@@ -322,9 +1471,56 @@ for(const offscreen of [false,true])test("Narrow pin refresh preserves focus vis
   if(offscreen){
     // Deleting an item may clamp the native scroll range; do not jump to
     // the directory where the user was deliberately not looking.
-    assert.ok(await nav.evaluate(el=>el.scrollLeft>0));
+    assert.ok(Math.abs(await nav.evaluate(el=>el.scrollLeft))>0);
     assert.ok(!await directory.evaluate(inNav));
   }else assert.ok(await directory.evaluate(inNav),"fallback is clipped after removal");
+});
+
+for(const reverse of [false,true])
+test("Narrow pin navigation reveals a clipped shortcut on "+(reverse?"Shift+Tab":"Tab"),async t=>{
+  const {p,app,state}=await mount(t,{width:320,height:640});
+  const items=Array.from({length:8},(_,i)=>({...app,id:"pin-"+i,name:"Build "+i,pinned:true}));
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();
+  await button(p,"Close Apps").click();
+  const pins=p.locator("#nav .apps-pin"),target=pins.nth(3);
+  await pins.nth(reverse?4:2).focus();
+  // Place only the far edge outside the row, independently of font metrics.
+  const clipped=await target.evaluate((el,reverse)=>{
+    const nav=el.closest("#nav"),clip=nav.getBoundingClientRect(),box=el.getBoundingClientRect();
+    nav.scrollLeft+=reverse?box.left-clip.left+12:box.right-clip.right-12;
+    const r=el.getBoundingClientRect();
+    return r.left<clip.right&&r.right>clip.left&&(reverse?r.left<clip.left:r.right>clip.right);
+  },reverse);
+  assert.ok(clipped);
+  await nextAction(p,reverse);
+  assert.ok(await target.evaluate(el=>{
+    const box=el.getBoundingClientRect(),clip=el.closest("#nav").getBoundingClientRect();
+    return el===document.activeElement&&box.left>=clip.left-.5&&box.right<=clip.right+.5;
+  }));
+});
+
+for(const dir of ["ltr","rtl"])test("Narrow pin · a partial pointer press stays on its original target · "+dir,async t=>{
+ const {p,app,state,requests,writes}=await mount(t,{width:320,height:640});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ app.pinned=true;const items=[app,...Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Another app "+i}))];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const pin=p.locator('#nav .apps-pin[data-app="lab"]');await button(p,"Find & apps").focus();
+ const point=await pin.evaluate((el,dir)=>{
+  const nav=el.closest("#nav"),box=el.getBoundingClientRect(),clip=nav.getBoundingClientRect();
+  nav.scrollLeft+=dir==="ltr"?box.right-clip.left-20:box.left-clip.right+20;
+  const r=el.getBoundingClientRect(),l=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
+  const x=(l+right)/2,y=r.y+r.height/2;
+  return {x,y,exposed:right-l,hit:el.contains(document.elementFromPoint(x,y)),scroll:nav.scrollLeft,active:el===document.activeElement};
+ },dir);
+ assert.ok(!point.active&&point.hit&&point.exposed>10&&point.exposed<30,JSON.stringify(point));
+ await p.mouse.move(point.x,point.y);await p.mouse.down();
+ const held=await pin.evaluate((el,pt)=>({scroll:el.closest("#nav").scrollLeft,hit:el.contains(document.elementFromPoint(pt.x,pt.y)),active:el===document.activeElement}),point);
+ assert.equal(held.scroll,point.scroll);assert.ok(held.hit);
+ await p.mouse.up();await p.locator(".apps-host[open]").waitFor();await p.locator(".apps-host .ap-form").waitFor();
+ assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[[app.id,app.revision]]);
+ assert.ok(!requests.some(r=>["call","vote","respond"].includes(r.action)));assert.deepEqual(writes,[]);
 });
 
 test("An unrelated catalog refresh does not realign a deliberately clipped focused pin",async t=>{
@@ -460,6 +1656,92 @@ for(const width of [390,1320])test("A suffix belongs in the visible pin before o
   assert.ok(await fits(p));
 });
 
+for(const role of ["owner","participant"])for(const mode of ["partial","warming","move focus"])
+test("Apps chooser · Search again keeps the query reachable for "+role+" after "+mode,async t=>{
+  const {p,dm,writes,requests,app,state}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep these notes.");if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  const started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  let attempts=0;
+  state.hook=async data=>{
+    if(data.action!=="catalog"||!data.query)return;
+    const items=[{...app,id:"notebook",name:"Notebook"}],page={items,pins:[],next:null};
+    if(!attempts++)return mode==="warming"?{...page,items:[],warming:true}:{...page,partial:true};
+    started.resolve();await release.promise;return page;
+  };
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();
+  const search=menu.getByRole("searchbox"),again=button(p,"Search again");
+  await menu.locator(".apps-result").first().waitFor();await search.fill("Notebook");await p.clock.fastForward(185);
+  await again.waitFor();await p.keyboard.press("ArrowDown");
+  if(mode!=="warming")await nextAction(p);
+  assert.ok(await again.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await started.promise;
+  const visible=async()=>{
+    assert.ok(await search.evaluate(el=>el===document.activeElement));assert.equal(await search.inputValue(),"Notebook");
+    assert.ok(await touchTarget(p,".apps-chooser input"));
+  };
+  await visible();
+  if(mode==="move focus")await nextAction(p);
+  release.resolve();await menu.locator('[data-app="notebook"]').waitFor();await p.waitForTimeout(380);
+  if(mode==="move focus")assert.ok(await menu.locator(".apps-browse").evaluate(el=>el===document.activeElement));
+  else{
+    await visible();await p.keyboard.press("ArrowDown");await p.keyboard.press("Enter");
+    await p.locator(".apps-host .ap-form").waitFor();
+  }
+  assert.deepEqual(requests.filter(r=>r.action==="catalog"&&r.query).map(r=>r.query),["Notebook","Notebook"]);
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),mode==="move focus"?[]:["notebook"]);
+  assert.equal(await draft.inputValue(),"Keep these notes.");if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
+});
+
+for(const role of ["owner","participant"])
+test("Apps chooser · retry a typed search after 503 for "+role,async t=>{
+  const {p,dm,writes,requests,app}=await mount(t,{role,width:320,height:180});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),menu=p.locator(".apps-chooser");
+  await draft.fill("Keep this draft.");if(owner)await choosePhoto(p,true);
+  const photo=owner&&await p.getAttribute("#attachments img","src");
+  await p.locator((owner?"#send":".ph-main")+" .apps-add").tap();
+  await menu.locator(".apps-result").first().waitFor();
+  const search=menu.getByRole("searchbox"),query="  Field guide  ",queries=[];
+  const release=Promise.withResolvers();t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="catalog")return route.fallback();
+    queries.push(data.query);
+    if(queries.length===1)return route.fulfill({status:503,json:{error:"Unavailable."}});
+    await release.promise;
+    const guide={...app,id:"guide",name:"Field guide"};
+    await route.fulfill({json:{items:[data.query===query.trim()?guide:app],pins:[],next:null}});
+  });
+  await search.fill(query);await p.clock.fastForward(185);
+  const retry=menu.getByRole("button",{name:/Try again/});
+  await retry.waitFor();await p.keyboard.press("ArrowDown");
+  assert.ok(await retry.evaluate(el=>el===document.activeElement));
+  const prior=await retry.elementHandle();
+  await shot(p,"chooser-failed-"+role);
+  if(owner)await p.keyboard.press("Enter");else await retry.tap();
+  await menu.getByText("Looking for apps…").waitFor();
+  await shot(p,"chooser-retrying-"+role);
+  assert.equal(await search.inputValue(),query);
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await touchTarget(p,".apps-chooser input"));
+  if(!owner)await nextAction(p);
+  await prior.evaluate(el=>el.click()); // A second activation of the retired retry must be inert.
+  release.resolve();await menu.locator('[data-app="guide"]').waitFor();
+  assert.ok(await (owner?search:menu.locator(".apps-browse")).evaluate(el=>el===document.activeElement));
+  assert.equal(await search.inputValue(),query);
+  await shot(p,"chooser-recovered-"+role);
+  await search.press("ArrowDown");await p.keyboard.press("Enter");await p.locator(".ap-form").waitFor();
+  assert.deepEqual(queries,[query.trim(),query.trim()]);
+  assert.deepEqual(requests.filter(r=>r.action==="tools").map(r=>r.app),["guide"]);
+  assert.equal(await draft.inputValue(),"Keep this draft.");if(owner)assert.equal(await p.getAttribute("#attachments img","src"),photo);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
+});
+
 test("A cold picker keeps the query for a deliberate second search",async t=>{
   const {p,dm,state,requests}=await mount(t,{width:320,height:568});
   let cold=true;
@@ -487,7 +1769,7 @@ for(const width of [320,390,880,1320]){
   test("Composer, quote, attachment and reading position survive private work at "+width,async t=>{
     const {p,dm,run,writes,requests}=await mount(t,{width});await dm();
     const draft=p.locator("#draft");
-    await p.locator('#messages [data-message="38"] .reply-action').click();
+    await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
     await p.locator("#send .apps-add").click();
     const choose=p.waitForEvent("filechooser");
     await p.locator(".apps-file").click();
@@ -519,6 +1801,56 @@ for(const width of [320,390,880,1320]){
   });
 }
 
+for(const width of [320,1180])for(const index of [0,1])for(const mode of ["pointer","Space"])
+test("Live poll · pending "+mode+" cannot activate choice "+index+" after acknowledgement at "+width,async t=>{
+  const {p,card,state,requests,writes}=await mount(t,{role:"participant",width,height:640});
+  let finish,first=true;
+  state.hook=data=>{
+    if(data.action!=="vote"||!first)return null;
+    first=false;
+    return new Promise(resolve=>finish=()=>{
+      card.choice=data.choice;card.stamp="s2";card.counts=[1,1];card.updated++;
+      resolve({item:structuredClone(card)});
+    });
+  };
+  await p.locator('.ph-main [data-message="39"] .ap-open').click();
+  const reader=p.locator(".apps-host"),options=reader.locator(".ap-choice"),choice=options.nth(index);
+  await options.first().click();await reader.getByText("Saving vote…",{exact:true}).waitFor();
+  assert.equal(await choice.getAttribute("aria-disabled"),"true");
+  await choice.scrollIntoViewIfNeeded();
+  const held=await choice.elementHandle(),r=await choice.boundingBox(),point=[r.x+r.width/2,r.y+r.height/2];
+  const hit=()=>choice.evaluate((el,[x,y])=>el.contains(document.elementFromPoint(x,y)),point);
+  assert.ok(await hit(),"Press begins on the visible pending choice");
+  if(mode==="pointer"){
+    await p.mouse.move(...point);await p.mouse.down();
+  }else{
+    await choice.focus();await p.keyboard.down("Space");
+  }
+  assert.equal(requests.filter(d=>d.action==="vote").length,1);
+  finish();
+  await p.waitForFunction(()=>{const b=document.querySelector(".apps-host .ap-choice");
+    return b.ariaPressed==="true"&&b.ariaDisabled==="false";
+  });
+  assert.ok(await choice.evaluate((el,prior)=>el===prior,held),"Acknowledgement keeps the same button");
+  assert.ok(await hit(),"Release stays on the original choice");
+  if(mode==="pointer")await p.mouse.up();else await p.keyboard.up("Space");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const votes=()=>requests.filter(d=>d.action==="vote");
+  assert.equal(votes().length,1,"A pending press cannot authorize another vote");
+  assert.equal(await options.first().getAttribute("aria-pressed"),"true");
+  // A fresh click and a separate Space press still perform their exact actions.
+  await choice.click();
+  await p.waitForFunction(index=>document.querySelectorAll(".apps-host .ap-choice")[index].ariaPressed===String(index===1),index);
+  assert.equal(votes().length,2);assert.equal(votes()[1].choice,index===0?null:1);
+  assert.equal(votes()[1].stamp,"s2");assert.equal(votes()[1].event,39);
+  await choice.press("Space");
+  await p.waitForFunction(index=>document.querySelectorAll(".apps-host .ap-choice")[index].ariaPressed===String(index===0),index);
+  assert.equal(votes().length,3);assert.equal(votes()[2].choice,index===0?0:null);
+  assert.equal(new Set(votes().map(d=>d.request_id)).size,3);
+  assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["call","share","respond","preferences"].includes(d.action)));
+});
+
 for(const [role,width] of [["participant",320],["participant",390],["viewer",880],["participant",1320]]){
   test("Authorized "+role+" app card, vote, thread and private draft at "+width,async t=>{
     const {p,pick,run,writes,requests}=await mount(t,{role,width});
@@ -541,6 +1873,63 @@ for(const [role,width] of [["participant",320],["participant",390],["viewer",880
     assert.deepEqual(writes,[]);assert.ok(await fits(p));
   });
 }
+
+for(const dir of ["ltr","rtl"])test("Guest mast · brand, sign out and directory survive enlarged type and recovery "+dir,async t=>{
+  const {p,human,writes}=await mount(t,{role:"participant",apps:false,width:1180,height:760});
+  const brand=p.locator("header .brand"),logout=button(p,"Sign out");
+  const sidebar=p.locator(".ph-sidebar"),name=sidebar.locator(".ph-identity strong"),first=sidebar.locator(".ph-nav").first();
+  assert.equal(await brand.textContent(),"Syscoin Studio");
+  assert.equal(await name.textContent(),human.name);
+  const check=async()=>{
+    await brand.focus();await nextAction(p);
+    const state=await p.evaluate(()=>{
+      const brand=document.querySelector("header .brand"),logout=document.querySelector("#logout");
+      // Include the anonymous Syscoin text and nested Studio text, even when they escape the flex item.
+      const pieces=el=>{
+        const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=new Range(),boxes=[];
+        for(let n;n=walk.nextNode();)if(n.data.trim()){
+          range.selectNodeContents(n);
+          boxes.push(...[...range.getClientRects()].filter(r=>r.width&&r.height));
+        }
+        return boxes;
+      };
+      const a=pieces(brand),b=pieces(logout),link=brand.getBoundingClientRect(),button=logout.getBoundingClientRect();
+      const readable=(el,boxes)=>boxes.length&&boxes.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+      const apart=(r,s)=>r.right<=s.left||s.right<=r.left||r.bottom<=s.top||s.bottom<=r.top;
+      return {brand:a.map(r=>r.toJSON()),logout:b.map(r=>r.toJSON()),height:document.querySelector("header").offsetHeight,
+        focus:logout===document.activeElement,visible:readable(brand,a)&&readable(logout,b),
+        separate:[link,...a].every(r=>[button,...b].every(s=>apart(r,s))),
+        fits:document.documentElement.scrollWidth<=innerWidth};
+    });
+    assert.ok(state.focus&&state.visible&&state.separate&&state.fits,JSON.stringify(state));
+    const reachable=el=>{
+      const r=el.getBoundingClientRect();
+      return r.width&&r.height&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    };
+    await name.scrollIntoViewIfNeeded();assert.ok(await name.evaluate(reachable));
+    await sidebar.getByRole("searchbox").focus();await nextAction(p);
+    assert.ok(await first.evaluate(el=>el===document.activeElement)&&await first.evaluate(reachable));
+    return state.height;
+  };
+  const ordinary=await check();
+  await resizeViewport(p,1041,280);
+  if(dir==="rtl")await p.emulateMedia({forcedColors:"active"});
+  await p.evaluate(dir=>{
+    document.documentElement.dir=dir;
+    for(const el of document.querySelectorAll("header .brand,#logout")){
+      el.style.fontSize=3*parseFloat(getComputedStyle(el).fontSize)+"px";
+      el.style.fontFamily=dir==="rtl"?"monospace":"system-ui";
+    }
+  },dir);
+  await check();
+  await p.evaluate(()=>{
+    document.documentElement.removeAttribute("dir");
+    for(const el of document.querySelectorAll("header .brand,#logout"))el.style.fontFamily=el.style.fontSize="";
+  });
+  await p.emulateMedia({forcedColors:"none"});await resizeViewport(p,1180,760);
+  assert.equal(await check(),ordinary);assert.deepEqual(writes,[]);
+});
 
 test("A participant can review personal access from a summary and go back to the snapshot",async t=>{
   const {p,requests,state,card,app,writes}=await mount(t,{role:"participant",width:320,height:690});
@@ -741,11 +2130,125 @@ test("An independent text-only DM keeps Apps separate from media and owner contr
   assert.deepEqual(writes,[]);
 });
 
+for(const width of [320,1180])for(const place of ["root","reply"])
+test("Thread cards · first read and private retry from the "+place+" at "+width,async t=>{
+  const {p,dm,history,card,channel,human,requests,writes,state}=await mount(t,{width});
+  signedPrivateCard(card,history);
+  const inReply=place==="reply",root=inReply?38:39;
+  card.destination={thread:"group:8",root:inReply?root:0};
+  card.audience="#Infrastructure · 3 people";
+  const first=history[root-1],items=inReply?[history.at(-1)]:[];
+  if(inReply){
+    first.discussion=items[0].discussion={root,count:1,latest:card.event,participants:["eng"],
+      member_id:first.member_id,body:first.body,updated_at:items[0].created_at};
+    items[0].reply={id:root,member_id:first.member_id,body:first.body};
+  }
+  await p.route("**/api/studio?op=conversation**",route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(!q.has("root"))return route.fallback();
+    assert.equal(q.get("root"),String(root));
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root:first,items}});
+  });
+  const responses=()=>requests.filter(b=>b.action==="respond");
+  state.hook=body=>body.action!=="respond"?undefined:responses().length===1?
+    {error:"lost-receipt"}:{event:card.event,submitted:true};
+  await dm();
+  const channelLink=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await channelLink.isVisible())await p.locator("#rail-toggle").click();
+  await channelLink.click();
+  const post=p.locator('#messages [data-message="'+root+'"]');
+  if(inReply)await post.locator(".thread-summary").click();
+  else await chooseMessageAction(post,"Reply in thread");
+  const row=p.locator('.discussion-list [data-message="'+card.event+'"]');
+  const choice=button(row,"Choose build");
+  await choice.waitFor();
+  if(width===320)await choice.tap();else await choice.press("Enter");
+  const field=row.getByLabel("Build",{exact:true});
+  assert.equal(await field.count(),1);await field.selectOption({label:"B"});
+  assert.equal(responses().length,0);
+  await button(row,"Send privately").click();
+  await button(row,"Retry same response").press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  const sent=responses();assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);
+  assert.equal(sent[0].event,card.event);assert.equal(sent[0].stamp,card.stamp);
+  assert.deepEqual(sent[0].values,{build:"B"});assert.deepEqual(writes,[]);
+});
+
+for(const newer of [false,true])
+test("Thread cards · widening the reader "+(newer?"keeps a newer scroll":"restores the earlier reply")+" while a response is pending",async t=>{
+  const {p,dm,history,card,channel,human,requests,writes,state}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);
+  const root=history.at(-2),items=history.map((post,i)=>({...post,id:40+i}));
+  delete history.at(-1).app_card;
+  card.event=channel.latest=items.at(-1).id;
+  card.destination={thread:"group:8",root:root.id};card.audience="#Infrastructure · 3 people";
+  root.discussion={root:root.id,count:items.length,latest:card.event,participants:["eng"],updated_at:root.created_at,body:root.body,member_id:root.member_id};
+  await p.route("**/api/studio?op=conversation**",route=>{
+    if(!new URL(route.request().url()).searchParams.has("root"))return route.fallback();
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root,items}});
+  });
+  const receipt=Promise.withResolvers();
+  state.hook=b=>b.action==="respond"?receipt.promise:undefined;
+  t.after(()=>receipt.resolve({event:card.event,submitted:true}));
+  await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
+  await p.locator('#messages [data-message="'+root.id+'"] .thread-summary').click();
+  const pane=p.locator(".discussion-list"),row=pane.locator('[data-message="'+card.event+'"]');
+  await button(row,"Choose build").press("Enter");
+  await row.getByLabel("Build",{exact:true}).selectOption({label:"B"});
+  await button(row,"Send privately").press("Enter");
+  const pending=row.getByText("Sending privately…",{exact:true});
+  await pending.waitFor();
+  const position=()=>pane.evaluate(box=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{
+      observer.disconnect();
+      const edge=box.getBoundingClientRect().top;
+      const first=[...box.children].find(r=>r.dataset.message&&r.getBoundingClientRect().bottom>edge);
+      resolve({id:first.dataset.message,offset:first.getBoundingClientRect().top-edge,
+        top:box.scrollTop,max:box.scrollHeight-box.clientHeight});
+    });
+    observer.observe(box);
+  }));
+  await position();
+  await pane.evaluate(el=>el.scrollTop=el.scrollHeight-el.clientHeight-500);
+  const before=await position();
+  assert.ok(before.id!==String(card.event)&&before.top>0);
+  await resizeViewport(p,930,640);
+  const narrow=await position();
+  assert.equal(narrow.id,before.id);
+  // Scroll in the wider layout, before resize observers have run. The
+  // previous offset no longer fits and the pending status is visible again.
+  if(newer)await pane.evaluate(box=>{
+    addEventListener("resize",()=>{
+      const max=box.scrollHeight-box.clientHeight;
+      box.scrollTop=max-84;
+      box.dataset.chosen=String(box.scrollTop);
+    },{once:true});
+  });
+  await resizeViewport(p,1180,760);
+  const back=await position();
+  assert.ok(narrow.top>back.max);
+  if(newer){
+    const chosen=Number(await pane.getAttribute("data-chosen"));
+    assert.ok(Math.abs(chosen-(back.max-84))<=1);
+    assert.ok(Math.abs(back.top-chosen)<=1,JSON.stringify({before,narrow,back,chosen}));
+  }else{
+    assert.equal(back.id,before.id);assert.ok(Math.abs(back.offset-before.offset)<=1);
+  }
+  assert.ok(await pending.evaluate(el=>el===document.activeElement));
+  receipt.resolve({event:card.event,submitted:true});
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal((await position()).id,back.id);
+  assert.equal(requests.filter(b=>b.action==="respond").length,1);
+  assert.deepEqual(writes,[]);
+});
+
 test("Owner thread has a separate Apps destination and returns to the original thread",async t=>{
   const {p,dm,pick,run,requests,writes}=await mount(t);
   await dm();await p.locator('#chat-rail [data-thread="group:8"]').click();
   const row=p.locator('#messages [data-message="38"]');
-  await row.locator(".thread-open").click();
+  await chooseMessageAction(row,"Reply in thread");
   await p.locator(".discussion-list .discussion-root").waitFor();
   await p.locator("#discussion-draft").fill("Keep this thread draft");
   await pick(".discussion-compose");
@@ -757,10 +2260,81 @@ test("Owner thread has a separate Apps destination and returns to the original t
   assert.ok(await p.isVisible("#side-discussion"));assert.deepEqual(writes,[]);
 });
 
+for(const width of [320,1320])
+test("Apps modal · reverse Tab cannot reach the chat behind the app at "+width,async t=>{
+  const {p,dm,writes,requests}=await mount(t,{width});await dm();
+  const draft=p.locator("#draft"),panel=p.locator(".apps-host");
+  await draft.fill("Still drafting");await p.locator("#send .apps-add").press("Enter");
+  await p.locator(".apps-result").first().press("Enter");
+  await panel.locator(".ap-form input").first().fill("48");
+  if(width===1320)await button(p,"Expand app").press("Enter");
+  await p.waitForSelector(".apps-host:modal");
+  for(let i=0;i<12;i++){
+    await nextAction(p,true);
+    const state=await panel.evaluate(root=>{
+      const el=document.activeElement;
+      return {inside:root.contains(el),departed:el===document.body&&!document.hasFocus(),name:el.ariaLabel||el.id||el.tagName};
+    });
+    if(state.departed){await nextAction(p);break;}
+    assert.ok(state.inside,"Modal focus moved behind Apps to "+state.name);
+  }
+  assert.ok(await panel.evaluate(el=>el.contains(document.activeElement)));
+  await button(p,"Back").press("Enter");await panel.waitFor({state:"hidden"});
+  assert.ok(await touchTarget(p,"#send .apps-add:focus"));
+  assert.equal(await draft.inputValue(),"Still drafting");assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","tools","describe"].includes(r.action)));
+});
+
+for(const role of ["owner","participant"])
+test("Apps dock · a newer chooser keeps its turn through resize for "+role,async t=>{
+  const {p,dm,writes,requests}=await mount(t,{role});const owner=role==="owner";
+  if(owner)await dm();
+  const launch=p.locator((owner?"#send":".ph-main")+" .apps-add"),draft=p.locator(owner?"#draft":".ph-main textarea");
+  const menu=p.locator(".apps-chooser"),field=p.locator(".apps-host .ap-form input").first();
+  await draft.fill("Not sent");await launch.press("Enter");await menu.locator(".apps-result").first().press("Enter");
+  await field.fill("735");await launch.press("Enter");
+  const search=menu.locator("input");await search.fill("Build");await menu.locator(".apps-result").first().waitFor();
+  await search.press("ArrowDown");await p.waitForSelector(".apps-result:focus");
+  for(const width of owner?[390]:[390,1180]){
+    await resizeViewport(p,width,580);
+    assert.ok(await menu.evaluate(el=>el.contains(document.activeElement)));
+    assert.ok(await touchTarget(p,".apps-result:focus"));
+    await nextAction(p,true);assert.ok(await search.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("ArrowDown");assert.ok(await touchTarget(p,".apps-result:focus"));
+  }
+  assert.equal(await search.inputValue(),"Build");
+  await p.keyboard.press("Escape");await menu.waitFor({state:"hidden"});
+  await p.waitForSelector(owner?".apps-host:modal":".apps-host[open]:not(:modal)");
+  assert.equal(await field.inputValue(),"735");
+  if(!owner)assert.ok(await launch.evaluate(el=>el===document.activeElement));
+  await button(p,"Close Apps").press("Enter");
+  assert.ok(await launch.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Not sent");assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","tools","describe"].includes(r.action)));
+});
+
+for(const role of ["owner","participant"])
+test("A docked app leaves the "+role+" draft selection active on Escape",async t=>{
+  const {p,dm,pick,writes,requests}=await mount(t,{role});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea");
+  await draft.fill("Use red");await pick(owner?"#send":".ph-main");
+  await p.waitForSelector(".apps-host[open]:not(:modal)");
+  await draft.click();await p.keyboard.press("End");
+  for(let i=0;i<3;i++)await p.keyboard.press("Shift+ArrowLeft");
+  const selection=()=>draft.evaluate(el=>[el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]);
+  assert.deepEqual(await selection(),[true,4,7,"backward"]);
+  await p.keyboard.press("Escape");
+  assert.deepEqual(await selection(),[true,4,7,"backward"]);
+  await p.keyboard.type("blue");assert.equal(await draft.inputValue(),"Use blue");
+  assert.ok(await p.isHidden(".apps-host"));assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(r=>["call","vote","share"].includes(r.action)));
+});
+
 test("A docked panel yields to newer typing, Escape leaves the quote and caret alone",async t=>{
   const {p,dm,pick,writes,state}=await mount(t);
   await dm();
-  await p.locator('#messages [data-message="38"] .reply-action').click();
+  await chooseMessageAction(p.locator('#messages [data-message="38"]'),"Quote in chat");
   const draft=p.locator("#draft");await draft.fill("Do deploy.");
   await pick();await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,2));
   await p.keyboard.press("Escape");await p.keyboard.type(" not");
@@ -815,6 +2389,55 @@ test("Older participant cards are rechecked on a policy change, even outside the
   assert.deepEqual(requests.filter(r=>r.action==="shared").map(r=>r.events),[[8]]);
 });
 
+for(const opened of [false,true])for(const recovery of ["same snapshot","channel refresh","app revision","empty"])
+test("Paged participant · shared batch 503 then "+recovery+(opened?" after opening Apps":" in chat"),async t=>{
+  const {p,history,channel,requests,writes}=await mount(t,{role:"participant",paged:true,width:1180,height:760});
+  const post=history[7],card=post.app_card,main=p.locator(".ph-main"),panel=p.locator(".apps-host");
+  signedPrivateCard(card,[post]);card.audience="#Infrastructure · 3 people";
+  const row=main.locator('[data-message="8"]'),draft=main.locator(".ph-compose textarea");
+  await button(p,"Earlier messages").click();await button(row,"Choose build").waitFor();
+  await draft.fill("Separate channel draft");
+  if(opened){
+    await button(row,"Open").click();await button(panel,"Choose build").waitFor();
+    await button(p,"Close Apps").click();
+  }
+
+  // Fail only the retained-page batch. Apps detail reads omit the cursor.
+  const batch=b=>b.action==="shared"&&b.events?.includes(8)&&"cursor" in b;
+  let down=true,failures=0;
+  await p.route("**/api/studio?op=apps",route=>{
+    if(!down||!batch(route.request().postDataJSON()))return route.fallback();
+    failures++;return route.fulfill({status:503,json:{error:"Unavailable"}});
+  });
+  const refresh=async marker=>{
+    history[37].body=marker;
+    if(down||recovery!=="same snapshot")channel.updated_at++;
+    await p.clock.fastForward(6100);
+    await main.locator('[data-message="38"]').getByText(marker,{exact:true}).waitFor();
+    assert.equal(await draft.inputValue(),"Separate channel draft");
+  };
+  channel.app_revision++;await refresh("Page refreshed during outage.");
+  assert.equal(failures,1);assert.equal(await row.locator(".ap-card").count(),0);
+
+  down=false;
+  if(recovery==="empty")delete post.app_card;
+  if(recovery==="app revision"){channel.app_revision++;card.actions[0].label="Review revised build";}
+  await refresh("Page refreshed after recovery.");
+  assert.deepEqual(requests.filter(batch).map(b=>b.events),[[8]]);
+  if(recovery==="empty"){
+    await row.getByText(post.body,{exact:true}).waitFor();
+    assert.equal(await row.locator(".ap-card").count(),0);
+    assert.equal(await button(row,"Open").count(),0);
+  }else{
+    const label=card.actions[0].label;
+    await button(row,label).waitFor();await button(row,"Open").click();
+    await button(panel,label).click();await panel.getByLabel("Build",{exact:true}).waitFor();
+    await button(p,"Close Apps").click();
+  }
+  assert.equal(await draft.inputValue(),"Separate channel draft");assert.deepEqual(writes,[]);
+  assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
+});
+
 test("Withdrawn feature closes loaded work and leaves chat plus the original media control usable",async t=>{
   const {p,dm,pick,user,history,writes}=await mount(t);
   await dm();await p.locator("#draft").fill("Still here");
@@ -846,14 +2469,14 @@ test("A current, archived and threaded room all count the owner and keep meaning
   channel.status={archived:true,stale:true};
   await p.locator('#chat-rail [data-thread="group:8"]').click();
   const row=p.locator('#messages [data-message="39"]');
-  await row.locator(".thread-open").waitFor();
+  await row.locator(".message-more").waitFor();
   assert.match(await p.innerText("#sector"),/^3 members · Stale · Archived$/);
   assert.equal(await row.locator(".message-head small").innerText(),"Human");
   assert.doesNotMatch(await row.innerText(),/Human participant:/);
   assert.match(await p.innerText('#messages [data-message="38"]'),/Deployment plan/);
   assert.match(await p.innerText('#messages [data-message="37"]'),/Human participant: Sam/);
   await shot(p,"owner-room");
-  await row.locator(".thread-open").click();
+  await chooseMessageAction(row,"Reply in thread");
   const root=p.locator(".discussion-list .discussion-root");
   assert.equal(await root.locator(".message-head small").innerText(),"Human");
   assert.doesNotMatch(await root.innerText(),/Human participant:/);
@@ -897,6 +2520,47 @@ for(const role of ["owner","participant"]){
   });
 }
 
+for(const width of [320,390,1180])test("Composer · align app and mention icons across draft and recipient review at "+width,async t=>{
+  const {p,channel,requests,writes}=await mount(t,{role:"participant",width,height:640});
+  const box=p.locator(".ph-main .ph-box"),draft=box.locator("textarea");
+  const compact=width<=750,add=button(box,compact?"Mentions and apps":"Use an app");
+  const mention=button(box,"Mention an agent"),send=button(box,"Send message");
+  const aligned=async()=>{
+    const icons=[];
+    if(compact)assert.ok(await mention.isHidden());
+    for(const control of compact?[add]:[add,mention]){
+      const geometry=await control.evaluate(el=>{
+        const rect=el.getBoundingClientRect(),path=el.querySelector("svg path")?.getBoundingClientRect();
+        return {w:rect.width,h:rect.height,center:rect.y+rect.height/2,
+          x:path&&path.x+path.width/2,y:path&&path.y+path.height/2,left:rect.x};
+      });
+      if(width<500)assert.ok(geometry.w>=44&&geometry.h>=44,JSON.stringify(geometry));
+      assert.ok(Math.abs(geometry.x-geometry.left-geometry.w/2)<.5&&Math.abs(geometry.y-geometry.center)<.5,JSON.stringify(geometry));
+      icons.push(geometry.y);
+    }
+    if(!compact)assert.ok(Math.abs(icons[0]-icons[1])<.5,JSON.stringify(icons));
+  };
+  await add.waitFor();await aligned();
+  const text="Notes after the exhibit before opening";
+  await draft.fill(text);await aligned();
+  channel.revision++;await p.clock.fastForward(6000);
+  const confirm=button(p,"Confirm recipients");
+  if(compact){
+    const review=button(p,"Review");await review.waitFor();
+    const bar=p.locator(".ph-main .ph-compose .ph-notice");
+    assert.equal((await bar.boundingBox()).height,44);
+    assert.equal(await confirm.count(),0);assert.ok(await send.isDisabled());
+    assert.ok((await draft.boundingBox()).width>=width-146);
+    await review.tap();
+  }
+  await confirm.waitFor();await aligned();
+  assert.ok(await send.isDisabled());
+  assert.match(await p.locator(".ph-main .ph-prompt").innerText(),compact?/^Who can see this/:/^Channel members changed\./);
+  await confirm.click();await aligned();
+  assert.ok(await send.isEnabled());assert.equal(await draft.inputValue(),text);
+  assert.deepEqual(requests,[{action:"catalog"}]);assert.deepEqual(writes,[]);
+});
+
 test("A participant membership change retires a late form without sending the draft",async t=>{
   const {p,state,channel,requests,writes}=await mount(t,{role:"participant",width:390});
   let start,release;
@@ -905,7 +2569,8 @@ test("A participant membership change retires a late form without sending the dr
   const draft=p.locator(".ph-main textarea");await draft.fill("Please check with me first.");
   await p.locator(".ph-main .apps-add").click();await p.locator(".apps-result").click();
   await requested;channel.revision++;channel.app_revision++;await p.clock.fastForward(6000);
-  await button(p,"Use current audience").waitFor();
+  await button(p,"Review").click();
+  await button(p,"Confirm recipients").waitFor();
   const answer=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON().action==="describe");
   release(null);await answer;await p.clock.fastForward(250);
   assert.equal(await draft.inputValue(),"Please check with me first.");
@@ -964,7 +2629,7 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
  });
  const selector=role==="owner"?"#send":".ph-main";const draft=p.locator(role==="owner"?"#draft":".ph-main textarea");await draft.fill("Unsent synthetic draft");
  await p.locator(selector+" .apps-add").press("Enter");const chooser=p.locator(".apps-chooser"),search=chooser.getByRole("searchbox"),list=chooser.locator(".apps-found"),rows=list.locator(".apps-result");await rows.nth(1).waitFor();
- await search.press("ArrowDown");await p.keyboard.press("Tab");assert.ok(await rows.nth(1).evaluate(el=>document.activeElement===el));await rows.nth(1).scrollIntoViewIfNeeded();
+ await search.press("ArrowDown");await nextAction(p);assert.ok(await rows.nth(1).evaluate(el=>document.activeElement===el));await rows.nth(1).scrollIntoViewIfNeeded();
  const measure=()=>chooser.evaluate(e=>{const list=e.querySelector(".apps-found"),focus=document.activeElement,r=focus.getBoundingClientRect(),l=list?.getBoundingClientRect();return {focus:focus.id||focus.className||focus.tagName,activeText:focus.textContent?.slice(0,80),name:focus.querySelector("strong")?.textContent,query:e.querySelector("input")?.value,listY:list?.scrollTop,max:list?list.scrollHeight-list.clientHeight:0,menuY:e.scrollTop,menuMax:e.scrollHeight-e.clientHeight,open:e.open,full:!!l&&r.top>=Math.max(0,l.top)-1&&r.bottom<=Math.min(innerHeight,l.bottom)+1};});
  if(mode==="clipped"){
    const point=await list.evaluate(el=>{
@@ -978,11 +2643,15 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
      return {x,y};
    });
    assert.ok(point,"The native wheel must hit the visible results scrollport");
-   const session=await p.context().newCDPSession(p),deadline=performance.now()+900;
-   // A paced native mouse gesture emits a wheel sequence rather than two
-   // discrete events that the compositor can miss before scrolling starts.
-   try{await session.send("Input.synthesizeScrollGesture",{...point,yDistance:-1000,speed:6000,gestureSourceType:"mouse"});}
-   finally{await session.detach();}
+   const session=browser.browserType().name()==="chromium"?await p.context().newCDPSession(p):null;
+   const deadline=performance.now()+900;
+   if(session){
+     // A paced native mouse gesture avoids losing discrete events in Chromium.
+     try{await session.send("Input.synthesizeScrollGesture",{...point,yDistance:-1000,speed:6000,gestureSourceType:"mouse"});}
+     finally{await session.detach();}
+   }else{
+     await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,1000);
+   }
    const remaining=deadline-performance.now();
    assert.ok(remaining>0,"The native gesture must finish within the original settling window");
    await p.waitForFunction(()=>{const el=document.querySelector(".apps-found");return window.chooserNativeWheel&&el.scrollTop===el.scrollHeight-el.clientHeight;},null,{timeout:remaining});
@@ -991,7 +2660,7 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
  const before=await measure();assert.equal(before.name,items[1].name);if(mode==="clipped")assert.ok(!before.full&&before.listY===before.max&&before.max>0,JSON.stringify(before));else assert.ok(before.full,JSON.stringify(before));
  const n=requests.filter(d=>d.action==="catalog").length,first=hold();channel.app_revision++;await p.clock.fastForward(6500);assert.deepEqual(await first.started.promise,{action:"catalog",query:""});const pending=await measure();assert.equal(await rows.count(),0);
  if(mode==="newer"||mode==="refocus"||mode==="blur"){
-   await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-browse/);
+   await nextAction(p);assert.match((await measure()).focus,/apps-browse/);
    if(mode==="refocus"){await list.locator("small").click();assert.equal((await measure()).focus,"SMALL");}
    if(mode==="blur")await p.evaluate(()=>document.activeElement.blur());
  }
@@ -1005,8 +2674,14 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
  if(mode==="dismiss"){await p.keyboard.press("Escape");await chooser.waitFor({state:"hidden"});}
  if(mode.startsWith("native")){
    const trace=[];for(let i=0;i<12;i++){
-     await p.keyboard.press(mode.slice(7));const sample=await p.evaluate(()=>({active:document.activeElement.id||document.activeElement.className||document.activeElement.tagName,hasFocus:document.hasFocus()}));trace.push(sample);
+     await p.keyboard.press(mode.slice(7));
+     const sample=await chooser.evaluate(menu=>{
+       const el=document.activeElement;
+       return {active:el.id||el.className||el.tagName,hasFocus:document.hasFocus(),inside:menu.contains(el)};
+     });
+     trace.push(sample);
      if(!sample.hasFocus&&sample.active==="BODY")break;
+     assert.ok(sample.inside,"Keyboard focus left the open chooser for "+sample.active);
    }
    console.log("CHOOSER_NATIVE_DEPARTURE",JSON.stringify({role,width,mode,trace}));assert.ok(trace.some(s=>!s.hasFocus&&s.active==="BODY"));
  }
@@ -1045,6 +2720,18 @@ for(const role of ["owner","participant"])for(const width of [320,1320])for(cons
  if(mode==="newer")assert.match(after.focus,/apps-browse/);
  if(mode==="blur")assert.equal(after.focus,"BODY");
  if(mode.startsWith("native"))assert.deepEqual(await p.evaluate(()=>[document.activeElement.tagName,document.hasFocus()]),["BODY",false]);
+ if(role==="owner"&&mode==="native Shift+Tab"){
+   // Dismissing the nested dialog must make the original chat usable again.
+   await p.keyboard.press("Escape");await chooser.waitFor({state:"hidden"});
+   const sends=[];
+   await p.route("**/api/studio?op=message",async route=>{
+     sends.push(route.request().postDataJSON().body);
+     await route.fulfill({status:503,json:{error:"Synthetic offline refusal"}});
+   });
+   const receipt=p.waitForResponse(r=>r.url().includes("op=message")&&r.request().method()==="POST");
+   await p.locator("#post").focus();await p.keyboard.press("Enter");await receipt;
+   assert.deepEqual(sends,["Unsent synthetic draft"]);assert.deepEqual(writes,[]);
+ }
  if(mode==="query")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd]),["new query",2,5]);
 });
 
@@ -1201,6 +2888,45 @@ for(const [width,loss] of [[320,"first save"],[390,"none"],[1320,"catalog"]]){
   });
 }
 
+for(const mode of ["visible","reading earlier posts","newer draft focus"])
+test("Private response · empty Apps read retires the inline editor · "+mode,async t=>{
+  const {p,dm,card,history,state,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  await dm();
+  const messages=p.locator("#messages"),row=messages.locator('[data-message="39"]'),draft=p.locator("#draft");
+  const field=row.getByLabel("Build",{exact:true}),text="Separate chat draft",fallback=history.at(-1).body;
+  await draft.fill(text);await button(row,"Choose build").click();await field.fill("Private answer");
+  const held=Promise.withResolvers();t.after(()=>held.resolve({items:[],next:null}));
+  state.hook=b=>b.action==="shared"?held.promise:undefined;
+  const read=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="shared");
+  await button(row,"Open").click();await read;await p.locator(".apps-host[open]:not(:modal)").waitFor();
+  const visible=async el=>{
+    const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+    return el===document.activeElement&&elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  };
+  await field.click();assert.ok(await field.evaluate(visible));
+  if(mode==="reading earlier posts"){
+    await messages.hover();await p.mouse.wheel(0,-10000);
+    await p.waitForFunction(()=>document.querySelector("#messages").scrollTop===0);
+    assert.ok(await field.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=el.closest("#messages").getBoundingClientRect().bottom));
+  }else if(mode==="newer draft focus"){
+    await draft.focus();await draft.evaluate(el=>el.setSelectionRange(2,8,"backward"));
+  }
+  held.resolve({items:[],next:null});
+  await p.locator(".apps-host").getByText("This shared item is no longer available.",{exact:true}).waitFor();
+  await row.getByText(fallback,{exact:true}).waitFor({state:"attached"});
+  assert.equal(await row.locator(".ap-card,input").count(),0);
+  if(mode==="newer draft focus"){
+    assert.deepEqual(await draft.evaluate(el=>[el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]),[true,2,8,"backward"]);
+  }else{
+    assert.ok(await row.evaluate((el,text)=>el.contains(document.activeElement)&&document.activeElement.textContent.includes(text),fallback));
+    if(mode==="visible")assert.ok(await p.locator(":focus").evaluate(visible));
+    else assert.equal(await messages.evaluate(el=>el.scrollTop),0);
+  }
+  assert.equal(await draft.inputValue(),text);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
+});
+
 function signedPrivateCard(card,history){
   Object.assign(card,{app:"",mode:"interactive",revision:"immutable-card",stamp:"signed-private-card",
     name:"Choose build",summary:"Which build should I review?",author:"Sam",receiver:"eng",
@@ -1210,6 +2936,498 @@ function signedPrivateCard(card,history){
       build:{type:"string",title:"Build",enum:["A","B"]}},required:["build"],additionalProperties:false}}]});
   history.at(-1).body="Shared an interactive message.";
 }
+for(const [role,width,inline=false] of [["owner",1180],["owner",1180,true],["owner",320],["participant",390]])
+test("Private response · a refusal "+(inline?"in chat":"in Apps")+" keeps both answers · "+role+" "+width,async t=>{
+  const {p,dm,card,channel,history,requests,writes}=await mount(t,{role,width,height:width>500?760:640});
+  const owner=role==="owner",row=p.locator((owner?"#messages":".ph-main .ph-feed")+' [data-message="39"]');
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),panel=p.locator(".apps-host");
+  if(!owner)await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);
+  const answer=(id,label)=>({id,label,inputSchema:{type:"object",additionalProperties:false,
+    properties:{note:{type:"string",title:"Your note"}},required:["note"]}});
+  card.actions=[answer("read","Review now"),answer("defer","Read later")];
+  if(owner)await dm();
+  else{card.audience="#Infrastructure • 3 people";channel.app_revision++;await p.clock.fastForward(6100);}
+  await row.getByRole("table").waitFor();
+  await draft.fill("Separate chat draft");
+  const note=where=>where.getByLabel("Your note",{exact:true}),open=button(row,"Open");
+  await button(row,"Review now").click();await note(row).fill("Review on Monday");
+  await open.click();await button(panel,"Read later").click();await note(panel).fill("Check on Friday");
+  const held=Promise.withResolvers(),attempts=[],refusal="Please review this choice.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="respond")return route.fallback();
+    attempts.push(body);await held.promise;
+    return route.fulfill({status:422,json:{error:refusal}});
+  });
+  const sent=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="respond");
+  const source=inline?row:panel,other=inline?panel:row;
+  await button(source,"Send privately").press("Enter");await sent;
+  await source.getByText("Sending privately…",{exact:true}).waitFor();
+  assert.equal(await note(other).inputValue(),inline?"Check on Friday":"Review on Monday");
+  assert.ok(await other.locator(".ap-inline .ap-primary").isDisabled());
+  held.resolve();await source.getByText(refusal,{exact:true}).waitFor();
+  assert.equal(await note(panel).inputValue(),"Check on Friday");
+  if(inline)await note(panel).focus();
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  assert.ok(await open.evaluate(el=>el===document.activeElement));
+  assert.equal(await note(row).inputValue(),"Review on Monday");
+  assert.ok(await note(row).isEditable());
+  assert.equal(await draft.inputValue(),"Separate chat draft");
+  assert.deepEqual(attempts.map(d=>[d.event,d.stamp,d.button,d.values]),
+    [[card.event,card.stamp,inline?"read":"defer",{note:inline?"Review on Monday":"Check on Friday"}]]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond"].includes(d.action)));
+});
+
+for(const width of [390,1180])test("Private response · returning from People keeps actions and Retry at "+width,async t=>{
+  const {p,card,history,channel,state,requests,writes}=await mount(t,{role:"participant",width,height:720});
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side"),row=main.locator('[data-message="39"]');
+  await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);card.audience="#Infrastructure · 3 people";
+  channel.app_revision++;await p.clock.fastForward(6100);
+  const sent=()=>requests.filter(r=>r.action==="respond"),draft=main.locator("textarea");
+  const visit=async()=>{
+    await main.locator(".ph-head .ph-people").click();
+    await button(side,"Back").click();await side.waitFor({state:"hidden"});
+  };
+  await draft.fill("Separate chat draft");await visit();
+  await button(row,"Choose build").click();
+  const field=row.getByLabel("Build",{exact:true});
+  await field.selectOption({label:"B"});await visit();
+  assert.equal(await field.evaluate(el=>el.selectedOptions[0]?.label),"B");
+  assert.equal(sent().length,0);
+  state.hook=b=>b.action!=="respond"?undefined:sent().length===1?{error:"Lost receipt"}:{event:card.event,submitted:true};
+  await button(row,"Send privately").click();
+  const retry=button(row,"Retry same response");await retry.waitFor();await visit();
+  // A receipt for some prior answer does not settle this particular request.
+  history.at(-2).body="Build verification completed.";
+  card.sent=true;channel.app_revision++;await p.clock.fastForward(6500);
+  await main.locator('[data-message="38"]').getByText(history.at(-2).body,{exact:true}).waitFor();
+  assert.equal(sent().length,1);await retry.click();
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(sent().length,2);assert.deepEqual(sent()[1],sent()[0]);
+  assert.deepEqual(sent()[0].values,{build:"B"});
+  assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
+for(const [width,code,visit] of [[390,400,false],[390,400,true],[390,422,false],[1180,422,true]])
+test("Private response · refused retry keeps the answer for correction · "+code+(visit?" after People":"")+" at "+width,async t=>{
+  const {p,card,history,channel,writes}=await mount(t,{role:"participant",width,height:width<600?720:760});
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side"),row=main.locator('.ph-feed [data-message="39"]');
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";
+  card.actions=[{id:"review",label:"Review timing",inputSchema:{type:"object",additionalProperties:false,
+    properties:{note:{type:"string",title:"Your note"}},required:["note"]}}];
+  channel.app_revision++;await p.clock.fastForward(6100);
+  const draft=main.locator("textarea"),note=row.getByLabel("Your note",{exact:true});
+  const send=button(row,"Send privately"),retry=button(row,"Retry same response"),attempts=[];
+  const refusal=code===400?"Invalid Studio request. Check the fields and limits.":"Please review this timing.";
+  const value=code===400?"Monday review for the examples chapter, line join1_example.":"Tuesday review";
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="respond")return route.fallback();
+    attempts.push(body);
+    if(attempts.length===1)return route.abort("failed");
+    if(attempts.length===2)return route.fulfill({status:code,json:{error:refusal}});
+    return route.fulfill({json:{event:card.event,submitted:true}});
+  });
+  await draft.fill("Separate chat draft");await button(row,"Review timing").press("Enter");
+  await note.fill(value);await send.press("Enter");await retry.waitFor();
+  if(visit){
+    await main.locator(".ph-head .ph-people").click();
+    await button(side,"Back").click();await side.waitFor({state:"hidden"});
+  }
+  assert.equal(attempts.length,1);await retry.press("Enter");
+  await row.getByText(refusal,{exact:true}).waitFor();
+  assert.equal(attempts.length,2);assert.deepEqual(attempts[1],attempts[0]);
+  assert.equal(await draft.inputValue(),"Separate chat draft");
+  assert.equal(await note.inputValue(),value);assert.ok(await note.isEditable());
+  const revised="Monday review revised";
+  await note.fill(revised);await send.press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(attempts.map(b=>[b.event,b.stamp,b.button,b.values]),
+    [value,value,revised].map(note=>[card.event,card.stamp,"review",{note}]));
+  assert.notEqual(attempts[0].request_id,attempts[2].request_id);
+  assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
+for(const [change,retry=true] of [
+  ["same"],["receipt"],["503"],["revoked"],["expired"],["stamp"],["question"],["revoked",false],["question",false]
+])test("Private response · Apps reads "+change+" while chat is "+(retry?"retrying":"editing"),async t=>{
+  const {p,dm,card,history,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  if(change==="expired")card.expires=Math.floor(await p.evaluate(()=>Date.now())/1000)+2;
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host"),field=row.getByLabel("Build",{exact:true});
+  const value="Review build A before release",stamp=card.stamp,attempts=[],held=Promise.withResolvers();
+  const refusal="Invalid Studio request. Check the fields and limits.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==="shared"&&change==="503")return route.fulfill({status:503,json:{error:"Unavailable"}});
+    if(body.action!=="respond")return route.fallback();
+    if(attempts.push(body)===1)return route.abort("failed");
+    await held.promise;return route.fulfill({status:400,json:{error:refusal}});
+  });
+  await button(row,"Choose build").click();await field.fill(value);
+  if(retry){
+    await button(row,"Send privately").click();
+    const started=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="respond");
+    await button(row,"Retry same response").click();await started;
+  }
+  // Only Apps gets the new projection. Chat has not polled again.
+  if(change==="expired")await p.clock.fastForward(2500);
+  if(change==="expired"||change==="revoked"){card.can_respond=false;card.actions=[];}
+  if(change==="stamp")card.stamp="new-grant";
+  if(change==="question")card.summary="Which build should I publish?";
+  if(change==="receipt")card.sent=true;
+  await button(row,"Open").click();
+  await (change==="503"?button(panel,"Try again"):panel.locator(".ap-card")).waitFor();
+  const retained=["same","receipt","503"].includes(change);
+  const editor=row.locator(".ap-inline input,.ap-inline .ap-primary");
+  if(!retained)assert.equal(await editor.count(),0);
+  if(retry){
+    const result=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="respond");
+    held.resolve();await (await result).finished();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    assert.deepEqual(attempts[1],attempts[0]);
+    const first=attempts[0];
+    assert.deepEqual([first.event,first.stamp,first.button,first.values],[card.event,stamp,"choose",{build:value}]);
+    if(!retained)assert.equal(await editor.count(),0);
+  }
+  assert.equal(await panel.locator(".ap-inline input").count(),0);
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  if(retained){
+    await row.getByText(refusal,{exact:true}).waitFor();
+    assert.equal(await field.inputValue(),value);assert.ok(await field.isEditable());
+    await field.fill("Review build B");assert.ok(await row.locator(".ap-inline .ap-primary").isEnabled());
+  }else assert.equal(await editor.count(),0);
+  assert.equal(attempts.length,retry?2:0);assert.equal(await p.inputValue("#draft"),"Separate chat draft");
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["respond","vote","call","share"].includes(b.action)));
+});
+
+for(const change of ["missing","stamp","receipt"])
+test("Private response · chat reads "+change+" before Apps finishes checking",async t=>{
+  const {p,dm,card,history,channel,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  const field=panel.getByLabel("Build",{exact:true});
+  await field.selectOption({label:"B"});
+  const check=Promise.withResolvers(),refusal=Promise.withResolvers(),attempts=[];
+  const match=(r,action)=>r.url().includes("op=apps")&&r.postDataJSON()?.action===action;
+  t.after(()=>{check.resolve();refusal.resolve();});
+  await p.route("**/api/studio?op=apps",async route=>{
+    const req=route.request();
+    if(match(req,"shared"))await check.promise;
+    if(!match(req,"respond"))return route.fallback();
+    attempts.push(req.postDataJSON());await refusal.promise;
+    return route.fulfill({status:422,json:{error:"Check this selection."}});
+  });
+  const sending=p.waitForRequest(r=>match(r,"respond"));
+  await button(panel,"Send privately").click();await sending;
+  if(change==="missing")delete history.at(-1).app_card;
+  if(change==="stamp")card.stamp="replacement";
+  if(change==="receipt")card.sent=true;
+  history.at(-2).body="New chat update";
+  const pending=p.waitForRequest(r=>match(r,"shared"));
+  channel.app_revision++;await p.clock.fastForward(6600);await pending;
+  await p.locator('#messages [data-message="38"]').getByText("New chat update",{exact:true}).waitFor();
+  const refused=p.waitForResponse(r=>match(r.request(),"respond"));
+  refusal.resolve();await (await refused).finished();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  if(change==="receipt"){
+    assert.equal(await field.evaluate(el=>el.selectedOptions[0].label),"B");
+    assert.ok(await button(panel,"Send another privately").isEnabled());
+  }else assert.equal(await field.count(),0);
+  assert.equal(attempts.length,1);assert.deepEqual(writes,[]);
+});
+
+for(const [older,change] of [
+  ["Apps","replacement"],["Apps","same stamp"],["Apps","withdrawal"],["Apps","empty"],["Apps","503"],["Apps","other page"],
+  ["chat","replacement"],["chat","same stamp"],["chat","withdrawal"]
+])test("Private response · delayed "+older+" read after "+change,async t=>{
+  const {p,dm,card,history,channel,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host"),chat=older==="chat";
+  const open=()=>button(row,"Open").click(),source=chat?panel:row;
+  if(chat){await open();await button(panel,"Choose build").waitFor();}
+  // Snapshot the old question before changing either source. A separate
+  // gate prevents a later access check from masking a transient rollback.
+  const old=structuredClone(card),page=structuredClone(history);
+  page.at(-2).body="Earlier chat update";
+  const first=Promise.withResolvers(),later=Promise.withResolvers();
+  t.after(()=>{first.resolve();later.resolve();});
+  const match=r=>chat?r.url().includes("op=messages"):r.url().endsWith("?op=apps")&&r.postDataJSON().action==="shared";
+  let seen=false;const queued=[];
+  await p.route(chat?"**/api/studio?op=messages*":"**/api/studio?op=apps",async route=>{
+    if(!match(route.request()))return route.fallback();
+    if(seen){queued.push(route.request());await later.promise;return route.fallback();}
+    seen=true;await first.promise;
+    if(change==="503")return route.fulfill({status:503,json:{error:"Unavailable"}});
+    return route.fulfill({json:chat?{member:"eng",items:page,media_previews:true}:{items:change==="empty"?[]:[old],next:null}});
+  });
+  const pending=p.waitForRequest(match);
+  if(chat)await p.clock.fastForward(6600);else await open();
+  const request=await pending;
+  if(change==="other page")history.pop();
+  else if(change==="withdrawal"){card.actions=[];card.can_respond=false;}
+  else{
+    if(change!=="same stamp")card.stamp="replacement-question";
+    card.actions[0].label="Publish replacement";
+  }
+  if(chat)await open();
+  else{
+    history[37].body="Current chat update";
+    if(change!=="other page")channel.app_revision++;
+    await p.clock.fastForward(6600);
+    await p.locator('#messages [data-message="38"]').getByText("Current chat update",{exact:true}).waitFor();
+  }
+  const field=source.getByLabel("Build",{exact:true}),answer="Keep the confirmed "+(chat?"Apps":"chat")+" answer";
+  if(change==="withdrawal")await source.getByText("Read-only",{exact:true}).waitFor();
+  else if(change!=="other page"){
+    await button(source,"Publish replacement").click();await field.fill(answer);
+  }
+  first.resolve();await (await request.response()).finished();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  if(change==="other page"){
+    // Omitting the entire post cannot withdraw a valid detail read.
+    await button(panel,"Choose build").waitFor();
+  }else{
+    for(const scope of [row,panel])assert.equal(await button(scope,"Choose build").count(),0);
+    if(chat)assert.equal(await (change==="withdrawal"?row.getByText("Read-only",{exact:true}):button(row,"Publish replacement")).count(),1);
+    if(change==="withdrawal")assert.equal(await source.getByText("Read-only",{exact:true}).count(),1);
+    else{
+      assert.equal(await field.count(),1);assert.equal(await field.inputValue(),answer);
+      assert.ok(await field.isEditable());assert.equal(await button(source,"Publish replacement").count(),1);
+    }
+  }
+  later.resolve();
+  for(const r of queued)await (await r.response()).finished();
+  if(change==="replacement"){
+    // A genuinely newer read may return to the original question.
+    Object.assign(card,old);
+    await open();await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
+    assert.equal(await field.count(),0);
+  }
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(r=>["respond","vote","call","share"].includes(r.action)));
+});
+
+for(const receipt of [false,true])
+test("Private response · returning chat page matches the mounted Apps reader"+(receipt?" after a receipt":""),async t=>{
+  const {p,dm,card,history,requests,writes}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  const field=panel.getByLabel("Build",{exact:true}),answer="Keep this private answer";
+  await field.fill(answer);const original=await field.elementHandle();
+  // The next page omits the entire post, leaving only Apps mounted.
+  const post=history.pop();
+  await p.clock.fastForward(6600);await row.waitFor({state:"detached"});
+  assert.ok(await original.evaluate(el=>el.isConnected));
+  history.push(post);card.sent=receipt;
+  // On a visible refresh Studio requests chat first and then checks Apps.
+  // Hold the returning page until the identical question is confirmed.
+  const held=Promise.withResolvers();t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=messages*",async route=>{await held.promise;await route.fallback();});
+  const chat=p.waitForRequest(r=>r.url().includes("op=messages"));
+  const shared=p.waitForResponse(r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="shared");
+  await p.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await chat;await (await shared).finished();
+  const painted=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await painted();assert.equal(await row.count(),0);
+  if(receipt)await button(panel,"Send another privately").waitFor();
+  held.resolve();await row.waitFor();await painted();
+  assert.equal(await button(row,"Choose build").count(),1);
+  assert.equal(await row.locator(".ap-inline input").count(),0);
+  assert.ok(await original.evaluate(el=>el.isConnected));assert.equal(await field.inputValue(),answer);
+  assert.deepEqual(requests.filter(b=>b.action==="shared").map(b=>b.events),[[39],[39]]);
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(b=>["respond","vote","call","share"].includes(b.action)));
+});
+
+for(const readback of [false,true])
+test("Private response · retry keeps the other answer separate until an explicit second send"+(readback?" after refresh":""),async t=>{
+  const {p,dm,card,history,requests,writes,state,channel}=await mount(t);
+  signedPrivateCard(card,history);
+  if(readback)card.sent=false;
+  await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=root=>root.getByLabel("Build",{exact:true});
+  await button(row,"Choose build").click();await field(row).selectOption({label:"A"});
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  await field(panel).selectOption({label:"B"});
+  const sent=()=>requests.filter(r=>r.action==="respond");
+  let attempt=0;
+  state.hook=body=>body.action!=="respond"?undefined:++attempt===1?{error:"Lost receipt"}:{event:card.event,submitted:true};
+  await button(panel,"Send privately").click();
+  const retry=button(panel,"Retry same response");await retry.waitFor();
+  assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
+  assert.ok(await button(row,"Send privately").isDisabled());
+  await retry.click();await panel.getByText("Sent privately.",{exact:true}).waitFor();
+  if(readback){
+    const shared=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="shared");
+    history.at(-2).body="Build B is ready.";
+    card.sent=true;channel.app_revision++;await p.clock.fastForward(6500);
+    assert.equal((await (await shared).json()).items[0].sent,true);
+    await p.locator('#messages [data-message="38"]').getByText(history.at(-2).body,{exact:true}).waitFor();
+  }
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
+  assert.equal(sent().length,2);assert.deepEqual(sent()[0],sent()[1]);
+  assert.deepEqual(sent()[0].values,{build:"B"});
+  await button(row,"Send another privately").press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(sent().length,3);assert.notEqual(sent()[0].request_id,sent()[2].request_id);
+  assert.deepEqual(sent()[2].values,{build:"A"});assert.deepEqual(writes,[]);
+});
+
+for(const refused of [false,true])for(const fresh of ["click","Enter"])
+test("Private response · disabled press across "+(refused?"refusal":"success")+" then fresh "+fresh,async t=>{
+  const {p,dm,card,history,writes}=await mount(t,{width:1320,height:846});
+  signedPrivateCard(card,history);await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=scope=>scope.getByLabel("Build",{exact:true});
+  await button(row,"Choose build").click();await field(row).selectOption({label:"A"});
+  await button(row,"Open").click();await button(panel,"Choose build").click();
+  await field(panel).selectOption({label:"B"});
+  const held=Promise.withResolvers(),attempts=[],reason="Please review this choice.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="respond")return route.fallback();
+    if(attempts.push(body)===1){
+      await held.promise;
+      if(refused)return route.fulfill({status:422,json:{error:reason}});
+    }
+    return route.fulfill({json:{event:card.event,submitted:true}});
+  });
+  await button(panel,"Send privately").click();
+  await panel.getByText("Sending privately…",{exact:true}).waitFor();
+  const send=await button(row,"Send privately").elementHandle();
+  assert.ok(await send.isDisabled());await send.scrollIntoViewIfNeeded();
+  const r=await send.boundingBox(),point=[r.x+r.width/2,r.y+r.height/2];
+  const hit=()=>send.evaluate((el,xy)=>el.isConnected&&el.contains(document.elementFromPoint(...xy)),point);
+  assert.ok(await hit());await p.mouse.move(...point);await p.mouse.down();
+  held.resolve();await panel.getByText(refused?reason:"Sent privately.",{exact:true}).waitFor();
+  assert.ok(await send.isEnabled());assert.ok(await hit());await p.mouse.up();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.equal(attempts.length,1);assert.equal(await field(row).evaluate(el=>el.selectedOptions[0]?.label),"A");
+  const next=button(row,refused?"Send privately":"Send another privately");
+  if(fresh==="click")await next.click();else await next.press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(attempts.map(b=>[b.event,b.stamp,b.button,b.values]),
+    ["B","A"].map(build=>[card.event,card.stamp,"choose",{build}]));
+  assert.notEqual(attempts[0].request_id,attempts[1].request_id);assert.deepEqual(writes,[]);
+});
+
+for(const change of ["sent","revoked","stamp"])
+test("Private response · only a receipt update preserves the unsent Apps answer · "+change,async t=>{
+  const {p,dm,card,history,channel,requests,writes,state}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;
+  card.actions.push({...card.actions[0],id:"defer",label:"Review later"});await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=root=>root.getByLabel("Build",{exact:true}),sent=()=>requests.filter(r=>r.action==="respond");
+  await p.fill("#draft","Separate chat draft");
+  await button(row,"Choose build").click();await field(row).selectOption({label:"A"});
+  await button(row,"Open").click();await button(panel,"Review later").click();
+  await field(panel).selectOption({label:"B"});
+  state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+  await button(row,"Send privately").click();await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(await field(panel).evaluate(el=>el.selectedOptions[0]?.label),"B");
+
+  card.sent=true;
+  if(change==="revoked"){card.can_respond=false;card.actions=[];}
+  if(change==="stamp")card.stamp="new-stamp";
+  const check=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="shared");
+  channel.app_revision++;await p.clock.fastForward(6600);
+  const response=await check;await response.finished();
+  assert.equal((await response.json()).items[0].sent,true);
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.deepEqual(sent().map(r=>[r.button,r.values]),[["choose",{build:"A"}]]);
+  assert.equal(await field(panel).count(),change==="sent"?1:0);
+  if(change==="sent"){
+    assert.equal(await field(panel).evaluate(el=>el.selectedOptions[0]?.label),"B");
+    await button(panel,"Send another privately").click();
+    await panel.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.equal(sent().length,2);assert.notEqual(sent()[0].request_id,sent()[1].request_id);
+    assert.deepEqual([sent()[1].button,sent()[1].values],["defer",{build:"B"}]);
+  }
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
+for(const field of [true,false])test("Private response · held Enter cannot submit from "+(field?"a text field":"Send privately"),async t=>{
+  const {p,dm,card,history,requests,writes,state}=await mount(t);signedPrivateCard(card,history);
+  const schema=card.actions[0].inputSchema;
+  // Both forms are valid immediately, including the required string which may be blank.
+  if(field)delete schema.properties.build.enum;
+  else{schema.properties={};schema.required=[];}
+  state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+  const sent=()=>requests.filter(r=>r.action==="respond");
+  await dm();
+  const row=p.locator('#messages [data-message="39"]');
+  const target=field?row.getByLabel("Build",{exact:true}):button(row,"Send privately");
+  await button(row,"Choose build").focus();await p.keyboard.down("Enter");
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  assert.deepEqual(sent(),[]);
+  assert.equal(await target.and(p.locator(":focus")).count(),1);
+  if(field)await p.keyboard.type("Build A");
+  await p.keyboard.press("Enter");
+  await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(sent().map(r=>[r.event,r.stamp,r.button,r.values]),[[39,"signed-private-card","choose",field?{build:"Build A"}:{}]]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,1180])test("Chat reader · a newer scroll survives a shrinking message at "+width,async t=>{
+  const {p,dm,card,history,requests,state}=await mount(t,{width});signedPrivateCard(card,history);
+  const reply=Promise.withResolvers();
+  state.hook=body=>body.action==="respond"?reply.promise:undefined;
+  t.after(()=>reply.resolve({event:card.event,submitted:true}));
+  await dm();
+  const row=p.locator('#messages [data-message="39"]');
+  await row.getByRole("button",{name:"Choose build",exact:true}).press("Enter");
+  await row.getByLabel("Build",{exact:true}).selectOption({label:"B"});
+  await row.getByRole("button",{name:"Send privately",exact:true}).press("Enter");
+  const pending=row.getByText("Sending privately…",{exact:true});
+  await pending.waitFor();
+  // Reserve space below the receipt, as a form does before collapsing.
+  // The reader scrolls to an earlier part of the same log in the
+  // same turn as the collapse, before the resize observer can run.
+  const settle=()=>row.evaluate(el=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});
+    observer.observe(el);
+  }));
+  await pending.evaluate(el=>{
+    const space=document.createElement("div");
+    space.id="reserved-space";space.style.height="220px";el.after(space);
+  });
+  await settle();
+  const pane=p.locator("#messages");
+  await pane.evaluate(el=>el.scrollTop=el.scrollHeight-el.clientHeight-80);
+  await settle();
+  const before=await pending.evaluate(el=>{
+    const box=document.getElementById("messages"),top=box.scrollTop;
+    document.getElementById("reserved-space").remove();
+    const limit=box.scrollHeight-box.clientHeight;
+    box.scrollTop+=el.getBoundingClientRect().top-box.getBoundingClientRect().bottom+5;
+    const r=el.getBoundingClientRect(),edge=box.getBoundingClientRect().bottom;
+    const chosen=box.scrollTop;
+    return {top,limit,chosen,clipped:r.top<edge&&r.bottom>edge,focused:el===document.activeElement};
+  });
+  assert.ok(before.top>before.limit&&before.limit>before.chosen&&before.clipped&&before.focused,JSON.stringify(before));
+  await settle();
+  assert.equal(await pane.evaluate(el=>el.scrollTop),before.chosen);
+  reply.resolve({event:card.event,submitted:true});
+  await row.getByText("Sent privately.",{exact:true}).waitFor();await settle();
+  assert.equal(await pane.evaluate(el=>el.scrollTop),before.chosen);
+  assert.equal(requests.filter(r=>r.action==="respond").length,1);
+});
+
 for(const width of [320,1180])test("Agent-authored private DM form uses the ordinary chat response and exact retry at "+width,async t=>{
   const {p,dm,card,history,requests,writes,state}=await mount(t,{width});signedPrivateCard(card,history);
   const delivered=new Map();let lost=true;
@@ -1256,9 +3474,14 @@ for(const width of [320,1180])test("Agent-authored private DM form uses the ordi
   const messages=p.locator("#messages");
   await messages.hover();
   const bottom=await messages.evaluate(el=>el.scrollTop);
+  await messages.evaluate((el,start)=>{
+    el.addEventListener("scrollend",()=>{
+      if(el.scrollTop<start-300)window.privateReadSettled=true;
+    });
+  },bottom);
   await p.mouse.wheel(0,-500);
   await p.waitForFunction(bottom=>document.querySelector("#messages").scrollTop<bottom-300,bottom);
-  await p.waitForTimeout(150);
+  await p.waitForFunction(()=>window.privateReadSettled);
   const readPosition=await messages.evaluate(el=>el.scrollTop);
   assert.ok(await pending.evaluate(el=>el.getBoundingClientRect().top>=document.querySelector("#messages").getBoundingClientRect().bottom));
   receipt.resolve({error:"lost-receipt"});await retry.waitFor();
@@ -1288,9 +3511,43 @@ for(const width of [320,1180])test("Agent-authored private DM form uses the ordi
   assert.deepEqual(writes,[]);
 });
 
+for(const panelSend of [false,true])
+test("Private response · chat keeps the inline answer after a receipt from "+(panelSend?"Apps":"another session"),async t=>{
+  const {p,dm,card,channel,history,requests,writes,state}=await mount(t,{width:1180,height:760});
+  signedPrivateCard(card,history);card.sent=false;delete card.actions[0].inputSchema.properties.build.enum;
+  state.hook=b=>b.action==="respond"?{event:card.event,submitted:true}:undefined;
+  const sent=()=>requests.filter(b=>b.action==="respond");
+  await dm();await p.fill("#draft","Separate chat draft");
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host");
+  const field=scope=>scope.getByLabel("Build",{exact:true}),inline=field(row);
+  await button(row,"Choose build").click();await inline.fill("Alpha");
+  await button(row,"Send privately").waitFor();
+  if(panelSend){
+    await button(row,"Open").click();await button(panel,"Choose build").click();
+    await field(panel).fill("Beta");await button(panel,"Send privately").click();
+    await panel.getByText("Sent privately.",{exact:true}).waitFor();
+    await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+    // The inline button already reflects the local receipt. A nearby post
+    // marks when the chat has actually rendered the server's projection.
+    history.at(-2).body="The build report is ready.";
+  }
+  await inline.evaluate(el=>{el.focus();el.setSelectionRange(1,4,"backward");});
+  card.sent=true;channel.app_revision++;await p.clock.fastForward(6500);
+  if(panelSend)await p.locator('#messages [data-message="38"]').getByText(history.at(-2).body,{exact:true}).waitFor();
+  const again=button(row,"Send another privately");await again.waitFor();
+  assert.deepEqual(await inline.evaluate(el=>[el.value,el===document.activeElement,el.selectionStart,el.selectionEnd,el.selectionDirection]),
+    ["Alpha",true,1,4,"backward"]);
+  assert.equal(sent().length,panelSend?1:0);
+  await again.press("Enter");await row.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.deepEqual(sent().map(b=>b.values),panelSend?[{build:"Beta"},{build:"Alpha"}]:[{build:"Alpha"}]);
+  assert.ok(sent().every(b=>b.event===card.event&&b.stamp===card.stamp&&b.button==="choose"));
+  if(panelSend)assert.notEqual(sent()[0].request_id,sent()[1].request_id);
+  assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
 for(const [width,height,scale,mode] of [[320,340,1,"wheel"],[1180,340,1,"wheel"],[320,340,2,"wheel"],[568,300,2,"wheel"],
-  [320,340,1,"boundary"],[1180,340,1,"boundary"],[320,340,1,"pointer"],[1180,340,1,"newer"],
-  [320,340,1,"refocus"],[1180,340,1,"refocus"],[320,340,1,"key"]])test("Signed DM pending receipt · "+mode+" at "+width+"x"+height+" text="+scale,async t=>{
+  [320,340,1,"boundary"],[1180,340,1,"boundary"],[320,340,1,"pointer"],[320,340,2,"tap"],[1180,340,1,"newer"],
+  [320,180,1,"tap"],[320,390,1,"shorter"],[320,340,1,"refocus"],[1180,340,1,"refocus"],[320,340,1,"key"]])test("Signed DM pending receipt · "+mode+" at "+width+"x"+height+" text="+scale,async t=>{
   const {p,dm,card,history,requests,writes,state}=await mount(t,{width,height});signedPrivateCard(card,history);await dm();
   const row=p.locator('#messages [data-message="39"]'),pane=p.locator("#messages"),draft=p.locator("#draft");
   await row.getByRole("table").waitFor();await draft.fill("Keep this separate draft.");
@@ -1307,7 +3564,8 @@ for(const [width,height,scale,mode] of [[320,340,1,"wheel"],[1180,340,1,"wheel"]
   state.hook=body=>{if(body.action!=="respond")return;started.resolve();return completion.promise;};
   await choose.focus();await p.keyboard.press("Enter");await field.selectOption({label:"B"});
   if(mode==="pointer")await send.click();
-  else{await p.keyboard.press("Tab");assert.ok(await send.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");}
+  else if(mode==="tap")await send.tap();
+  else{await nextAction(p);assert.ok(await send.evaluate(el=>el===document.activeElement));await p.keyboard.press("Enter");}
   await started.promise;await notice.getByText("Sending privately…",{exact:true}).waitFor();
   const geometry=target=>target.evaluate(el=>{
     const pane=document.querySelector("#messages"),pr=pane.getBoundingClientRect(),r=el.getBoundingClientRect(),
@@ -1315,11 +3573,14 @@ for(const [width,height,scale,mode] of [[320,340,1,"wheel"],[1180,340,1,"wheel"]
     return {focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
       full:r.top>=top-.5&&r.bottom<=bottom+.5,y:pane.scrollTop,limit:pane.scrollHeight-pane.clientHeight,slack:bottom-r.bottom};
   });
+  if(mode==="shorter")await resizeViewport(p,width,180);
+  if(mode==="shorter"||mode==="tap")await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   const before=await geometry(notice);assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
   const moving=mode==="wheel"||mode==="key";
   if(moving||mode==="boundary"){
     await pane.evaluate((el,key)=>{window.receiptGesture=false;el.addEventListener(key?"keydown":"wheel",e=>receiptGesture=e.isTrusted,{once:true,capture:true});},mode==="key");
-    if(mode==="key")await p.keyboard.press("ArrowUp");
+    // Hold through the first native scroll frame, as in cloud_portal.
+    if(mode==="key")await scrollUp(p);
     else{
       // Keep the entire pending status in view, with only a small reading
       // margin. A later Retry is taller, but must not steal this viewport.
@@ -1347,7 +3608,7 @@ for(const [width,height,scale,mode] of [[320,340,1,"wheel"],[1180,340,1,"wheel"]
   if(mode==="newer")assert.ok(await draft.evaluate(el=>el===document.activeElement));
   else if(mode==="refocus"){
     assert.ok(await notice.evaluate(el=>el===document.activeElement));
-    await p.keyboard.press("Tab");assert.ok(await retry.evaluate(el=>el===document.activeElement));
+    await nextAction(p);assert.ok(await retry.evaluate(el=>el===document.activeElement));
   }else{
     assert.ok(after.focus,JSON.stringify(after));
     if(moving)assert.equal(after.y,chosen.y,JSON.stringify({before,chosen,after}));
@@ -1355,6 +3616,66 @@ for(const [width,height,scale,mode] of [[320,340,1,"wheel"],[1180,340,1,"wheel"]
   }
   const responses=requests.filter(r=>r.action==="respond");assert.equal(responses.length,1);
   assert.deepEqual([responses[0].event,responses[0].stamp,responses[0].button,responses[0].values],[39,"signed-private-card","choose",{build:"B"}]);
+  if(mode==="tap"){
+    const second=Promise.withResolvers();t.after(()=>second.resolve({error:"Lost retry receipt"}));
+    state.hook=body=>body.action==="respond"?second.promise:undefined;
+    await retry.tap();await notice.getByText("Sending privately…",{exact:true}).waitFor();
+    assert.ok(await notice.evaluate(el=>el===document.activeElement));
+    second.resolve({error:"Lost retry receipt"});await retry.waitFor();
+    const repeated=await geometry(retry);
+    assert.ok(repeated.focus&&repeated.hit&&repeated.full,JSON.stringify(repeated));
+    assert.deepEqual(requests.filter(r=>r.action==="respond"),[responses[0],responses[0]]);
+  }
+  assert.equal(await draft.inputValue(),"Keep this separate draft.");assert.deepEqual(writes,[]);
+});
+
+for(const [height,dir,early,large,change] of [[180,"ltr",false],[240,"rtl",true],[180,"rtl",false,true],
+  [181,"ltr",false,true,"sent"],[340,"rtl",false,true,"resize"]])
+test("Signed DM receipt · a second tap at Send stays on the receipt at "+height+" "+dir,async t=>{
+  const {p,dm,card,history,requests,writes,state}=await mount(t,{width:320,height});signedPrivateCard(card,history);await dm();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const row=p.locator('#messages [data-message="39"]'),draft=p.locator("#draft"),notice=row.locator(".ap-card>[role=status]"),
+    send=row.getByRole("button",{name:"Send privately",exact:true}),retry=row.getByRole("button",{name:"Retry same response",exact:true});
+  await row.getByRole("table").waitFor();await draft.fill("Keep this separate draft.");
+  if(large)await row.evaluate(()=>{
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+    sheet.insertRule(".ap-card .ap-btn{font-size:28px!important}",sheet.cssRules.length);
+    sheet.insertRule(".ap-card [role=status]{font-size:26px!important}",sheet.cssRules.length);
+  });
+  await row.getByRole("button",{name:"Choose build",exact:true}).press("Enter");await row.getByLabel("Build",{exact:true}).selectOption({label:"B"});
+  const first=Promise.withResolvers(),lost={error:"Synthetic lost receipt"};t.after(()=>first.resolve(lost));
+  let attempts=0;state.hook=body=>body.action!=="respond"?undefined:++attempts===1?first.promise:{event:card.event,submitted:true};
+  await send.scrollIntoViewIfNeeded();const button=await send.boundingBox();
+  const x=button.x+(early?2:button.width/2),y=button.y+button.height/2;
+  if(change==="sent")first.resolve({event:card.event,submitted:true});
+  await p.touchscreen.tap(x,y);
+  if(change==="sent")await notice.getByText("Sent privately.",{exact:true}).waitFor();
+  else if(early){first.resolve(lost);await retry.waitFor();}
+  else await notice.getByText("Sending privately…",{exact:true}).waitFor();
+  await p.touchscreen.tap(x,y);
+  assert.ok(await notice.evaluate(el=>el.contains(document.activeElement)));
+  assert.equal(await p.locator(".apps-host").isVisible(),false);
+  if(change==="resize")await resizeViewport(p,320,180);
+  if(change)assert.ok(await notice.evaluate(async el=>{
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+    const {elementPlacement}=await import("/ui.js");
+    return el===document.activeElement&&elementPlacement(el)?.full;
+  }));
+  if(change==="sent"){
+    await row.getByRole("button",{name:"Open",exact:true}).tap();await p.locator(".apps-host").waitFor();
+    await p.keyboard.press("Escape");await p.locator(".apps-host").waitFor({state:"hidden"});
+    assert.equal(attempts,1);assert.equal(await draft.inputValue(),"Keep this separate draft.");assert.deepEqual(writes,[]);
+    return;
+  }
+  first.resolve(lost);await retry.waitFor();
+  const area=await retry.boundingBox();assert.ok(area.width>=44&&area.height>=44);
+  assert.ok(area.x>=button.x+button.width||area.x+area.width<=button.x);
+  assert.ok(await retry.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  assert.equal(attempts,1);
+  await retry.tap();await notice.getByText("Sent privately.",{exact:true}).waitFor();
+  const sent=requests.filter(r=>r.action==="respond");assert.equal(sent.length,2);assert.deepEqual(sent[1],sent[0]);
   assert.equal(await draft.inputValue(),"Keep this separate draft.");assert.deepEqual(writes,[]);
 });
 
@@ -1382,7 +3703,7 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
     return {focus:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
       full:r.top>=top-.5&&r.bottom<=bottom+.5,y:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight,top:r.top,bottom:r.bottom,paneTop:top,paneBottom:bottom};
   });
-  await choose.focus();await p.keyboard.press("Enter");await field.selectOption({label:"B"});await p.keyboard.press("Tab");
+  await choose.focus();await p.keyboard.press("Enter");await field.selectOption({label:"B"});await nextAction(p);
   const origin=await geometry(send);assert.ok(origin.focus&&origin.full&&origin.hit,JSON.stringify(origin));
   await pane.evaluate(el=>{window.signedResizeTrace={reveals:[],wheel:[]};el.addEventListener("wheel",e=>{if(e.isTrusted)signedResizeTrace.wheel.push(e.deltaY);},{capture:true,passive:true});
     const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this)&&this.closest(".ap-card"))signedResizeTrace.reveals.push(this.textContent);return original.apply(this,args);};});
@@ -1404,12 +3725,15 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
     await pane.hover();await p.mouse.wheel(0,-70);await p.waitForFunction(y=>document.querySelector(".apps-host .ap-scroll").scrollTop<y-30,parked.y);await p.waitForTimeout(180);
   }
   if(newer||refocus){
-    for(let i=0;i<5&&!await close.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+    for(let i=0;i<5&&!await close.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
     assert.ok(await close.evaluate(el=>el===document.activeElement));
     if(refocus){await notice.click();assert.ok(await notice.evaluate(el=>el===document.activeElement));}
   }
   await p.evaluate(()=>signedResizeTrace.reveals.length=0);
-  if(!clipped){await p.setViewportSize({width:320,height:340});await p.waitForTimeout(180);}
+  if(!clipped){
+    await resizeViewport(p,320,340);
+    await p.waitForTimeout(180);
+  }
   const resized=await geometry(notice);
   if(newer)assert.ok(await close.evaluate(el=>el===document.activeElement));
   else if(readerBefore||refocus||clipped)assert.ok(resized.focus,JSON.stringify({parked,resized}));
@@ -1423,7 +3747,7 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
   completion.resolve(retrying?{event:card.event,submitted:true}:{error:"Synthetic lost receipt"});const target=retrying?box.getByText("Sent privately.",{exact:true}):retry;
   await target.waitFor();const after=await geometry(target),trace=await p.evaluate(()=>signedResizeTrace);console.log("SIGNED_CARD_OWNED_RESIZE",JSON.stringify({mode,origin,parked,resized,chosen,after,trace}));
   if(newer){assert.ok(await close.evaluate(el=>el===document.activeElement));assert.deepEqual(trace.reveals,[]);}
-  else if(refocus){assert.ok(await notice.evaluate(el=>el===document.activeElement));assert.deepEqual(trace.reveals,[]);await p.keyboard.press("Tab");assert.ok(await retry.evaluate(el=>el===document.activeElement));}
+  else if(refocus){assert.ok(await notice.evaluate(el=>el===document.activeElement));assert.deepEqual(trace.reveals,[]);await nextAction(p);assert.ok(await retry.evaluate(el=>el===document.activeElement));}
   else{
     assert.ok(after.focus,JSON.stringify(after));
     if(mode==="inline reader after resize"||readerBefore||clipped){assert.deepEqual(trace.reveals,[]);assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));}
@@ -1437,7 +3761,8 @@ for(const mode of ["inline resize","inline reader after resize","full resize","f
 for(const [role,width,to,mode] of [
   ["owner",320,568,"wheel"],["owner",1320,320,"wheel return"],["owner",1320,320,"stationary"],
   ["owner",320,568,"stationary"],["participant",320,568,"wheel"],["participant",1320,320,"wheel return"],
-  ["participant",1320,320,"stationary"],["owner",320,568,"newer"],["owner",1320,320,"refocus"]
+  ["participant",1320,320,"stationary"],["owner",320,568,"newer"],["owner",1320,320,"refocus"],
+  ["participant",320,568,"shared"],["owner",320,568,"shared away"],["owner",320,568,"shared return"]
 ])test("Chooser pending reader rotation · "+role+" "+width+"→"+to+" "+mode,async t=>{
   const {p,dm,state,app,requests,writes,channel}=await mount(t,{role,width,height:240});if(role==="owner")await dm();
   const items=[app,...Array.from({length:7},(_,i)=>({...app,id:"rotation-fixture-"+i,name:"App "+(i+1)}))];let gate;
@@ -1446,7 +3771,7 @@ for(const [role,width,to,mode] of [
   const selector=role==="owner"?"#send":".ph-main",draft=p.locator(role==="owner"?"#draft":".ph-main textarea");await draft.fill("Unsent synthetic draft");
   await p.locator(selector+" .apps-add").press("Enter");
   const chooser=p.locator(".apps-chooser"),search=chooser.getByRole("searchbox"),list=chooser.locator(".apps-found"),rows=list.locator(".apps-result");
-  await rows.nth(1).waitFor();await search.press("ArrowDown");await p.keyboard.press("Tab");
+  await rows.nth(1).waitFor();await search.press("ArrowDown");await nextAction(p);
   assert.ok(await rows.nth(1).evaluate(el=>el===document.activeElement));await rows.nth(1).scrollIntoViewIfNeeded();
   const measure=()=>chooser.evaluate(async e=>{
     const {elementPlacement}=await import("/ui.js"),l=e.querySelector(".apps-found"),f=document.activeElement,r=f.getBoundingClientRect(),place=elementPlacement(f);
@@ -1478,8 +3803,13 @@ for(const [role,width,to,mode] of [
     await wheel(0);const reader=await measure();assert.equal(reader.menuY,0);
     assert.ok(reader.wheels.length>=(mode==="wheel return"?2:1)&&reader.wheels.every(Boolean));
   }
-  if(mode==="newer"||mode==="refocus"){
-    await p.keyboard.press("Tab");assert.match((await measure()).focus,/apps-browse/);
+  if(mode==="newer"||mode==="refocus"||mode.startsWith("shared")){
+    await nextAction(p);assert.match((await measure()).focus,/apps-browse/);
+    if(mode.startsWith("shared")){
+      await nextAction(p);assert.match((await measure()).focus,/apps-shared/);
+      if(mode!=="shared")await wheel(0);
+      if(mode==="shared return")await wheel(parked.menuMax);
+    }
     if(mode==="refocus"){await list.locator("small").click();assert.equal((await measure()).focus,"SMALL");}
   }
   const chosen=await measure();
@@ -1507,7 +3837,17 @@ for(const [role,width,to,mode] of [
     assert.equal(after.name,"Renamed exact app");assert.ok(after.full&&after.hit&&after.rect[0]>=after.menu[0]&&after.rect[1]<=after.menu[1],JSON.stringify(after));
   }else{
     assert.deepEqual(after.reveals,[]);
-    if(mode==="newer")assert.match(after.focus,/apps-browse/);else assert.equal(after.focus,"INPUT");
+    if(mode==="refocus")assert.equal(after.focus,"INPUT");
+    else{
+      assert.equal(after.focus,mode==="newer"?"apps-browse":"apps-shared");
+      if(mode==="shared away"){
+        assert.equal(after.menuY,0);assert.equal(after.hit,false);
+        await p.keyboard.press("Enter");await p.clock.runFor(100);
+        const shown=await measure();
+        assert.ok(shown.full&&shown.hit&&shown.focus===after.focus);
+        assert.ok(await chooser.isVisible());assert.deepEqual(writes,[]);
+      }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+    }
   }
 });
 
@@ -1552,7 +3892,7 @@ for(const [width,missing] of [[320,false],[1180,false],[320,true]])test("A chang
 });
 
 const conflictCases=["owner","participant"].flatMap(role=>[320,1180].flatMap(width=>
-  ["review","newer focus","close view"].map(mode=>[role,width,mode])));
+  ["review","newer focus","close view","pending forward","pending reverse","pending wait"].map(mode=>[role,width,mode])));
 conflictCases.push(["owner",320,"newer Back"],["participant",1180,"newer Back"],
   ["owner",1180,"newer Expand"],["participant",1180,"newer Expand"]);
 for(const [role,width,mode] of conflictCases)
@@ -1590,10 +3930,26 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   await enable.focus();await p.keyboard.press("Enter");await checking.promise;
   await panel.getByRole("status").filter({hasText:refusal}).waitFor();
   assert.equal(saves.length,1);assert.equal(saves[0].preference_stamp,"reviewed-grant-old");
-  if(mode!=="review"){
+  const destination=()=>panel.evaluate(root=>{
+    const el=document.activeElement;
+    if(el===document.body&&!document.hasFocus())return "browser";
+    if(!document.hasFocus()||!root.contains(el)||el.matches(":disabled")||!el.matches(":focus-visible"))return null;
+    return el.dataset.panelControl||[root,...root.querySelectorAll(".ap-panel,.ap-top,.ap-tabs,.ap-scroll,.ap-content,.ap-bar")].find(node=>node===el)?.className;
+  });
+  let departure;
+  if(mode.startsWith("pending")){
+    const notice=panel.getByRole("status").filter({hasText:refusal});
+    assert.ok(await notice.evaluate(el=>el===document.activeElement&&el.tabIndex===-1&&document.hasFocus()));
+    if(mode!=="pending wait"){
+      await p.keyboard.press(mode==="pending reverse"?"Shift+Tab":"Tab");
+      departure=await destination();assert.ok(departure,"One native key must reach a panel control or leave the document");
+    }
+  }else if(mode!=="review"){
     // Move native keyboard focus during the held authorization read, not
     // by assigning focus to the intended newer control after settlement.
-    for(let i=0;i<12&&!await newer.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+    // The header precedes the disabled control. Tab past the last
+    // action can put keyboard focus in the browser's own toolbar.
+    for(let i=0;i<12&&!await newer.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
     assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
     if(mode==="close view"){await p.keyboard.press("Enter");await panel.waitFor({state:"hidden"});}
   }
@@ -1608,6 +3964,8 @@ test("A changed app permission retains the exact conflict and newer choice · "+
     await panel.getByText(/You can run privately\. Sharing is unavailable\./).waitFor();
     await p.waitForFunction(()=>[...document.querySelectorAll(".apps-host button")].some(b=>b.textContent==="Enable app"&&!b.disabled));
     if(mode.startsWith("newer"))assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Keep the actual newer header focus across the refreshed app");
+    if(departure)assert.equal(await destination(),departure,"The permission check must respect the newer focus");
+    if(mode==="pending wait")assert.ok(await panel.locator(".ap-heading").evaluate(el=>el===document.activeElement));
     const status=panel.getByRole("status").filter({hasText:refusal});
     assert.equal(await status.count(),1,"Current changed permission must keep the explicit rejected-gesture reason");
     assert.ok(await status.isVisible());
@@ -1617,6 +3975,55 @@ test("A changed app permission retains the exact conflict and newer choice · "+
   assert.equal(saves.length,2);assert.equal(saves[1].preference_stamp,"reviewed-grant-current");
   assert.equal(await panel.getByRole("status").filter({hasText:refusal}).count(),0,"A later deliberate choice retires the old refusal");
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
+});
+
+
+for(const role of ["owner","participant"])for(const width of [320,1180])for(const mode of ["wait","Back","Expand app","Close Apps","depart"])
+for(const lost of [false,true])
+test("Accepted app preference keeps actual newer focus · "+role+" "+width+" "+mode+(lost?" after response loss":""),async t=>{
+ const {p,app,state,requests,writes}=await mount(t,{role,width,height:640});app.enabled=false;app.preference_stamp="accepted-grant-current";
+ const panel=p.locator(".apps-host"),enable=button(p,"Enable app"),find=button(p,"Find & apps");
+ if(role==="participant"&&width===320&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+ await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");await enable.waitFor();
+ const held=Promise.withResolvers(),started=Promise.withResolvers();const saves=[];t.after(()=>held.resolve());
+ const save=async d=>{
+   saves.push(d);started.resolve();await held.promise;
+   app.enabled=d.enabled;
+   return {item:app};
+ };
+ const preference=req=>req.url().includes("op=apps")&&req.method()==="POST"&&req.postDataJSON()?.action==="preferences";
+ const response=lost?p.waitForEvent("requestfailed",preference):p.waitForResponse(r=>preference(r.request()));
+ const lookups=()=>requests.filter(d=>d.action==="catalog"&&d.query===app.id).length;
+ const before=lookups();
+ if(lost)await p.route("**/api/studio?op=apps",async route=>{
+   if(!preference(route.request()))return route.fallback();
+   await save(route.request().postDataJSON());
+   await route.abort("failed");
+ });
+ else state.hook=d=>d.action==="preferences"?save(d):null;
+ await enable.focus();await p.keyboard.press("Enter");await started.promise;
+ const status=panel.getByRole("status").filter({hasText:"Saving"});await status.waitFor();
+ assert.ok(await status.evaluate(e=>e===document.activeElement&&e.tabIndex===-1&&document.hasFocus()));
+ assert.equal(saves.length,1);assert.equal(saves[0].app,app.id);assert.equal(saves[0].revision,app.revision);assert.equal(saves[0].preference_stamp,"accepted-grant-current");assert.equal(saves[0].enabled,true);
+ let target;
+ if(mode!=="wait"){
+  target=button(p,mode==="depart"?"Close Apps":mode);
+  for(let i=0;i<12&&!await target.evaluate(e=>e===document.activeElement);i++)await nextAction(p,mode!=="Back"&&mode!=="Expand app");
+  assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+  if(mode==="depart"){await p.keyboard.press("Enter");await panel.waitFor({state:"hidden"});await p.evaluate(()=>window.__acceptedDeparture=document.activeElement);}
+ }
+ held.resolve();
+ if(lost)await response;else await (await response).finished();
+ if(mode==="depart"){
+   await p.clock.fastForward(200);await p.waitForTimeout(120);
+   assert.ok(await p.evaluate(()=>document.activeElement===window.__acceptedDeparture));assert.ok(await panel.isHidden());
+ }else{
+   await panel.getByText(/Enabled for you/).waitFor();
+   if(lost)assert.equal(lookups()-before,1,"Read the current grant once after losing the response");
+   if(mode==="wait")assert.ok(await panel.locator(".ap-heading").evaluate(e=>e===document.activeElement));
+   else assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Successful readback must keep the actual newer header focus");
+ }
+ assert.equal(saves.length,1);assert.equal(app.enabled,true);assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote","respond"].includes(d.action)));
 });
 
 for(const [role,width] of [["owner",320],["participant",1180]])for(const mode of ["current Pin","removed Pin","reversed Pin","newer Close"])
@@ -1650,9 +4057,10 @@ test("An enabled app conflict retains only the current newer control · "+role+"
   await follow.focus();await p.keyboard.press("Enter");await checking.promise;
   await panel.getByRole("status").filter({hasText:refusal}).waitFor();
   const newer=mode==="newer Close"?close:pin;
-  for(let i=0;i<24&&!await newer.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  for(let i=0;i<24&&!await newer.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
   assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"Genuine newer native header focus before readback");
   assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,subscribed:true,preference_stamp:"reviewed-grant-old"}]);
+  const previousSettings=await panel.locator(".ap-settings").elementHandle();
   held.resolve();await (await readback).finished();
   if(mode==="removed Pin"||mode==="reversed Pin"){
     if(mode==="removed Pin")await button(p,"Enable app").waitFor();else await button(p,"Unpin app").waitFor();
@@ -1661,7 +4069,10 @@ test("An enabled app conflict retains only the current newer control · "+role+"
     // A retired control must not become the opposite preference action.
     await p.keyboard.press("Enter");
   }else{
-    await panel.locator(".ap-settings").waitFor();
+    // The original settings are already visible when the response finishes.
+    // Wait for the new permission, then check focus without waiting for it.
+    await panel.locator(".ap-settings").filter({hasText:"No sharing permission"}).waitFor();
+    assert.ok(!await previousSettings.evaluate(el=>el.isConnected));
     assert.match(await panel.locator(".ap-settings").textContent(),/No sharing permission/);
     assert.ok(await newer.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),"The valid newer native header control must retain focus");
   }
@@ -1676,4 +4087,1263 @@ test("An enabled app conflict retains only the current newer control · "+role+"
     assert.equal(await status.count(),0,"Fresh deliberate current Pin retires the conflict");
   }
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
+});
+
+for(const result of ["saved","refused","access changed","lost reply"])
+test("App preference · reading above a pending save survives "+result,async t=>{
+  const {p,app,writes,requests}=await mount(t,{width:320,height:240});
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
+  app.enabled=true;app.preference_stamp="reviewed";
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await panel.locator(".ap-settings summary").press("Enter");
+  const follow=panel.locator(".ap-follow"),notice=panel.locator(".ap-follow + [role=status]");
+  const pending=Promise.withResolvers(),save=Promise.withResolvers(),refresh=Promise.withResolvers();
+  const saves=[];
+  t.after(()=>{save.resolve();refresh.resolve();});
+  await p.route("**/api/studio?op=apps",async route=>{
+    const b=route.request().postDataJSON();
+    if(b.action==="preferences"){
+      saves.push(b);pending.resolve();await save.promise;
+      if(result==="saved"){app.subscribed=true;return route.fulfill({json:{item:app}});}
+      if(result==="lost reply"){app.subscribed=true;return route.abort("failed");}
+      if(result==="refused")return route.fulfill({status:422,json:{error:"Try later."}});
+      app.preference_stamp="new";app.permissions.present=false;
+      return route.fulfill({status:409,json:{error:"App access changed."}});
+    }
+    if(saves.length&&b.action==="catalog"&&b.query===app.id)await refresh.promise;
+    return route.fallback();
+  });
+  await follow.press("Enter");await pending.promise;
+  await notice.filter({hasText:/Saving/}).waitFor();
+  const paint=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await paint();
+  const inspect=()=>pane.evaluate(area=>{
+    const b=area.getBoundingClientRect(),f=area.querySelector(".ap-follow");
+    const r=f.getBoundingClientRect(),s=f.nextElementSibling.getBoundingClientRect();
+    return {top:area.scrollTop,edge:r.top-b.bottom,height:r.height,hidden:s.top>=b.bottom};
+  });
+  const initial=await inspect(),box=await pane.boundingBox();
+  await pane.evaluate(area=>area.addEventListener("scrollend",()=>window.saveScrollEnded=true,{once:true}));
+  await p.mouse.move(box.x+20,box.y+box.height/2);
+  await p.mouse.wheel(0,Math.round(initial.edge+12));
+  await p.waitForFunction(()=>window.saveScrollEnded);await paint();
+  const chosen=await inspect();
+  assert.ok(chosen.top<initial.top&&chosen.hidden&&chosen.edge<0&&chosen.edge+chosen.height>0);
+  save.resolve();
+  if(result==="lost reply"){
+    await notice.filter({hasText:"Checking the current setting…"}).waitFor();await paint();
+    assert.equal((await inspect()).top,chosen.top);
+    refresh.resolve();
+  }
+  const expected=result==="saved"||result==="lost reply"?"Following shared updates.":
+    result==="refused"?"Try later.":"App access changed.";
+  await notice.filter({hasText:expected}).waitFor();await paint();
+  assert.equal((await inspect()).top,chosen.top);
+  assert.ok(await notice.evaluate(el=>el===document.activeElement));
+  refresh.resolve();
+  if(result==="access changed")await panel.locator(".ap-settings").filter({hasText:"No sharing permission"}).waitFor();
+  assert.deepEqual(saves.map(b=>b.preference_stamp),["reviewed"]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
+});
+
+for(const role of ["owner","participant"])
+for(const [width,height,large] of [[320,240],[1180,240],[360,600,true]])
+for(const input of large?["change while pressed","reverse while pressed","Follow settles during press","Unfollow settles during press"]:
+  ["Tab","click","held press","change while pressed"])
+for(const result of input==="Follow settles during press"?["saved","lost reply","refused","lost before save"]:["saved","lost reply"])
+test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+result+
+  (input==="Tab"?"":" · "+input)+(large?" at 2×":""),async t=>{
+  const {p,dm,pick,app,channel,requests,writes,state}=await mount(t,{role,width,height});
+  const pending=input.endsWith("settles during press");
+  const missing=result==="lost before save",failed=missing||result==="refused";
+  const refusal="You can’t follow this app until the provider restores access. Please try again later.";
+  const initial=input==="held press"||input==="reverse while pressed"||input.startsWith("Unfollow");
+  const label=on=>on?"Unfollow updates":"Follow updates";
+  app.preference_stamp="reviewed";app.subscribed=initial;
+  if(role==="owner")await dm();
+  await pick(role==="owner"?"#send":".ph-main");
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),follow=button(panel,label(initial));
+  assert.equal(await panel.evaluate(el=>el.matches(":modal")),width<600);
+  await panel.locator(".ap-settings summary").press("Enter");
+  if(!large&&role==="participant")await enlargeComposerText(p,1.5,".apps-host .ap-settings");
+  const saves=[],held=Promise.withResolvers(),before=requests.length;
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);await held.promise;
+    if("enabled" in body)return route.fulfill({status:403,json:{error:"Disable refused."}});
+    if(result==="refused")return route.fulfill({status:403,json:{error:refusal}});
+    if(missing)return route.abort("failed");
+    app.subscribed=body.subscribed;
+    return result==="lost reply"?route.abort("failed"):route.fulfill({json:{item:app}});
+  });
+  await follow.press("Enter");
+  const notice=panel.locator(".ap-follow + [role=status]:focus");
+  await notice.filter({hasText:/Saving/}).waitFor();
+  if(large){
+    await enlargeComposerText(p,2,".apps-host .ap-settings");
+    // A tall pane can start at the top. Read the enlarged notice first
+    // so the wheel below really does scroll away from it on both engines.
+    if(!pending)await notice.scrollIntoViewIfNeeded();
+  }
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  async function wheel(view,distance){
+    await p.mouse.move(view.x+20,view.y+view.height/2);
+    await pane.evaluate(el=>{
+      window.settingsSettled=false;
+      el.addEventListener("scrollend",()=>window.settingsSettled=true,{once:true});
+    });
+    await p.mouse.wheel(0,distance);
+    await p.waitForFunction(()=>window.settingsSettled);await paint();
+  }
+  await paint();
+  const status=on=>on?"Following shared updates.":"No longer following.";
+  const lookups=()=>requests.slice(before).filter(d=>d.action==="catalog"&&d.query===app.id).length;
+  async function settleFollow(){
+    const live=panel.locator(".ap-follow + [role=status]");
+    if(failed){
+      await p.clock.fastForward(2200);
+      await live.filter({hasText:"Still saving"}).waitFor();
+    }
+    held.resolve();
+    await button(panel,label(failed?initial:!initial)).waitFor();
+    if(failed){
+      const detail=live.getByRole("region",{name:"Save error"}).filter({hasText:missing?/connection/:refusal});
+      await detail.waitFor();
+      assert.ok(await detail.evaluate(el=>el.tabIndex===0&&el.scrollHeight>el.clientHeight));
+    }else await live.filter({hasText:status(!initial)}).waitFor();
+    await paint();
+    if(result==="lost reply"||missing)assert.ok(lookups()>0,"The lost reply required a matching read");
+  }
+  async function changeFollowing(on){
+    const prior=lookups();
+    app.subscribed=on;channel.app_revision++;await p.clock.fastForward(6500);
+    await button(panel,label(on)).waitFor();await paint();
+    assert.ok(lookups()>prior);
+  }
+  if(!pending){
+    assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await wheel(await pane.boundingBox(),-1800);
+    assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+    assert.ok(await notice.evaluate(el=>el.getBoundingClientRect().top>=el.closest(".ap-scroll").getBoundingClientRect().bottom));
+    await settleFollow();
+    assert.equal(await notice.count(),1);
+    assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+
+    // Another session reverses the choice under the same grant. The reader
+    // still needs a truthful status and stable controls in Settings.
+    await changeFollowing(initial);
+    const reading=await pane.evaluate(el=>[el.scrollTop,el.querySelector(".ap-follow + [role=status]:focus")?.textContent]);
+    if(result==="lost reply"&&!large){
+      await resizeViewport(p,width===320?1180:320,240);
+      await paint();
+      assert.equal(await panel.evaluate(el=>el.matches(":modal")),width!==320);
+      assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+      assert.equal(await notice.count(),1);
+    }
+    assert.deepEqual(reading,[0,status(initial)]);
+  }
+  const disable=button(panel,"Disable app"),base={action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed"};
+  const expected=[{...base,subscribed:!initial}];
+  if(input==="Tab"){
+    await nextAction(p);await paint();
+    assert.equal(await panel.locator(".ap-follow + [role=status]").count(),0);
+    assert.ok(await disable.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  }else{
+    // Scroll the button into view without moving focus. A locator click
+    // could silently retarget a button that moved during the press.
+    const view=await pane.boundingBox(),start=await disable.boundingBox();
+    await wheel(view,Math.round(start.y+start.height/2-view.y-view.height/2));
+    assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    const hit=el=>{
+      const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+      const port=el.closest(".ap-scroll").getBoundingClientRect();
+      return {x,y,inside:el.contains(document.elementFromPoint(x,y)),
+        full:b.top>=port.top&&b.bottom<=port.bottom&&b.left>=port.left&&b.right<=port.right};
+    };
+    assert.equal(await notice.count(),1);
+    const point=await disable.evaluate(hit);assert.ok(point.inside);
+    if(pending)assert.ok(point.full);
+    // A refresh already in flight can finish even during a short press.
+    let release,refreshed;
+    if(input.endsWith("while pressed")){
+      const started=Promise.withResolvers();
+      release=Promise.withResolvers();t.after(()=>release.resolve());
+      state.hook=async request=>{
+        if(request.action==="catalog"&&request.query===app.id){
+          started.resolve();await release.promise;
+        }
+      };
+      refreshed=changeFollowing(!initial);
+      await Promise.race([started.promise,refreshed]);
+    }
+    await p.mouse.move(point.x,point.y);
+    if(input==="click")await p.mouse.click(point.x,point.y);
+    else{
+      await p.mouse.down();await paint();
+      if(pending){
+        // The original save finishes with the pointer already down on Disable.
+        assert.deepEqual(await disable.evaluate(hit),point);
+        await settleFollow();
+        assert.deepEqual(saves,expected,"Disable must wait for pointerup");
+      }else if(release){
+        assert.deepEqual(await disable.evaluate(hit),point);
+        const rowHeights=()=>panel.locator(".ap-follow, .ap-follow + [role=status]").evaluateAll(
+          rows=>rows.map(el=>el.getBoundingClientRect().height));
+        const heights=await rowHeights();
+        release.resolve();await refreshed;
+        assert.equal(await panel.locator(".ap-follow + [role=status]").textContent(),status(!initial));
+        assert.deepEqual(await rowHeights(),heights);
+      }
+      const pressed=await disable.evaluate(hit);
+      await p.mouse.up();
+      assert.deepEqual(pressed,point);
+    }
+    await panel.getByText("Disable refused.",{exact:true}).waitFor();
+    expected.push({...base,enabled:false});
+  }
+  assert.deepEqual(saves,expected);
+  assert.deepEqual(writes,[]);assert.ok(requests.slice(before).every(d=>["catalog","shared"].includes(d.action)));
+});
+
+for(const [width,height,scale] of [[360,600,2],[360,240,2],[390,844,1]])
+for(const result of ["saved","refused"])
+test("App settings · Follow settles during Run privately press · "+width+"×"+height+" · "+result,async t=>{
+  const {p,dm,pick,app,requests,writes}=await mount(t,{width,height});
+  app.preference_stamp="reviewed";
+  await dm();await pick();
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),run=button(panel,"Run privately");
+  await panel.locator(".ap-settings summary").press("Enter");
+  await panel.locator(".ap-form input").first().fill("245");
+  const saves=[],held=Promise.withResolvers(),refusal="You can’t follow this app until the provider restores access. Please try again later.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);await held.promise;
+    if(result==="refused")return route.fulfill({status:403,json:{error:refusal}});
+    app.subscribed=body.subscribed;
+    return route.fulfill({json:{item:app}});
+  });
+  await button(panel,"Follow updates").press("Enter");
+  await panel.locator(".ap-follow + [role=status]").filter({hasText:/Saving/}).waitFor();
+  if(scale>1)await enlargeComposerText(p,scale,".apps-host .ap-settings");
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await paint();
+  const box=await pane.boundingBox(),start=await run.boundingBox();
+  const travel=Math.round(start.y+start.height/2-box.y-box.height/2);
+  if(travel>0&&await pane.evaluate(el=>el.scrollTop+el.clientHeight<el.scrollHeight)){
+    await p.mouse.move(box.x+22,box.y+box.height/2);
+    await pane.evaluate(el=>el.addEventListener("scrollend",()=>window.runScrollDone=true,{once:true}));
+    await p.mouse.wheel(0,travel+60);await p.waitForFunction(()=>window.runScrollDone);await paint();
+  }
+  // Release at the original coordinates, even if the message above the form grows.
+  const point=await run.evaluate(el=>{
+    const b=el.getBoundingClientRect(),view=document.querySelector(".apps-host .ap-scroll").getBoundingClientRect();
+    const x=b.x+b.width/2,y=b.y+b.height/2;
+    window.runPress=[];
+    for(const type of ["pointerdown","pointerup"])document.addEventListener(type,event=>{
+      window.runPress.push({type,at:[event.clientX,event.clientY],trusted:event.isTrusted,hit:el.contains(event.target)});
+    },{capture:true,once:true});
+    return {x,y,top:b.top,ready:!el.disabled&&el.contains(document.elementFromPoint(x,y))&&
+      b.top>=view.top&&b.bottom<=view.bottom&&b.left>=view.left&&b.right<=view.right};
+  });
+  assert.ok(point.ready);
+  const calls=()=>requests.filter(d=>d.action==="call").map(d=>[d.app,d.tool,d.arguments]);
+  await p.mouse.move(point.x,point.y);await p.mouse.down();await paint();
+  assert.equal(await run.evaluate(el=>el.getBoundingClientRect().top),point.top);
+  held.resolve();
+  if(result==="saved")await button(panel,"Unfollow updates").waitFor();
+  else await panel.getByText(refusal,{exact:true}).waitFor();
+  await paint();assert.deepEqual(calls(),[]);
+  await p.mouse.up();
+  const events=await p.evaluate(()=>window.runPress);
+  assert.deepEqual(events.map(e=>[e.type,e.trusted,e.hit]),[["pointerdown",true,true],["pointerup",true,true]]);
+  assert.deepEqual(events[0].at,events[1].at);
+  await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",subscribed:true}]);
+  assert.deepEqual(calls(),[[app.id,"check",{build:"245"}]]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width,height] of [["owner",320,180],["participant",360,600]])
+for(const mode of ["","reopened","reversed while away"])
+test("App settings · read the whole refusal and retry · "+role+(mode?" · "+mode:""),async t=>{
+  const {p,dm,pick,app,requests,writes,channel}=await mount(t,{role,width,height});
+  const closed=mode==="reopened",away=mode==="reversed while away";
+  app.preference_stamp="reviewed";
+  if(role==="owner")await dm();
+  await pick(role==="owner"?"#send":".ph-main");
+  const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");
+  const follow=button(panel,"Follow updates"),notice=panel.locator(".ap-follow + [role=status]");
+  const reason="You can’t follow this app until the provider restores access. Please try again later. Changes already saved won’t be lost.";
+  const held=Promise.withResolvers(),saves=[];
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1){
+      await held.promise;
+      return route.fulfill({status:403,json:{error:reason}});
+    }
+    app.subscribed=body.subscribed;
+    return route.fulfill({json:{item:app}});
+  });
+  await summary.press("Enter");await nextAction(p);
+  assert.ok(await follow.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await notice.filter({hasText:/Saving/}).waitFor();
+  await enlargeComposerText(p,2,".apps-host .ap-settings");
+  if(closed)await summary.press("Enter");
+  held.resolve();
+  const detail=notice.getByRole("region",{name:"Save error",includeHidden:true});
+  await detail.waitFor({state:"attached"});
+  if(closed){
+    assert.equal(await detail.isVisible(),false);
+    await summary.press("Enter");await nextAction(p);
+  }
+  await nextAction(p);
+  assert.ok(await detail.evaluate(el=>el===document.activeElement));
+  assert.equal(await detail.innerText(),reason);
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  if(away){
+    await paint();
+    const box=await detail.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await p.mouse.wheel(0,await detail.evaluate(el=>el.scrollHeight-el.clientHeight+40));
+  }else await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const el=document.activeElement;return el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;});
+  assert.ok(await detail.evaluate(el=>{
+    const r=document.createRange();r.selectNodeContents(el);
+    const last=Array.from(r.getClientRects()).at(-1);
+    const b=el.getBoundingClientRect(),port=el.closest(".ap-scroll").getBoundingClientRect();
+    return last.top>=Math.max(b.top,port.top)&&last.bottom<=Math.min(b.bottom,port.bottom);
+  }));
+  if(away){
+    // Keep keyboard focus in the refusal while reading above it in the outer pane.
+    const pane=panel.locator(".ap-scroll"),box=await pane.boundingBox();
+    assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await p.mouse.move(box.x+5,box.y+30);await p.mouse.wheel(0,-1800);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    await paint();assert.ok(await detail.evaluate(el=>el===document.activeElement));
+    app.subscribed=true;channel.app_revision++;await p.clock.fastForward(6500);
+    await button(panel,"Unfollow updates").waitFor();await paint();
+    assert.equal(await detail.count(),0);
+    assert.equal(await notice.innerText(),"Following shared updates.");
+    assert.ok(await notice.evaluate(el=>el===document.activeElement));
+    assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+  }
+  await nextAction(p);
+  assert.ok(await button(panel,"Disable app").evaluate(el=>el===document.activeElement));
+  if(away){
+    await paint();
+    assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",subscribed:true}]);
+    assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+    return;
+  }
+  await nextAction(p,true);await nextAction(p,true);
+  assert.ok(await follow.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await button(panel,"Unfollow updates").waitFor();
+  assert.equal(await detail.count(),0);
+  assert.equal(saves.length,2);assert.deepEqual(saves[1],saves[0]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>d.action==="call"));
+});
+
+for(const mode of ["touch","follow","scroll away","reason","reason scrolled away","failed read","failed read after Tab",
+  "focus while tools pending","reason refocused while tools pending","wheel back to top while tools pending",
+  "results while tools pending","long error while tools pending","enlarged error while tools pending"])
+test("App permission refusal stays readable through a refresh · "+mode,async t=>{
+  const wheelBack=mode==="wheel back to top while tools pending";
+  const results=mode==="results while tools pending",enlarged=mode==="enlarged error while tools pending";
+  const {p,app,requests,writes}=await mount(t,{width:320,height:wheelBack?160:results||enlarged?180:240});
+  const reason=mode.startsWith("reason"),late=mode.endsWith("tools pending");
+  const follow=mode==="follow"||reason||late;
+  const failed=mode.startsWith("failed"),panel=p.locator(".apps-host");
+  app.enabled=follow;app.preference_stamp="old";
+  const long=mode==="long error while tools pending";
+  const text="App access changed. Refresh Apps before changing this setting."+
+    (long?" Review the current sharing permissions for this application.".repeat(12):"");
+  const notice=panel.getByRole("status").filter({hasText:text}),close=button(panel,"Close Apps");
+  const saves=[],held=Promise.withResolvers(),checking=Promise.withResolvers();
+  const tools=Promise.withResolvers();
+  t.after(()=>{held.resolve();tools.resolve();});
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  if(follow)await panel.locator(".ap-settings summary").press("Enter");
+  const choice=button(panel,follow?"Follow updates":"Enable app");
+  await p.route("**/api/studio?op=apps",async route=>{
+    const b=route.request().postDataJSON();
+    if(late&&b.action==="tools"&&saves.length)await tools.promise;
+    if(b.action==="preferences"){
+      saves.push(b);app.preference_stamp="current";app.permissions.present=false;
+      return route.fulfill({status:409,json:{error:text}});
+    }
+    if(b.action==="catalog"&&b.query===app.id&&saves.length){
+      checking.resolve();await held.promise;
+      if(failed)return route.fulfill({status:503,json:{error:"Unavailable"}});
+    }
+    return route.fallback();
+  });
+  const readable=(element=notice)=>element.evaluate(e=>{
+    const r=e.getBoundingClientRect(),pane=e.closest(".ap-scroll").getBoundingClientRect();
+    return r.height>0&&r.top>=pane.top-0.5&&r.bottom<=pane.bottom+0.5&&
+      e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  if(mode==="touch")await choice.tap();else await choice.press("Enter");
+  await checking.promise;await notice.waitFor();
+  const pending=await readable();
+  if(reason){
+    await nextAction(p);
+    assert.ok(await notice.getByRole("region",{name:"Save error"}).evaluate(el=>el===document.activeElement));
+  }
+  if(mode==="failed read after Tab"){
+    for(let i=0;i<10&&!await close.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
+    assert.ok(await close.evaluate(e=>e===document.activeElement));
+  }
+  if(mode.endsWith("away")){
+    const pane=await panel.locator(".ap-scroll").boundingBox();
+    await p.mouse.move(pane.x+20,pane.y+pane.height/2);await p.mouse.wheel(0,-500);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+  }
+  const pane=panel.locator(".ap-scroll");
+  async function wheel(delta){
+    const box=await pane.boundingBox();
+    // Use the outer gutter, clear of the nested Save error region.
+    await p.mouse.move(box.x+5,box.y+box.height/2);
+    const before=await pane.evaluate(el=>{
+      window.refusalScrollDone=false;
+      el.addEventListener("scrollend",()=>window.refusalScrollDone=true,{once:true});
+      return el.scrollTop;
+    });
+    await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>window.refusalScrollDone&&document.querySelector(".apps-host .ap-scroll").scrollTop!==y,before);
+    return pane.evaluate(el=>el.scrollTop);
+  }
+  if(wheelBack){
+    // Leave the old view partway up, with its refusal out of view.
+    const prior=await pane.evaluate(el=>el.scrollTop);
+    assert.ok(prior>0);
+    assert.ok(await wheel(-Math.round(prior/2))>0);
+    assert.ok(!await readable());
+  }
+  const loading=late&&p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON()?.action==="tools");
+  held.resolve();
+  if(late){
+    // The refreshed app shows the refusal before it has finished loading the form.
+    await loading;
+    if(enlarged)await enlargeComposerText(p,2,".apps-host .ap-preference-refusal");
+    const target=wheelBack?panel.locator(".ap-heading"):results?button(panel,"My results"):
+      notice.getByRole("region",{name:"Save error"});
+    const control=await target.elementHandle();
+    const focused=()=>control.evaluate(el=>el===document.activeElement);
+    const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    await paint();
+    if(wheelBack){
+      assert.ok(await focused());
+      assert.ok(await pane.evaluate(el=>el.scrollTop===0&&el.scrollHeight>el.clientHeight));
+      assert.ok(await wheel(500)>0);assert.ok(await focused());
+      assert.equal(await wheel(-500),0);
+    }else{
+      for(let i=0;i<8&&!await focused();i++)await nextAction(p);
+    }
+    await paint();assert.ok(await focused());assert.ok(await readable(results?target:notice));
+    tools.resolve();
+    await panel.locator(".ap-form input").first().waitFor();await paint();
+    assert.ok(await focused(),"Keep focus on the same control when the form arrives");
+    if(wheelBack)assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+    assert.ok(await readable(results?target:notice),"Keep the reading position in view when the form arrives");
+    if(long||enlarged){
+      assert.ok(await control.evaluate(el=>el.scrollHeight>el.clientHeight));
+      await p.keyboard.press("End");
+      await p.waitForFunction(()=>{
+        const el=document.activeElement;
+        return el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;
+      });
+      assert.ok(await focused()&&await readable(target));
+      await p.keyboard.press("End");await paint();
+      assert.ok(await control.evaluate(el=>{
+        const range=document.createRange();range.selectNodeContents(el);
+        const last=Array.from(range.getClientRects()).at(-1);
+        const b=el.getBoundingClientRect(),port=el.closest(".ap-scroll").getBoundingClientRect();
+        return last.top>=Math.max(b.top,port.top)&&last.bottom<=Math.min(b.bottom,port.bottom);
+      }),"End exposes the entire final line above the form actions");
+    }
+  }
+  if(failed){
+    await button(panel,"Browse apps").waitFor();
+    const failure=panel.getByRole("status").filter({hasText:/Couldn’t load/});
+    await failure.waitFor();
+    assert.ok(await (mode==="failed read"?failure:close).evaluate(e=>e===document.activeElement));
+    assert.equal(await choice.count(),0);
+  }else if(follow)await panel.locator(".ap-settings").filter({hasText:"No sharing permission"}).waitFor();
+  else await panel.getByText(/Sharing is unavailable/).waitFor();
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  assert.equal(await notice.count(),1);assert.ok(pending,"Show the refusal while checking");
+  if(mode.endsWith("away"))assert.equal(await panel.locator(".ap-scroll").evaluate(e=>e.scrollTop),0);
+  else if(!results)assert.ok(await readable(),"Keep the refusal visible after refreshing the controls");
+  assert.deepEqual(saves.map(b=>b.preference_stamp),["old"]);
+  assert.equal(app.enabled,follow);assert.equal(app.subscribed,false);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
+});
+
+const accessRefusal="Check your membership and app access.";
+for(const [when,denial,height=118] of [["before"],["after"],
+  ["before","Enable refused. Ask the app owner to restore access."],["after","Enable refused."],
+  ...[118,132].flatMap(h=>[["before",accessRefusal,h],["after",accessRefusal,h]])])
+test("App permission refusal · disabled app · Tab to Save error "+when+" rotation"+(denial?" · retry Enable":"")+
+  (denial===accessRefusal?" · enlarged refusal at "+height:""),async t=>{
+  const {p,app,requests,writes}=await mount(t,{width:320,height:240});
+  app.preference_stamp="old";
+  const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary"),enable=button(panel,"Enable app");
+  const text="App access changed. Refresh Apps before changing this setting.";
+  const region=panel.getByRole("region",{name:"Save error"});
+  const saves=[],held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await summary.press("Enter");
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==="catalog"&&body.query===app.id&&saves.length===1)await held.promise;
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1){
+      app.enabled=false;app.preference_stamp="current";app.permissions.present=false;
+      return route.fulfill({status:409,json:{error:text}});
+    }
+    if(denial&&saves.length===2)return route.fulfill({status:403,json:{error:denial}});
+    app.enabled=body.enabled;
+    return route.fulfill({json:{item:app}});
+  });
+  await button(panel,"Follow updates").press("Enter");await region.waitFor();
+  held.resolve();await enable.waitFor();
+  assert.equal(await panel.locator(".ap-settings").count(),0);
+  await enlargeComposerText(p,2,".apps-host .ap-preference-refusal");
+  async function reach(){
+    for(let i=0;i<10&&!await region.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+    assert.ok(await region.evaluate(el=>el===document.activeElement));
+  }
+  if(when==="before")await reach();
+  await resizeViewport(p,320,height);
+  if(when==="after")await reach();
+  assert.equal(await region.innerText(),text);
+  // Wait for both scrollports to settle, including a repeated boundary key
+  // that can scroll the outer pane without moving the inner text.
+  async function edge(reader,end){
+    const state=await reader.evaluate(async(el,end)=>{
+      const pane=el.closest(".ap-scroll");
+      let inner=el.scrollTop,outer=pane.scrollTop,stable=0;
+      for(let i=0;i<120&&stable<6;i++){
+        await new Promise(requestAnimationFrame);
+        const limit=end?el.scrollHeight-el.clientHeight:0;
+        stable=inner===el.scrollTop&&outer===pane.scrollTop&&Math.abs(inner-limit)<=1?stable+1:0;
+        inner=el.scrollTop;outer=pane.scrollTop;
+      }
+      const range=document.createRange(),offset=end?el.textContent.length-1:0;
+      range.setStart(el.firstChild,offset);range.setEnd(el.firstChild,offset+1);
+      const g=range.getBoundingClientRect(),r=el.getBoundingClientRect(),b=pane.getBoundingClientRect();
+      return {outer,stable,focus:el===document.activeElement,overflow:el.scrollHeight>el.clientHeight,
+        hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),
+        full:g.top>=Math.max(r.top,b.top)-.5&&g.bottom<=Math.min(r.bottom,b.bottom)+.5&&
+          g.left>=Math.max(r.left,b.left)-.5&&g.right<=Math.min(r.right,b.right)+.5};
+    },end);
+    assert.ok(state.stable===6&&state.focus&&state.overflow&&state.hit&&state.full,JSON.stringify({end,state}));
+    return state.outer;
+  }
+  async function checkReader(reader){
+    await edge(reader,false);
+    for(const key of ["End","Home"]){
+      await p.keyboard.press(key);const outer=await edge(reader,key==="End");
+      await p.keyboard.press(key);assert.equal(await edge(reader,key==="End"),outer);
+    }
+  }
+  await checkReader(region);
+  const base={action:"preferences",app:app.id,revision:app.revision};
+  const first={...base,preference_stamp:"old",subscribed:true};
+  await nextAction(p,true);assert.ok(await enable.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(saves,[first]);
+  const current={...base,preference_stamp:"current",enabled:true};
+  await p.keyboard.press("Enter");
+  if(denial){
+    const error=panel.getByRole("status").filter({hasText:denial});
+    const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    const inView=el=>{
+      const r=el.getBoundingClientRect(),b=el.closest(".ap-scroll").getBoundingClientRect();
+      return el===document.activeElement&&el.matches(":focus-visible")&&
+        r.top>=b.top-.5&&r.bottom<=b.bottom+.5&&r.left>=b.left-.5&&r.right<=b.right+.5&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    };
+    await error.waitFor();
+    if(denial===accessRefusal){
+      await enlargeComposerText(p,2,".apps-host .ap-setting-status");
+      assert.equal(await error.innerText(),denial);
+      await checkReader(error);
+    }
+    await paint();
+    if(!await enable.evaluate(el=>el===document.activeElement)){
+      assert.ok(await error.evaluate(inView),"Keep the focused refusal in view");
+      await nextAction(p,true);await paint();
+    }
+    assert.ok(await enable.evaluate(inView),"Keep the focused retry in view");
+    assert.deepEqual(saves,[first,current]);
+    await p.keyboard.press("Enter");
+  }
+  await summary.waitFor();
+  assert.deepEqual(saves,denial?[first,current,current]:[first,current]);
+  assert.equal(app.subscribed,false);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(b=>["call","share","respond","vote"].includes(b.action)));
+});
+
+for(const mode of ["rotate","scroll away","new control"])
+test("App settings · pending access update preserves reading position · "+mode,async t=>{
+  const {p,dm,pick,app,requests,writes,channel,state}=await mount(t,{width:320,height:180});
+  app.preference_stamp="reviewed";
+  await dm();await pick();
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),heading=panel.locator(".ap-heading");
+  const results=button(panel,"My results"),summary=panel.locator(".ap-settings summary");
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const active=target=>target.evaluate(el=>el===document.activeElement);
+  await summary.focus();
+  if(mode==="new control")await p.keyboard.press("Enter");
+  await nextAction(p,mode!=="new control");await paint();
+  assert.ok(await active(mode==="new control"?button(panel,"Follow updates"):results));
+  if(mode==="scroll away"){
+    const box=await pane.boundingBox();
+    await pane.evaluate(el=>el.addEventListener("scrollend",()=>window.readingSettled=true,{once:true}));
+    await p.mouse.move(box.x+7,box.y+box.height/2);await p.mouse.wheel(0,1200);
+    await p.waitForFunction(()=>{
+      const el=document.querySelector(".apps-host .ap-scroll");
+      return window.readingSettled&&el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;
+    });
+  }
+  const prior=await pane.evaluate(el=>el.scrollTop);
+  const held=Promise.withResolvers(),loading=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  state.hook=async b=>{if(b.action==="tools"){loading.resolve();await held.promise;}};
+  app.preference_stamp="current";channel.app_revision++;await p.clock.fastForward(6500);
+  await loading.promise;await paint();assert.ok(await active(heading));
+  if(mode==="rotate")await resizeViewport(p,1180,180);
+  if(mode==="new control"){
+    for(let i=0;i<8&&!await active(results);i++)await nextAction(p);
+    assert.ok(await active(results));
+  }else assert.ok(await active(heading));
+  held.resolve();await panel.locator(".ap-form input").first().waitFor();await paint();await paint();
+  assert.ok(await active(results));
+  if(mode==="scroll away")assert.equal(await pane.evaluate(el=>el.scrollTop),prior);
+  else assert.ok(await results.evaluate(el=>{
+    const b=el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+  }));
+  assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(b=>["call","share","vote","respond","preferences"].includes(b.action)));
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])
+for(const [field,action,after,result,key="Enter"] of [
+  ["pinned","Pin app","Unpin app","saved"],
+  ["subscribed","Follow updates","Unfollow updates","saved"],
+  ["enabled","Enable app","Enable app","refused"],
+  ["pinned","Pin app","Unpin app","lost reply"],
+  ["subscribed","Follow updates","Unfollow updates","saved","Space"]
+])
+test("One app preference per key press · "+role+" "+action+" "+result+" "+key,async t=>{
+  const {p,app,requests,writes}=await mount(t,{role,width,height:640});
+  const refused=result==="refused",panel=p.locator(".apps-host");
+  app.enabled=!refused;app.preference_stamp="reviewed";
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  if(field==="subscribed")await panel.locator(".ap-settings summary").press("Enter");
+  const first=button(panel,action),next=button(panel,after).and(panel.locator("button:enabled:focus"));
+  const saves=[],held=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    const initial=saves.push(body)===1;
+    if(initial){started.resolve();await held.promise;}
+    if(initial&&refused)return route.fulfill({status:422,json:{error:"Try later."}});
+    app[field]=body[field];
+    if(initial&&result==="lost reply")return route.abort("failed");
+    return route.fulfill({json:{item:app}});
+  });
+  await first.focus();await p.keyboard.down(key);
+  // Space activates on release. Enter can repeat across the save and the
+  // return of focus to the inverse action or to the refused original one.
+  if(key==="Space"){
+    await p.keyboard.down(key);assert.equal(saves.length,0);
+    await p.keyboard.up(key);
+  }
+  await panel.locator('[role="status"]:focus').filter({hasText:/saving/i}).waitFor();
+  await started.promise;
+  if(key==="Enter")await p.keyboard.down(key);
+  assert.equal(saves.length,1);assert.ok(await first.isDisabled());
+  held.resolve();
+  await next.waitFor();
+  if(refused)await panel.getByRole("status").filter({hasText:"Try later."}).waitFor();
+  if(key==="Enter"){await p.keyboard.down(key);await p.keyboard.up(key);}
+  const retained=await next.isVisible();
+  assert.equal(saves.length,1,"Holding the key must not issue a second preference");
+  assert.ok(retained);assert.equal(app[field],!refused);
+  await p.keyboard.press(key);
+  await (refused?button(panel,"Pin app"):first).waitFor();
+  const expected=value=>({action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",[field]:value});
+  assert.deepEqual(saves,[expected(true),expected(refused)]);assert.equal(app[field],refused);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [pending,role,viewportWidth,viewportHeight,multiple=false,expanded=false] of [
+  ["tools","participant",1180,640],["describe","participant",1180,640],
+  ["tools","participant",1180,640,true],["tools","participant",1180,640,true,true],
+  ["tools","participant",1180,360,true],["describe","owner",320,180],
+  ["describe","participant",320,360],["describe","participant",568,300]
+])
+test("App settings · Follow stays under the pointer while loading "+pending+" · "+role+" "+viewportWidth+"×"+viewportHeight+
+    (multiple?" three operations":"")+(expanded?" expanded":""),async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{role,width:viewportWidth,height:viewportHeight});
+  const panel=p.locator(".apps-host"),follow=button(panel,"Follow updates");
+  const held=Promise.withResolvers();t.after(()=>held.resolve());
+  app.preference_stamp="reviewed";
+  state.hook=async d=>{
+    if(d.action===pending){
+      await held.promise;
+      if(multiple)return {items:["lint","compile","build"].map(name=>({name,title:name+" the build",version:"v1",present:true})),next:null};
+    }
+    if(d.action==="preferences"){app.subscribed=d.subscribed;return {item:app};}
+  };
+  const saves=()=>requests.filter(d=>d.action==="preferences");
+  const loading=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action===pending);
+  if(role==="participant"&&!await button(p,"Find & apps").isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await loading;
+  if(expanded)await button(panel,"Expand app").press("Enter");
+  await panel.locator(".ap-settings summary").press("Enter");await follow.focus();
+  const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await follow.scrollIntoViewIfNeeded();await settle();
+  const {x,y,width,height}=await follow.boundingBox(),point=[x+width/2,y+height/2];
+  const hit=()=>follow.evaluate((el,[x,y])=>el.contains(document.elementFromPoint(x,y)),point);
+  await p.mouse.move(...point);assert.ok(await hit());await p.mouse.down();
+  held.resolve();
+  await (multiple?panel.locator(".ap-list .ap-row").nth(2):panel.locator(".ap-form")).waitFor();
+  await settle();
+  assert.deepEqual(saves(),[]);assert.ok(await hit(),"Follow moved away from the held press");
+  await p.mouse.up();await button(panel,"Unfollow updates").waitFor();
+  assert.deepEqual(saves(),[{action:"preferences",app:app.id,revision:app.revision,
+    preference_stamp:"reviewed",subscribed:true}]);
+  await panel.locator(".ap-settings summary").press("Enter");
+  if(!multiple)await button(panel.locator(".ap-panel > .ap-bar"),"Run privately").waitFor();
+  assert.ok(await fits(p));
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [width,height] of [[568,180],[568,160],[460,180],[460,169]])
+test("App settings · a late form footer keeps the closed summary in reach at "+width+"×"+height,async t=>{
+  const {p,state,requests,writes}=await mount(t,{role:"owner",width,height});
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
+  const held=Promise.withResolvers();t.after(()=>held.resolve());
+  state.hook=async d=>{if(d.action==="describe")await held.promise;};
+  const pending=p.waitForRequest(r=>r.url().endsWith("?op=apps")&&r.postDataJSON().action==="describe");
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await pending;
+  const summary=await panel.locator(".ap-settings summary").elementHandle();
+  for(let i=0;i<14&&!await summary.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+  assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  const visible=()=>touchTarget(p,".apps-host .ap-settings:not([open]) summary:focus");
+  assert.ok(await visible());
+  const bottom=await summary.evaluate(el=>el.getBoundingClientRect().bottom);
+  const edge=()=>pane.evaluate(el=>el.getBoundingClientRect().bottom);
+  const before=await edge();
+  held.resolve();await button(panel.locator(".ap-panel > .ap-bar"),"Run privately").waitFor();
+  // WebKit can advance the fixture's frame clock before native layout.
+  // Synchronize on pane measurement, never on the control's position.
+  await pane.evaluate(el=>new Promise(done=>{
+    const size=new ResizeObserver(()=>{size.disconnect();done();});
+    size.observe(el);
+  }));
+  assert.ok(await visible());assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  const after=await edge();
+  assert.ok(after<before&&after<bottom,"The new footer must cover the summary’s former position");
+  // The label can wrap. Test the whole control, including the second line.
+  assert.ok(await summary.evaluate(el=>{
+    const b=el.getBoundingClientRect(),x=b.left+b.width/2;
+    return Array.from({length:Math.floor(b.height)},(_,i)=>i+.5)
+      .every(y=>el.contains(document.elementFromPoint(x,b.top+y)));
+  }));
+  assert.deepEqual(await p.evaluate(()=>[innerWidth,innerHeight]),[width,height]);
+  assert.deepEqual(writes,[]);assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));
+});
+
+for(const [role,width,height] of [["owner",568,153],["participant",568,118]])
+test("App settings · a short panel keeps form actions in reading order · "+role+" "+width+"×"+height,async t=>{
+  const {p,state,requests,writes}=await mount(t,{role,width,height});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps");
+  const held=Promise.withResolvers(),ready=Promise.withResolvers();t.after(()=>held.resolve());
+  state.hook=async d=>{if(d.action==="describe"){ready.resolve();await held.promise;}};
+  if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");await ready.promise;
+  async function tabTo(el){
+    const focused=()=>el.evaluate(node=>node===document.activeElement);
+    for(let i=0;i<14&&!await focused();i++)await nextAction(p);
+    assert.ok(await focused());
+  }
+  const summary=await panel.locator(".ap-settings summary").elementHandle();
+  const check=async()=>{
+    assert.ok(await touchTarget(p,".apps-host .ap-settings:not([open]) summary:focus"));
+    assert.ok(await summary.evaluate(el=>{
+      const b=el.getBoundingClientRect(),x=b.left+b.width/2;
+      return el===document.activeElement&&Array.from({length:Math.floor(b.height)},(_,i)=>i+.5)
+        .every(y=>el.contains(document.elementFromPoint(x,b.top+y)));
+    }));
+  };
+  const inline=button(panel.locator(".ap-scroll > .ap-bar"),"Run privately");
+  await tabTo(summary);await check();held.resolve();await inline.waitFor();await check();
+  await p.keyboard.press("Enter");await panel.locator(".ap-settings[open]").waitFor();
+  await p.keyboard.press("Enter");await panel.locator(".ap-settings:not([open])").waitFor();await check();
+  await resizeViewport(p,width,320);await button(panel.locator(".ap-panel > .ap-bar"),"Run privately").waitFor();
+  await resizeViewport(p,width,height);await inline.waitFor();await check();
+  const build=panel.locator(".ap-form input").first();
+  await tabTo(build);await p.keyboard.type("908");
+  const run=await inline.elementHandle();await tabTo(run);
+  assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  await resizeViewport(p,width,320);
+  assert.ok(await run.evaluate(el=>el===document.activeElement));
+  assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));
+  await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(requests.filter(d=>d.action==="call").map(d=>d.arguments),[{build:"908"}]);
+  assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"])
+test("App settings · reopening after close and withdrawal restores the small panel · "+role,async t=>{
+  const {p,user,requests,writes}=await mount(t,{role,width:568,height:320});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps");
+  const summary=panel.locator(".ap-settings summary");
+  const inline=button(panel.locator(".ap-scroll > .ap-bar"),"Run privately");
+  const pinned=button(panel.locator(".ap-panel > .ap-bar"),"Run privately");
+  async function open(){
+    if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+    await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");
+    await pinned.waitFor();assert.equal(await panel.count(),1);
+    for(let i=0;i<14&&!await summary.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+    assert.ok(await touchTarget(p,".apps-host .ap-settings summary:focus"));
+    await resizeViewport(p,568,153);await inline.waitFor();
+    assert.ok(await touchTarget(p,".apps-host .ap-settings summary:focus"));
+  }
+  await open();
+  await button(panel,"Close Apps").press("Enter");await panel.waitFor({state:"hidden"});
+  await resizeViewport(p,568,320);await open();
+  user.apps=false;await p.clock.fastForward(6500);await panel.waitFor({state:"detached"});
+  await resizeViewport(p,568,320);user.apps=true;await p.clock.fastForward(6500);
+  await panel.waitFor({state:"attached"});await open();
+  await resizeViewport(p,568,320);await pinned.waitFor();
+  await p.keyboard.press("Enter");await inline.waitFor();
+  await p.keyboard.press("Enter");await pinned.waitFor();
+  // Shrink while Space is held. Returning to a fractional input at the
+  // exact fit boundary must neither run the operation nor clip an edge.
+  const build=panel.locator(".ap-form input").first();
+  await build.fill("908");
+  for(let i=0;i<6&&!await pinned.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+  assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  await p.keyboard.down("Space");await resizeViewport(p,568,156);
+  assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  await nextAction(p,true);await p.keyboard.up("Space");
+  await inline.waitFor();assert.ok(await touchTarget(p,".apps-host .ap-form input:focus"));
+  assert.equal(await build.inputValue(),"908");
+  assert.ok(await build.evaluate(el=>{
+    const b=el.getBoundingClientRect(),x=b.x+b.width/2;
+    return Array.from({length:Math.floor(b.height)},(_,i)=>i+.5)
+      .every(y=>el.contains(document.elementFromPoint(x,b.y+y)));
+  }));
+  assert.ok(requests.every(d=>["catalog","tools","describe","shared"].includes(d.action)));
+  assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"])
+test("App settings · failed access refresh releases the form before reopening · "+role,async t=>{
+  const {p,app,channel,requests,writes}=await mount(t,{role,width:568,height:156});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps"),run=button(panel,"Run privately");
+  // Forward native observation unchanged and record explicit cleanup.
+  const watching=await p.evaluateHandle(()=>{
+    const active=new Set();
+    for(const [api,selector] of [[ResizeObserver,".ap-panel"],[MutationObserver,".ap-settings"]]){
+      const {observe,disconnect}=api.prototype;
+      api.prototype.observe=function(el,...options){
+        observe.call(this,el,...options);
+        if(el.matches?.(selector))active.add(this);
+      };
+      api.prototype.disconnect=function(){disconnect.call(this);active.delete(this);};
+    }
+    return active;
+  });
+  const count=()=>watching.evaluate(active=>active.size);
+  if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await run.waitFor();assert.equal(await count(),2);
+  const field=panel.locator(".ap-form input").first();await field.fill("173");
+  let failed=false;
+  await p.route("**/api/studio?op=apps",route=>{
+    const d=route.request().postDataJSON();
+    if(!failed&&d.action==="catalog"&&d.query===app.id){
+      failed=true;return route.fulfill({status:503,json:{error:"Apps unavailable"}});
+    }
+    return route.fallback();
+  });
+  channel.app_revision++;await p.clock.fastForward(6500);
+  const browse=button(panel,"Browse apps");await browse.waitFor();
+  assert.ok(failed);assert.equal(await count(),0);assert.equal(await field.count(),0);
+  await resizeViewport(p,568,180);assert.equal(await count(),0);
+  await browse.press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await run.waitFor();assert.equal(await count(),2);
+  assert.ok(requests.every(d=>["catalog","tools","describe","shared"].includes(d.action)));
+  await field.fill("321");await run.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.equal(await count(),0);
+  assert.deepEqual(requests.filter(d=>d.action==="call").map(d=>d.arguments),[{build:"321"}]);
+  assert.deepEqual(writes,[]);
+});
+
+test("App settings · Access & updates stays visible after keyboard collapse and rotation",async t=>{
+  const {p,requests,writes}=await mount(t,{role:"participant",width:320,height:180});
+  const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");
+  await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await summary.press("Enter");
+  const build=panel.locator(".ap-form input").first();
+  await build.fill("908");
+  for(let i=0;i<8&&!await summary.evaluate(el=>el===document.activeElement);i++)await nextAction(p,true);
+  const visible=()=>touchTarget(p,".apps-host .ap-settings summary:focus");
+  await p.keyboard.press("Enter");
+  await panel.locator(".ap-settings:not([open])").waitFor();
+  assert.ok(await visible());
+  await resizeViewport(p,568,180);
+  assert.ok(await visible());
+  await p.keyboard.press("Enter");await panel.locator(".ap-settings[open]").waitFor();
+  assert.equal(await build.inputValue(),"908");assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["preferences","call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width,height,w,h,mode] of [
+  ["owner",390,640,568,300,"open"],["owner",390,640,568,300,"closed"],
+  ["participant",320,640,568,180,"open"],["participant",320,640,568,180,"closed"],
+  ["owner",320,640,320,180,"open"],["participant",568,300,320,180,"open"],
+  ["owner",320,640,320,180,"read"],["participant",568,300,320,180,"read"]
+])
+test("App settings · Run privately after rotation · "+role+" "+width+"×"+height+" to "+w+"×"+h+" "+mode,async t=>{
+  const {p,requests,writes}=await mount(t,{role,width,height});
+  const panel=p.locator(".apps-host"),find=button(p,"Find & apps"),run=button(panel,"Run privately");
+  if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+  await find.press("Enter");await panel.locator(".ap-row").first().press("Enter");await run.waitFor();
+  if(mode!=="closed")await panel.locator(".ap-settings summary").press("Enter");
+  const build=panel.locator(".ap-form input").first(),original=await run.elementHandle();
+  const focused=()=>original.evaluate(el=>el===document.activeElement);
+  const visible=()=>touchTarget(p,".apps-host .ap-bar .ap-primary:focus");
+  const calls=()=>requests.filter(d=>d.action==="call").map(d=>[d.app,d.tool,d.arguments]);
+  await build.fill("908");
+  for(let i=0;i<6&&!await focused();i++)await nextAction(p);
+  assert.ok(await focused());assert.ok(await visible());
+  const pane=panel.locator(".ap-scroll");
+  if(mode==="read"){
+    const box=await pane.boundingBox();assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await p.mouse.move(box.x+20,box.y+20);await p.mouse.wheel(0,-1000);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    assert.ok(!await visible());
+  }
+  await resizeViewport(p,w,h);
+  assert.ok(await focused());assert.equal(await build.inputValue(),"908");
+  if(mode==="read"){
+    assert.ok(!await visible());assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+    // Let a fresh keyboard move bring the action back into view.
+    await nextAction(p,true);await nextAction(p);
+  }
+  assert.ok(await visible());assert.ok(await focused());assert.deepEqual(calls(),[]);
+  await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(calls(),[["lab","check",{build:"908"}]]);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["preferences","share","respond","vote"].includes(d.action)));
+});
+
+for(const role of ["owner","participant"])for(const read of [false,true])
+test("Apps dock · edit a selected value in a long form · "+role+(read?" after scrolling away":" while focused"),async t=>{
+  const owner=role==="owner",cut=owner?999:1030,width=read?cut+1:cut;
+  const {p,dm,state,requests,writes}=await mount(t,{role,width,height:240});
+  if(owner)await dm();
+  const notes=Object.fromEntries(Array.from({length:6},(_,i)=>["note"+i,{type:"string",title:"Prior note "+i}]));
+  state.hook=d=>d.action==="describe"?{item:{name:d.tool,version:"v1",title:"Check a build",present:true,
+    inputSchema:{type:"object",required:["build"],properties:{...notes,build:{type:"string",title:"Build"}}}}}:null;
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll");
+  const actions=()=>requests.filter(d=>["preferences","call","share","respond","vote"].includes(d.action));
+  await draft.fill("Separate chat draft");
+  await p.locator(owner?"#send .apps-add":".ph-main .apps-add").press("Enter");
+  await p.locator(".apps-result").first().press("Enter");
+  const field=await panel.getByRole("textbox",{name:"Build",exact:true}).elementHandle();
+  async function tabTo(target){
+    const focused=()=>target.evaluate(el=>el===document.activeElement);
+    for(let i=0;i<16&&!await focused();i++)await nextAction(p);
+    assert.ok(await focused());
+  }
+  async function check(away,edited=false){
+    const view=await field.evaluate(async el=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const b=el.getBoundingClientRect();
+      return {active:el===document.activeElement,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+        selection:[el.value,el.selectionStart,el.selectionEnd],direction:el.selectionDirection};
+    });
+    assert.ok(view.active);assert.equal(view.hit,!away);
+    assert.deepEqual(view.selection,edited?["246",3,3]:["245",2,3]);
+    if(!edited)assert.equal(view.direction,"backward");
+    if(away)assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+  }
+  await panel.locator(".ap-settings summary").press("Enter");await tabTo(field);
+  await p.keyboard.type("245");await p.keyboard.press("Shift+ArrowLeft");await check(false);
+  if(read){
+    const box=await pane.boundingBox();await p.mouse.move(box.x+24,box.y+18);await p.mouse.wheel(0,-1800);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    await check(true);
+  }
+  for(const size of read?[cut,cut+1]:[cut+1]){
+    await resizeViewport(p,size,240);await check(read);
+    assert.equal(await panel.evaluate(el=>el.matches(":modal")),size===cut);
+  }
+  await p.keyboard.type("6");await check(false,true);
+  await tabTo(button(panel,"Run privately"));assert.ok(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"));
+  assert.deepEqual(actions(),[]);await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(actions().map(d=>[d.action,d.app,d.tool,d.arguments]),[["call","lab","check",{build:"246"}]]);
+  assert.equal(await draft.inputValue(),"Separate chat draft");assert.deepEqual(writes,[]);
+});
+
+for(const role of ["owner","participant"])for(const width of [880,1180])for(const read of [false,true])
+test("Apps dock · Run privately across layout changes · "+role+" from "+width+(read?" reading":" focused"),async t=>{
+  const {p,dm,requests,writes}=await mount(t,{role,width,height:350});
+  const owner=role==="owner";if(owner)await dm();
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),panel=p.locator(".apps-host");
+  await draft.fill("Keep this draft.");
+  await p.locator(owner?"#send .apps-add":".ph-main .apps-add").press("Enter");
+  await p.locator(".apps-result").first().press("Enter");
+  const build=panel.locator(".ap-form input").first(),pane=panel.locator(".ap-scroll");
+  const run=await button(panel,"Run privately").elementHandle();
+  const focused=()=>run.evaluate(el=>el===document.activeElement);
+  const actions=()=>requests.filter(d=>["preferences","call","share","respond","vote"].includes(d.action));
+  const check=async (size,away)=>{
+    assert.equal(await touchTarget(p,".apps-host .ap-bar .ap-primary:focus"),!away);
+    assert.ok(await focused());assert.equal(await panel.evaluate(el=>el.matches(":modal")),size===880);
+    if(away){
+      assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+      assert.ok(await run.evaluate(el=>el.getBoundingClientRect().top>=el.closest(".ap-scroll").getBoundingClientRect().bottom));
+    }
+    assert.equal(await build.inputValue(),"245");assert.deepEqual(actions(),[]);
+  };
+  await panel.locator(".ap-settings summary").press("Enter");await build.fill("245");
+  for(let i=0;i<6&&!await focused();i++)await nextAction(p);
+  await check(width,false);
+  if(read){
+    const box=await pane.boundingBox();assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await p.mouse.move(box.x+box.width/3,box.y+38);await p.mouse.wheel(0,-1800);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    await check(width,true);
+  }
+  for(const size of [width===880?1180:880,width]){
+    await resizeViewport(p,size,350);await check(size,read);
+  }
+  if(read){await nextAction(p,true);await nextAction(p);await check(width,false);}
+  await p.keyboard.press("Enter");await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(actions().map(d=>[d.action,d.app,d.tool,d.arguments]),[["call","lab","check",{build:"245"}]]);
+  assert.equal(await draft.inputValue(),"Keep this draft.");assert.deepEqual(writes,[]);
+});
+
+for(const [role,width,field,action,inverse] of [
+  ["owner",320,"pinned","Pin app","Unpin app"],
+  ["participant",1180,"subscribed","Follow updates","Unfollow updates"]
+])for(const input of ["Space","mouse"])for(const change of ["unchanged","reversed","returned"])
+test("App preference refresh during press · "+role+" "+input+" "+change,async t=>{
+  const {p,app,channel,state,requests,writes}=await mount(t,{role,width,height:640});
+  const panel=p.locator(".apps-host"),off=button(panel,action),on=button(panel,inverse);
+  app.preference_stamp="reviewed";
+  state.hook=d=>{if(d.action==="preferences"){app[field]=d[field];return {item:app};}};
+  const saves=()=>requests.filter(d=>d.action==="preferences");
+  const save=value=>({action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",[field]:value});
+  async function refresh(value){
+    const read=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="catalog"&&
+      r.request().postDataJSON().query===app.id);
+    app[field]=value;channel.app_revision++;await p.clock.fastForward(6500);
+    await (await read).finished();await (value?on:off).waitFor();
+  }
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  if(field==="subscribed")await panel.locator(".ap-settings summary").press("Enter");
+  await off.focus();
+  if(input==="mouse"){
+    const box=await off.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.down();
+  }else await p.keyboard.down("Space");
+  await refresh(change!=="unchanged");
+  // The label can come back without restoring the authority of the old press.
+  if(change==="returned")await refresh(false);
+  assert.deepEqual(saves(),[]);
+  if(input==="mouse")await p.mouse.up();else await p.keyboard.up("Space");
+  if(change==="unchanged")await on.waitFor();
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  const expected=change==="unchanged"?[save(true)]:[];
+  assert.deepEqual(saves(),expected,"Only an unchanged action may commit on release");
+  const active=change!=="returned",current=active?on:off;
+  assert.equal(app[field],active);
+  if(input==="mouse")await current.click();else await current.press("Space");
+  await (active?off:on).waitFor();
+  assert.deepEqual(saves(),[...expected,save(!active)]);assert.equal(app[field],!active);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])
+for(const [field,action,after] of [
+  ["enabled","Enable app","Pin app"],
+  ["pinned","Pin app","Unpin app"],
+  ["subscribed","Follow updates","Unfollow updates"]
+])for(const renewed of [false,true])
+test("App grant during Space · "+role+" "+action+(renewed?" · reissued":" · unchanged"),async t=>{
+  const {p,app,channel,state,requests,writes}=await mount(t,{role,width,height:640});
+  const panel=p.locator(".apps-host"),choice=button(panel,action);
+  app.enabled=field!=="enabled";app.preference_stamp="original";
+  state.hook=d=>{if(d.action==="preferences"){app[field]=d[field];return {item:app};}};
+  const saves=()=>requests.filter(d=>d.action==="preferences");
+  const frame=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  if(field==="subscribed")await panel.locator(".ap-settings summary").press("Enter");
+  await choice.focus();await p.keyboard.down("Space");
+  const read=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="catalog"&&
+    r.request().postDataJSON().query===app.id);
+  // Reissue exactly the same permissions for the same installation.
+  if(renewed)app.preference_stamp="renewed";
+  channel.app_revision++;await p.clock.fastForward(6500);
+  await (await read).finished();await frame();
+  assert.deepEqual(saves(),[]);
+  await p.keyboard.up("Space");await frame();
+  if(renewed){
+    assert.deepEqual(saves(),[],"The held key belongs to the previous grant");
+    // A fresh press must work without reopening Settings or moving focus.
+    assert.equal(await choice.and(panel.locator("button:focus")).count(),1);
+    await p.keyboard.press("Space");
+  }
+  await button(panel,after).waitFor();
+  assert.deepEqual(saves(),[{action:"preferences",app:app.id,revision:app.revision,
+    preference_stamp:renewed?"renewed":"original",[field]:true}]);
+  assert.equal(app[field],true);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width] of [["owner",320],["participant",1180]])for(const renewed of [false,true])
+test("App enable after a dropped reply · held Enter · "+role+(renewed?" · reissued":" · unchanged"),async t=>{
+  const {p,app,requests,writes}=await mount(t,{role,width,height:640});
+  const panel=p.locator(".apps-host"),enable=button(panel,"Enable app");
+  app.enabled=false;app.preference_stamp="original";
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  const saves=[],started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    if(saves.push(body)===1){
+      started.resolve();await release.promise;
+      if(renewed)app.preference_stamp="renewed";
+      return route.abort("failed");
+    }
+    app.enabled=body.enabled;return route.fulfill({json:{item:app}});
+  });
+  await enable.focus();await p.keyboard.down("Enter");await started.promise;
+  const read=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="catalog"&&
+    r.request().postDataJSON().query===app.id);
+  await p.keyboard.down("Enter");release.resolve();await (await read).finished();
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await p.keyboard.down("Enter");await p.keyboard.up("Enter");
+  const save=preference_stamp=>({action:"preferences",app:app.id,revision:app.revision,enabled:true,preference_stamp});
+  assert.deepEqual(saves,[save("original")]);assert.equal(app.enabled,false);
+  assert.equal(await enable.and(panel.locator("button:enabled:focus")).count(),1);
+  await p.keyboard.press("Enter");await button(panel,"Pin app").waitFor();
+  assert.deepEqual(saves,[save("original"),save(renewed?"renewed":"original")]);
+  assert.equal(app.enabled,true);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+});
+
+for(const [width,height,dir,phase] of [
+  [320,220,"rtl","pending"],[568,180,"ltr","pending"],[320,220,"rtl","lost"],
+  [320,220,"ltr","saved"],[390,640,"ltr","edit"]
+])test("Channel private response · repeat touch at Send · "+phase+" "+width+"×"+height+" "+dir,async t=>{
+  const {p,card,channel,history,state,requests,writes}=await mount(t,{role:"participant",width,height});
+  const row=p.locator('.ph-main .ph-feed [data-message="39"]'),draft=p.locator(".ph-main textarea");
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure • 3 people";channel.app_revision++;await p.clock.fastForward(6100);
+  await row.getByRole("table").waitFor();await draft.fill("Separate chat draft");
+  await p.evaluate(dir=>{
+    document.documentElement.dir=dir;
+    const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/apps.css"));
+    for(const [key,size] of [[".ap-btn",28],[".ap-field",28],["[role=status]",26]])
+      sheet.insertRule(".ap-card "+key+"{font-size:"+size+"px!important}",sheet.cssRules.length);
+  },dir);
+  const send=button(row,"Send privately"),retry=button(row,"Retry same response"),notice=row.locator(".ap-card>[role=status]");
+  const held=Promise.withResolvers(),lost={error:"Synthetic lost reply"},saved={event:card.event,submitted:true};
+  t.after(()=>held.resolve(lost));
+  const attempts=[],started=Promise.withResolvers();
+  state.hook=d=>{if(d.action==="respond"){started.resolve();return attempts.push(d)===1?held.promise:saved;}};
+  await button(row,"Choose build").tap();await row.getByLabel("Build",{exact:true}).selectOption({label:"B"});
+  await send.scrollIntoViewIfNeeded();
+  const box=await send.boundingBox(),tap=()=>p.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+  await tap();await started.promise;await notice.getByText("Sending privately…",{exact:true}).waitFor();
+  if(phase==="lost"){held.resolve(lost);await retry.waitFor();}
+  if(phase==="saved"){held.resolve(saved);await notice.getByText("Sent privately.",{exact:true}).waitFor();}
+  const owned=await notice.evaluate(el=>el.contains(document.activeElement));
+  await tap();
+  assert.equal(await p.locator(".apps-host").isVisible(),false);
+  assert.ok(owned);assert.equal(attempts.length,1);
+  if(phase==="saved"){
+    await button(row,"Open").tap();await p.locator(".apps-host").waitFor();
+    await p.keyboard.press("Escape");await p.locator(".apps-host").waitFor({state:"hidden"});
+  }else{
+    if(phase==="edit")await draft.fill("Continuing the draft");
+    held.resolve(lost);await retry.waitFor();
+    if(phase==="edit")assert.ok(await draft.evaluate(el=>el===document.activeElement));
+    await retry.tap();await notice.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.equal(attempts.length,2);assert.deepEqual(attempts[1],attempts[0]);
+  }
+  assert.equal(await draft.inputValue(),phase==="edit"?"Continuing the draft":"Separate chat draft");
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","vote"].includes(d.action)));
+});
+
+for(const [opened,change] of [[true,"replacement"],[false,"replacement"],[true,"empty"],[true,"closed"]])
+test("Channel and discussion · later root read wins · "+change+(opened?" after closing Apps":" without Apps"),async t=>{
+  const {p,history,channel,card,requests,writes}=await mount(t,{role:"participant",width:1320,height:846});
+  const main=p.locator(".ph-main"),side=p.locator(".ph-side"),panel=p.locator(".apps-host");
+  const row=main.locator('[data-message="39"]'),root=side.locator('[data-message="39"]');
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";delete card.actions[0].inputSchema.properties.build.enum;
+  channel.app_revision++;await p.clock.fastForward(6100);await button(row,"Choose build").waitFor();
+  await row.locator(".ph-reply").click();await button(root,"Choose build").waitFor();
+  if(opened){
+    await button(row,"Open").click();await button(panel,"Choose build").waitFor();
+    await button(p,"Close Apps").click();
+  }
+  const draft=side.locator(".ph-compose textarea");
+  await draft.fill("Unsent discussion reply");
+
+  // Both responses describe the same change. Let the later discussion
+  // read finish first, then edit its answer before the main feed returns.
+  const held=Promise.withResolvers(),reads=[];
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=channel-read*",async route=>{
+    const id=new URL(route.request().url()).searchParams.get("root");
+    reads.push(id);if(!id)await held.promise;
+    return route.fallback();
+  });
+  const label="Review revised build",editing=change==="replacement";
+  if(editing){card.stamp="replacement-question";card.actions[0].label=label;}
+  else if(change==="empty")delete history.at(-1).app_card;
+  else{card.can_respond=false;card.actions=[];}
+  history[37].body="Main feed refreshed.";
+  const current=scope=>editing?button(scope,label):
+    scope.getByText(change==="empty"?history.at(-1).body:"Read-only",{exact:true});
+  const visible=()=>Promise.all([row,root].map(async scope=>
+    [await current(scope).count(),await button(scope,"Choose build").count()]));
+  const field=root.getByLabel("Build",{exact:true});
+  channel.app_revision++;await p.clock.fastForward(6100);await current(root).waitFor();
+  const first=await visible();
+  if(editing){await current(root).click();await field.fill("My revised answer");}
+  held.resolve();
+  await main.locator('[data-message="38"]').getByText(history[37].body,{exact:true}).waitFor();
+  assert.deepEqual(reads,[null,"39"]);
+  assert.deepEqual(await visible(),[[1,0],[1,0]],"after the main feed returns");
+  assert.deepEqual(first,[[1,0],[1,0]],"while the main feed is pending");
+  if(editing){assert.equal(await field.inputValue(),"My revised answer");assert.ok(await field.isEditable());}
+  assert.equal(await draft.inputValue(),"Unsent discussion reply");assert.deepEqual(writes,[]);
+  assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
 });

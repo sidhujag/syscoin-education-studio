@@ -332,10 +332,17 @@ class IndependentMail(TestCase):
             self.assertEqual(self.wake(send=inspect), "completed")
             self.assertEqual(self.wake(), "held")
             model.assert_called_once()
-            prompt = str(model.call_args)
+            # Inspect the model's inputs. The local callback's repr includes a random address.
+            prompt = model.call_args.args[1]
+            options = model.call_args.kwargs
+            self.assertIsNone(options.get("schema"))
+            self.assertIsNone(options.get("grammar"))
+            self.assertFalse(options.get("previews"))
+            self.assertFalse(options.get("public_visuals"))
             self.assertIn("Everyone in this group", prompt)
             for private in ("cobalt", "917", "Other private handoff", "Build passed."):
                 self.assertNotIn(private, prompt)
+                self.assertNotIn(private, options["instructions"])
         self.assertEqual(len(polls), 3)
         self.assertEqual(polls[0][0], {})
         self.assertNotIn(group, [m["id"] for m in polls[0][1]["messages"]])

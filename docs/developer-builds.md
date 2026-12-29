@@ -16,7 +16,7 @@ python -B -m unittest -v tests.test_developer_outcomes
 
 ## Fix the rules before measuring
 
-Under **Team → Work → Community projects → Start an opt-in project**, choose **zkSYS
+Under **Team → All work & history → Community projects → Start an opt-in project**, choose **zkSYS
 local build and return**. Use only existing approved viewers who volunteer for
 an observed exercise. Ask an independent operator to witness the attempts
 in person and provide their public key. Use the same observer for the first build and return.

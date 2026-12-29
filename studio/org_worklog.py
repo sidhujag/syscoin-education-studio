@@ -7,7 +7,7 @@ import re
 from itertools import islice
 
 from . import org_activity, org_peer_access as access, org_peer_tasks, org_peers
-from . import org_people, org_projects, org_store as store, org_task_threads as threads
+from . import org_people, org_projects, org_store as store, org_task_threads as threads, org_team_board, org_work_state
 from .peer_participation import summary_commitment
 from .agent_store import digest, encode, identifier
 from .client_dialogue import _KEY, _LIMIT, task_key as _parse
@@ -112,25 +112,32 @@ def headlines(db, now):
     # id - row_number(), so the task index can skip intervening goals.
     # Without that index use one range and scan the log once. In either
     # case only an exact current opportunity can supply an assignment.
-    roots = [r[0] for r in db.execute("""WITH entries AS MATERIALIZED (
+    # Discovery already sees every current link. Return the contribution
+    # and evidence IDs with their roots so the board needn't search the
+    # entire archive twice more when the target index is unavailable.
+    roots, descendants = db.execute("""WITH entries AS MATERIALIZED (
         SELECT id,kind,target FROM org_peer_entries WHERE goal=%(goal)s),
         roots AS (SELECT id FROM entries WHERE kind='opportunity'),
+        outputs AS (
+            SELECT id,target FROM entries WHERE kind='contribution' AND target IN (SELECT id FROM roots)),
         runs AS (
             SELECT id, CASE WHEN (SELECT to_regclass('org_peer_task')) IS NOT NULL
                 THEN id - row_number() OVER (ORDER BY id) END AS run FROM entries),
         spans AS (SELECT min(id) lo, max(id) hi FROM runs GROUP BY run)
-        SELECT r.id FROM roots r JOIN org_peer_claims c ON c.entry=r.id
-        UNION
-        SELECT r.id FROM roots r JOIN entries c ON c.target=r.id WHERE c.kind='contribution'
-        UNION
-        SELECT r.id FROM spans
-          CROSS JOIN LATERAL (SELECT DISTINCT target FROM org_peer_task_events
-                              WHERE target BETWEEN spans.lo AND spans.hi) t
-          JOIN roots r ON r.id=t.target""",
-        {"goal":view._scope.goal})]
+        SELECT ARRAY(
+            SELECT r.id FROM roots r JOIN org_peer_claims c ON c.entry=r.id
+            UNION SELECT target FROM outputs
+            UNION
+            SELECT r.id FROM spans
+              CROSS JOIN LATERAL (SELECT DISTINCT target FROM org_peer_task_events
+                                  WHERE target BETWEEN spans.lo AND spans.hi) t
+              JOIN roots r ON r.id=t.target) AS assigned,
+        ARRAY(SELECT id FROM outputs UNION ALL
+              SELECT id FROM entries WHERE kind='evidence' AND target IN (SELECT id FROM outputs)) AS descendants""",
+        {"goal":view._scope.goal}).fetchone()
     if not roots:
         return {}
-    board = org_peers.Board(view._scope, opportunities=roots, task_order=True)
+    board = org_peers.Board(view._scope, opportunities=roots, descendants=descendants, task_order=True)
     # Task-log and contribution IDs each order their own receipts within a
     # second, but do not order one another or a legacy reservation. Keep the
     # existing deterministic root fallback across streams.
@@ -139,6 +146,10 @@ def headlines(db, now):
         card = view._peer(entry,board)
         if not card:
             continue
+        # One contributor can be blocked while another has submitted their
+        # work. Keep personal receipts for ranking and the owner-visible
+        # state from Work for the task shortcut. Both use this same read.
+        status = None if card["closed"] else org_work_state.peer(board, entry, card)
         states = {c["member"]:c for c in entry["task"]["commitments"]}
         for actor in card["assignees"]:
             personal = states.get(actor,{})
@@ -146,6 +157,8 @@ def headlines(db, now):
             active = not card["closed"] and state in ("working","changes","submitted","claimed")
             item = dict(key=card["key"],title=card["title"],state=state,active=active,
                         at=personal.get("at",card["updated"]))
+            if active and status:
+                item["work_state"] = status.state
             rank = active,item["at"]
             stream,receipt = board.task_receipts.get((entry["id"],actor),("",0))
             if actor not in result or rank >= result[actor][0]:
@@ -176,11 +189,13 @@ class View:
     @property
     def board(self):
         if self._board is None and self._scope:
-            self._board = org_peers.Board(self._scope)
+            self._board = org_peers.Board(self._scope, task_order=self.owner)
         return self._board
 
-    def _names(self, cards, *, events=(), links=(), commitments=()):
+    def _names(self, cards, *, events=(), links=(), commitments=(), current=None):
         members = {m for c in cards for m in (c["creator"], c["supervisor"], *c["assignees"])}
+        if current:
+            members.update((current.get("reporter"), current.get("reviewer")))
         members.update(e["actor"] for e in events)
         members.update(e.get("member") for e in events)
         authors = {link["member_id"] for link in links}
@@ -235,7 +250,8 @@ class View:
         scope = self._scope
         context = "owner" if self.owner else scope.grant if scope else self.actor
         revision = []
-        if card["key"].startswith("peer:"):
+        peer = card["key"].startswith("peer:")
+        if peer:
             board = board or self.board
             _, key = _parse(card["key"])
             # Two updates can share a timestamp and all the same people.
@@ -244,7 +260,20 @@ class View:
             revision = [history[-1]["id"] if history else 0,
                         [(p["id"],p["state"],p["contested"],p["checks"],p["uses"])
                          for p in board.outputs[key]]]
-        return dict(card, stamp=digest([context, card, revision]))
+        # Display labels are deliberately outside the receipt. Neither a
+        # paused grant nor a UI change should revise a task link.
+        result = dict(card, stamp=digest([context, card, revision]))
+        if self.owner and peer:
+            entry = board.records[key]
+            if status := org_work_state.peer(board, entry, card):
+                if not card["closed"]:
+                    result["work_state"] = status.state
+                # A closed delivery credits approved contributors. The
+                # original assignees still determine links and filters.
+                workers = status.assignees
+                if workers != card["assignees"]:
+                    result["work_assignees"] = workers
+        return result
 
     def _selection(self, keys):
         """One exact read can load just the named branches, including all their
@@ -253,7 +282,7 @@ class View:
             return self.board
         refs = {ref for kind, ref in map(_parse, keys) if kind == "peer"}
         if refs:
-            return org_peers.Board(self._scope, opportunities=sorted(refs))
+            return org_peers.Board(self._scope, opportunities=sorted(refs), task_order=self.owner)
 
     def card(self, key):
         return self._card(key, self._selection([key]))
@@ -300,7 +329,7 @@ class View:
             candidates = list(islice(_candidates(self._scope, before, public=public), batch))
             if not candidates:
                 return None, {}
-            board = org_peers.Board(self._scope, opportunities=[key for key, _ in candidates])
+            board = org_peers.Board(self._scope, opportunities=[key for key, _ in candidates], task_order=not public)
             items = cards(board)
             # Only count cards inside this page and ahead of every unseen candidate.
             # A hidden revision cannot move its older public task past the cursor.
@@ -334,7 +363,7 @@ class View:
         if self._scope:
             rows = _candidates(self._scope,cursor,public=False,search=query,historical=bool(member))
             while batch := list(islice(rows,2*limit)):
-                board = org_peers.Board(self._scope,opportunities=[key for key,_ in batch])
+                board = org_peers.Board(self._scope, opportunities=[key for key, _ in batch], task_order=True)
                 for entry in board.records.values():
                     card = self._peer(entry,board)
                     if (card and (not cursor or _order(card)<cursor)
@@ -399,8 +428,10 @@ class View:
             raise store.Conflict("The task is no longer available to this account.")
         data = self._detail(key, _number(before), _number(outputs_before), board)
         links = threads.linked(self.db, self.now, self.actor, key, _number(linked_before))
+        if self.owner and (current := org_team_board.current(self, card, board)):
+            data["current"] = current
         names = self._names([card], events=data["events"], links=links["items"],
-                            commitments=data.get("commitments", ()))
+                            commitments=data.get("commitments", ()), current=data.get("current"))
         data.update(now=self.now, card=card, names=names, links=links)
         if not self.owner:
             # With many active participants a full copy of each update plus
@@ -442,11 +473,28 @@ class View:
                 events = [_number(v) for v in events.split(",")]
             return self.messages(data["thread"], events)
         if "item" in data and set(data) <= {"item", "before", "linked_before", "outputs_before"}:
-            return self.detail(data["item"], data.get("before",0), data.get("linked_before",0),
-                               data.get("outputs_before",0))
-        if set(data) <= ({"member", "before", "search"} if self.owner else {"member", "before"}) and isinstance(data.get("member", ""), str):
-            return self.page(**data)
-        raise ValueError("Choose a task or an assignment list.")
+            result = self.detail(data["item"], data.get("before",0), data.get("linked_before",0),
+                                 data.get("outputs_before",0))
+        elif set(data) <= ({"member", "before", "search"} if self.owner else {"member", "before"}) and isinstance(data.get("member", ""), str):
+            result = self.page(**data)
+        else:
+            raise ValueError("Choose a task or an assignment list.")
+        if self.owner:
+            # Resolve only the open, visible support cases on this page in
+            # one read. No extra case text belongs in the assignment list.
+            shown = result["items"] if "items" in result else [result["card"]]
+            cases = {_parse(c["key"])[1]: c for c in shown if c["key"].startswith("case:") and not c["closed"]}
+            if cases:
+                for key, active, decision in self.db.execute("""SELECT c.id,m.active,c.decision!=''
+                        FROM org_cases c JOIN org_members m ON m.id=c.lead_id
+                        WHERE c.id=ANY(%s::bigint[])""", (list(cases),)):
+                    card = cases[key]
+                    _, state = org_work_state.case(card["state"], active, decision)
+                    if state != card["state"]:
+                        card["work_state"] = state
+                    if state == "needs_assignment":
+                        card["work_assignees"] = []
+        return result
 
     def change(self, data):
         if (set(data) != {"key", "thread", "event", "stamp", "link", "operation"}

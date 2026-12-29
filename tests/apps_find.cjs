@@ -272,6 +272,77 @@ for(const width of [320,1180])test("Find · one-step Message checks the exact cu
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
 });
 
+for(const width of [320,1180])test("Find · a pointer Message follows the chosen person unless focus moves at "+width,async t=>{
+  const {p,panel,button,search,directory,find,state,calls}=await mount(t,width,640);
+  const reads=[];
+  p.on("request",r=>{
+    const q=new URL(r.url()).searchParams;
+    if(q.get("op")==="messages")reads.push(q.get("member"));
+  });
+  await directory();await find();
+  const direct=button("Message Sam Ray"),activate=()=>width===320?direct.tap():direct.click();
+  const exact=d=>d.action==="discover"&&d.query==="sam";
+  let release;
+  const pending=new Promise(resolve=>release=resolve);
+  state.hook=d=>exact(d)?pending:null;
+  try{
+    await activate();
+    await panel.getByRole("status").filter({hasText:/opening/i}).waitFor();
+    await search.click();
+  }finally{release();}
+  await p.waitForFunction(()=>!document.querySelector('[data-contact="sam"]')?.disabled);
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(reads,[]);
+  // Activate from the search field without focusing the button by script.
+  state.hook=null;await activate();await p.waitForSelector("#messages article");
+  assert.deepEqual(reads,["sam"]);
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  assert.ok(!await panel.isVisible());
+  assert.equal(calls.filter(exact).length,2);
+  assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));
+});
+
+for(const [width,failure] of [[320,false],[1180,false],[1180,true]])test("Find · pressing Message again during a lookup at "+width+(failure?" with a failure before release":""),async t=>{
+  const {p,panel,button,directory,find,state,calls}=await mount(t,width,640);
+  const reads=[];
+  p.on("request",r=>{
+    const q=new URL(r.url()).searchParams;
+    if(q.get("op")==="messages")reads.push(q.get("member"));
+  });
+  await directory();await find();
+  const direct=button("Message Sam Ray"),exact=d=>d.action==="discover"&&d.query==="sam";
+  const point=await direct.evaluate(el=>{
+    const r=el.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2];
+  });
+  // Repeat at the same coordinates even while the native button is disabled.
+  const press=()=>width===320?p.touchscreen.tap(...point):p.mouse.click(...point);
+  let release;
+  const pending=new Promise(resolve=>release=resolve);
+  state.hook=d=>exact(d)?pending:null;
+  try{
+    await press();
+    const status=panel.getByRole("status").filter({hasText:/opening/i});await status.waitFor();
+    assert.ok(await direct.isDisabled());
+    if(failure){
+      await p.mouse.down();release({syntheticReadFailure:true});
+      await panel.getByText(/Couldn’t load this right now/).waitFor();
+      await p.mouse.up();
+      assert.ok(await direct.evaluate(el=>!el.disabled&&el===document.activeElement));
+    }else{
+      await press();
+      assert.ok(await status.evaluate(el=>el===document.activeElement));
+    }
+    assert.deepEqual(reads,[]);
+  }finally{release();}
+  if(failure){state.hook=null;await p.keyboard.press("Space");}
+  await p.waitForSelector("#messages article");
+  assert.equal(calls.filter(exact).length,failure?2:1);
+  assert.deepEqual(reads,["sam"]);
+  assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
+  assert.ok(!await panel.isVisible());
+});
+
 test("A person opens the owner profile without sending, and respects a newer draft",async t=>{
   const {p,directory,find,pick,button,calls}=await mount(t,1320,856);
   await directory();await find();await pick("Sam Ray").click();
@@ -1507,17 +1578,26 @@ for(const width of [320,1180])for(const mode of ["role","same role","variation"]
   const second={...first,id:"sam-2",name:secondName,...(sameRole?{}:{role:"Reviewer"})};
   state.members.push(second);rows.push({...hit,id:second.id,title:secondName,evidence:[],description:second.role});
   const prior=calls.length;await p.clock.fastForward(16000);
-  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering",label2=secondName+" · "+(sameRole?"sam-2":"Reviewer · Engineering");
+  const label1=sameRole?"Sam Ray · sam":"Sam Ray · Engineering · Engineering";
+  const suffix=sameRole?" · sam-2":" · Reviewer · Engineering",label2=secondName+suffix;
   const direct1=button("Message "+label1),direct2=button("Message "+label2);
-  await direct1.waitFor();assert.ok(await oldNode.evaluate(el=>el.isConnected&&el.ariaLabel!=="Message Sam Ray"));
+  await direct1.waitFor();assert.ok(await direct1.evaluate((el,original)=>el===original,oldNode));
   assert.equal(calls.length,prior,"Passive roster label change requires no new discovery read");
   await find();await direct2.waitFor();assert.ok(await direct1.isVisible());
-  for(const [label,id] of [[label1,"sam"],[label2,"sam-2"]]){
-    const labels=await panel.locator(".ap-row[data-return-key]").evaluateAll((rows,id)=>rows.filter(r=>r.dataset.returnKey===JSON.stringify(["person",id])).map(r=>r.querySelector("strong").textContent),id);
-    assert.deepEqual(labels,[label]);
+  // Keep the authored name for contact checks, including the unsupported
+  // variation selector that can hide a letter in the rendered label.
+  for(const [label,visible,id] of [[label1,label1,"sam"],[label2,"Sam Ray"+suffix,second.id]]){
+    const labels=await panel.locator(".ap-row[data-return-key]").evaluateAll((rows,id)=>rows
+      .filter(r=>r.dataset.returnKey===JSON.stringify(["person",id])).map(r=>{
+        const name=r.querySelector("strong"),action=r.parentElement.querySelector("button[data-contact]");
+        return {visible:name.innerText,title:name.title,id:action.dataset.contact,aria:action.ariaLabel};
+      }),id);
+    assert.deepEqual(labels,[{visible,title:visible===label?"":label,id,aria:"Message "+label}]);
   }
   await direct2.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
-  assert.equal(await p.textContent("#person"),secondName);
+  assert.equal(await p.innerText("#person"),"Sam Ray");
+  assert.equal(await p.getAttribute("#person","title"),mode==="variation"?secondName:null);
+  assert.equal(await p.innerText("#chat-member-key"),second.id);
   assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query==="sam-2").at(-1),{action:"discover",query:"sam-2",kinds:["person"],cursor:0});
   assert.ok(await p.locator("#draft").evaluate(el=>el===document.activeElement));
   assert.ok(calls.every(d=>["catalog","discover"].includes(d.action)));

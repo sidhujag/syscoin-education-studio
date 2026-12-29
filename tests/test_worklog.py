@@ -386,6 +386,30 @@ class Worklog(TestCase):
     def test_headline_indexed_bounds_unrelated_retained_history(self):
         self._headline_indexless(large_archive=True)
 
+    def test_headline_branch_keeps_replaced_outputs_and_disputed_evidence(self):
+        from studio import org_peers
+        from tests.test_peer_records import evidence
+        t=self.t
+        t.act(t.dan,"volunteer")
+        old=t.post(t.dan,recipe(t.key))
+        current=t.post(t.dan,recipe(t.key,replaces=old))
+        t.act(t.ada,"approve",t.dan)
+        with store.database(self.p.path) as db:
+            self.assertEqual(log.headlines(db,self.p.now)[self.other]["state"],"approved")
+        check=t.post(t.bob,evidence(current,"fail","Another runner"))
+        t.post(t.cam,need())
+        original=org_peers.Board
+        def compare(scope,**kw):
+            board=original(scope,**kw)
+            expected=original(scope,opportunities=[t.key],task_order=True)
+            self.assertEqual(set(board.records),{t.key,old,current,check})
+            self.assertEqual(board.records,expected.records)
+            self.assertEqual(board.task_receipts,expected.task_receipts)
+            return board
+        with store.database(self.p.path) as db, patch.object(org_peers,"Board",compare):
+            item=log.headlines(db,self.p.now)[self.other]
+            self.assertEqual((item["key"],item["state"],item["active"]),(self.key,"submitted",True))
+
     def test_headlines_seek_both_sides_of_an_intervening_goal(self):
         t=self.t
         first=t.key

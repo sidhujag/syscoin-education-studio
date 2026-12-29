@@ -35,7 +35,7 @@ for(const forcedColors of ["none","active"])for(const colorScheme of ["light","d
     const page=await browser.newPage({viewport:{width,height:420},offline:true,serviceWorkers:"block",forcedColors,colorScheme});
     t.after(()=>page.close());const requests=[];
     await page.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
-    await page.setContent('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+' body>button{display:block;margin:20px}</style><body><button type="button" id="before">Before</button>'+fixture(kind)+'<button type="button" id="after">After</button><span id="system-color" style="color:Highlight">Reference</span></body></html>');
+    await page.setContent('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+' body>button{display:block;margin:20px}</style><body><button type="button" id="before">Before</button>'+fixture(kind)+'<button type="button" id="after">After</button><span id="system-color" style="color:CanvasText">Reference</span></body></html>');
     const box=page.locator(kind==="owner"?"#send":".ph-box"),area=box.locator("textarea"),neighbor=box.locator("#neighbor");
     const measure=()=>box.evaluate(e=>{
       const field=e.querySelector("textarea"),s=getComputedStyle(e),r=e.getBoundingClientRect();
@@ -49,7 +49,7 @@ for(const forcedColors of ["none","active"])for(const colorScheme of ["light","d
     const focused=await measure(),focusImage=await image();assert.ok(focused.fieldFocus);assert.deepEqual(focused.box,initial.box);
     assert.equal(focused.fieldOutline,"none");
     if(forcedColors==="active"){
-      assert.equal(focused.outline,"solid");assert.equal(focused.width,"2px");assert.equal(focused.offset,"-2px");
+      assert.equal(focused.outline,"solid");assert.equal(focused.width,"2px");assert.equal(focused.offset,"-3px");
       assert.equal(focused.color,await page.locator("#system-color").evaluate(e=>getComputedStyle(e).color));
       assert.equal(focused.border,initial.border);
     }else{

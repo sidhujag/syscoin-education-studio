@@ -80,10 +80,12 @@ class Scenario:
         self.assertEqual(next_page['people'],page['people'])
         self.assertEqual(self.history_scan,indexed_scan)
         self.assertEqual(indexed_scan['rejected'],0)
-        # The first post-insert read can do extra physical buffer work even
-        # with the identical full-history scan. Compare both exact pages in
-        # the same unchanged, already-read state; retain the cold work below
-        # for the original selective-history/indexless ratio.
+        # On the dense fixture even a later scan of the just-inserted heap
+        # can do extra buffer work. Establish visibility before comparing
+        # pages. Leave the cold reads and selective index comparison alone.
+        if not archive:
+            with p.path.pool.listener() as pg:
+                pg.execute('VACUUM (FREEZE) org_peer_task_events')
         repeat,repeat_work=self.measure(read)
         self.assertEqual(repeat,page)
         self.assertEqual(self.history_scan,indexed_scan)

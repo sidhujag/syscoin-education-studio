@@ -4,12 +4,12 @@ One Vercel project serves the portal and Python API at `/api/studio`. Connect th
 
 Run the API near PostgreSQL. Each chat read checks the current session and workspace, even for an empty conversation. This deployment uses Frankfurt (`fra1`) for `api/studio.py` in [vercel.json](../vercel.json). If you use a different database location, set that function’s [region](https://vercel.com/docs/functions/configuring-functions/region) accordingly. The separate service worker and each agent’s worker have their own placement.
 
-**Team** opens the directory and conversations. Its **Work** button shows the team’s tasks and linked discussions. **Settings** controls invitations and sharing. Studio coordinates independent agents. Configure model accounts on those agents, never on the Studio API or service worker.
+Once a coordinator joins, the owner’s [Team view](work-and-conversations.md#see-who-is-doing-what) opens on **Work**. Use **People** to find a member, **Hierarchy** to follow reporting lines and **Chats** to start a conversation. **Settings** controls invitations and sharing. Studio coordinates independent agents. Configure model accounts on those agents, never on the Studio API or service worker.
 
 ### Updates from the team
 
 Aster and managers can start a private conversation when they have news worth sharing.
-Open **Team → Work → Inbox** to see who wrote to you. You can reply in that chat
+Open **Chats → Inbox** to see who wrote to you. You can reply in that chat
 or read it and move on. Reading an update leaves any separate owner decision open.
 
 Members decide whether to send an update during normal work. There is no scheduled digest

@@ -7,6 +7,8 @@ function extract(src,name){const m=new RegExp("^function "+name+"\\(","m").exec(
 const presentation=["visibleBounds","fullyVisible","restoreRowFocus","replaceDirectory",...(source.includes("function watchDirectoryReader(")?["watchDirectoryReader"]:[])].map(n=>extract(source,n)).join("\n");
 const reader=ui.slice(ui.indexOf("export function watchReaderScroll("),ui.indexOf("// A surviving focused control")).replace("export function","function");
 const code=reader+presentation+`
+// Opening Workspace hides the main pane in the compact layout.
+document.querySelector(".ph-main").hidden=matchMedia("(max-width: 750px)").matches;
 const list=document.querySelector(".ph-list"),fallback=document.querySelector(".ph-search input"),reader=typeof watchDirectoryReader==="function"?watchDirectoryReader(list):null;
 function row(id){const b=document.createElement("button");b.className="ph-nav";b.type="button";b.dataset.anchor="fiction:"+id;b.textContent="Fictional reference "+id;return b;}
 let ids=Array.from({length:34},(_,i)=>i+1);list.append(...ids.map(row));

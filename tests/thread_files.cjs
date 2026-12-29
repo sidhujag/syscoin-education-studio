@@ -8,7 +8,8 @@ const page=(items,category="media",before=0,thread="dm:ren")=>({items,category,t
 
 class Element extends EventTarget{
   constructor(tag){super();Object.assign(this,{tag,children:[],dataset:{},className:"",scrollTop:0,scrollLeft:0,classList:{
-    add:token=>{this.className+=" "+token;}
+    add:token=>{this.className+=" "+token;},
+    remove:(...tokens)=>{this.className=this.className.split(/\s+/).filter(c=>c&&!tokens.includes(c)).join(" ");}
   }});}
   get isConnected(){return !!(this.attached||this.parent?.isConnected);}
   get parentElement(){return this.parent??null;}
@@ -44,6 +45,10 @@ class Element extends EventTarget{
       return true;
     });
   }
+  closest(sel){
+    for(let el=this;el;el=el.parentElement)if(el.matches(sel))return el;
+    return null;
+  }
   querySelectorAll(sel){
     return this.children.filter(n=>n instanceof Element).flatMap(n=>{
       const matches=sel.split(",").some(s=>s[0]==="."?n.className.split(" ").includes(s.slice(1)):n.tag===s);
@@ -69,9 +74,11 @@ async function fixture(t){
   global.Element=Element;
   global.document=Object.assign(new EventTarget(),{body,activeElement:body,scrollingElement:body,hidden:false,getElementById:get,createElement:tag=>{
     const el=new Element(tag);
+    if(tag==="img")el.decode=async()=>assert(blobs.has(el.src),"decode uses a live object URL");
     el.click=()=>{if(el.download)saved.push([el.download,blobs.get(el.href)]);else return el.onclick?.();};
     return el;
   }});
+  document.createElementNS=(_,tag)=>Object.assign(new Element(tag),{style:{}});
   global.IntersectionObserver=class{
     constructor(cb){this.cb=cb;this.targets=new Set();observers.push(this);}
     observe(target){this.targets.add(target);}
@@ -141,6 +148,25 @@ test("Lazy image preview, original reused for download, no remove or analysis",a
   assert.equal(f.saved[0][0],"attachment-9-1.jpg");assert.equal(await f.saved[0][1].text(),"abc");
   f.shelf.reset();assert.equal(f.blobs.size,0);assert(!f.get("photo-view").open);
   assert(!f.get("photo-full").src);assert.equal(f.root.children.length,0);
+});
+
+test("A successful Shared photo retry restores its label and accessible name",async t=>{
+  const f=await fixture(t);
+  f.read=()=>page([item(9,{media:[file("photo")]})]);
+  await f.open();
+  const preview=f.find(".preview"),name=preview.ariaLabel;
+  assert.match(name,/^Open photo · /);
+  const state=()=>{
+    const label=preview.querySelector("span");
+    return {name:preview.ariaLabel,text:label.textContent,retry:label.matches(".photo-retry")};
+  };
+  f.media=()=>{throw Error("Interrupted read");};
+  await preview.click();assert(!f.get("photo-view").open);
+  assert.deepEqual(state(),{name:"Try again · "+name,text:"Try again",retry:true});
+  f.media=()=>({data:"YWJj"});
+  await preview.click();assert(f.get("photo-view").open);
+  assert.deepEqual(state(),{name,text:"",retry:false});
+  assert.deepEqual(f.calls.filter(x=>x.op==="media").map(x=>x.body.part),[0,0]);
 });
 
 for(const type of ["video","audio"])test(type+" playback survives a refresh and stops on removal",async t=>{
@@ -229,7 +255,7 @@ test("Partial media can retry, and hiding the shelf leaves an ordinary chat imag
   f.read=()=>page([item(9,{media:[pic]})]);await f.open();
   f.media=()=>({data:"YQ=="});await f.find(".shelf-save").click();assert(!f.saved.length);
   f.media=()=>({data:"YWJj"});await f.find(".shelf-save").click();assert.equal(f.saved.length,1);
-  const main=mediaViewer(f.api,()=>{},()=>{});
+  const main=mediaViewer(f.api,()=>{});
   const frame=main.render(item(22),pic);f.get("messages").append(frame);
   assert(frame.querySelector(".delete-file"));await frame.querySelector(".preview").click();
   const url=f.get("photo-full").src;f.shelf.reset();

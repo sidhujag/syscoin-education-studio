@@ -1,5 +1,137 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Enter acts immediately. WebKit can keep a Space press armed across
+// blur and refocus, even when another action ran in between.
+const heldSpace=new WeakSet();
+// A shortcut can keep the same label and focus while its destination
+// changes. A press belongs to the action shown when it began.
+const destinations=new WeakMap();
+export function setButtonDestination(button,key){
+  const previous=destinations.get(button);
+  if(previous?.key===key)return;
+  if(!previous){
+    // A passive refresh can change an action (and even change it back)
+    // between pointerdown and click. A keyboard click has its own press.
+    let pressed;
+    button.addEventListener("pointerdown",e=>{
+      if(e.isPrimary&&e.button===0)pressed=destinations.get(button);
+    });
+    button.addEventListener("click",e=>{
+      if(!e.detail||!pressed)return;
+      const changed=pressed!==destinations.get(button);
+      pressed=null;
+      if(changed){e.preventDefault();e.stopImmediatePropagation();}
+    },true);
+  }
+  destinations.set(button,{key});
+  heldSpace.delete(button);
+}
+export const buttonAction=button=>destinations.get(button)??button?.textContent;
+function cancelSpace(){heldSpace.delete(this);}
+function releaseSpace(e){
+  if(e.key===" "&&!e.isComposing&&e.keyCode!==229&&!heldSpace.delete(this))e.preventDefault();
+}
+// An unavailable action can keep focus while another request is checked.
+export function setAriaDisabled(button,disabled){
+  button.ariaDisabled=String(disabled);
+  if(disabled)heldSpace.delete(button);
+}
+function preventRepeatedActivation(e){
+  const button=e.target;
+  if(e.isComposing||e.keyCode===229)return;
+  // A choice can hand focus to a single-line field. A repeat there
+  // must not implicitly submit the form. Leave text editing alone.
+  if(button.tagName==="INPUT"&&e.key==="Enter"&&e.repeat)e.preventDefault();
+  if(button.tagName!=="BUTTON"&&button.tagName!=="SUMMARY")return;
+  if(e.key!=="Enter"&&e.key!==" ")return;
+  if(e.repeat||button.disabled||button.ariaDisabled==="true")e.preventDefault();
+  else if(e.key===" "){
+    heldSpace.add(button);
+    button.addEventListener("blur",cancelSpace);
+    button.addEventListener("click",cancelSpace);
+    button.addEventListener("keyup",releaseSpace);
+  }
+}
+
+// A single key press can move focus between panels, dialogs and forms.
+// Guard the destination even if the first control has already gone.
+globalThis.document?.addEventListener("keydown",preventRepeatedActivation,true);
+
+// Replacing a live status can briefly empty its row. WebKit may clamp
+// the reader to that shorter height before the new text appears.
+export function statusText(el,value){
+  if(el.textContent===value)return;
+  const label=el.firstChild;
+  if(value&&label instanceof Text&&!label.nextSibling)label.data=value;
+  else el.textContent=value;
+}
+// A nonmodal side panel can close while the user is typing elsewhere.
+// Some browsers move focus back to its old launcher even in that case.
+// Keep the current selection, which may have changed since the panel opened.
+export function closeDialog(box,opener){
+  if(!box.open)return;
+  const current=document.activeElement;
+  const outside=current&&current!==document.body&&!box.contains(current)&&!box.matches(":modal");
+  const field=outside?current:opener;
+  const range=field?.selectionStart==null?null:[field.selectionStart,field.selectionEnd,field.selectionDirection];
+  box.close();
+  if(outside&&current.isConnected&&document.activeElement!==current)current.focus({preventScroll:true});
+  if(range&&document.activeElement===field)field.setSelectionRange(...range);
+}
+
+// Down can arrive during the search delay. Follow only that read and only
+// while the reader stays in the field without starting another interaction.
+export function searchResultFocus(field,firstResult,pendingRead,titleSelector){
+  function focusResult(result){
+    // Reveal the whole result when it fits. On taller cards keep the title in
+    // view without a delayed native focus scroll moving it back out.
+    const title=titleSelector&&result.querySelector(titleSelector);
+    result.focus({preventScroll:!!title});
+    if(!title||document.activeElement!==result)return;
+    const box=elementPlacement(result);
+    if(!box||box.full)return;
+    if(box.rect.height<=box.clip.bottom-box.clip.top)
+      result.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    else if(!elementPlacement(title)?.full)
+      title.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});
+  }
+  let wanted;
+  const cancel=()=>{wanted=null;};
+  for(const type of ["blur","input","pointerdown","compositionstart"])field.addEventListener(type,cancel);
+  field.addEventListener("keydown",e=>{
+    cancel();
+    if(e.key!=="ArrowDown"||e.defaultPrevented||e.isComposing||e.keyCode===229||
+       e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+    const first=firstResult();
+    if(first){e.preventDefault();focusResult(first);}
+    else{
+      wanted=pendingRead();
+      if(wanted)e.preventDefault();
+    }
+  });
+  return {cancel,focus:focusResult,loaded(request){
+    if(wanted!==request)return;
+    cancel();
+    const first=document.activeElement===field&&firstResult();
+    if(first)focusResult(first);
+  }};
+}
+
+// When a chat control disappears, an open thread may have replaced the
+// channel. Reach its recovery action or reader without entering another draft.
+export function focusChatReader(){
+  if(!$("detail").open)return;
+  const log=$("messages"),thread=$("side-discussion");
+  const retry=log.querySelector(".read-retry button"),check=thread.querySelector(".discussion-status .channel-check");
+  if(retry?.clientWidth)return retry.focus();
+  if(check?.clientWidth)return check.focus();
+  const reader=log.clientWidth?log:thread.querySelector(".discussion-list");
+  if(reader?.clientWidth&&reader.clientHeight){
+    if(reader===log)log.tabIndex=-1;
+    reader.focus({preventScroll:true});
+  }else $("side-close").focus();
+}
+
 // Task states describe commitments, not each member's current activity.
 const taskLabels={offered:"Invited",offer:"Invited",working:"Accepted",update:"Progress",volunteer:"Volunteered",submit:"Submitted",
   approve:"Approved",changes:"Changes requested",decline:"Declined",interest:"Role request",transfer:"Offered handoff",
@@ -21,11 +153,26 @@ export function showProgress(target,initial,slow,{announce=true}={}){
   },2000);
   return target;
 }
+function focusedPostControl(box){
+  const active=document.activeElement;
+  if(active===box||!box.contains(active))return;
+  const post=active.closest("[data-message],[data-thread-root]");
+  if(!post)return;
+  // A native popover floats outside the reader. Anchor its opener in
+  // the message instead, so Escape can still return to that control.
+  const menu=active.closest(":popover-open");
+  return menu?Array.from(post.querySelectorAll("button")).find(b=>b.popoverTargetElement===menu):active;
+}
 // Preserve the first visible message, even if the oldest message on the
 // current page disappears or polling rebuilds the article while a sheet is open.
-export function rememberPosition(box){
+export function rememberPosition(box,{requireAnchor=false}={}){
   const end=box.scrollHeight-box.clientHeight-box.scrollTop<40;
-  if(end)return ()=>{box.scrollTop=box.scrollHeight;};
+  // A focused action is a more precise reading position than either
+  // the first visible post or the tail. Earlier messages can grow and
+  // new ones can arrive together. Never pull a scrolled-away action back.
+  const active=!requireAnchor&&focusedPostControl(box);
+  const focus=active&&elementPlacement(active);
+  if(end&&!focus?.full)return ()=>{box.scrollTop=box.scrollHeight;};
   const bounds=box.getBoundingClientRect(),scroll=box.scrollTop,anchors=new Map();
   // Membership markers have no message ID. Use the first readable post
   // still on the page after a poll, even if earlier rows rolled off.
@@ -38,8 +185,21 @@ export function rememberPosition(box){
     anchors.set(id,rect.top-bounds.top);
   }
   return ()=>{
+    if(focus?.full&&focusedPostControl(box)===active){
+      const next=elementPlacement(active);
+      if(next&&next.clip.bottom>next.clip.top){
+        const y=focus.rect.top-bounds.top+box.getBoundingClientRect().top;
+        const top=Math.max(next.clip.top,Math.min(y,next.clip.bottom-next.rect.height));
+        box.scrollTop+=next.rect.top-top;
+        return;
+      }
+    }
+    if(end){box.scrollTop=box.scrollHeight;return;}
     const live=Array.from(box.children).find(el=>anchors.has(el.dataset.message||el.dataset.threadRoot));
     if(live)box.scrollTop+=live.getBoundingClientRect().top-box.getBoundingClientRect().top-anchors.get(live.dataset.message||live.dataset.threadRoot);
+    // A freshly authorized page may cover a different part of history.
+    // Let its caller offer paging instead of landing on an unrelated post.
+    else if(requireAnchor&&anchors.size)return false;
     else box.scrollTop=scroll;
   };
 }
@@ -89,10 +249,18 @@ export function renderedEndGap(port,content){
 }
 
 // Page within an oversized highlighted option without changing its selection.
-export function pageListOption(list,option,direction){
+export function pageListOption(list,option,direction,label){
   const r=option?.getBoundingClientRect(),box=list.getBoundingClientRect();
   const top=list.scrollTop+(r?r.top-box.top-list.clientTop:0);
-  const next=list.scrollTop+direction*Math.max(1,Math.floor(list.clientHeight*.8));
+  // A fixed step can skip a whole line in a short viewport. Start the
+  // next page with the first line that is not yet fully in view.
+  const start=box.top+list.clientTop,end=start+list.clientHeight;
+  const lines=label?[...label.getClientRects()]:[];
+  const line=direction>0?lines.find(r=>r.bottom>end+.5):lines.reverse().find(r=>r.top<start-.5);
+  // When a single enlarged line exceeds the viewport, still let the
+  // reader advance through it in either direction.
+  const step=line&&Math.round(direction>0?line.top-start:line.bottom-end);
+  const next=list.scrollTop+(step*direction>0?step:direction*Math.max(1,Math.floor(list.clientHeight*.8)));
   const target=r&&r.height>list.clientHeight?Math.max(top,Math.min(next,top+r.height-list.clientHeight)):next;
   list.scrollTo({top:target,behavior:"instant"});
 }
@@ -106,13 +274,13 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
-    if(intent&&(intent.keyEvent?.defaultPrevented||performance.now()-intent.at>(intent.keyEvent?1500:500)))intent=null;
+    if(intent&&(intent.input?.defaultPrevented||performance.now()-intent.at>(intent.input?.type==="keydown"?1500:500)))intent=null;
     if(intent&&focused()===intent.row&&Math.sign(y-intent.y)===intent.dir)motion=intent.row;
     // Optional consumers can distinguish a native scroll sample delivered
     // before its input event from a raw position changed before that input.
     if(y!==viewport){
       lastScroll=event?.isTrusted&&event.type==="scroll"?{from:viewport,to:y,stamp:event.timeStamp}:null;
-      sampled?.(lastScroll);
+      sampled?.(lastScroll,motion);
     }
     viewport=y;
   };
@@ -122,7 +290,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     const y=position(),end=limit();
     if(dir<0&&from<=0&&y<=0||dir>0&&from>=end&&y>=end){intent=null;return;}
     // The compositor may move before delivery of the passive input event.
-    intent={row,dir,y:from,at:performance.now(),keyEvent:e.type==="keydown"?e:null};confirm();
+    intent={row,dir,y:from,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
   };
   const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
   const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
@@ -156,19 +324,29 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     events.addEventListener(type,fn,options);
   scrollEvents.addEventListener("scroll",confirm,options);
   const currentMotion=()=>{confirm();return focused()===motion?motion:null;};
-  return {focused:currentMotion,
-    // A response may reflow the page. Confirm real input before rendering,
-    // then discard its transient intent without erasing the focus lifetime.
-    snapshot(){const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;},
+  // A response may reflow the page. Confirm real input before rendering,
+  // then discard its transient intent without erasing the focus lifetime.
+  const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
+  return {focused:currentMotion,snapshot,
+    // Only for a focused result at the end of a pane. A reader who returns
+    // to the bottom can follow its replacement. Sample before it grows.
+    readingAboveEnd(){
+      if(!snapshot())return false;
+      if(limit()-viewport>=1)return true;
+      motion=null;
+      return false;
+    },
     reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
 }
 
 // A surviving focused control may gain a longer current identity during a
 // read. Keep its initial ownership and actual reader motion until rendering.
-export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true}={}){
+export function watchFocusedReader(focused,{port=document.scrollingElement,current=()=>true,relocating=()=>false}={}){
   const page=port===document.scrollingElement,start=port.scrollTop,guard=new AbortController();
   let owned=true;
-  focused.addEventListener("blur",()=>{owned=false;},{once:true,signal:guard.signal});
+  // A dock can synchronously reparent and refocus the same control.
+  // Its next real blur must still release this reader.
+  focused.addEventListener("blur",()=>{if(!relocating(focused))owned=false;},{signal:guard.signal});
   const reader=watchReaderScroll({events:page?document:port,scrollEvents:page?window:port,
     focused:()=>owned&&current()&&document.activeElement===focused?focused:null,
     position:()=>port.scrollTop,limit:()=>Math.max(0,port.scrollHeight-port.clientHeight)});
@@ -176,9 +354,9 @@ export function watchFocusedReader(focused,{port=document.scrollingElement,curre
     close(){guard.abort();reader.close();}};
 }
 
-// Own one pending keyboard handoff, not the operation or its authority.
-// Capture before disabling the launcher; sample before applying the response.
-export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,
+// Follow a focused control through resize, or carry its keyboard position
+// across a pending action. A reader who scrolls away owns that position.
+export function ownedReader(origin,{port=document.scrollingElement,current=()=>true,revealOrigin,onResize,
   revealHeight=(_el,placement)=>placement.clip.bottom-placement.clip.top}={}){
   if(document.activeElement!==origin)return null;
   const placement=elementPlacement(origin);
@@ -188,7 +366,10 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   const layout=()=>[innerWidth,innerHeight,port.clientWidth,port.clientHeight,
     window.visualViewport?.width,window.visualViewport?.height].join(":");
   const guard=new AbortController(),options={passive:true,signal:guard.signal};
-  let target,reader,prior,owned=true,reveal=placement.full,ready=false,closed=false,relocating=false;
+  let target,reader,prior,owned=true,moved=false,ready=false,closed=false,relocating=false;
+  let initialFrame,transferFrame,readingPosition;
+  let width=innerWidth,height=innerHeight,beforeResize;
+  const reveal=()=>!moved&&(revealOrigin??placement.full);
   const active=()=>owned&&current()&&document.activeElement===target;
   const sample=()=>({position:position(),layout:layout(),x:window.visualViewport?.offsetLeft,y:window.visualViewport?.offsetTop});
   function show(el){
@@ -199,50 +380,139 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
     if(!next)return;
     const {rect,clip}=next,delta=rect.top<clip.top?Math.floor(rect.top-clip.top):
       rect.bottom>clip.bottom?Math.ceil(rect.bottom-clip.bottom):0;
-    if(delta&&Math.abs(delta)<=1)port.scrollBy({top:delta,behavior:"instant"});
+    // Scroll padding and margins can be taller than the spare room in a
+    // short pane. If the control itself fits, give it priority over the gap.
+    if(delta&&rect.height<=clip.bottom-clip.top)port.scrollBy({top:delta,behavior:"instant"});
   }
   function observe(showResize=true){
     if(relocating||!active()||ready)return;
+    // Scroll and visual viewport events can expose several intermediate
+    // pane sizes before the window resize listener moves a docked panel.
+    if(moved&&(width!==innerWidth||height!==innerHeight))beforeResize??=prior.position;
+    if(readingPosition!==undefined&&position()!==readingPosition){
+      port.scrollTop=readingPosition;
+      reader.reset();
+    }
     const next=sample(),resized=next.layout!==prior.layout;
     // The same viewport's raw offset can be scrollbar motion. A new viewport
     // can instead reflow/clamp the held status; never erase real reader motion.
-    if(reader.focused()||!resized&&(next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))reveal=false;
-    if(showResize&&resized&&reveal&&!elementPlacement(target)?.full){show(target);reader.reset();}
+    if(reader.focused()||initialFrame===undefined&&!resized&&
+       (next.position!==prior.position||next.x!==prior.x||next.y!==prior.y))moved=true;
+    if(showResize&&initialFrame===undefined&&resized&&reveal()){
+      onResize?.();
+      if(!elementPlacement(target)?.full){show(target);reader.reset();}
+    }
     prior=sample();
   }
   function close(){
     if(closed)return;
-    closed=true;guard.abort();reader?.close();
+    if(initialFrame!==undefined)cancelAnimationFrame(initialFrame);
+    if(transferFrame!==undefined)cancelAnimationFrame(transferFrame);
+    closed=true;guard.abort();reader?.close();size.disconnect();
+  }
+  // The pane can finish resizing after both viewport events, for
+  // example when the chat rail collapses around a pending reply.
+  const size=new ResizeObserver(()=>{
+    observe();
+    if(readingPosition===undefined||transferFrame!==undefined)return;
+    // Native caret scrolling can finish after dialog focus is restored.
+    // Hold across the first paint of the resized pane. A newer gesture
+    // releases it synchronously, even before the first scroll event.
+    transferFrame=requestAnimationFrame(()=>{
+      observe(false);
+      transferFrame=requestAnimationFrame(()=>{
+        observe(false);
+        transferFrame=readingPosition=undefined;
+      });
+    });
+  });
+  function follow(control,setup){
+    target=control;
+    owned=document.activeElement===target;
+    target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
+    setup?.();
+    if(!active()){close();return;}
+    if(initialFrame===undefined&&reveal()&&!elementPlacement(target)?.full)show(target);
+    prior=sample();
+    // A new gesture belongs to the reader even if a delayed native focus
+    // scroll has shifted the baseline. Stop restoring before sampling it.
+    // Leave any movement already applied by the compositor intact.
+    const resume=event=>{
+      if(!event.isTrusted||readingPosition===undefined)return;
+      readingPosition=undefined;
+      reader.reset();
+    };
+    for(const type of ["wheel","pointerdown","touchstart","keydown"])
+      events.addEventListener(type,resume,{...options,capture:true});
+    // Text entry and selection keys can scroll a caret into view. Only
+    // gestures on the pane should release the field while that settles.
+    reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit,
+      accepts:event=>event.type!=="keydown"||!target.matches("input,textarea,select")});
+    if(initialFrame===undefined)size.observe(port);
+    scrollEvents.addEventListener("scroll",observe,options);
+    window.addEventListener("resize",()=>{
+      observe();
+      width=innerWidth;height=innerHeight;beforeResize=undefined;
+    },options);
+    window.visualViewport?.addEventListener("resize",observe,options);
+    window.visualViewport?.addEventListener("scroll",observe,options);
+  }
+  // Let native focus, caret movement or a disclosure move finish first.
+  // Observe the settled pane so later content can still resize it.
+  function settle(){
+    if(initialFrame!==undefined||closed)return;
+    size.unobserve(port);
+    initialFrame=requestAnimationFrame(()=>{
+      observe(false);
+      initialFrame=undefined;
+      if(!active()||closed)return;
+      if(reveal()&&!elementPlacement(target)?.full)show(target);
+      prior=sample();
+      size.observe(port);
+    });
   }
   return {
-    park(status,setup){
+    resize:settle,
+    follow(){
+      settle();
+      follow(origin);
+      origin.addEventListener("input",event=>{
+        if(!event.isTrusted||!active())return;
+        moved=false;beforeResize=readingPosition=undefined;
+        reader.reset();
+        settle();
+      },{signal:guard.signal});
+    },
+    park(status,setup=()=>{}){
       if(document.activeElement!==origin||!current()){owned=false;setup();close();return;}
-      target=status;target.tabIndex=-1;target.focus({preventScroll:true});
-      owned=document.activeElement===target;
-      target.addEventListener("blur",()=>{if(!relocating){owned=false;close();}},{signal:guard.signal});
-      setup();
-      if(!active()){close();return;}
-      if(reveal&&!elementPlacement(target)?.full)show(target);
-      prior=sample();
-      reader=watchReaderScroll({events,scrollEvents,focused:()=>active()?target:null,position,limit});
-      scrollEvents.addEventListener("scroll",observe,options);
-      window.addEventListener("resize",observe,options);
-      window.visualViewport?.addEventListener("resize",observe,options);
-      window.visualViewport?.addEventListener("scroll",observe,options);
+      status.tabIndex=-1;status.focus({preventScroll:true});
+      follow(status,setup);
     },
     // A host may synchronously move the same focused surface between
     // docked and modal layouts. Only that explicit transfer can ignore its
     // own internal blur; a previous real blur can never reacquire ownership.
     relocate(setup){
       if(closed||ready||!active())return setup();
+      // The browser may already have scrolled the caret into view before
+      // dispatching resize. Carry the reader's last observed location through
+      // the transfer, including a first gesture still awaiting its scroll event.
+      const before=moved?beforeResize??prior.position:position();
       observe(false);relocating=true;
+      if(transferFrame!==undefined)cancelAnimationFrame(transferFrame);
+      transferFrame=undefined;
+      readingPosition=moved?before:undefined;
       try{return setup();}
       finally{
         relocating=false;
         if(!active()){owned=false;close();}
         else{
+          if(moved){
+            port.scrollTop=readingPosition;
+            size.unobserve(port);
+            size.observe(port);
+          }
+          if(reveal()&&!elementPlacement(target)?.full)show(target);
           reader.reset();
-          if(reveal&&!elementPlacement(target)?.full)show(target);
           prior=sample();
         }
       }
@@ -252,12 +522,15 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
       observe();
       ready=active();
       close();
+      // Callers with a surviving status can leave focus there instead
+      // of transferring it to an action the user scrolled away from.
+      return ready&&reveal();
     },
     handoff(next,preserve){
       if(!ready||!current()||!next||next.disabled||!next.getClientRects().length||
          !(document.activeElement===target||document.activeElement===document.body&&!target.getClientRects().length))return;
       next.focus({preventScroll:true});
-      if(document.activeElement===next){if(reveal)show(next);else preserve?.();}
+      if(document.activeElement===next){if(reveal())show(next);else preserve?.(moved);}
       ready=false;
     },
     close(){ready=false;owned=false;close();}
@@ -279,7 +552,7 @@ export function graphemePrefix(text,count){
 }
 export const displayMark=name=>graphemePrefix(name,1).toUpperCase();
 export function avatarInitials(name){
-  const [first,second]=name.trim().split(/\s+/u,2);
+  const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
   const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
   return graphemePrefix(letters.toUpperCase(),2);
 }
@@ -367,13 +640,440 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
 // and decomposed script text can be meaningful. Omit only a wholly blank
 // visual name when an exact identity is available beside it.
 export const authoredDisplayName=text=>visibleName(text)?text:"";
+// A selector after a non-emoji base can hide its letter in WebKit.
+// Keep the shaping run intact and ignore only unsupported VS16 here.
+// Never apply this projection to a draft, mention binding or lookup.
+export const memberDisplayName=name=>name.replace(/(\P{Emoji})\ufe0f+/gu,"$1");
+// For a plain label with no other tooltip, retain the full authored value
+// on the element if its presentation differs. Clear it on reuse.
+export function setMemberName(el,name){
+  const display=memberDisplayName(name);
+  if(el.textContent!==display)el.textContent=display;
+  if(name!==display)el.title=name;
+  else el.removeAttribute("title");
+  return el;
+}
+// Keep one label per item in the interface and per line in a native
+// confirmation. A line break inside a name belongs to that same person.
+const recipientText=label=>label.replace(/\s+/g," ").replace(/\p{Cc}/gu,"");
+export const recipientLines=labels=>labels.map(recipientText).join("\n");
+export function recipientList(labels){
+  const list=node("span","recipient-list");
+  list.role="list";list.ariaLabel="Recipients";
+  for(const label of labels){
+    const item=node("span");item.role="listitem";
+    item.append(node("bdi","",recipientText(label)));
+    if(list.childElementCount)list.append("\n");
+    list.append(item);
+  }
+  return list;
+}
+export const channelLabel=title=>title&&!title.startsWith("#")?"#"+title:title;
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
-export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id);
+// The rail displays the title alone. Destinations also add a leading #.
+// Distinguish collisions in either form, even if a name already has one.
+export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id,{
+  labels:({title},mark)=>[line(visibleName(title),mark),line(channelLabel(authoredDisplayName(title)),mark)]
+});
 // Display labels stay unchanged. Discovery tolerates accent, apostrophe and
 // word-order differences. Match the apostrophe aliases in client_roster._name_key
 // without rewriting an independent member's displayed name or a channel query.
 const memberSearchText=value=>value.normalize("NFKD").replace(/[‘’‛ʼʻ]/gu,"'").replace(/\p{M}/gu,"").toLowerCase();
+// Reserve the final mention labels across the whole channel before the
+// picker filters them. A member's name can itself contain another's suffix.
+export function mentionChoices(people){
+  const marks=identitySuffixes(people,p=>memberSearchText(visibleName(p.name)),p=>p.id);
+  return people.map(({id,name})=>({
+    id,name,marked:marks.has(id),label:"@"+line(memberDisplayName(name),marks.get(id))
+  }));
+}
+// A compact preview is presentation only. Keep the same choice and name
+// on the button for all actions, including after the list is resized.
+const mentionRows=new WeakMap();
+const nameSegments=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"word"}):null;
+export function mentionButton(choice,run,cls){
+  const row=button(choice.label,run,cls);
+  mentionRows.set(row,choice);
+  return row;
+}
+const wordKey=word=>memberSearchText(visibleName(word));
+const mentionWords=row=>mentionRows.get(row).label.slice(1).trim().split(/\s+/u);
+
+// Observe the highlighted row too. Larger type can wrap a label without
+// resizing the menu. Reflow outside the observer's measurement pass.
+export function mentionPreview(list){
+  let selected,query,frame,position,height;
+  function track(){
+    position=list.scrollTop;height=list.scrollHeight;
+  }
+  function browse(){
+    if(position!==null&&list.scrollTop!==position&&list.scrollHeight===height&&
+       !elementPlacement(selected.firstElementChild||selected)?.full)position=null;
+  }
+  const resize=new ResizeObserver(()=>{
+    if(frame!==undefined)return;
+    frame=requestAnimationFrame(()=>{
+      frame=undefined;
+      if(list.hidden||selected?.parentNode!==list)return;
+      // Wrapping earlier names can displace the selected row. Follow
+      // that row until the reader scrolls away or pages through it.
+      revealMention(list,selected,query,position===null);
+      if(position!==null)track();
+    });
+  });
+  function clear(){
+    resize.disconnect();selected=undefined;list.removeEventListener("scroll",browse);
+    if(frame!==undefined)cancelAnimationFrame(frame);
+    frame=undefined;
+    list.style.removeProperty("scroll-snap-type");
+    list.querySelector(".mention-preview")?.remove();
+  }
+  function show(row,term){
+    selected=row;query=term;
+    revealMention(list,row,term);
+    track();list.addEventListener("scroll",browse);
+    resize.observe(list);resize.observe(row);
+  }
+  function place(option,reveal){
+    const placed=elementPlacement(option);
+    if(!placed)return false;
+    const {rect:row,clip:port}=placed,height=port.bottom-port.top;
+    // A readable glyph can still fit in a strip too short to touch. Check
+    // the scrollport on placement and the actual exposed row on selection.
+    if(matchMedia("(any-pointer:coarse)").matches){
+      if(height<44)return false;
+      const exposed=Math.min(row.bottom,port.bottom)-Math.max(row.top,port.top);
+      if(!reveal&&Math.round(exposed)<44)return false;
+    }
+    const label=new Range();label.selectNodeContents(option);
+    const text=label.getBoundingClientRect();
+    // Show the whole label when possible. Oversized labels can be read a
+    // line at a time with native scrolling and Page Up/Down.
+    const lines=(text.height<=height+.5?[text]:[...label.getClientRects()]).filter(r=>
+      r.height>0&&r.width>0&&r.height<=height+.5&&r.left>=port.left-.5&&r.right<=port.right+.5);
+    if(!lines.length)return false;
+    const visible=r=>r.top>=port.top-.5&&r.bottom<=port.bottom+.5;
+    // A resize or scroll may beat the observer. Never reveal an unseen
+    // recipient and accept it on the same key or pointer action.
+    if(!reveal)return lines.some(r=>visible(r)&&option.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    const target=row.height<=height+.5?row:lines.find(visible)||lines.find(r=>r.bottom>port.top)||lines.at(-1);
+    if(!visible(target)){
+      // On a snapping list a move of just a few pixels can settle back on
+      // the old name. Move to the new row's center, keeping long labels pageable.
+      // WebKit can truncate a fractional scroll and leave the last glyph clipped.
+      const snap=target===row&&getComputedStyle(list).scrollSnapType!=="none";
+      list.scrollTop+=snap?row.top-port.top-(height-row.height)/2:
+        target.top<port.top?Math.floor(target.top-port.top):Math.ceil(target.bottom-port.bottom);
+    }
+    return true;
+  }
+  return {clear,show,place};
+}
+
+// Keep a grapheme run that distinguishes this word from the other
+// possibilities in the same position. For matching IDs the only
+// difference may be the position of a repeated digit.
+function mentionClip(word,alternatives){
+  const value=wordKey(word),peers=alternatives.filter(p=>p&&p!==value);
+  const split=text=>displaySegmenter?[...displaySegmenter.segment(text)].map(c=>c.segment):[...text];
+  const chars=split(word),rows=peers.map(split),keys=chars.map(wordKey);
+  const first=keys.findIndex((key,i)=>rows.some(row=>row[i]!==key));
+  const last=keys.findLastIndex((key,i)=>rows.some(row=>row[i]!==key));
+  return size=>{
+    if(chars.length<=size)return word;
+    const head=chars.slice(0,size).join("");
+    if(!peers.some(p=>p.startsWith(wordKey(head))))return head+"…";
+    const tail=chars.slice(-size).join("");
+    if(!peers.some(p=>p.endsWith(wordKey(tail))))return tail;
+    if(first>=0&&last-first<size){
+      const start=Math.min(first,chars.length-size);
+      return chars.slice(start,start+size).join("")+(start+size<chars.length?"…":"");
+    }
+    for(let i=1;i+size<chars.length;i++){
+      const part=chars.slice(i,i+size).join("");
+      if(!peers.some(p=>p.includes(wordKey(part))))return part+"…";
+    }
+    // More than one position can matter, e.g. one peer differs at the
+    // beginning and another only at the end of an otherwise identical ID.
+    if(first>=0&&last-first>=size){
+      const end=last-Math.floor(size/2)+1,start=first+Math.ceil(size/2);
+      if(rows.every(row=>keys.slice(first,start).some((k,i)=>k!==row[first+i])||
+        keys.slice(end,last+1).some((k,i)=>k!==row[end+i])))
+        return chars.slice(first,start).join("")+"…"+chars.slice(end,last+1).join("");
+    }
+    return "";
+  };
+}
+
+// If no short substring identifies a repeated ID, show the same positions
+// for all namesakes. Keep a character only if it separates a remaining tie.
+function mentionID(list,choice,all=false){
+  const name=wordKey(choice.name);
+  const ids=Array.from(list.children,row=>mentionRows.get(row))
+    .filter(peer=>all||wordKey(peer.name)===name).map(peer=>peer.id);
+  if(ids.length<2)return;
+  let count=1,part="",keys=ids.map(()=>"");
+  for(let i=0;i<choice.id.length;i++){
+    // A shorter ID contributes no more characters once it ends.
+    const next=keys.map((key,j)=>key+ids[j].charAt(i)),groups=new Set(next).size;
+    if(groups===count){
+      if(part&&!part.endsWith("…"))part+="…";
+    }else{
+      part+=choice.id[i];count=groups;keys=next;
+    }
+  }
+  if(part)return "ID "+part;
+}
+
+// Treat the words of a compound surname like other name parts. Keep
+// the matched word intact, along with any ID used to resolve a tie.
+function mentionParts(row,prefix){
+  const choice=mentionRows.get(row),words=[];
+  let match;
+  for(const word of mentionWords(row)){
+    if(match===undefined&&wordKey(word).startsWith(prefix)){
+      match=words.length;
+      words.push(word);
+    }else{
+      const parts=nameSegments&&word!==choice.id&&/\p{P}/u.test(word)&&
+        [...nameSegments.segment(word)].filter(s=>s.isWordLike).map(s=>s.segment);
+      if(parts?.length>1)words.push(...parts);
+      else words.push(word);
+    }
+  }
+  return {words,match:match??0};
+}
+
+// Compare words in order from the end. Two people may have both
+// surnames in common but use them in a different order.
+function mentionDetail(list,option,prefix){
+  const {words,match}=mentionParts(option,prefix),title=words[match];
+  const otherTitles=[],others=[];
+  for(const row of list.children){
+    if(row===option)continue;
+    const parts=mentionParts(row,prefix);
+    const keys=parts.words.map(wordKey);
+    others.push(keys);otherTitles.push(keys[parts.match]);
+  }
+  const key=wordKey(title);
+  // Different matching words already separate their groups. A surname
+  // can identify one person within this group even if another uses it.
+  const group=others.filter((_,i)=>otherTitles[i]===key);
+  let peers=group;
+  const unique=peers.length===0;
+  const keys=words.map(wordKey),common=keys.slice().reverse(),frequency=new Map();
+  for(const row of [keys,...group]){
+    for(const word of new Set(row))frequency.set(word,(frequency.get(word)||0)+1);
+    common.forEach((word,i)=>{if(row.at(-1-i)!==word)common[i]=null;});
+  }
+  // A unique word only helps the reader if we actually show it.
+  const distinctWord=row=>row.findLastIndex(word=>word!==key&&word!=="·"&&frequency.get(word)===1);
+  const distinct=distinctWord(keys);
+  const detail=[];
+  if(!unique&&distinct>=0)detail.push(distinct);
+  else for(let i=words.length-1;i>=0&&peers.length;i--){
+    if(i===match||words[i]==="·")continue;
+    const same=peers.filter(peer=>peer.at(i-words.length)===wordKey(words[i]));
+    if(same.length===peers.length)continue;
+    detail.unshift(i);
+    peers=detail.length===1?peers.filter(peer=>peer.includes(wordKey(words[i]))):same;
+  }
+  // When every other match has a word of its own, this one can show
+  // a readable pair instead of shrinking a long list of shared names.
+  if(detail.length>2&&group.every(row=>row.some(word=>word!=="·"&&frequency.get(word)===1)))detail.length=2;
+  if(!detail.length&&!peers.length&&words.length>1)detail.push(match?0:words.length-1);
+  // The match itself can be what distinguishes two people. Do not
+  // abbreviate it to their shared prefix to make a surname fit.
+  let length=Math.max(3,prefix.length),short=graphemePrefix(title,length);
+  while(short!==title&&otherTitles.some(other=>other!==key&&other.startsWith(wordKey(short))))
+    short=graphemePrefix(title,++length);
+  // Check the words a peer can show without fitting every button into
+  // the selected row. Pair the match with a unique word, otherwise
+  // only differing positions. A single letter can include its neighbour.
+  function repeated(text){
+    const letters=s=>s.replace(/[^\p{L}\p{N}]/gu,""),shown=letters(wordKey(text));
+    return others.some((row,i)=>{
+      if(otherTitles[i]===key){
+        const at=distinctWord(row);
+        const parts=row.filter((word,j)=>word===key||(at>=0?j===at:!common[row.length-1-j]));
+        if(parts.length>1&&parts.every(word=>word.length>1))row=parts;
+      }
+      let n=0;
+      const full=letters(row.join(""));
+      for(let j=0;j<full.length&&n<shown.length;j++)if(full[j]===shown[n])n++;
+      return n===shown.length;
+    });
+  }
+  return {words,match,title,short,detail,others,otherTitles,unique,repeated};
+}
+
+// A person may match on a middle name even when they're the only result.
+// Keep that word and the parts that tell the choices apart in view.
+function revealMention(list,option,query,reading=false){
+  if(!option)return;
+  const label=option.lastChild,height=list.clientHeight,range=new Range();
+  range.selectNodeContents(label);
+  const prior=option.firstElementChild;
+  const top=list.getBoundingClientRect().top+list.clientTop;
+  if(!height||range.getBoundingClientRect().height<=height+.5){
+    prior?.remove();
+    const rect=range.getBoundingClientRect();
+    if(height&&!reading&&(rect.top<top-.5||rect.bottom>top+height+.5))
+      list.scrollTop+=Math.round(rect.top-top+(rect.height-height)/2);
+    return;
+  }
+  if(reading){
+    // A reader can be further down the name or browsing other options.
+    const rect=(prior||option).getBoundingClientRect();
+    // Zoom can snap a previously short name to the middle before the
+    // first preview is measured. Paging disables snapping explicitly.
+    const snapped=!prior&&rect.top<top&&rect.bottom>top+height&&getComputedStyle(list).scrollSnapType!=="none";
+    if(!snapped&&(rect.bottom<=top||rect.top<top-1||rect.top>=top+height))return;
+  }
+  // A tall row cannot snap to its center and show its beginning too.
+  // Disable snapping even if a preview won't fit.
+  if(getComputedStyle(list).scrollSnapType!=="none")list.style.scrollSnapType="none";
+  const prefix=wordKey(query).split(" ")[0];
+  if(list.childElementCount===1&&!mentionParts(option,prefix).match){prior?.remove();return;}
+  const preview=prior||node("span","mention-preview");
+  preview.ariaHidden="true";preview.dir="auto";
+  if(!prior)option.prepend(preview);
+  if(!fitMention(list,option,prefix,preview,height)){
+    preview.remove();
+    const first=range.getClientRects()[0];
+    if(first&&!reading)list.scrollTop+=Math.floor(first.top-top);
+    return;
+  }
+  preview.style.setProperty("--mention-center",height/2+"px");
+  const rect=preview.getBoundingClientRect();
+  list.scrollTop+=Math.round(rect.top-top+(rect.height-height)/2);
+}
+function fitMention(list,option,prefix,preview,height){
+  const {words,match,title,short,detail,others,otherTitles,unique,repeated}=mentionDetail(list,option,prefix);
+  const positions=[...detail,match].sort((a,b)=>a-b);
+  function fits(word,parts,compact=false){
+    const text=positions.map((i,n)=>{
+      const gap=n===0?"":positions[n-1]===i-1?" ":compact?"…":" … ";
+      return gap+(i===match?word:parts[detail.indexOf(i)]);
+    }).join("").replace(/…{2,}/g,"…");
+    return measure(text,compact);
+  }
+  function measure(text,compact=false){
+    preview.classList.remove("wrapped");
+    preview.textContent="@"+text;
+    if(preview.scrollWidth<=preview.clientWidth)return true;
+    // Keep complete words on multiple lines when there is room.
+    // Keep the whole preview inside the list, including rounding slack.
+    preview.classList.add("wrapped");
+    if(compact)preview.textContent="@"+text.replace(/…(?=\S)/gu,"… ");
+    if(preview.scrollWidth<=preview.clientWidth&&preview.getBoundingClientRect().height+1<=height)return true;
+    preview.classList.remove("wrapped");
+    if(!compact)return false;
+    // Keep more of the actual name before abbreviating two surnames.
+    preview.textContent=text;
+    return preview.scrollWidth<=preview.clientWidth;
+  }
+  // Measure the actual available line. When possible, keep the whole
+  // matching word and abbreviate only the other parts of the name.
+  const names=detail.map(i=>words[i]);
+  function bestFit(limit,show){
+    let low=Math.min(3,limit),high=limit+1;
+    // A repeated sequence can require more than three letters to identify.
+    let fits=show(low);
+    while(fits===undefined&&low<limit)fits=show(++low);
+    if(!fits)return false;
+    while(low+1<high){
+      const size=(low+high)>>1;
+      if(show(size))low=size;
+      else high=size;
+    }
+    return show(low);
+  }
+  function reserve(){
+    const choice=mentionRows.get(option),rows=Array.from(list.children,row=>mentionRows.get(row));
+    function show(phrase,before=false){
+      const label=word=>before?phrase+" … "+word:word+" … "+phrase;
+      return measure(label(title))||measure(label(short));
+    }
+    // Prefer the shortest complete phrase with its original separators.
+    const pieces=mentionWords(option),at=pieces.indexOf(title);
+    const peers=rows.filter(peer=>peer!==choice).map(peer=>wordKey(peer.name));
+    if(!choice.marked)for(let n=1;n<pieces.length;n++){
+      for(let i=pieces.length-n;i>=0;i--){
+        if(i<=at&&i+n>at)continue;
+        const phrase=pieces.slice(i,i+n).join(" "),key=wordKey(phrase);
+        if(!peers.some(name=>name.includes(key))&&show(phrase,i<at))return true;
+      }
+    }
+    // Otherwise keep a genuine, unambiguous part of the ID.
+    const id=choice.id;
+    for(let n=3;n<=id.length;n++){
+      const suffix=id.slice(-n);
+      if(rows.some(peer=>peer!==choice&&peer.id.endsWith(suffix)))continue;
+      if(show("ID "+(n<id.length?"…":"")+suffix))return true;
+      break;
+    }
+    const part=mentionID(list,choice,true);
+    if(!part)return false;
+    if(show(part))return true;
+    // Break a long projection only at an actual omission.
+    const text=short+" "+part,mid=Math.ceil(text.length/2);
+    if(text[mid]!=="…"&&text[mid-1]!=="…")return false;
+    preview.classList.add("wrapped");
+    preview.textContent=text.slice(0,mid)+" "+text.slice(mid);
+    return preview.scrollWidth<=preview.clientWidth&&preview.getBoundingClientRect().height+1<=height;
+  }
+  function present(){
+    // Show the next word for context when the only difference is one letter.
+    if(names.length===1&&names[0].length===1&&detail[0]+1<words.length&&detail[0]+1!==match&&
+       fits(title,[names[0]+" "+words[detail[0]+1]]))return true;
+    if(names.length&&fits(title,names))return true;
+    if(!names.length)preview.classList.remove("wrapped");
+    if(unique&&others.length){
+      preview.textContent=(match?"… ":"@")+title+(match<words.length-1?" …":"");
+      if(preview.scrollWidth<=preview.clientWidth)return true;
+    }
+    // A single long word may need both its beginning and its distinct
+    // ending. Revisit the authored text if only punctuation differs.
+    if(!names.length||unique&&others.length){
+      const label=row=>mentionRows.get(row).label.slice(1);
+      const text=unique?title:label(option);
+      const peers=unique?otherTitles:[...list.children].map(row=>wordKey(label(row)));
+      const different=mentionClip(text,peers);
+      const initial=graphemePrefix(title,Math.max(3,prefix.length));
+      if(bestFit(text.length,size=>{
+        const piece=different(size);
+        if(!piece)return;
+        const part=piece.startsWith(initial)?piece:initial+"…"+piece;
+        preview.textContent="@"+part;
+        return preview.scrollWidth<=preview.clientWidth;
+      }))return true;
+    }
+    if(!names.length)return false;
+    if(fits(title,names,true)||short!==title&&fits(short,names,true))return true;
+    const choice=mentionRows.get(option);
+    // Prefer the distinguishing ID positions over fitting a long
+    // sequence of repeated characters for every ID in the room.
+    if(choice.marked&&names.length===1&&names[0]===choice.id){
+      const id=mentionID(list,choice);
+      if(id&&(fits(title,[id])||fits(short,[id])))return true;
+    }
+    // A single distinguishing word can move within a name. Its
+    // abbreviation must still distinguish it in the other positions.
+    const clips=detail.map(i=>mentionClip(words[i],detail.length===1&&!choice.marked?
+      others.flat():others.map(row=>row.at(i-words.length))));
+    const limit=Math.max(...names.map(name=>name.length));
+    for(const word of new Set([title,short])){
+      if(bestFit(limit,size=>{
+        const parts=clips.map(clip=>clip(size));
+        if(!parts.includes(""))return fits(word,parts,true);
+      }))return true;
+    }
+    return false;
+  }
+  return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
+}
 export function matchesMember(p,term){
   if(term.trim()===p.id)return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
@@ -395,7 +1095,7 @@ export function memberLookup(input,members){
   const people=()=>members()??null;
   const validate=()=>{
     const value=input.value,person=people()?.get(value);
-    const label=person?line("Selected",person.name,memberRole(person)):"";
+    const label=person?line("Selected",memberDisplayName(person.name),memberRole(person)):"";
     if(selected.textContent!==label)selected.textContent=label;
     selected.hidden=!label;
     input.setCustomValidity(value&&!person?"Choose a current member from the matches.":"");
@@ -438,7 +1138,7 @@ export function memberLookup(input,members){
     shown=signature;
     options=matches.map((person,i)=>{
       const option=node("div","ap-member-option");
-      option.append(node("strong","",person.name),node("span","",line(memberRole(person),person.id)));
+      option.append(setMemberName(node("strong"),person.name),node("span","",line(memberRole(person),person.id)));
       option.dataset.member=person.id;
       option.id=list.id+"-"+i;option.setAttribute("role","option");option.setAttribute("aria-selected","false");
       option.onpointerdown=e=>e.preventDefault();option.onclick=()=>select(person);
@@ -472,7 +1172,7 @@ export function memberLookup(input,members){
       // without changing the highlighted member or sending the form.
       e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});
       pageListOption(list,options[index],e.key==="PageDown"?1:-1);
-    }else if(e.key==="Enter"&&!list.hidden&&index>=0){
+    }else if(e.key==="Enter"&&!e.defaultPrevented&&!list.hidden&&index>=0){
       e.preventDefault();options[index].click();revealField();
     }
   });

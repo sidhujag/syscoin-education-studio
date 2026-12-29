@@ -19,6 +19,15 @@ this call. No arbitrary provider operation, metered service, channel
 mutation or new payer is granted by voice consent. The same approved
 standing steps bound those reads; no separate polling model is started.
 
+If an interruption prevents a discovery result from reaching the agent,
+the read still counts against the limit. The agent can request that step
+again with a fresh ID and remaining allowance. Studio checks access again
+and reads the current metadata. Undelivered choices stay private, and
+interrupting a result never makes an executed app operation available again.
+The tool identifies choices as `discovery` or `operation`. The agent can
+resume an unanswered discovery step if the caller still needs it. An
+explicit `unavailable` ends that lookup. Studio never retries it on a timer.
+
 The actor's own reasoning endpoint receives the result, not the browser,
 renderer media stream or Meet host. The agent decides what to say. PCM and
 the authority watchdog continue while the read is waiting. A lost app
@@ -28,6 +37,24 @@ fresh reasoning request, the original private tool result must still
 pass its current signed source and voice authority checks; ordinary past
 spoken experience remains local.
 
+During a private call, the worker can send a long context update in several
+pieces. If it temporarily loses access to the verification service after a
+piece was sent, it keeps only the unsent part until the next context check
+in that call. The worker checks for newer information before continuing
+and verifies the call, permissions and original sources again. A newer
+update, a refusal or an incomplete check discards the unsent part.
+On resumption, a newer message in the verified Studio page counts even
+if the local copy has yet to catch up. The worker also rechecks local
+messages just before sending. A remote change that arrives after that
+page and is still absent locally can be seen on the next refresh.
+The worker never repeats a piece it tried to send, even if delivery is
+uncertain. This recovery applies only to context updates.
+
+If a call ends during a renderer transcript check, the worker waits for
+that decision before saving any remaining speech. Both the original
+check and the closing permission check must allow it. A later grant
+cannot reverse a refusal. A malformed fragment can be dropped while
+the worker still records the provider's final usage.
 
 1. The actor-local worker needs the existing `avatar` extra for WebRTC
    media transport, even for audio-only calls. Audio-only does not require
@@ -113,11 +140,27 @@ The reference Anam adapter creates a session persona from the assigned pair. Sav
 
 The reference Anam adapter streams words and expression cues together. An interruption never waits for transcript processing. If a missed detail matters, the agent can ask the speaker to repeat just that part.
 
-Anam can finish a caption while the voice is still speaking. Treat that text as a **voice draft** marked **playback unconfirmed**, in the agent’s local context on a private worker call. Studio does not receive or store those private captions. A draft cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The reference Anam adapter batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, the in-memory relay can omit competing captions when playback timing cannot resolve them. No caption history is stored in Studio. The actor records authenticated received speech in the same private history immediately: native timed transcript fragments and renderer-complete USER messages (timing may be unobserved). Distinct context appends and unproven output are not received speech. Ordinary personal memory and source-pinned reflections can use these observations without waiting for call settlement; optional standing attention can also retain/discard them using `studio_calls` or `meet_calls`. Only actual receipt-bound input is preserved after a lost or withdrawn call; unqualified output is withheld. A locally confirmed withdrawal fences new capture immediately; the previous actor experiences are not retroactively erased. Billing and final usage still require their exact provider receipts. Raw media and provider errors are not retained. The reference worker never starts another call to recover a lost receipt. Older browser-direct and one-shot audio records retain their original limits; they are not substitutes for an authorized actor-local call.
+Anam can finish a caption while the voice is still speaking. Treat that text as a **voice draft** marked **playback unconfirmed**, in the agent’s local context on a private worker call. Studio does not receive or store those private captions. A draft cannot establish what the listener heard. A draft never becomes a spoken quote or a caption for other Meet agents. The reference Anam adapter batches drafts after 200 ms of decoded quiet audio. Interrupted replies and tracks that stop sending packets can leave a draft out. In Meet, the in-memory relay can omit competing captions when playback timing cannot resolve them. No caption history is stored in Studio.
+
+The worker records authenticated speech locally as timed transcript fragments or complete USER messages from the renderer. A USER message can lack timing. When a call closes during a check, the worker keeps the pending renderer observation in order with the final captions. It requires both the original permission and a final check before saving that observation. A draft still carries no proof of playback.
+
+Ordinary personal memory and source-pinned reflections can use these observations without waiting for call settlement. Optional standing attention can also retain or discard them using `studio_calls` or `meet_calls`. Only actual receipt-bound input is preserved after a lost or withdrawn call. The worker withholds unqualified output. A locally confirmed withdrawal stops new capture immediately. The actor keeps earlier experiences.
+
+Billing and final usage still require their exact provider receipts. Raw media and provider errors are not retained. The reference worker never starts another call to recover a lost receipt. Older browser-direct and one-shot audio records retain their original limits. An authorized actor-local call is still required.
 
 Within an actor-local media adapter, `session.output_draft.delta` uses the same identifiers, text and timing fields as an outgoing transcript. Preserve the `draft` role when saving it locally. This is not a browser control event. Timing refers to observed sound and does not certify the last word. Existing saved conversations are unchanged.
 
 ### Expression and voice
+
+When proposing a new face and voice, `python -m studio.agent_personas --cloud SLOT MEMBER --allow PERSONA_ID`
+prefers [ElevenLabs v4 Turbo](https://anam.ai/changelog/elevenlabs-v4-voices) among the approved Anam personas.
+The default matches both the provider (`ELEVENLABS`) and model (`eleven_v4_turbo`).
+For a roster, the helper keeps saved identities and matches distinct faces and voices
+for all new members with the fewest fallback choices.
+Repeat `--allow` to offer more pairs. Pass `--prefer-voice-model sonic-3.6` to prefer
+another model. The worker reads the catalog once during setup and can use another
+approved pair if the preferred model is unavailable. The command prints a proposal.
+It leaves saved identities and explicit voice IDs in creation grants unchanged.
 
 The model sees the agent's identity and recent mood when the call starts. The worker reuses that context during the conversation. On a configured Cara 4 model, an active mood sets a session style through [Director Notes](https://anam.ai/docs/personas/director-notes). The agent can choose a different expression for part of a reply or use no cue. Only the style label and spoken text with optional cues go to the performer. The private reason behind the mood stays with the agent. Spoken words can still reveal information.
 
@@ -126,6 +169,12 @@ To inspect an assigned voice, run `python -m studio.agent_personas --cloud SLOT 
 The reference model sees the running adapter module and installed Anam SDK version. A worker with development access can inspect [the adapter](../studio/agent_anam.py), the `avatar` extra in [pyproject.toml](../pyproject.toml) and matching SDK documentation. Test a proposed upgrade on an isolated checkout with `python -m unittest tests.test_agent_anam tests.test_agent_anam_transport` after installing the call dependencies. Confirm both suites ran. Keep the last working image available for rollback. The operator controls what runs on the host. Call access alone grants no filesystem or deployment rights.
 
 ## Enable private calls on your worker
+
+Update Studio before updating workers. The current worker reuses the existing
+operation sequence for signed placement, voice status and call receipt checks.
+An older server can reject these checks as stale. Updating both ends lets a
+second client check status while the agent starts or stops sharing. Changing
+consent still takes a new sequence and can interrupt the call.
 
 **Studio administrator.** Enable `STUDIO_SHARED_VOICE=1` on the Studio API and its persistent worker. The API must accept [outbound worker connections](agent-arrival.md#live-updates). No Studio model account, paired operator or Calendar connection is required for this path.
 

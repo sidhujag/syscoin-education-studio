@@ -44,6 +44,9 @@ class Workers(TestCase):
             self.enterContext(patch.object(PeerWorkspace, "_slot", sibling))
         self.shared = one_operator
         self.team = self.enterContext(peer_workspace(signed_only=True))
+        from tests.activity_fixture import track_activity_reporters
+        track_activity_reporters(self, owns=lambda agent: any(
+            getattr(agent.path, "_pool", None) is pool for pool in self.team.pools))
         self.packets = []
         self.presence = []
         self.hosted = pilot._hosted(self.team)
@@ -122,6 +125,71 @@ class Workers(TestCase):
         self.team.share(False)
         self.team.share(True)
         self.assertNotEqual(before, self.page(1)["grant"])
+
+
+class WorkerLifetime(TestCase):
+    def test_final_activity_finishes_before_peer_workspace_closes(self):
+        from contextlib import contextmanager
+        from threading import Event, current_thread
+        from time import time
+        from unittest import TestResult
+        from studio import org_presence
+
+        entered, release = Event(), Event()
+        threads, accepted, closing = [], [], []
+        workspace, report, send = peer_workspace, org_presence.report, agent_arrival.report_activity
+
+        def observe(*args, **kwargs):
+            threads.append(current_thread())
+            reply = send(*args, **kwargs)
+            accepted.append(reply["accepted"])
+            return reply
+
+        def held(*args, **kwargs):
+            result = report(*args, **kwargs)
+            entered.set()
+            if not release.wait(10):
+                raise AssertionError("The fixture did not drain the activity report.")
+            return result
+
+        @contextmanager
+        def watched(**kwargs):
+            with workspace(**kwargs) as team:
+                try:
+                    yield team
+                finally:
+                    closing.append([thread.is_alive() for thread in threads])
+                    # Protect the real disposable schema even on a regression.
+                    release.set()
+                    for thread in threads:
+                        thread.join(5)
+
+        outer = self
+        class Owner(Workers):
+            def runTest(self):
+                self.start()
+                # Setup can outlast the activity window. Start the frozen
+                # server clock at the tick that signs the real idle report.
+                self.team.now = int(time())
+                self.assertEqual(self.tick(1), "idle")
+                self.assertTrue(entered.wait(5))
+                thread, = threads
+                self.assertTrue(thread.is_alive())
+                join = thread.join
+
+                def drain(timeout=None):
+                    release.set()
+                    join(timeout)
+
+                # Only the fixture join after the ordinary tick releases the transaction.
+                outer.enterContext(patch.object(thread, "join", drain))
+
+        with (patch(__name__+".peer_workspace", watched), patch.object(org_presence, "report", held),
+              patch.object(agent_arrival, "report_activity", observe)):
+            result = Owner().run(TestResult())
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertEqual(accepted, [True])
+        self.assertEqual(closing, [[False]])
 
 
 class Recovery(Workers):

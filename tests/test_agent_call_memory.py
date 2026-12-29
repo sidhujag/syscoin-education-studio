@@ -206,15 +206,22 @@ class CallMemory(IsolatedAsyncioTestCase):
                          start_ms=400,end_ms=900,delta="The private answer remains a draft.")
         terminal=SimpleNamespace(type="session.closed",session=SimpleNamespace(id="actual-private-session"),
                                  reason="close_requested",usage=SimpleNamespace(seconds=3))
+        draft_received=asyncio.Event()
         class Stream:
             async def __aiter__(self):
-                for event in (first,first,draft,terminal):
+                for event in (first,first,draft):
                     yield event
+                # Keep the call open through the last observation. A queued
+                # terminal can interrupt delivery during an authority check.
+                await asyncio.wait_for(draft_received.wait(),3)
+                yield terminal
             async def send(self,packet):
                 return None
         delivered=[]
         async def send(data):
             delivered.append(data)
+            if data["type"]==client_live.OUTPUT_DRAFT:
+                draft_received.set()
         receive=asyncio.Queue()
         relay=agent_live_sdk._Relay(grant,Stream(),send,set(),"actual-private-session")
         with patch.object(agent_live.Grant,"observer_current",return_value=True):
@@ -334,6 +341,43 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertNotIn(item["id"],projected)
         current.settle({"seconds":1},final=True)
         current.end_observer(final_sid,closed=True)
+
+    async def test_literal_recall_pins_private_partial_until_same_source_completes(self):
+        self.agent.memory(enabled=True)
+        self.agent.remember("Unrelated garden note.")
+        grant=self.open()
+        sid="literal-private-source"
+        grant.dispatch()
+        grant.settle({"session_id":sid},final=False)
+        grant.begin_observer(sid)
+        partial=dict(type=agent_call_memory.INPUT_PARTIAL,event_id="identifier",start_ms=0,end_ms=0,
+                     delta="HTTP transport received fragment")
+        grant.remember_captions(sid,[partial])
+        selector=dict(query="HTTP",cursor="",open=[])
+        with self.agent.store() as db:
+            found,pin=agent_recall.capture_page(db,self.agent,selector)
+            item,=found["items"]
+            self.assertEqual(item["source"],"studio_calls")
+            self.assertEqual((item["audience"],item["direction"],item["speech"]),("private_call","incoming","fragment"))
+            self.assertIn(partial["delta"],item["text"])
+            self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),found)
+            observed,=attention.observations(db,self.agent,["studio_calls"],"HTTP")
+            self.assertEqual(observed["id"],item["id"])
+            self.assertEqual(attention.observations(db,self.agent,["studio_calls"],"HTTPS"),[])
+        grant.settle({"seconds":1},final=True)
+        grant.end_observer(sid,closed=True)
+        complete=dict(partial,type=agent_call_memory.INPUT_COMPLETE,
+                      delta=partial["delta"]+" now completed.")
+        grant.remember_captions(sid,[complete],admitted=True)
+        with self.agent.store() as db:
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,self.agent,selector,pin)
+            current,=agent_recall.page(db,"HTTP",agent=self.agent)["items"]
+            self.assertEqual(current["id"],item["id"])
+            self.assertEqual(current["source"],"studio_calls")
+            self.assertIn(complete["delta"],current["text"])
+            self.assertNotIn("Unrelated garden note",current["text"])
+        self.assertNotIn(partial["delta"],str(self.f.f.sent))
 
     async def test_renderer_cache_rechecks_exact_stamp_before_fresh_provider_request(self):
         from studio import agent_observation_turn as attention
@@ -567,11 +611,16 @@ class CallMemory(IsolatedAsyncioTestCase):
                                 content="Ephemeral floor invitation")
                 sent=[]
                 ready=asyncio.Event()
+                draft_received=asyncio.Event()
                 class Stream:
                     async def __aiter__(self):
                         await ready.wait()
-                        for event in (speech,speech,draft,terminal):
+                        for event in (speech,speech,draft):
                             yield event
+                        # Keep the call open through the last observation. A queued
+                        # terminal can interrupt delivery during an authority check.
+                        await asyncio.wait_for(draft_received.wait(),3)
+                        yield terminal
                     async def send(self,packet):
                         sent.append(packet)
                         if len(sent)==5:
@@ -579,6 +628,8 @@ class CallMemory(IsolatedAsyncioTestCase):
                 delivered=[]
                 async def send(data):
                     delivered.append(data)
+                    if data["type"]==client_live.OUTPUT_DRAFT:
+                        draft_received.set()
                 incoming=asyncio.Queue()
                 for event in (keyed,keyed,unkeyed,unkeyed,invitation):
                     incoming.put_nowait(event)

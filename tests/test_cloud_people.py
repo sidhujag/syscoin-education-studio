@@ -348,6 +348,27 @@ class Channels(TestCase):
         self.assertFalse(engineer.inbox()["result"]["messages"])
         self.assertFalse(marketer.inbox()["result"]["messages"])
 
+    def test_stale_audience_refusal_follows_exact_receipt_lookup(self):
+        actor = self.add()
+        client = self.sign_in()
+        saved = self.ok(client.post(POST, json=self.post()))
+        self.add(revision=2, email="dora@example.org", name="Dora Test")
+        cold = self.cold(client)
+        self.assertEqual(self.ok(cold.post(POST, json=self.post())), saved)
+        mismatch = cold.post(POST, json=self.post(body="Different request."))
+        self.assertEqual(mismatch.status_code, 409)
+        self.assertNotIn("code", mismatch.json())
+        for root in ({}, {"reply_to": saved["event_id"]}):
+            data = self.post(request_id="unsent", **root)
+            refused = cold.post(POST, json=data)
+            self.assertEqual(refused.status_code, 409)
+            self.assertEqual(refused.json()["code"], "audience_changed")
+        self.assertEqual([row["id"] for row in self.owner_page()["items"]], [saved["event_id"]])
+        self.remove(actor, revision=3)
+        denied = cold.post(POST, json=data)
+        self.assertIn(denied.status_code, (401, 403, 409))
+        self.assertNotIn("code", denied.json())
+
     def test_cross_room_access_membership_changes_and_rejoin_need_current_identity(self):
         other = self.create("Unrelated discussion")
         actor = self.add()

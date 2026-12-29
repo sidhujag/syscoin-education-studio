@@ -49,7 +49,8 @@ class _Live:
         if kind == "session.start":
             await self.events.put(Event(type="session.started",session=Event(id=SESSION,model=cloud_voice.MODEL)))
         elif kind == "session.close":
-            await self.events.put(Event(type="session.closed",reason="close_requested",usage=Event(seconds=9)))
+            await self.events.put(Event(type="session.closed",session=Event(id=SESSION),
+                                        reason="close_requested",usage=Event(seconds=9)))
 
     async def recv(self):
         return await self.events.get()

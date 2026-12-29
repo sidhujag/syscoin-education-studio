@@ -15,6 +15,16 @@ from tests.anam_local import MEDIA, Session, text_client, tool, until
 from tests.test_agent_anam import AVAILABLE
 
 
+async def cached_renderer_context(live):
+    # The callback is installed before the optional opening read. It may
+    # still be running when media starts. Wait for publication, then let
+    # one actual boundary check decide whether the source is authorized.
+    await until(lambda:getattr(live.private_input_context,"__name__","")=="current_renderer_context")
+    relay=live.private_input_context.__self__
+    await until(lambda:relay.renderer_context is not None)
+    return (await asyncio.to_thread(live.private_input_context,"",set()))[0]
+
+
 @unittest.skipUnless(AVAILABLE and find_spec("agents"), "Install the optional call dependencies")
 class SignedMedia(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -591,12 +601,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             result=await self.open(browser.localDescription.sdp)
             self.assertEqual(result["type"],"private")
             await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
-            await until(lambda:getattr(self.live.private_input_context,"__name__","")=="current_renderer_context")
-            for _ in range(20):
-                context=(await asyncio.to_thread(self.live.private_input_context,"",set()))[0]
-                if secret in context:
-                    break
-                await asyncio.sleep(.04)
+            context=await cached_renderer_context(self.live)
             self.assertIn(secret,context)
             from threading import get_ident
             changed=False
@@ -675,11 +680,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             result=await self.open(browser.localDescription.sdp)
             self.assertEqual(result["type"],"private")
             await browser.setRemoteDescription(RTCSessionDescription(type="answer",sdp=result["sdp"]))
-            await until(lambda:getattr(self.live.private_input_context,"__name__","")=="current_renderer_context")
-            for _ in range(20):
-                context=(await asyncio.to_thread(self.live.private_input_context,"",set()))[0]
-                if secret in context: break
-                await asyncio.sleep(.04)
+            context=await cached_renderer_context(self.live)
             self.assertIn(secret,context)
             await until(lambda:len(self.requests)>=1 and self.live.reply.done())
             callback=self.live.private_input_context

@@ -57,6 +57,87 @@ class Recall(TestCase):
         self.assertEqual([row["id"] for row in cold.recall("it budget")],newer[::-1])
         self.assertEqual([row["id"] for row in cold.recall("budget")],newer[::-1])
         self.assertEqual(cold.recall("budgetary"),[])
+        for query,expected in (("IT",[key]),("IT budget",[key,*newer[::-1][:5]]),
+                ("it_budget",[key,*newer[::-1][:5]]),("it budget",newer[::-1]),
+                ("budget",newer[::-1]),("budgetary",[]),("the",[])):
+            self.assertEqual([r["id"] for r in cold.recall(query)],expected)
+            self.assertEqual([r["id"] for r in self.lookup(query,agent=cold)["items"]],expected)
+        selector=dict(query="IT budget",cursor="",open=[])
+        with cold.store() as db:
+            first,pin=agent_recall.capture_page(db,cold,selector)
+            self.assertEqual([r["id"] for r in first["items"]],[key,*newer[::-1][:5]])
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),first)
+            self.assertTrue(first["cursor"].startswith("mem5_"))
+            selector["cursor"]=first["cursor"]
+            second,pin=agent_recall.capture_page(db,cold,selector)
+            self.assertEqual([r["id"] for r in second["items"]],[newer[0]])
+            self.assertEqual(agent_recall.restore_page(db,cold,selector,pin),second)
+            for prefix in ("mem3_","mem4_"):
+                with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
+                    agent_recall.page(db,"IT budget",agent=cold,cursor=prefix+first["cursor"][5:])
+
+    def test_explicit_identifier_excerpt_pins_same_source(self):
+        a=self.agent
+        key=a.remember("IT budget line. "+"Neutral background sentence. "*70+"Budget later line.")
+        with a.store() as db:
+            selector=dict(query="IT budget",cursor="",open=[])
+            found,pin=agent_recall.capture_page(db,a,selector)
+            item,=found["items"]
+            self.assertEqual(item["id"],key)
+            self.assertTrue(item["excerpt"])
+            self.assertIn("IT budget line.",item["text"])
+            self.assertNotIn("Budget later line.",item["text"])
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
+            ordinary=agent_recall.page(db,"it budget",agent=a)
+            self.assertIn("Budget later line.",ordinary["items"][0]["text"])
+            self.assertNotIn("IT budget line.",ordinary["items"][0]["text"])
+
+    def test_identifiers_beat_equally_relevant_prose_and_preserve_direct_tokens(self):
+        a=self.agent
+        key=a.remember("IT budget approved through HTTP.")
+        newer=[a.remember(f"It was a budget update {i}.") for i in range(10)]
+        for query in ("IT", "IT budget", "it_budget"):
+            self.assertEqual(a.recall(query)[0]["id"],key)
+            self.assertEqual(self.lookup(query)["items"][0]["id"],key)
+        self.assertEqual(a.recall("it budget")[0]["id"],newer[-1])
+        self.assertEqual(a.recall("it")[0]["id"],newer[-1])
+        self.assertEqual(a.recall("http")[0]["id"],key)
+        self.assertFalse(self.lookup("it")["items"])
+
+    def test_single_page_excerpt_restores_old_choice_and_rechecks_the_whole_source(self):
+        a=self.agent
+        key=a.remember("IT budget approved. "+"A separate update. "*60+"Budget closed.")
+        selector=dict(query="IT budget",cursor="",open=[])
+        with a.store() as db:
+            fresh,pin=agent_recall.capture_page(db,a,selector)
+            # The prior ranking used only ordinary words, even for an acronym.
+            old,prior=agent_recall.capture_page(db,a,dict(selector,query="it budget"))
+            self.assertFalse(prior["cursor"])
+            self.assertEqual(prior["rows"],pin["rows"])
+            self.assertIn("Budget closed.",old["items"][0]["text"])
+            self.assertIn("IT budget approved.",fresh["items"][0]["text"])
+            self.assertNotEqual(pin["view"],prior["view"])
+            prior["binding"]=pin["binding"]
+            self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),fresh)
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,dict(prior,view=pin["view"]))
+            prior.pop("view")
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,prior)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,prior,legacy_offer=True),old)
+        with a.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(key,))
+        with a.store() as db:
+            for receipt in (prior,pin):
+                with self.assertRaises(ValueError):
+                    agent_recall.restore_page(db,a,selector,receipt,legacy_offer=True)
+
+    def test_an_oversized_identifier_sentence_does_not_hide_a_readable_match(self):
+        a=self.agent
+        key=a.remember("IT budget "+"review "*145+". Budget approved.")
+        row,=self.lookup("IT budget")["items"]
+        self.assertEqual((row["id"],row["text"],row["excerpt"]),(key,"Budget approved.",True))
 
     def test_legacy_rank_cursor_requires_restart_but_exact_page_receipt_reopens(self):
         import base64,json

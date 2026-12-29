@@ -1,7 +1,7 @@
 """Signed consent to the shared voice service, separate from work and worker keys."""
 import os
 
-from . import org_arrival_mail, org_attendance, org_peer_access, org_roster, org_store as store
+from . import agent_arrival as wire, org_arrival_mail, org_attendance, org_peer_access, org_roster, org_store as store
 from .agent_store import digest
 
 
@@ -60,7 +60,7 @@ def _seat(db, row, route, mode=""):
 
 
 def _approved(db, row, data, operator):
-    from . import agent_arrival as wire, org_arrivals
+    from . import org_arrivals
     space = wire._public(org_arrivals._signer(db))
     expected = wire._voice_terms(space, row["identity"], row["public_key"], row["reference"],
                                  row["member"], data["scope"], data["revision"],
@@ -84,7 +84,7 @@ def exchange(db, now, row, data, state, *, deployment):
         if data.get("worker") is not True or type(data.get("meet")) is not bool:
             raise ValueError("Choose worker voice before adding Meet.")
         options = dict(worker=True, meet=data["meet"])
-    writing = set(data) != set(options)
+    writing = not wire.voice_status(data)
     if state != "placed":
         if writing:
             raise store.Conflict("Check your current placement before changing shared voice.")
@@ -251,11 +251,20 @@ def pinned(db, call):
 
 
 def current(db, call, deployment):
-    pin = pinned(db, call)
+    return _current(db, call, deployment, pinned(db, call))
+
+
+def _current(db, call, deployment, pin):
     if pin:
         return call["deployment"] == deployment and pin == _grant(
             db, call["actor"], deployment, meeting=call["channel"] == "Meet")
     return call["actor"] not in org_arrival_mail.external(db,[call["actor"]])
+
+
+def connected_call(db, call, deployment, pin):
+    """Check a call and its original grant read together in this transaction."""
+    from . import org_appearance
+    return _current(db, call, deployment, pin) and org_appearance.call_current(db, call)
 
 
 def connected(db, ticket, deployment):
@@ -263,6 +272,5 @@ def connected(db, ticket, deployment):
     if not (org_peer_access.installed(db,"org_voice_call_grants")
             or org_peer_access.installed(db,"org_call_appearance")):
         return True
-    from . import org_appearance
     call = db.execute("SELECT * FROM org_calls WHERE ticket=%s", (ticket,)).fetchone()
-    return bool(call and current(db, call, deployment) and org_appearance.call_current(db,call))
+    return bool(call and connected_call(db, call, deployment, pinned(db, call)))

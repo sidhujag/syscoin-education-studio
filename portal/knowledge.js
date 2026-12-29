@@ -1,4 +1,4 @@
-import { $, node, text, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
 
 const kinds=[["","All"],["method","Methods"],["tool","Tools"],["note","Notes"],["guide","Guides"]];
 const kindName={method:"Method",tool:"Tool",note:"Note",guide:"Guide"};
@@ -45,7 +45,7 @@ function badge(item){
 function facts(item){
   const official=item.scope==="Public guide";
   const date=calendarDate(item.timestamp,official);
-  const box=node("span","kb-meta",line(item.byline,official?(date?"Checked "+date:"Check date unknown"):date));
+  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
@@ -199,20 +199,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
   }
   function reset(){
-    clearTimeout(timer);read?.abort();resetDetail();list.replaceChildren();
+    clearTimeout(timer);timer=null;read?.abort();read=null;resultFocus.cancel();
+    resetDetail();list.replaceChildren();
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
-  }
-  function closeBox(){
-    // Native close can return focus to a text field without restoring its
-    // editing selection. Capture it now, after any edits or citation insertion.
-    const field=returnFocus;
-    const range=field?.selectionStart!=null?[field.selectionStart,field.selectionEnd,field.selectionDirection]:null;
-    box.close();
-    if(range&&document.activeElement===field)field.setSelectionRange(...range);
   }
   function close(focus=true,replace=false){
     reset();search.value="";
-    if(box.open)closeBox();
+    closeDialog(box,returnFocus);
     if(isDocked()){
       home.append(box);
       if(!replace)dismiss();
@@ -226,7 +219,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!isDocked())return;
     const focused=document.activeElement;
     const move=()=>{
-      closeBox();home.append(box);dismiss();box.showModal();
+      closeDialog(box,returnFocus);home.append(box);dismiss();box.showModal();
       if(box.contains(focused))focused.focus({preventScroll:true});
     };
     if(readerTransfer?.target===focused)readerTransfer.move(move);else move();
@@ -295,7 +288,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(label){
       const current=()=>valid()&&key===item.key&&intro.isConnected;
       const eligible=()=>current()&&contact.label(item.author,item.byline,sourceVersion);
-      const message=button("Message "+label,async()=>{
+      const message=button("Message "+memberDisplayName(label),async()=>{
         if(!eligible()||message.disabled||message.hidden)return;
         const focused=document.activeElement===message,reader=ownedReader(message,{port:detail,current});
         const transfer=reader&&{target:feedback,move:reader.relocate};
@@ -347,8 +340,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           const name=eligible(),focused=document.activeElement===message;
           const visible=focused&&reader?.reveal()&&elementPlacement(message)?.full;
           if(name){
-            if(message.textContent!=="Message "+name){
-              message.textContent="Message "+name;
+            const caption="Message "+memberDisplayName(name);
+            if(message.textContent!==caption){
+              message.textContent=caption;
               if(visible)revealAuthor(message);
             }
             return;
@@ -458,10 +452,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   async function load(append=false,saved=null,retryFrom=null){
     if(!valid())return;
-    const active=document.activeElement;
-    const firstRetry=!append&&active===retryFrom;
-    let pagingFocus=active===retryFrom||append&&active===more;
-    const paging=append&&pagingFocus,wasVisible=paging&&elementPlacement(active)?.full;
+    // A pointer activation in WebKit can leave focus on the dialog.
+    // More and Retry still own the handoff until the reader moves away.
+    const firstRetry=!append&&!!retryFrom;
+    const paging=append&&(retryFrom||more);
+    const wasVisible=paging&&elementPlacement(paging)?.full;
+    let pagingFocus=firstRetry||!!paging;
     let relocating=false;
     const releasePaging=()=>{
       if(relocating)return;
@@ -510,10 +506,21 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
     };
     let prior=paging?sample():null,moved=false,readingAnchor=paging&&isDocked()?resultPosition():null;
+    let transferring=false;
+    const settled=()=>{transferring=false;};
     const observe=()=>{
       if(!paging||!ownsFocus()||request!==read||!valid())return;
       const next=sample();
-      if(next.layout===prior.layout&&(next.browser!==prior.browser||next.results!==prior.results)){
+      if(next.layout!==prior.layout)transferring=false;
+      else if(next.browser!==prior.browser||next.results!==prior.results){
+        // WebKit can reveal the refocused status after its first paint.
+        // Keep the transferred offsets only for that native scroll.
+        const revealed=transferring&&!reader.focused()&&elementPlacement(status)?.full;
+        transferring=false;
+        if(revealed){
+          browser.scrollTop=prior.browser;scroll.scrollTop=prior.results;
+          return;
+        }
         moved=true;
         if(isDocked())readingAnchor=resultPosition();
       }
@@ -535,7 +542,6 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         relocating=false;
         if(request!==read||!valid()||!ownsFocus())releasePaging();
         else{
-          reader?.reset();
           if(keep){
             moved=true;browser.scrollTop=position.browser;scroll.scrollTop=position.results;
             // A narrower modal can wrap retained results differently. Keep
@@ -549,17 +555,23 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
                 offset>=restored.clipHeight-1?restored.clipHeight-1:offset;
               scroll.scrollTop+=restored.offset-visibleOffset;
             }
+            transferring=!elementPlacement(status)?.full;
+            if(transferring)scroll.addEventListener("scrollend",settled,{once:true});
           }else if(!elementPlacement(status)?.full)status.scrollIntoView({block:"nearest",behavior:"instant"});
-          prior=sample();
+          prior=sample();reader.reset();
         }
       }
     }:null;
     if(transfer)readerTransfer={target:status,move:transfer};
+    // A native resize can still reveal the focused element after undocking.
+    // Keep the status and its scroll guard through that layout before handoff.
+    const settling=()=>transferring&&request===read&&valid()&&ownsFocus();
     try{
       const known=new Set([...list.querySelectorAll("[data-item]")].map(b=>b.dataset.item)),rows=[];
       let data;
       for(let i=0;i<(saved?.path?.length||1);i++){
         data=await get(params,request);
+        if(settling())await new Promise(requestAnimationFrame);
         if(!valid()||request!==read||request.signal.aborted)return;
         const page=cursors.push(params.before||"")-1;
         for(const item of data.items){
@@ -570,9 +582,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(!before||known.has(saved?.key))break;
         params.before=before;
       }
-      const preservePosition=preserveViewport();
+      const retained=preserveViewport()&&sample();
       const revealStatus=firstRetry&&!pagingFocus&&document.activeElement===status&&
-        elementPlacement(status)?.full&&!preservePosition;
+        elementPlacement(status)?.full&&!retained;
       first.hidden=!cursors[0];
       list.append(...rows);
       const cards=rows.map(row=>row.querySelector("[data-item]"));
@@ -585,18 +597,28 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       status.textContent=list.childElementCount?(readingStatus?(append?
         (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
-      if(handoff)(cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search).focus({preventScroll:preservePosition});
-      else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
+      if(handoff){
+        const next=cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search;
+        if(retained){
+          // Clearing a focused status can clamp the old scroll range before
+          // WebKit lays out the new rows. Keep the reader's chosen offsets.
+          next.focus({preventScroll:true});
+          browser.scrollTop=retained.browser;scroll.scrollTop=retained.results;
+        }else resultFocus.focus(next);
+      }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
+      resultFocus.loaded(request);
       if(saved){
         scroll.scrollTop=saved.offset;
         if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
       }
     }catch(e){
+      const invalidated=[403,409].includes(e.status);
+      if(!invalidated&&settling())await new Promise(requestAnimationFrame);
       if(!valid()||request!==read||request.signal.aborted)return;
       const preservePosition=preserveViewport();
       const handoff=ownsFocus();
-      if([403,409].includes(e.status)){
+      if(invalidated){
         // A changed library removes the results, details and their controls,
         // including any result reached while this page was pending.
         const focused=document.activeElement;
@@ -610,8 +632,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         if(handoff)retry.focus({preventScroll:preservePosition});
       }
     }finally{
+      if(request===read){read=null;resultFocus.cancel();}
       reader?.close();status.removeEventListener("blur",releasePaging);
       if(readerTransfer?.move===transfer)readerTransfer=null;
+      scroll.removeEventListener("scrollend",settled);
       if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
   }
@@ -653,10 +677,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     reset();status.textContent="Searching…";
     timer=setTimeout(()=>load(),150);
   };
+  const firstResult=()=>list.querySelector("[data-item]");
+  const resultFocus=searchResultFocus(search,firstResult,()=>{
+    if(timer)load();
+    return read;
+  },"strong");
   search.onkeydown=e=>{
-    if(e.isComposing)return;
-    if(e.key==="ArrowDown"&&list.firstChild){e.preventDefault();list.querySelector("[data-item]")?.focus();}
-    if(e.key==="Enter"){e.preventDefault();const b=list.querySelector("[data-item]");if(b)b.click();else load();}
+    if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
+    if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}
   };
   more.onclick=()=>load(true);
   $("knowledge-refresh").onclick=()=>load(false,key?position():null);
@@ -666,8 +694,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   issues.onclick=()=>{filter(kind==="contested"?"":"contested");load();};
   box.oncancel=e=>{e.preventDefault();if(key)toResults();else close();};
   box.onkeydown=e=>{
-    if(e.key!=="Escape"||e.isComposing)return;
+    if(e.key!=="Escape")return;
     e.stopPropagation();e.preventDefault();
+    // Keep the native dialog cancel from closing a composing search.
+    if(e.isComposing||e.keyCode===229)return;
     if(key)toResults();
     else if(e.target===search&&search.value){search.value="";load();}
     else close();
@@ -679,7 +709,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     search.focus();search.select();
   }
   document.addEventListener("keydown",e=>{
-    if(e.isComposing||e.defaultPrevented)return;
+    if(e.isComposing||e.keyCode===229||e.defaultPrevented)return;
     // The composer gets Escape first for its mention and emoji menus.
     if(e.key==="Escape"&&e.target===$("draft")&&isDocked()){
       e.preventDefault();close(false);return;

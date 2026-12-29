@@ -2090,6 +2090,164 @@ class Scenarios:
         self.bob.reply(q,"Checked.",source=renewed["source"])
         self.assertEqual(self.bob.inbox()["result"]["messages"],[])
 
+    def test_retired_group_author_preserves_current_recipient_raw_replay(self):
+        room=self.create(); self.join(room,self.ada,self.bob); self.join(room,self.ada,self.cam,'cam')
+        def drain(client):
+            result=[]
+            for page in client.event_pages(limit=2):
+                result.extend(page['events']); client.acknowledge_events(page['cursor'])
+            return result
+        drain(self.bob)
+        old=self.cam.chat.get(room)
+        first=self.cam.chat.post(old,'Passive result from Cam.',operation='retiring-passive')['event_id']
+        asked=self.cam.chat.post(self.cam.chat.get(room),'Check the result?',operation='retiring-request',mentions=[self.ids['Bob']])['event_id']
+        pending=next(m for m in self.bob.inbox()['result']['messages'] if m['id']==asked)
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids['Cam']),'Retired.',False,owner=True)
+            audit=org_chat.history(db,self.team.now,'group:'+str(room),owner=True)['items']
+            self.assertEqual(next(e for e in audit if e['id']==first)['body'],'Passive result from Cam.')
+        self.assertRaises(ValueError,self.cam.events,after=0)
+        self.assertRaises(ValueError,self.cam.chat.post,old,'No longer authorized.',operation='retiring-denied')
+        self.assertNotIn(asked,[m['id'] for m in self.bob.inbox()['result']['messages']])
+        self.assertRaises(ValueError,self.bob.reply,asked,'Stale answer.',source=pending['source'])
+        latest=self.ada.chat.post(self.ada.chat.get(room),'Subsequent ordinary message.',operation='retiring-later')['event_id']
+        received=drain(self.bob); relevant=[e for e in received if e['id'] in (first,latest)]
+        self.assertEqual([(e['id'],e['sender'],e['name'],e['kind'],e['thread'],e['text']) for e in relevant],[(first,self.ids['Cam'],'Cam','group','group:'+str(room),'Passive result from Cam.'),(latest,self.ids['Ada'],'Ada','group','group:'+str(room),'Subsequent ordinary message.')])
+        self.assertEqual(drain(self.bob),[])
+        self.assertEqual(set(self.bob.event_stamps([first,latest])),{first,latest})
+        self.bob.chat.leave(self.bob.chat.get(room),operation='retiring-recipient-leaves')
+        self.assertEqual(self.bob.event_stamps([first,latest]),{})
+
+    def test_retired_group_author_preserves_amendment_provenance_and_stamps(self):
+        from studio import org_personal, org_task_threads
+        room=self.create(); self.join(room,self.ada,self.bob); self.join(room,self.ada,self.cam,"cam")
+        actor=self.ids["Bob"]
+        originals=[]; corrections=[]
+        for i in range(2):
+            original=self.cam.chat.post(self.cam.chat.get(room),f"Original observation {i}.",
+                operation=f"retired-original-{i}")["event_id"]
+            unsuperseded=self.bob.event_stamps([original])[original]
+            amendment=self.cam.chat.post(self.cam.chat.get(room),f"Corrected observation {i}.",
+                operation=f"retired-corrected-{i}",supersedes=original)["event_id"]
+            self.assertNotEqual(self.bob.event_stamps([original])[original],unsuperseded)
+            originals.append(original);corrections.append(amendment)
+        ids=originals+corrections
+        def history():
+            return {v["id"]:v for v in self.bob.history(group=str(room))["items"] if v["id"] in ids}
+        def replay():
+            return {v["id"]:v for v in self.bob.events(after=originals[0]-1,limit=20)["events"] if v["id"] in ids}
+        def linked(rows):
+            self.assertEqual(set(rows),set(ids))
+            for original,correction in zip(originals,corrections):
+                self.assertEqual(rows[original].get("superseded_by"),correction)
+                self.assertEqual(rows[correction].get("supersedes"),original)
+        prior=self.bob.event_stamps(ids)
+        self.assertEqual(set(prior),set(ids))
+        linked(history());linked(replay())
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Cam"]),"Retired.",False,owner=True)
+            # Historical bylines are not authority for fresh replies or task links.
+            self.assertFalse(org_task_threads._messages(db,self.team.now,actor,ids,history=True,wire=True))
+            self.assertFalse(org_task_threads._messages(db,self.team.now,actor,ids,writing=True))
+        linked(history());linked(replay())
+        self.assertEqual(self.bob.event_stamps(ids),prior)
+        with self.team.db() as db:
+            org_personal.isolate(db,corrections[1],{})
+        for rows in (history(),replay()):
+            self.assertEqual(set(rows),set(ids)-{corrections[1]})
+            self.assertEqual(rows[originals[0]]["superseded_by"],corrections[0])
+            self.assertEqual(rows[corrections[0]]["supersedes"],originals[0])
+            self.assertTrue(rows[originals[1]]["superseded"])
+            self.assertNotIn("superseded_by",rows[originals[1]])
+        amended=self.bob.event_stamps(ids)
+        self.assertEqual(set(amended),set(ids)-{corrections[1]})
+        self.assertEqual(amended[originals[0]],prior[originals[0]])
+        self.assertEqual(amended[corrections[0]],prior[corrections[0]])
+        # The semantic body stamp records supersession, not a hidden link ID.
+        self.assertEqual(amended[originals[1]],prior[originals[1]])
+        self.bob.chat.leave(self.bob.chat.get(room),operation="retired-corrections-recipient-leave")
+        self.assertEqual(self.bob.event_stamps(ids),{})
+
+    def test_retained_byline_is_not_a_contact_or_a_new_reply_target(self):
+        room = self.create()
+        self.join(room,self.ada,self.cam,"cam")
+        def post(operation, body):
+            return self.cam.chat.post(self.cam.chat.get(room),body,operation=operation)["event_id"]
+        old = post("before-join","Earlier draft.")
+        self.join(room,self.ada,self.bob,"bob")
+        root = post("after-join","Available draft.")
+        child = self.bob.chat.post(self.bob.chat.get(room),"I read it.",
+                                    operation="current-child",reply_to=root)["event_id"]
+        self.cam.post(self.ids["Bob"],"Private note.",operation="private-note")
+        def read(**kw):
+            return self.bob.history(group=str(room),**kw)["items"]
+        self.assertEqual([row["id"] for row in read(query="draft")],[root])
+        self.assertTrue(self.bob.history(query="Private note")["items"])
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Cam"]),"Left.",False,owner=True)
+        self.assertEqual([(row["id"],row["name"]) for row in read(query="draft")],[(root,"Cam")])
+        self.assertEqual(set(self.bob.event_stamps([old,root,child])),{root,child})
+        self.assertEqual(self.bob.history(query="Private note")["items"],[])
+        self.assertNotIn(self.ids["Cam"],{p["id"] for p in self.bob.chat.contacts()["items"]})
+        current = self.bob.chat.get(room)
+        self.assertNotIn(self.ids["Cam"],{p["id"] for p in current["members"]})
+        self.assertRaises(ValueError,self.bob.chat.post,current,"Ask again.",
+                          operation="departed-reply",reply_to=root)
+        self.assertRaises(ValueError,self.bob.chat.post,current,"Read again.",
+                          operation="amend-child",supersedes=child)
+        self.assertRaises(ValueError,self.bob.post,self.ids["Cam"],"Follow up.",operation="departed-contact")
+
+    def test_retained_group_corrections_stay_linked_after_author_retires(self):
+        from studio import agent_observation_turn, org_personal
+
+        room = self.create()
+        self.join(room,self.ada,self.bob)
+        self.join(room,self.ada,self.cam,"cam")
+        def post(text, operation, **kwargs):
+            return self.cam.chat.post(self.cam.chat.get(room),text,operation=operation,**kwargs)["event_id"]
+
+        first = post("It costs seven dollars.","quote")
+        amended = post("It costs nine dollars.","update",supersedes=first)
+        child = self.bob.chat.post(self.bob.chat.get(room),"I read that.",
+                                   operation="reply",reply_to=first)["event_id"]
+        keys = [first,amended,child]
+        def projections():
+            events = self.bob.events(after=first-1,limit=20)["events"]
+            history = self.bob.history(group=str(room))["items"]
+            return [{item["id"]:item for item in rows if item["id"] in keys}
+                    for rows in (events,history)]
+
+        def linked():
+            events,history = projections()
+            for rows in (events,history):
+                self.assertEqual(rows[first]["superseded_by"],amended)
+                self.assertEqual(rows[amended]["supersedes"],first)
+                self.assertEqual(rows[child]["reply_to"],first)
+            return self.bob.event_stamps(keys)
+
+        stamps = linked()
+        self.assertEqual(set(stamps),set(keys))
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Cam"]),"Left.",False,owner=True)
+        self.assertEqual(linked(),stamps)
+        # An original on a page by itself still carries its correction.
+        page = self.bob.events(after=first-1,limit=1)["events"]
+        self.assertEqual(page[0]["superseded_by"],amended)
+        self.assertRaises(ValueError,self.bob.chat.post,self.bob.chat.get(room),
+                          "New branch.",operation="follow-up",reply_to=first)
+
+        with self.team.db() as db:
+            org_personal.isolate(db,amended,{})
+        events,history = projections()
+        for rows in (events,history):
+            self.assertNotIn(amended,rows)
+            self.assertNotIn("superseded_by",rows[first])
+            self.assertTrue(rows[first]["superseded"])
+        observed = agent_observation_turn._item("studio_chat",("workspace","ref",self.ids["Bob"]),
+                                                first,events[first],0)
+        self.assertTrue(observed["body"]["superseded"])
+        self.assertNotIn(amended,self.bob.event_stamps(keys))
+
     def test_archive_survives_owner_removal_and_roster_retirement(self):
         room=self.create()
         self.join(room,self.ada,self.bob)

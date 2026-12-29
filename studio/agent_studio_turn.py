@@ -724,10 +724,16 @@ class NativeReader:
         self.snapshot=snapshot
         self.stopped=Event()
         self.records=[]
+        self._delivery={}
         self.limit=(config["steps"]-1)//2
 
     def close(self):
         self.stopped.set()
+
+    def finish_delivery(self,call_id,received):
+        """The read has already spent its slot. Only a received answer can offer choices."""
+        if any(r["call_id"]==call_id for r in self.records):
+            self._delivery[call_id]=received
 
     def current(self,db=None):
         if self.stopped.is_set():
@@ -737,12 +743,16 @@ class NativeReader:
         with self.agent.store() as db:
             return self.authorized(db)
 
-    def _menu(self):
+    def _menu(self,*,offering=None):
         with self.agent.store() as db:
             if not self.current(db) or len(self.records)>=self.limit:
                 return {}
-            plans=menu(db,None,self.config,self.records).values()
-            return {("catalog" if p["studio"]=="catalog" and not self.records else digest(p)):p for p in plans}
+            # Only received metadata advances discovery. A later explicit
+            # request must read it afresh. Executed operations stay spent.
+            records=[r for r in self.records if r is offering or r["kind"] not in _METADATA
+                     or self._delivery.get(r["call_id"])]
+            plans=menu(db,None,self.config,records).values()
+            return {("catalog" if p["studio"]=="catalog" and not records else digest(p)):p for p in plans}
 
     def choose(self,choice,call_id):
         from . import agent_apps
@@ -784,9 +794,11 @@ class NativeReader:
             # Prior results already belong to the actor's current session.
             # Return only the fresh bounded page and its exact next choices.
             choices=[]
-            for key,p in self._menu().items():
+            for key,p in self._menu(offering=record).items():
                 detail=describe(p)
-                choices.append(dict(id=key,**{k:detail[k] for k in ("name","app","operation","input_fields") if k in detail}))
+                kind="discovery" if p["studio"] in _METADATA else "operation"
+                choices.append(dict(id=key,kind=kind,
+                    **{k:detail[k] for k in ("name","app","operation","input_fields") if k in detail}))
             result=dict(state="read",observations=projection(records)[-1:],choices=choices)
             if len(encode(result).encode())>30000:
                 raise ValueError("Choose a smaller Studio result.")
@@ -801,10 +813,11 @@ class NativeReader:
         with self.agent.store() as db:
             return self.authorized(db)
 
-    def selected_results(self,ids):
+    def selected_results(self,ids,*,checking=False):
         if not self.approved_results():
             return {}
-        return {record["call_id"]:record for record in self.records if record["call_id"] in ids}
+        return {record["call_id"]:record for record in self.records
+                if record["call_id"] in ids and self._delivery.get(record["call_id"],checking)}
 
     @staticmethod
     def source_checks(records):
@@ -831,7 +844,9 @@ class NativeReader:
                 if record["kind"]!="call" or record["value"]["request_id"] in valid}
 
     def current_results(self,ids):
-        records=self.selected_results(ids)
+        # The final source check must inspect the pending result before
+        # delivery. It does not put that result in the next model request.
+        records=self.selected_results(ids,checking=True)
         _,valid=read_current(lambda:self.snapshot({},self.source_checks(records)),lambda:True)
         return self.checked_results(records,valid)
 

@@ -150,10 +150,14 @@ class Push(TestCase):
         old = self.take()
         wire.call(self.agent, "status", {}, self.f.send)
         with self.agent.store() as db:
+            self.assertTrue(old.current(db))
+        # A signed poll lost before dispatch advances only the local serial.
+        wire._request(self.agent, "poll", {}, "")
+        with self.agent.store() as db:
             self.assertFalse(old.current(db))
         self.sync("inbox")
         self.assertFalse(old.current())
-        self.push(peer, self.frame(peer, 3))  # Status read did not advance Studio's serial.
+        self.push(peer, self.frame(peer, 3))
         self.assertIsNone(self.take())
         wire.call(self.agent, "poll", {}, self.f.send)
         self.push(peer, self.frame(peer, 4))

@@ -186,12 +186,14 @@ export function threadFiles({root,api,name,jump}){
   }
   function rememberPanePosition(parked,next=panePosition()){
     parked.outward=null;
-    // A viewport resize can natively clamp the parked pane at its new end.
-    // Only that exact boundary change (allowing CSS pixel rounding) is not
-    // deliberate scroll; a real gesture or any other offset change still wins.
+    // After a resize clamps the pane, the browser can keep it pinned to
+    // the bottom when the viewport changes back. Require the recorded
+    // clamp and an exact new end. Any reader motion still wins.
     const same=next.scroll===parked.scroll;
-    const clamp=next.viewport!==parked.viewport&&parked.scroll>next.limit&&
-      next.scroll<parked.scroll&&Math.abs(next.scroll-next.limit)<=1;
+    const shrank=parked.scroll>next.limit&&next.scroll<parked.scroll&&Math.abs(next.scroll-next.limit)<=1;
+    const stayedAtEnd=parked.clampEnd===parked.limit&&Math.abs(parked.scroll-parked.limit)<=1&&
+      next.limit>parked.limit&&next.scroll===next.limit;
+    const clamp=next.viewport!==parked.viewport&&(shrank||stayedAtEnd);
     if(parked.readerMoved||!(same||clamp))parked.reveal=parked.followPager=false;
     parked.clampEnd=parked.reveal&&(clamp||same&&next.viewport===parked.viewport&&next.limit===parked.clampEnd)?next.limit:null;
     Object.assign(parked,next);

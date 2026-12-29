@@ -224,15 +224,33 @@ def observation(db,agent,event,*,local=False):
                 mailbox=row["mailbox"],scope=("local-mail",agent.identity,row["generation"]))
 
 
+def _retire_reply(db,agent,event):
+    # A worker may have claimed the draft. Leave an admitted request to
+    # settle against its own receipt even if the source is withdrawn.
+    claiming=db.execute("""SELECT * FROM personal_mail_replies
+                           WHERE observation=? AND state='sending'""",(event,)).fetchone()
+    if claiming:
+        receipt=_reply_receipt(db,agent,claiming["operation"])
+        if not receipt or receipt["state"]=="reserved":
+            _settle_reply_claim(db,agent,claiming,stale=True)
+    db.execute("""UPDATE personal_mail_replies SET state='held',body=NULL
+                  WHERE observation=? AND state IN ('draft','ready')""",(event,))
+
+
+def _withdraw(db,agent,event):
+    _retire_reply(db,agent,event)
+    db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(event,))
+
+
 def consider(db,agent,event,retain,*,discard_retained=False):
-    if row:=observation(db,agent,event,local=discard_retained and not retain):
-        if row["pending"] or discard_retained and not retain:
-            # Keep the same reference used by the decision and its learned note.
-            # The intake excerpt is needed only while this message is pending.
-            db.execute("""UPDATE personal_mail_observations SET pending=0,
-                payload=CASE WHEN ? THEN json_remove(payload,'$.preview') END WHERE id=?""",(retain,event))
-            if not retain:
-                db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",(event,))
+    row=observation(db,agent,event,local=discard_retained and not retain)
+    if not row or not (row["pending"] or discard_retained and not retain):
+        return
+    if not retain:
+        _withdraw(db,agent,event)
+        return
+    db.execute("""UPDATE personal_mail_observations SET pending=0,
+                  payload=json_remove(payload,'$.preview') WHERE id=?""",(event,))
 
 
 def _reply_current(db,agent,reply,*,state):
@@ -603,18 +621,10 @@ class Tools:
                     before=json.loads(old["payload"])
                     def evidence(record):
                         return {k:v for k,v in record.items() if k not in ("origin","reply_purpose","observed")}
-                    # A sender may have claimed the draft before this read.
-                    # Retire it only on this side of the atomic dispatch boundary.
-                    claiming=db.execute("""SELECT * FROM personal_mail_replies
-                                           WHERE observation=? AND state='sending'""",(old["id"],)).fetchone()
-                    if claiming:
-                        receipt=_reply_receipt(db,self.agent,claiming["operation"])
-                        if not receipt or receipt["state"]=="reserved":
-                            _settle_reply_claim(db,self.agent,claiming,stale=True)
                     if old["pending"] or projected["redacted"] or evidence(before)!=evidence(projected):
-                        db.execute("UPDATE personal_mail_observations SET pending=0,payload=NULL WHERE id=?",(old["id"],))
-                    db.execute("UPDATE personal_mail_replies SET state='held',body=NULL WHERE observation=? AND state IN ('draft','ready')",
-                               (old["id"],))
+                        _withdraw(db,self.agent,old["id"])
+                    else:
+                        _retire_reply(db,self.agent,old["id"])
 
     def _screened_read(self,p,key,epoch,since):
         items=self._read(p,key,epoch,since)
@@ -657,9 +667,16 @@ class Tools:
         # read_message verifies inbox identity immediately before the read.
         _verify_key(p,key,check=current)
         direction=card.get("direction","incoming")
-        text=org_mail.read_message(key,p["inbox"],expected=p["address"],locator=card["locator"],
-            content=card["content"],direction=direction,sender=card["sender"],at=card["at"],
-            recipient=card.get("recipient"),check=current)
+        try:
+            text=org_mail.read_message(key,p["inbox"],expected=p["address"],locator=card["locator"],
+                content=card["content"],direction=direction,sender=card["sender"],at=card["at"],
+                recipient=card.get("recipient"),check=current)
+        except org_mail.MessageWithheld:
+            with self.agent.store(write=True) as db:
+                self._guard(db,p,key,epoch)
+                _require(reference(db)==card)
+                _withdraw(db,self.agent,card["id"])
+            raise
         current()
         _require(offset<len(text) and key not in text and agent_recall._safe("mail",text))
         end=min(offset+2000,len(text))

@@ -154,19 +154,22 @@ def _meeting(text):
     return invites.pop() if len(invites) == 1 else ""
 
 
+def _screened_sender(sender):
+    sender = _plain(sender)
+    address = re.fullmatch(r"[^<>]*<([^<>]+)>", sender)
+    sender = address.group(1) if address else sender
+    return sender if len(sender) <= 254 and _EMAIL.fullmatch(sender) else "Unknown sender"
+
+
 def _item(ident, at, message, *, sender, text, private=_private, full=False):
     """Screen before shortening. Never interpret HTML or attachments."""
     if private(message):
         return _hidden(ident, at)
     title = _plain(message.get("subject"))
     text = _plain(text)
-    sender = _plain(sender)
     if re.search(r"<[!/a-zA-Z][^>]*>", title + " " + text):
         return _hidden(ident, at)
-    address = re.fullmatch(r"[^<>]*<([^<>]+)>", sender)
-    sender = address.group(1) if address else sender
-    if len(sender) > 254 or not _EMAIL.fullmatch(sender):
-        sender = "Unknown sender"
+    sender = _screened_sender(sender)
     screened = _LINK.sub("[link removed]", text)
     return {**_reference(ident, hidden=False), "at": at, "redacted": False, "sender": sender,
             "title": _LINK.sub("[link removed]", title)[:125] or "Received mail",
@@ -246,6 +249,10 @@ def content_digest(text):
         raise MailError("Invalid mailbox text.") from None
 
 
+class MessageWithheld(MailError):
+    """The same verified source now requires private handling."""
+
+
 def read_message(credential, inbox_id, *, expected, locator, content, direction, sender, at,
                  recipient=None, check=None):
     """Reopen a single pinned actor-local message. Return only screened plain text."""
@@ -272,10 +279,13 @@ def read_message(credential, inbox_id, *, expected, locator, content, direction,
         text = message.get("text")
     else:
         text = message.get("extracted_text") or message.get("text")
-    item = _item(locator, at, message, sender=message.get("from"), text=text, private=_local_private, full=True)
-    if (item["redacted"] or len(item["text"]) > _LOCAL_TEXT_LIMIT
-            or (not sent and item["sender"] != sender) or content_digest(text) != content):
+    if (not sent and _screened_sender(message.get("from")) != sender) or content_digest(text) != content:
         raise MailError("The original correspondence changed.")
+    item = _item(locator, at, message, sender=message.get("from"), text=text, private=_local_private, full=True)
+    if item["redacted"]:
+        raise MessageWithheld("The original correspondence is now restricted.")
+    if len(item["text"]) > _LOCAL_TEXT_LIMIT:
+        raise MailError("The original plain text is unavailable.")
     return item["text"]
 
 

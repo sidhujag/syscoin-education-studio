@@ -110,6 +110,24 @@ class MailExperience(TestCase):
         self.agent.consume_observations([self.ident],retain=False)
         self.assert_withdrawn()
 
+    def test_exact_open_withdraws_a_newly_restricted_message_without_an_inbox_poll(self):
+        with patch.dict(self.box.native,extracted_code="123456"):
+            with self.assertRaises(client_agentmail.MailError):
+                self.agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
+            self.assert_withdrawn()
+        self.assert_withdrawn()
+
+    def test_different_or_unavailable_message_cannot_retire_an_existing_lesson(self):
+        for change in ({"labels":["received","trash"]},{"message_id":"wrong","extracted_code":"held"},
+                       {"from":"another@example.org","extracted_code":"held"},
+                       {"text":"Different page","extracted_code":"held"},
+                       {"agent_armor":{"status":"pending"}}):
+            with self.subTest(change=change), patch.dict(self.box.native,change):
+                with self.assertRaises(client_agentmail.MailError):
+                    self.agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
+                self.assertIn(self.lesson,[r["id"] for r in self.agent.reflections()])
+        self.assertEqual(self.agent.mailbox.open(self.ident,purpose=mail.PURPOSE)["text"],mail.BODY)
+
     def test_newly_withheld_source_does_not_return_with_a_clean_copy(self):
         with patch.dict(self.box.native,extracted_code="123456"):
             hidden,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]

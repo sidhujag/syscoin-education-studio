@@ -569,18 +569,35 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(launcher){returnTo={launcher};active=origin(launcher);}
     expanded=wide;layout();
   }
+  function inlineReturn(focus,context){
+    const prior=focus?.closest(".apps-inline");
+    if(!prior||!context?.destination||!current(context))return null;
+    const same=el=>{
+      const now=origin(el);
+      return current(now)&&now.destination?.thread===context.destination.thread&&
+        now.destination?.root===context.destination.root&&now.revision===context.revision&&now.readOnly===context.readOnly;
+    };
+    const available=el=>el&&!el.disabled&&el.ariaDisabled!=="true"&&el.getClientRects().length;
+    const matches=[...document.querySelectorAll(".apps-inline")].filter(slot=>
+      slot.dataset.appEvent===prior.dataset.appEvent&&slot.dataset.appStamp===prior.dataset.appStamp&&same(slot))
+      .flatMap(slot=>[...slot.querySelectorAll("[data-return-key]")].filter(el=>el.dataset.returnKey===focus.dataset.returnKey&&available(el)));
+    if(matches.length===1)return matches[0];
+    const composers=[...document.querySelectorAll(".apps-add")].filter(el=>available(el)&&same(el));
+    return composers.length===1?composers[0]:null;
+  }
   function hide(){
-    const {launcher:focus,reveal}=returnTo||{};
+    const {launcher:focus,reveal}=returnTo||{},context=active;
     const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
     returnTo=active=null;
     preserve(()=>{closeLayer(root,focus);document.body.append(root);});
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
-      const target=focus?.getClientRects().length?focus:fallback;
+      const replacement=focus?.getClientRects().length?null:inlineReturn(focus,context);
+      const target=focus?.getClientRects().length?focus:replacement||fallback;
       if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
       else{
         target?.focus({preventScroll:true});
-        if(target?.matches(".apps-add")||reveal&&target===focus)revealLauncher(target);
+        if(replacement||target?.matches(".apps-add")||reveal&&target===focus)revealLauncher(target);
       }
     }
   }

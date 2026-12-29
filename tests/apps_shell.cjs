@@ -137,7 +137,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
     await p.locator(".ap-form input").first().fill("735");
     await button(p,"Run privately").click();await p.getByText("Only you in Studio",{exact:true}).waitFor();
   };
-  return {p,dm,pick,run,requests,writes,assets,app,card,state,channel,user,history,human};
+  return {p,dm,pick,run,requests,writes,assets,app,card,state,channel,user,history,human,tool};
 }
 function fits(p){
   return p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
@@ -1414,6 +1414,79 @@ test("Apps inputs · declining exit keeps a closed form for "+role,async t=>{
   await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
   assert.equal(warnings.length,before+1);assert.equal(warnings.at(-1),warnings[1]);
   assert.equal(await p.locator(".apps-host").count(),0);assert.deepEqual(writes,["logout"]);
+});
+
+async function presetTool(t,width=1180){
+  const {p,tool,state,requests,writes}=await mount(t,{width}),warnings=[];
+  tool.inputSchema.required=[];
+  tool.inputSchema.properties.build.default="Monday";
+  const field=p.locator(".apps-host").getByLabel("Build",{exact:true});
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  async function open(){
+    await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    await field.waitFor();
+  }
+  async function exit(warn){
+    await button(p,"Close Apps").press("Enter");
+    const before=warnings.length;
+    await p.locator("#logout").press("Enter");
+    if(warn){
+      assert.equal(warnings.length,before+1);assert.match(warnings.at(-1),/sign out/);
+      assert.deepEqual(writes,[]);
+    }else{
+      await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+      assert.equal(warnings.length,before);assert.deepEqual(writes,["logout"]);
+    }
+  }
+  await open();assert.equal(await field.inputValue(),"Monday");
+  return {p,field,open,exit,state,requests};
+}
+
+for(const mode of ["untouched","cleared","restored"])
+test("Apps inputs · signing out with an optional preset "+mode,async t=>{
+  const {field,open,exit,requests}=await presetTool(t,mode==="cleared"?320:1180);
+  if(mode!=="untouched")await field.fill("");
+  if(mode==="restored")await field.fill("Monday");
+  await exit(mode==="cleared");
+  if(mode==="cleared"){
+    await open();assert.equal(await field.inputValue(),"");
+    await field.fill("Monday");await exit(false);
+  }
+  assert.deepEqual(requests.filter(r=>r.action==="call"),[]);
+});
+
+test("Apps inputs · a default-only request protects its exact receipt until recovery",async t=>{
+  const {p,field,open,exit,state,requests}=await presetTool(t);
+  state.hook=body=>{
+    if(body.action==="call")return {item:{state:"unconfirmed"}};
+    if(body.action==="receipt")return {item:{state:"succeeded",summary:"Build checked.",request_id:body.request_id}};
+  };
+  await button(p,"Run privately").press("Enter");await button(p,"Check receipt").waitFor();
+  await exit(true);await open();assert.equal(await field.inputValue(),"Monday");
+  await button(p,"Check receipt").press("Enter");await p.getByText("Build checked.",{exact:true}).waitFor();
+  await exit(false);
+  const actions=requests.filter(r=>["call","receipt"].includes(r.action));
+  assert.deepEqual(actions.map(r=>r.action),["call","receipt"]);
+  assert.deepEqual(actions[0].arguments,{build:"Monday"});
+  assert.ok(actions[0].request_id);assert.equal(actions[0].request_id,actions[1].request_id);
+});
+
+for(const clear of [false,true])
+test("Apps inputs · definite refusal with an optional preset "+(clear?"cleared":"unchanged"),async t=>{
+  const {p,field,open,exit}=await presetTool(t),sent=[];
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="call")return route.fallback();
+    sent.push(data.arguments);return route.fulfill({status:422,json:{error:"Check this build."}});
+  });
+  if(clear)await field.fill("");
+  await button(p,"Run privately").press("Enter");await p.getByText("Check this build.",{exact:true}).waitFor();
+  await exit(clear);
+  if(clear){await open();assert.equal(await field.inputValue(),"");assert.ok(await button(p,"Run privately").isEnabled());}
+  assert.deepEqual(sent,[clear?{}:{build:"Monday"}]);
 });
 
 test("Apps inputs · a recovered receipt releases only its own exit warning",async t=>{

@@ -539,7 +539,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       input.addEventListener("input",()=>input.setCustomValidity(
         entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));
     }
-    // Capture the control's rendered default before restoring a response.
+    // Capture the control's rendered default before restoring an edit.
     // Clearing a preset can be a valid answer, and restoring it undoes the edit.
     const initial=input.value;
     if(draft.has(key)){
@@ -547,7 +547,7 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       input.dispatchEvent(new Event("input"));
     }
     input.oninput=()=>{
-      if(interaction&&input.value===initial)draft.delete(key);
+      if(input.value===initial)draft.delete(key);
       else draft.set(key,input.value);
     };
     // Only the native Studio operation path receives a roster callback.
@@ -2212,7 +2212,7 @@ export function createApps(host){
   function draftFor(app,key,choice,invite){
     const name=invite?JSON.stringify([key,invite.event,invite.stamp]):
       choice?JSON.stringify([key,choice.target,choice.arguments]):key;
-    if(!drafts.has(name))drafts.set(name,{app:app.id,key,fields:new Map(),id:Symbol()});
+    if(!drafts.has(name))drafts.set(name,{app:app.id,fields:new Map(),id:Symbol()});
     return drafts.get(name);
   }
   function draftForm(app,tool,draft,submit,choice){
@@ -2220,12 +2220,11 @@ export function createApps(host){
     controls.form.oninput=()=>{draft.edited=true;};
     return controls;
   }
-  const filled=fields=>fields&&[...fields.values()].some(Boolean);
   // Tool inputs survive navigation within this workspace. A response lives
   // only in its own reader, even if another copy shows the same question.
   function hasDraft(scope){
-    if(!scope&&[...drafts.values()].some(({key,id,fields,edited})=>
-      (edited||calls.get(key)?.formId===id)&&filled(fields)))return true;
+    // A request can still need its receipt even when it used only defaults.
+    if(!scope&&(calls.size||[...drafts.values()].some(({fields,edited})=>edited&&fields.size)))return true;
     if((!scope||scope.contains(host.root))&&stack.some(v=>responseDirty(v.responseDraft)))return true;
     for(const [slot,render] of cards)
       if(render?.hasDraft?.()&&(!scope||scope.contains(slot)))return true;

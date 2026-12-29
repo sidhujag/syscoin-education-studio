@@ -220,6 +220,51 @@ class OwnerMemory(TestCase):
         self.assertNotIn("Olivine", str(self.f.history()))
         return event
 
+    def test_discarded_optional_quote_stays_out_of_later_owner_context(self):
+        from studio import agent_messages,agent_observation_turn as attention
+        first=self.teach()
+        actor=self.c.actor
+        with actor.store() as db:
+            key=attention.qualify("studio_chat",first,agent_messages._scope(db),{})
+        actor.consume_observations([key],retain=False)
+        self.assertEqual(actor.open_observations([key])["items"],[])
+        message="What compiler guidance remains?"
+        current=self.f.owner(body=message,reply_to=first)["event_id"]
+        self.model.return_value=offer(lesson="Check the current compiler instructions.")
+        self.wake()
+        packet=self.packet()
+        self.assertEqual(packet["message"],message)
+        self.assertNotIn("Magnolia",str(packet))
+        self.assertNotIn("Olivine",str(packet))
+        self.assertTrue(packet["your_memory"]["your_previous_replies"])
+        lesson,=actor.reflections("compiler")
+        self.assertEqual(lesson["events"],[current])
+        self.assertEqual(actor.open_observations([key])["items"],[])
+        # A distinct new delivery with the original words is still current.
+        self.ask()
+        self.model.return_value=offer()
+        self.wake()
+        self.assertIn("Magnolia",self.packet()["message"])
+
+    def test_discarded_reply_does_not_hide_the_owner_quote_or_edit_signed_history(self):
+        from studio import agent_messages
+        question = "Should I retain both parcels?"
+        first = self.ask(question)
+        answer = "I suggested keeping the copper parcel."
+        self.model.return_value = offer(answer)
+        self.wake()
+        sent = self.f.history()[-1]
+        self.assertEqual(sent["body"], answer)
+        agent_messages.consume_observations(self.c.actor, [sent["id"]], retain=False)
+        self.f.owner(body="I kept both parcels. Any advice?", reply_to=first)
+        self.model.return_value = offer("Check the shipping dates.")
+        self.wake()
+        projection = self.packet()["your_memory"]
+        self.assertNotIn(answer, str(projection))
+        quoted, = projection["recent_dialogue"]
+        self.assertEqual((quoted["id"], quoted["text"], quoted["quoted"]), (first, question, True))
+        self.assertIn(sent, self.f.history())
+
     def test_owner_card_from_natural_recall_keeps_isolated_sources_private(self):
         from studio import cloud_briefing,org_apps,agent_messages
         first=self.teach()

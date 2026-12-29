@@ -37,6 +37,7 @@ def _page(agent, transport, msg, ids, snapshot):
 
 def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
     from dataclasses import replace
+    from . import agent_messages
     if msg.get("conversation_only"):
         return  # Actor-local memory stays available; shared reference reads are paused.
     with agent.store() as db:
@@ -63,11 +64,14 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
         plan = ranked
     frame = memory.opened(plan, items, check)
     if frame:
-        if private_text and msg["kind"] == "message" and msg["sender"] == "owner":
+        earlier = source.get("earlier", ())
+        progress_allowed = private_text and msg["kind"] == "message" and msg["sender"] == "owner"
+        if earlier or progress_allowed:
             with agent.store() as db:
-                if progress := memory.progress(db, frame.scope):
+                earlier = agent_messages.prior_dialogue(db, earlier)
+                if progress_allowed and (progress := memory.progress(db, frame.scope)):
                     frame = replace(frame, local_progress=progress)
-        if earlier := source.get("earlier"):
+        if earlier:
             # Give the model the point of view of the actual participant.
             # Do this only on a projection. The exact signed events and
             # their digests still govern revalidation before delivery.

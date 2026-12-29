@@ -892,6 +892,20 @@ def observations(agent,*,after=0,limit=20,pending=True):
         return result
 
 
+_PLACED_EVENTS = """workspace=? AND reference=? AND member=?
+                    AND event IN (SELECT value FROM json_each(?))"""
+
+
+def prior_dialogue(db,lines):
+    """Keep signed background unless this placement explicitly discarded the event."""
+    if not lines or not (scope:=_scope(db)) or not _has_observations(db):
+        return lines
+    args=(*scope,agent_store.encode([line["id"] for line in lines]))
+    discarded={row[0] for row in db.execute(
+        "SELECT event FROM arrival_observations WHERE payload IS NULL AND "+_PLACED_EVENTS,args)}
+    return [line for line in lines if line["id"] not in discarded]
+
+
 def consume_observations(agent,ids,*,retain=True):
     """Explicit local retention/pruning; does not acknowledge or answer Studio mail."""
     if (not isinstance(ids,(list,tuple)) or not 1<=len(ids)<=_CONSUME_LIMIT
@@ -902,8 +916,7 @@ def consume_observations(agent,ids,*,retain=True):
         scope=_scope(db)
         if not scope or not _has_observations(db):
             raise ValueError("Open your current local observations.")
-        where="""workspace=? AND reference=? AND member=?
-                 AND event IN (SELECT value FROM json_each(?))"""
+        where=_PLACED_EVENTS
         args=(*scope,agent_store.encode(ids))
         if db.execute("SELECT count(*) FROM arrival_observations WHERE "+where,args).fetchone()[0]!=len(ids):
             raise ValueError("Choose observations from this placement.")

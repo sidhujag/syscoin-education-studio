@@ -117,7 +117,9 @@ No automatic response follows from an email arriving.
 When the verified provider positively reclassifies an exact previously captured
 message, its current pending and reply eligibility ends. The original screened
 experience stays in the private history, labelled reclassified and untrusted;
-learned reflections retain their original lineage. No newly blocked content
+learned reflections and existing private thought retain their original lineage.
+A later source label is new historical context, not a reason to stop ordinary
+private cognition or change the content pin. No newly blocked content
 enters memory, no later clear listing reopens the original action, and an
 uncertain send still requires its exact positive receipt. Discarding an original
 local observation is a separate explicit choice that also retires its dependent

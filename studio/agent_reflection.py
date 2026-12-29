@@ -104,9 +104,7 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders
 
 def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,route=""):
     """Dynamic, like the price forecast. Only new requests can see new memories."""
-    if getattr(decision,"local_reply_ids",()) or not memory.settings(db):
-        # An offered external reply may see only the exact screened email,
-        # not the profile, notebook, other conversations or remembered costs.
+    if not memory.settings(db):
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)

@@ -1439,7 +1439,7 @@ class Mailbox(TestCase):
         self.agent.memory(enabled=True,profile="Sensitive notebook profile.")
         def choose(route,prompt,**kw):
             data=json.loads(prompt)
-            self.assertNotIn("Sensitive notebook profile.",prompt)
+            self.assertIn("Sensitive notebook profile.",data["your_memory"]["profile"])
             self.assertNotIn(CONTACT,prompt)
             item,=data["local_observations"]
             self.assertTrue(item["reply_allowed"])
@@ -1456,6 +1456,7 @@ class Mailbox(TestCase):
             archive=Path(directory)/"copy"
             self.agent.export(archive)
             self.assertNotIn(reply,archive.read_text())
+            self.assertNotIn("Sensitive notebook profile.",archive.read_text())
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
         self.assertEqual(len(self.sent),1)

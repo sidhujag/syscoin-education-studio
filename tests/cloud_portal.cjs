@@ -50169,3 +50169,37 @@ for(const width of [320,1180])test("Team Work · history keeps current open-deci
   assert.equal(await work.and(p.getByRole("button",{name:"Work",exact:true})).count(),1);
   assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])for(const mode of ["another Work visit","return through Settings","fresh document"])
+test("Independent Work entry origin · revisit nested Review · "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await engineering(t,{width});
+ user.conversations=true;user.briefing=true;handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const work=p.locator("#workspace-work"),back=p.locator("#work-back"),archive=p.locator("#work-archive");
+ const current=async(view,button,label)=>{
+   await p.waitForSelector("#"+view+":visible");
+   assert.equal(new URL(p.url()).hash,"#"+view);
+   assert.equal(await button.innerText(),label);
+ };
+ await open("/#settings");await p.waitForSelector("#settings:visible");
+ await work.press("Enter");await current("activity",back,"Back to Settings");
+ if(!await archive.evaluate(el=>el.open))await archive.locator("summary").press("Enter");
+ await p.locator("#engineering-tab").press("Enter");await current("engineering",work,"Back to Work");
+ if(mode==="another Work visit"){
+   await p.locator('#nav [data-view="team"]').press("Enter");await p.waitForSelector("#team:visible");
+   await work.press("Enter");await current("activity",back,"Back to Team");
+   if(await archive.evaluate(el=>el.open))await archive.locator("summary").press("Enter");
+   await p.goBack();await p.waitForSelector("#team:visible");
+ }else{
+   await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+ }
+ await p.goBack();await current("engineering",work,"Back to Work");
+ if(mode==="fresh document"){
+   await p.reload({timeout:portalSetupTimeout});await current("engineering",work,"Work");
+   await work.press("Enter");await current("activity",back,"Back to Review");
+ }else{
+   await work.press("Enter");await current("activity",back,"Back to Settings");
+   assert.ok(await archive.evaluate(el=>el.open));
+   await back.press("Enter");await current("settings",work,"Work");
+ }
+ assert.deepEqual(posts,[]);
+});

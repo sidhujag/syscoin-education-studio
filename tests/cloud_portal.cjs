@@ -49738,3 +49738,55 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+// A nested reply may point to another reply in the same discussion.
+// Its exact source is the reader destination, whether already visible to
+// this page or fetched from the same root. Keep the unsent draft separate.
+for(const [width,height] of [[320,640],[1180,820]])for(const mode of ["keyboard","pointer","earlier"])test("Channel thread quote · "+mode+" destination at "+width,async t=>{
+  const {p,state,handlers,enter,posts,reads}=await channelFixture(t,width);
+  for(let id=13;id<=21;id++)state.replies.push({id,member_id:"eng",body:"Intermediate work report "+id+" "+("Detailed update on testing. ".repeat(10)),created_at:now+id});
+  if(mode==="earlier")state.limit=5;
+  const earlier=state.replies[0],sourceID=earlier.id;
+  const original=handlers.conversation,requested=[];
+  handlers.conversation=(...args)=>{
+    const data=original(...args);
+    requested.push({thread:args[0],before:args[1],root:args[3].get("root")});
+    // The server returns a nested reply's exact parent and common root.
+    for(const item of data.items)if(item.id===21)item.reply={id:sourceID,member_id:earlier.member_id,body:earlier.body};
+    return data;
+  };
+  await p.setViewportSize({width,height});await enter();
+  await p.locator("#messages .thread-summary").press("Enter");
+  const quote=p.locator('.discussion-list [data-message="21"] button.quote');
+  await quote.waitFor();await pauseAfterSetup(p);
+  await p.fill("#discussion-draft","Retain my unsent reply");
+  for(let i=0;i<8&&!await quote.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+  const inspect=()=>p.evaluate(async sourceID=>{
+    const log=document.querySelector(".discussion-list"),quote=log.querySelector('[data-message="21"] button.quote'),source=log.querySelector('[data-message="'+sourceID+'"]');
+    const {elementPlacement}=await import("/ui.js");
+    const pos=e=>{if(!e)return null;const r=e.getBoundingClientRect();return {top:r.top,bottom:r.bottom,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}};
+    return {focus:document.activeElement.outerHTML.slice(0,200),top:log.scrollTop,log:pos(log),quote:pos(quote),source:pos(source),
+      focusQuote:document.activeElement===quote,focusSource:document.activeElement===source};
+  },sourceID);
+  const before=await inspect(),prior=requested.length,originalReads=reads.length;
+  assert.ok(before.focusQuote&&before.quote.full&&before.quote.hit&&!before.source?.hit,JSON.stringify(before));
+  if(mode==="pointer"){
+    const r=await quote.boundingBox(),x=r.x+r.width/2,y=r.y+r.height/2;
+    if(width===320)await p.touchscreen.tap(x,y);else await p.mouse.click(x,y);
+  }else await p.keyboard.press("Enter");
+  await p.waitForSelector('.discussion-list [data-message="'+sourceID+'"]');
+  await p.clock.runFor(48);
+  const after=await inspect();
+  assert.equal(await p.inputValue("#discussion-draft"),"Retain my unsent reply");
+  assert.deepEqual(posts,[]);
+  if(mode==="earlier")assert.deepEqual(requested.slice(prior),[{thread:"group:4",before:String(sourceID+1),root:"4"}]);
+  else{assert.equal(requested.length,prior);assert.equal(reads.length,originalReads);}
+  console.log("THREAD_QUOTE_DESTINATION",JSON.stringify({width,height,mode,before,after,requests:requested.slice(prior)}));
+  assert.ok(after.source.hit&&after.source.full,"Show the exact quoted source.");
+  assert.ok(after.focusSource,"Keep focus on the visible source, never on the now-offscreen quote.");
+  await p.keyboard.press("Tab");
+  assert.ok(await p.locator('.discussion-list [data-message="'+sourceID+'"] .message-more').evaluate(el=>el===document.activeElement),
+    "Continue keyboard reading from the source, not from the reply's former page position.");
+  assert.equal(await p.inputValue("#discussion-draft"),"Retain my unsent reply");
+  assert.deepEqual(posts,[]);
+});

@@ -87,7 +87,8 @@ def _entry_state(state, present, target, parent):
     return state
 
 
-def _tool_review(db, item, author, details, state, previous, *, review_path=None):
+def _tool_review(scope, item, author, details, state, previous, *, review_path=None, board=None):
+    db = scope.db
     if state in ("pending", "checked") and "replaces" in details:
         if not previous or previous["state"] != "active":
             state = "held"
@@ -96,8 +97,10 @@ def _tool_review(db, item, author, details, state, previous, *, review_path=None
         try:
             review = (methods.status(db, item, author, details, state, review_path=review_path)
                       if review_path else methods.status(db, item, author, details, state))
+            if details.get("steps"):
+                methods.primitives(scope, details["steps"], board)
         except ValueError:
-            state = "held"
+            state, review = "held", None
     return state, review
 
 
@@ -132,10 +135,10 @@ def draft_review(db, goal, item, author, seat, target, details, state):
         if previous_state == "active":
             previous_details = json.loads(previous["details"])
             if previous_details.get("format") == "tool":
-                previous_state, _ = _tool_review(db, details["replaces"], previous["actor"],
+                previous_state, _ = _tool_review(scope, details["replaces"], previous["actor"],
                                                   previous_details, previous_state, None)
         prior = dict(state=previous_state)
-    return _tool_review(db, item, author, details, state, prior)[1]
+    return _tool_review(scope, item, author, details, state, prior)[1]
 
 
 class Board:
@@ -240,8 +243,8 @@ class Board:
             state = _entry_state(state, present, target, parent)
             review = None
             if d.get("format")=="tool" and row["audience"]=="studio":
-                state, review = _tool_review(scope.db, item, author, d, state, self.records.get(d.get("replaces")),
-                                             review_path=review_path)
+                state, review = _tool_review(scope, item, author, d, state, self.records.get(d.get("replaces")),
+                                             review_path=review_path, board=self)
                 # Publication changes the shared history. A private review
                 # or its cancellation must not change anyone's assignment.
                 if state!="active" and not methods.published(scope.db,item,d):
@@ -284,6 +287,8 @@ class Board:
                 self.records[item]["expired_reservation"]=row["until"]
             if d.get("format")=="tool" and row["audience"]=="studio":
                 self.records[item]["published"] = item not in self._drafts
+                if d.get("skill"):
+                    self.records[item]["skill"] = True
             if review:
                 self.records[item]["review"] = review
             if oversight:
@@ -428,8 +433,22 @@ class Board:
         data.update(format=mode,source=store.clean(item["source"],200,"source"),
                     cost_micros=_amount(item.get("cost_micros")))
         if mode=="tool":
+            from . import agent_skill
             from .agent_peer_tools import fingerprint
-            data["fingerprint"] = fingerprint(item["artifact"])
+            artifact = item["artifact"]
+            data["fingerprint"] = fingerprint(artifact)
+            if agent_skill.is_skill(artifact):
+                from . import org_peer_resources
+                if target["audience"] != "studio":
+                    raise ValueError("Submit skills for Studio-wide review.")
+                if self.scope.direction and not org_peer_resources._token(self.scope.db,self.scope,"tools"):
+                    raise store.Conflict("Current tool access is required to share a skill.")
+                if any(pin["id"] == item.get("replaces") for pin in artifact["steps"]):
+                    raise ValueError("A skill cannot retire one of its own tools.")
+                methods.components(self, artifact)
+                # Sign the pins with the card so lists can recheck authority
+                # without loading tool bodies or following other skills.
+                data.update(skill=True, steps=artifact["steps"])
         if "fork" in item and "replaces" in item:
             raise ValueError("Choose a fork or an update.")
         for relation in ("fork","replaces"):

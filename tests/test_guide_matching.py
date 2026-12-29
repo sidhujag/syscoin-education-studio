@@ -80,6 +80,24 @@ class GuideMatching(TestCase):
                     self.assertEqual(self.match(prefix+word, cards=[unrelated, item]), [item])
                     self.assertEqual(self.match(prefix+other, cards=[item]), [])
 
+    def test_distinct_nouns_and_ambiguous_plurals(self):
+        def ref(label):
+            return dict(kind="official link", title="Planning", summary=label, example="", url="")
+        species, specie, axis, axes, axi, axe = map(ref, (
+            "Population species", "Metallic specie", "Coordinate axis",
+            "Two axes", "Axi", "Axe"))
+        rows = [species, specie, axis, axes, axi, axe]
+        for prefix in ("", "@guides:"):
+            for text, results in (("species", [species]), ("specie", [specie]),
+                                  ("axis", [axis, axes]), ("axes", [axis, axes, axe]),
+                                  ("axi", [axi]), ("axe", [axes, axe])):
+                with self.subTest(query=prefix+text):
+                    self.assertEqual(self.match(prefix+text, cards=rows), results)
+            # A single ambiguous word cannot outweigh two separate topics.
+            both = ref("Coordinate axis on a map")
+            for query in ("axes map", "axis axes map", "axes axis map"):
+                self.assertEqual(self.match(prefix+query, cards=[axes, both]), [both, axes])
+
     def test_protocol_names_are_literal_and_link_schemes_are_not_topics(self):
         http = dict(kind="official link", title="HTTP", summary="", example="", url="https://example.org/a")
         https = dict(http, title="HTTPS")

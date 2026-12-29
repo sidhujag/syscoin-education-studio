@@ -4204,9 +4204,10 @@ test("App settings · Follow settles during Run privately press · "+width+"×"+
 });
 
 for(const [role,width,height] of [["owner",320,180],["participant",360,600]])
-for(const closed of [false,true])
-test("App settings · read the whole refusal and retry · "+role+(closed?" · reopened":""),async t=>{
-  const {p,dm,pick,app,requests,writes}=await mount(t,{role,width,height});
+for(const mode of ["","reopened","reversed while away"])
+test("App settings · read the whole refusal and retry · "+role+(mode?" · "+mode:""),async t=>{
+  const {p,dm,pick,app,requests,writes,channel}=await mount(t,{role,width,height});
+  const closed=mode==="reopened",away=mode==="reversed while away";
   app.preference_stamp="reviewed";
   if(role==="owner")await dm();
   await pick(role==="owner"?"#send":".ph-main");
@@ -4241,7 +4242,13 @@ test("App settings · read the whole refusal and retry · "+role+(closed?" · re
   await nextAction(p);
   assert.ok(await detail.evaluate(el=>el===document.activeElement));
   assert.equal(await detail.innerText(),reason);
-  await p.keyboard.press("End");
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  if(away){
+    await paint();
+    const box=await detail.boundingBox();
+    await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
+    await p.mouse.wheel(0,await detail.evaluate(el=>el.scrollHeight-el.clientHeight+40));
+  }else await p.keyboard.press("End");
   await p.waitForFunction(()=>{const el=document.activeElement;return el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;});
   assert.ok(await detail.evaluate(el=>{
     const r=document.createRange();r.selectNodeContents(el);
@@ -4249,8 +4256,28 @@ test("App settings · read the whole refusal and retry · "+role+(closed?" · re
     const b=el.getBoundingClientRect(),port=el.closest(".ap-scroll").getBoundingClientRect();
     return last.top>=Math.max(b.top,port.top)&&last.bottom<=Math.min(b.bottom,port.bottom);
   }));
+  if(away){
+    // Keep keyboard focus in the refusal while reading above it in the outer pane.
+    const pane=panel.locator(".ap-scroll"),box=await pane.boundingBox();
+    assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    await p.mouse.move(box.x+5,box.y+30);await p.mouse.wheel(0,-1800);
+    await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
+    await paint();assert.ok(await detail.evaluate(el=>el===document.activeElement));
+    app.subscribed=true;channel.app_revision++;await p.clock.fastForward(6500);
+    await button(panel,"Unfollow updates").waitFor();await paint();
+    assert.equal(await detail.count(),0);
+    assert.equal(await notice.innerText(),"Following shared updates.");
+    assert.ok(await notice.evaluate(el=>el===document.activeElement));
+    assert.equal(await pane.evaluate(el=>el.scrollTop),0);
+  }
   await nextAction(p);
   assert.ok(await button(panel,"Disable app").evaluate(el=>el===document.activeElement));
+  if(away){
+    await paint();
+    assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",subscribed:true}]);
+    assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["call","share","respond","vote"].includes(d.action)));
+    return;
+  }
   await nextAction(p,true);await nextAction(p,true);
   assert.ok(await follow.evaluate(el=>el===document.activeElement));
   await p.keyboard.press("Enter");await button(panel,"Unfollow updates").waitFor();
@@ -4259,10 +4286,11 @@ test("App settings · read the whole refusal and retry · "+role+(closed?" · re
   assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>d.action==="call"));
 });
 
-for(const mode of ["touch","follow","scroll away","failed read","failed read after Tab"])
+for(const mode of ["touch","follow","scroll away","reason","reason scrolled away","failed read","failed read after Tab"])
 test("App permission refusal stays readable through a refresh · "+mode,async t=>{
   const {p,app,requests,writes}=await mount(t,{width:320,height:240});
-  const follow=mode==="follow",failed=mode.startsWith("failed"),panel=p.locator(".apps-host");
+  const reason=mode.startsWith("reason"),follow=mode==="follow"||reason;
+  const failed=mode.startsWith("failed"),panel=p.locator(".apps-host");
   app.enabled=follow;app.preference_stamp="old";
   const text="App access changed. Refresh Apps before changing this setting.";
   const notice=panel.getByRole("status").filter({hasText:text}),close=button(panel,"Close Apps");
@@ -4291,11 +4319,15 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   if(mode==="touch")await choice.tap();else await choice.press("Enter");
   await checking.promise;await notice.waitFor();
   const pending=await readable();
+  if(reason){
+    await nextAction(p);
+    assert.ok(await notice.getByRole("region",{name:"Save error"}).evaluate(el=>el===document.activeElement));
+  }
   if(mode==="failed read after Tab"){
     for(let i=0;i<10&&!await close.evaluate(e=>e===document.activeElement);i++)await nextAction(p,true);
     assert.ok(await close.evaluate(e=>e===document.activeElement));
   }
-  if(mode==="scroll away"){
+  if(mode.endsWith("away")){
     const pane=await panel.locator(".ap-scroll").boundingBox();
     await p.mouse.move(pane.x+20,pane.y+pane.height/2);await p.mouse.wheel(0,-500);
     await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
@@ -4311,7 +4343,7 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   else await panel.getByText(/Sharing is unavailable/).waitFor();
   await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   assert.equal(await notice.count(),1);assert.ok(pending,"Show the refusal while checking");
-  if(mode==="scroll away")assert.equal(await panel.locator(".ap-scroll").evaluate(e=>e.scrollTop),0);
+  if(mode.endsWith("away"))assert.equal(await panel.locator(".ap-scroll").evaluate(e=>e.scrollTop),0);
   else assert.ok(await readable(),"Keep the refusal visible after refreshing the controls");
   assert.deepEqual(saves.map(b=>b.preference_stamp),["old"]);
   assert.equal(app.enabled,follow);assert.equal(app.subscribed,false);

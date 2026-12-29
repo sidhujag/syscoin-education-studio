@@ -683,10 +683,13 @@ export function createApps(host){
     main.replaceChildren(...children);
   }
   body.addEventListener("focusout",()=>{if(!movingSettings)stopSettingsReader();});
-  body.addEventListener("focusin",({target})=>{
+  body.addEventListener("focusin",({target,relatedTarget})=>{
     if(movingSettings||!target.matches(":focus-visible")||
        !target.closest(".ap-settings,.ap-form,.ap-bar")||!main.querySelector(".ap-settings"))return;
-    settingsReader=ownedReader(target,{port:body,revealOrigin:true,current:()=>body.contains(target)});
+    // A notice taking focus back from its detail is still the same
+    // reading position. Only fresh navigation should reveal it offscreen.
+    const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
+    settingsReader=ownedReader(target,{port:body,revealOrigin:returning?undefined:true,current:()=>body.contains(target)});
     settingsReader?.follow();
   });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
@@ -1209,7 +1212,7 @@ export function createApps(host){
     // The outgoing heading or button can still own focus until it is detached.
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
-    const followRefusal=focus&&refusal&&document.activeElement===refusal&&elementPlacement(refusal)?.full;
+    const followRefusal=focus&&refusal&&refusal.contains(document.activeElement)&&elementPlacement(refusal)?.full;
     clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     if(bar.parentElement!==frame)frame.append(bar);
     const title=node("h2","ap-heading",v.title);

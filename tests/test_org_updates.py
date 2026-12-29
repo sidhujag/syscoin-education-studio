@@ -16,6 +16,77 @@ from tests.test_peer_records import need, records
 
 
 class ChannelStateUpdates(TestCase):
+    def test_signed_agreement_callback_batches_exact_current_room_recipients(self):
+        from studio import org_coord_events as coord
+        from tests.test_agent_chat import Channels
+        from tests.native_signed_checks import measured, assert_read_only
+
+        f = Channels()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        p = f.team
+        room = f.create()
+        f.join(room, f.ada, f.bob)
+        actors = [f"fanout-{i:03d}" for i in range(100)]
+        # Bulk equivalent of occupied independent seats, with their actual
+        # membership marker. Only Ada and Bob need personal signed clients.
+        with p.db() as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at)
+                VALUES(%s,%s,'engineering','staff',%s,'Fixture engineer','Global','','',1,%s)""",
+                ((actor, f.ids["Ada"], f"Fanout worker {i}", p.now) for i,actor in enumerate(actors)))
+            db.executemany("""INSERT INTO org_arrivals(batch,state,member,identity,public_key,reference,
+                    invite_hash,expires,placed) VALUES(%s,'placed',%s,%s,%s,%s,'fixture',%s,%s)""",
+                ((p.batch, actor, f"{i+10000:064x}", f"{i+20000:064x}", f"{i+30000:032x}",
+                  p.now+3600, p.now) for i,actor in enumerate(actors)))
+            boundary = db.execute("SELECT max(id) FROM org_events").fetchone()[0]
+            db.executemany("INSERT INTO org_chat_members(group_id,member_id,joined_after,seen) VALUES(%s,%s,%s,%s)",
+                           ((room,actor,boundary,boundary) for actor in actors))
+            db.execute("UPDATE org_chat_groups SET revision=revision+1 WHERE id=%s",(room,))
+            org_chat.membership(db,p.now,room,"owner","added",actors)
+        f.ada.chat.post(f.ada.chat.get(room),"Review the current release.",operation="fanout-report")
+
+        expected = {f.ids["Ada"], f.ids["Bob"], *actors}
+        original = coord.recipients
+        observed = []
+        def paired(db, now, event, placed):
+            # The real signed writer is still in its final-image collection
+            # transaction. Measure real reads without EXPLAIN or timing noise.
+            old, new = [], []
+            with patch.object(coord,"_recipient_memos",return_value={}):
+                with measured(db,sql=old):
+                    scalar = list(original(db,now,event,placed))
+            with measured(db,sql=new):
+                actual = list(original(db,now,event,placed))
+            self.assertEqual(actual,scalar)
+            self.assertEqual(set(actual),expected)
+            self.assertLess(len(new)*3,len(old))
+            assert_read_only(old)
+            assert_read_only(new)
+            observed.append(event)
+            return actual
+
+        view = f.ada.chat.get(room)
+        with patch.object(coord,"recipients",side_effect=paired), patch.object(cloud_updates,"publish") as publish:
+            f.ada.chat.conclude(view,operation="fanout-agreement")
+        self.assertEqual(len(observed),1)
+        publish.assert_called_once()
+        self.assertEqual(publish.call_args.args[2:],("chat",dict.fromkeys(expected,"chat")))
+        event = observed[0]
+        self.assertEqual(set(f.bob.event_stamps([event])),{event})
+        self.assertEqual(f.cam.event_stamps([event]),{})
+
+        # A new transaction must not reuse prior room or placement facts.
+        f.ada.chat.remove(f.ada.chat.get(room),f.ids["Bob"],operation="fanout-remove")
+        self.assertEqual(f.bob.event_stamps([event]),{})
+        f.join(room,f.ada,f.bob,"fanout-rejoin")
+        self.assertEqual(f.bob.event_stamps([event]),{})
+        with p.db() as db:
+            db.execute("UPDATE org_members SET active=0 WHERE id=%s",(actors[0],))
+            placed = org_updates._placed(db)
+            actual = set(coord.recipients(db,p.now,event,placed))
+            self.assertEqual(actual,expected-{f.ids["Bob"],actors[0]})
+
     def test_group_state_changes_refresh_only_current_members(self):
         self._state()
 

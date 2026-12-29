@@ -155,20 +155,47 @@ def owner_visible(db,event):
     return bool(row and json.loads(row[0])["type"]!="card.response")
 
 
+def _recipient_memos(db, now, scope, rows, payload):
+    """Current placement and room stays for this exact callback audience."""
+    if (payload["type"] not in ("channel.membership", "channel.agreement")
+            or payload["expires"] and payload["expires"] <= now):
+        return {}
+    actors = {r["member"] for r in rows if r["pin"] != "exited"}
+    if len(actors) < 2:
+        return {}
+    from . import org_agent_chat, org_chat_cleanup
+    room = int(payload["object"].removeprefix("group:"))
+    current = placements(db, actors, scope, capture=True)
+    closed = org_chat_cleanup.closed(db, room)
+    stays = {}
+    if current and not closed:
+        stays = org_agent_chat._member_stays(db, room, list(db.execute("""SELECT c.member_id id,c.joined_after
+            FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active=1
+            WHERE c.group_id=%s AND c.member_id=ANY(%s::text[])""", (room, list(current)))))
+    return {actor: {"placement": current.get(actor), ("closed", room): closed,
+                    ("stay", room): stays.get(actor, "")} for actor in actors}
+
+
 def recipients(db, now, event, placed):
     """Post-commit hint only: do not wake a former or newly eligible seat."""
     scope = org_peer_access.Scope(db,now,None,owner=True)
     # Seek the existing (applicant,event) key from current placements, not
     # the unrelated recipient archive; keep the exact visibility checks below.
-    for row in db.execute("""SELECT a.*,c.payload,p.pin
+    rows = [row for row in db.execute("""SELECT a.*,c.payload,p.pin
         FROM unnest(%s::bigint[]) live(applicant)
         CROSS JOIN LATERAL (SELECT pin,event FROM org_coord_audience
             WHERE applicant=live.applicant AND event=%s LIMIT 1) p
         JOIN org_coord_events c ON c.event=p.event
         CROSS JOIN LATERAL (SELECT * FROM org_arrivals
             WHERE id=live.applicant AND state='placed' LIMIT 1) a""",
-        (list(placed.values()),event)):
-        payload=json.loads(row["payload"])
-        if (scope.enabled or payload["type"].startswith("channel.")) and placed.get(row["member"]) == row["id"] and visible(
-                db,now,row,event,payload,row["pin"],scope=scope,committed=True):
+        (list(placed.values()),event)) if placed.get(row["member"]) == row["id"]]
+    if not rows:
+        return
+    payload = json.loads(rows[0]["payload"])
+    if not (scope.enabled or payload["type"].startswith("channel.")):
+        return
+    memos = _recipient_memos(db, now, scope, rows, payload)
+    for row in rows:
+        memo = memos.get(row["member"]) if row["pin"] != "exited" else None
+        if visible(db,now,row,event,payload,row["pin"],scope=scope,committed=True,_channel_memo=memo):
             yield row["member"]

@@ -93,6 +93,12 @@ export function resourcePanel({api,visible,expires,members}){
     control.replaceChildren(...options,new Option("+ Add a server","new"));
     if(selected==="new"||Object.hasOwn(inventory.servers,selected))control.value=selected;
   }
+  const saveOrigin=target=>target?.matches("#ssh :is(input,#ssh-save):focus-visible");
+  // Keyboard submission can arrive before the browser scrolls a newly
+  // focused field or Save into view. Leave later reader movement alone.
+  $("ssh").addEventListener("focusin",({target})=>{
+    if(saveOrigin(target)&&!elementPlacement(target)?.full)revealResourceControl(target);
+  });
   async function connectServer(event){
     event.preventDefault();
     if(requesting||!fresh()||!resourceVisible()||!inventory||$("ssh").hidden)return;
@@ -108,8 +114,7 @@ export function resourcePanel({api,visible,expires,members}){
       label:$("ssh-label").value.trim(),jobs:$("ssh-jobs").checked};
     const current=()=>epoch===resourceEpoch&&resourceVisible()&&fresh()&&slot===$("server").value;
     const save=$("ssh-save"), origin=document.activeElement;
-    const reader=event.isTrusted&&event.submitter===save&&$("ssh").contains(origin)&&
-      (origin===save||origin.matches("input"))&&origin.matches(":focus-visible")?
+    const reader=event.isTrusted&&event.submitter===save&&saveOrigin(origin)?
       ownedReader(origin,{current:()=>epoch===resourceEpoch&&resourceVisible()}):null;
     const busy=()=>{requesting=true;clearTimeout(resourceTimer);resourceControls();};
     placeStatus(save.parentElement);

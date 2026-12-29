@@ -2,7 +2,6 @@
 from heapq import merge
 from itertools import islice, pairwise
 import json
-import unicodedata
 
 from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
 from . import org_peer_access, org_peer_dialogue as dialogue, org_people, org_review_links
@@ -369,10 +368,11 @@ def _adjacent_speech(db, row, candidates):
 def _subject_parts(query, speakers):
     """Keep topic phrases on either side of a complete selected label separate."""
     from . import client_terms
-    query = unicodedata.normalize("NFC", query)
+    query = client_terms._unmarked(query)
     tokens = list(client_terms._WORD.finditer(query))
-    words = [client_terms._normalized(token[0]) for token in tokens]
-    labels = [client_terms._words(name) for name in speakers]
+    words = [token[0].casefold() for token in tokens]
+    labels = [[word.casefold() for word in client_terms._WORD.findall(client_terms._unmarked(name))]
+              for name in speakers]
     i = start = 0
     while i < len(words):
         size = max((len(label) for label in labels if words[i:i+len(label)] == label), default=0)
@@ -385,6 +385,17 @@ def _subject_parts(query, speakers):
     yield query[start:]
 
 
+def _archive_words(text):
+    """Ordered search words with identifiers and literal qualifiers intact."""
+    from . import client_terms, org_conversation, org_episodes
+    identifiers = set(client_terms._identifier_words(text))
+    for word in client_terms._words(text):
+        framing = word in org_conversation._FILLER and (
+            word in org_episodes._CONNECTIVES or org_conversation._ASK.fullmatch(word))
+        if word in identifiers or (word not in client_terms._STOP and not framing):
+            yield org_conversation._ALIASES.get(word, word)
+
+
 def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, visit_call=None, speakers=None):
     """Earlier speech, privately, after the participant history gate.
 
@@ -393,12 +404,15 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     """
     from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
     if speakers:
-        # A signed selection already filters the archive. Only the remaining
-        # subject can qualify or rank what these speakers actually said.
+        # A label cannot qualify an excerpt. It can still be part of its
+        # subject, so retain all literal words for ranking qualified speech.
         labels = {agent_history.speaker_label(label) for label in speakers}
         parts = tuple(_subject_parts(query, speakers))
+        spans = [tuple(_archive_words(part)) for part in parts]
+        terms = set().union(*spans)
+        literal_terms = set(_archive_words(query)) - org_conversation._EXCHANGE if terms else set()
         query = " ".join(parts).strip()
-        if len(parts) > 1 and not client_terms._query_words(query)[0]:
+        if len(parts) > 1 and not terms:
             query = ""  # Only selected labels and connecting words.
         channel = scope = ""
     else:
@@ -417,16 +431,11 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     # channel name) or supply the entire query when no topic remains.
     topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
     words=client_terms._words(query)
-    literal_query = client_terms._literal_query(query) if speakers and words else None
-
-    def pairs(text):
-        return pairwise(org_conversation._ALIASES.get(word, word) for word in client_terms._terms(text))
-
-    phrases = set()
-    if speakers and topics:
-        phrases = {pair for part in parts for pair in pairs(part) if topics.intersection(pair)}
+    if speakers:
+        phrases = {pair for span in spans for pair in pairwise(span) if not topics or topics.intersection(pair)}
+        eligible = topics or terms or set(words)
     ids=set()
-    if topics or literal_query:
+    if topics or speakers and words:
         sector = store.member(db, actor)["sector"]
         ids.update(r["id"] for r in org_knowledge.search(db, query, sector=sector, member_id=actor,
                                                          member_only=True, limit=12))
@@ -474,14 +483,14 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
                 continue
         body_topics = org_episodes._topics(row["text"])
         if speakers:
-            match = client_terms._match_score(row["text"], *literal_query) if literal_query else 0
-            if (topics and topics.isdisjoint(body_topics)) or (not topics and literal_query and not match):
+            body = tuple(_archive_words(row["text"]))
+            if eligible and eligible.isdisjoint(body_topics if topics else body):
                 continue
-            # Count every subject phrase. Only break ties in favor of
-            # phrases without the archive's usual conversational framing.
-            hits = phrases.intersection(pairs(row["text"])) if phrases else ()
-            subject_hits = sum(org_conversation._EXCHANGE.isdisjoint(pair) for pair in hits)
-            ranked.append(((len(hits), subject_hits, match), row, body_topics))
+            hits = len(phrases.intersection(pairwise(body)))
+            # Resolve equal topic coverage by phrasing, subject words, and
+            # finally the original spelling of the subject (including names).
+            rank = (hits, len(terms.intersection(body)), len(literal_terms.intersection(body)))
+            ranked.append((rank, row, body_topics))
             continue
         name_topics = org_episodes._topics(name)
         score = len(topics & (body_topics | name_topics))

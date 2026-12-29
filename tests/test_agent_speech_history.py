@@ -275,6 +275,56 @@ class Speech(TestCase):
             row, = self.history(query, speakers=["Dani"], limit=1)["speech"]
             self.assertEqual(row["text"], answer)
 
+    def test_selected_name_can_also_be_a_literal_month_or_possessive(self):
+        for name, first, second, queries, control in (
+            ("May", "The orchid timetable moved to May.", "The orchid timetable moved to June.",
+             ("May orchid timetable", "What was the orchid timetable in May?", "The orchid timetable in May",
+              "What did May say about the May orchid timetable?"), "June orchid timetable"),
+            ("May", "Our budget for May is approved.", "What did we say about the budget for June?",
+             ("What did we say about the budget for May?", "What was our budget in May?",
+              "What's the budget for May?"), "June budget"),
+            ("Pat", "The system tracks both Pat’s and Nia’s invoices.", "The system tracks Nia’s invoices.",
+             ("Pat invoices", "What about Pat’s invoices?"), "Nia’s invoices"),
+        ):
+            for text in (first, second):
+                self.say(("user", text), meeting=True, label=name)
+            for query in (*queries, control, f"What did {name} say?"):
+                with self.subTest(query=query):
+                    row, = self.history(query, speakers=[name], limit=1)["speech"]
+                    self.assertEqual(row["text"], first if query in queries else second)
+            self.assertNotIn("speech", self.history(f"{name} gazebo", speakers=[name]))
+
+    def test_selected_marked_label_and_long_subject_use_whole_tokens(self):
+        label = "عَلِيّ"
+        line = f"{label} is leading the workshop."
+        topic = "秋" * 92
+        self.say(("user", line), meeting=True, label=label)
+        self.say(("user", topic), meeting=True, label=label)
+        self.say(("user", "Another person."), meeting=True, label="علي")
+        for query in ("", label):
+            rows = self.history(query, speakers=[label])["speech"]
+            self.assertEqual([row["text"] for row in rows], [topic, line])
+        for prefix in ("", label + " "):
+            row, = self.history(prefix + topic, speakers=[label])["speech"]
+            self.assertEqual(row["text"], topic)
+            for miss in ("gazebo", "秋" * 65, "秋" * 91, "秋" * 93):
+                with self.subTest(prefix=prefix, miss=miss):
+                    self.assertNotIn("speech", self.history(prefix + miss, speakers=[label]))
+
+    def test_qualifier_at_either_end_of_the_subject_outranks_a_repeated_question(self):
+        for qualifier, subject in (("messages", "archive policy"), ("IT", "maintenance plan"),
+                                   ("DM", "export schedule"), ("chat", "history feature")):
+            answer = f"The {subject} for {qualifier} starts Monday."
+            rival = f"What did Léo say about the {subject} for invoices?"
+            for line in (answer, rival):
+                self.say(("user", line), meeting=True, label="Léo")
+            for query in (f"{subject} for {qualifier}", f"What did Léo say about the {subject} for {qualifier}?",
+                          f"{qualifier} {subject}", f"What did Léo say about the {qualifier} {subject}?",
+                          f"{subject} for invoices"):
+                with self.subTest(query=query):
+                    row, = self.history(query, speakers=["Léo"], limit=1)["speech"]
+                    self.assertEqual(row["text"], rival if query.endswith("invoices") else answer)
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

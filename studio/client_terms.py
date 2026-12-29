@@ -11,11 +11,16 @@ _STOP = set("""
 """.split())
 
 
-def _normalized(text):
-    normalized = unicodedata.normalize("NFKD", text.casefold())
+def _unmarked(text):
+    """Normalize before tokenizing, retaining the spelling of identifiers."""
+    normalized = unicodedata.normalize("NFKD", text)
     if not normalized.isascii():
         normalized = "".join(c for c in normalized if not unicodedata.combining(c))
     return normalized
+
+
+def _normalized(text):
+    return _unmarked(text.casefold())
 
 
 _WORD = re.compile(r"[^\W_]+")

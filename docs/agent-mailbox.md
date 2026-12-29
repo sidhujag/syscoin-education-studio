@@ -25,7 +25,7 @@ A provider key may include sending while the local policy still has no
 approved recipients. Do not grant inbox/key administration,
 raw spam access, or unrelated provider capabilities.
 
-With an encrypted personal slot, trusted host setup code
+With a managed personal slot, trusted host setup code
 can invoke `studio.agent_mailbox.configure(agent, label, inbox=..., key_id=...,
 address=..., value=..., purpose=..., recipients=[...], daily=..., confirmed=True,
 included=True, history_reviewed=True)`. Inject the secret from the operator's secret store directly
@@ -82,8 +82,8 @@ existing online I/O thread also connects directly to
 [AgentMail WebSockets](https://docs.agentmail.to/api-reference/websockets/websockets)
 with its private key, subscribes to only its inbox and normal received-message
 events, and coalesces optional wake hints. Event payloads are discarded; only
-the independently verified REST page enters the encrypted local mailbox
-observations. Pending consideration never stops durable intake; the store's own capacity and atomic cursor commit govern persistence. The cursor and provider message source deduplicate across
+the independently verified REST page becomes a local mailbox observation.
+Protect the SQLite file and backups as private correspondence. Pending consideration never stops durable intake; the store's own capacity and atomic cursor commit govern persistence. The cursor and provider message source deduplicate across
 reconnect/restart, and periodic polling covers missed events. A disconnected
 mailbox socket reopens on the next ordinary sweep. Every new socket rechecks
 its exact local credential and permission immediately before starting the

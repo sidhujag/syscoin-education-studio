@@ -118,7 +118,10 @@ def _state(row, now):
 
 
 def _item(db, row, now):
-    latest = _delivery(db, row)
+    return _status_item(row, _delivery(db, row), now)
+
+
+def _status_item(row, latest, now):
     delivery = latest["state"]
     if delivery == "sending" and latest["started"] + _SENDING <= now:
         delivery = "unknown"
@@ -130,8 +133,21 @@ def _item(db, row, now):
 def status(db, now, *, batch=""):
     if not _installed(db):
         return []
-    return [_item(db, row, now) for row in db.execute(
-        "SELECT * FROM org_email_invites WHERE batch=%s ORDER BY created DESC,ordinal DESC", (batch,))]
+    # Keep the winning proof for a claimed application, even if another
+    # key requested a later proof. Pending/revoked invitations show the
+    # latest delivery for their current reference only.
+    rows = db.execute("""SELECT i.ref,i.revision,i.masked,i.state,i.expires,i.created,
+        d.id AS delivery_id,d.state AS delivery_state,d.stage AS delivery_stage,
+        d.expires AS delivery_expires,d.started AS delivery_started
+        FROM org_email_invites i LEFT JOIN org_email_deliveries d ON d.id=CASE
+          WHEN i.state='claimed' THEN (SELECT d.id FROM org_email_deliveries d JOIN org_arrivals a
+            ON d.reference=a.reference AND d.checksum=a.invite_hash WHERE d.reference=i.reference LIMIT 1)
+          ELSE (SELECT d.id FROM org_email_deliveries d WHERE d.reference=i.reference
+            ORDER BY ordinal DESC LIMIT 1) END
+        WHERE i.batch=%s ORDER BY i.created DESC,i.ordinal DESC""", (batch,))
+    return [_status_item(row, dict(state=row["delivery_state"], stage=row["delivery_stage"],
+            expires=row["delivery_expires"], started=row["delivery_started"]) if row["delivery_id"] is not None
+            else None, now) for row in rows]
 
 
 def _owner(db, now, ref, revision, batch, *, expired=False):

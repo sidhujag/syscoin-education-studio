@@ -29,9 +29,7 @@ def _installed(db,table):
 
 def _card(data):
     link=org_cases._parts(data["url"])
-    if (not re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}",link.hostname)
-            or link.hostname.endswith((".local",".internal",".localhost"))
-            or link.query or not re.fullmatch(r"[\w./~+()-]*",link.path)
+    if (not org_cases._public_host(link.hostname) or link.query or not re.fullmatch(r"[\w./~+()-]*",link.path)
             or not re.fullmatch(r"[\w.-]*",link.fragment)):
         raise ValueError("Use a public documentation link without query parameters.")
     card=dict(title=store.clean(data["title"],90),url=link.geturl(),

@@ -87,16 +87,14 @@ def owner_pin(db, now, design, metric, *, actor=None, ancestors=True):
 
 
 def work_pin(db, now, artifact, *, actor=None):
-    """Resolve the exact checked execution or independently accepted submission."""
+    """Resolve an exact, independently accepted project submission."""
     if not artifact.startswith(("project:","work:")):
         return
-    match=re.fullmatch(r"(?:project:([1-9][0-9]{0,15})/)?work:([1-9][0-9]{0,15})/v:([1-9][0-9]{0,15})",artifact)
+    match=re.fullmatch(r"project:([1-9][0-9]{0,15})/work:([1-9][0-9]{0,15})/v:([1-9][0-9]{0,15})",artifact)
     if not match:
-        raise store.Conflict("Use work:<id>/v:<version> with an optional project:<id>/ prefix.")
-    project,ident,version=(int(v or 0) for v in match.groups())
-    from . import org_repairs
-    work=db.execute(f"""SELECT * FROM org_work w WHERE id=%s AND version=%s AND created_at<=%s
-        AND {org_repairs.supported_work(db)}
+        raise store.Conflict("Use project:<id>/work:<id>/v:<version> for an accepted project submission.")
+    project,ident,version=map(int,match.groups())
+    work=db.execute("""SELECT * FROM org_work w WHERE id=%s AND version=%s AND created_at<=%s
         AND ok IS DISTINCT FROM 0 AND NOT EXISTS (SELECT 1 FROM org_work v WHERE v.root=w.root AND v.version>w.version)
         AND NOT EXISTS (SELECT 1 FROM org_work v JOIN org_simulated_work s ON s.id=v.id WHERE v.root=w.root)""",
         (ident,version,now)).fetchone()
@@ -106,27 +104,23 @@ def work_pin(db, now, artifact, *, actor=None):
             "SELECT id FROM org_work WHERE root=%s",(work["root"],)))):
         raise store.Conflict("The study deliverable is unavailable or superseded.")
     proof=[tuple(work)]
-    if project:
-        row=db.execute("""SELECT * FROM org_projects WHERE id=%s AND work_id=%s AND status='done'
-            AND updated_at<=%s AND manager_id!=%s""",(project,ident,now,work["member_id"])).fetchone()
-        if (not row or (actor and actor not in (work["member_id"],row["manager_id"],row["lead_id"],org_roster.coordinator(db)))
-                or not org_projects.confirmed(db,project,ident) or not checks.projects(db,now,[row])):
-            raise store.Conflict("Choose a current, independently accepted project submission.")
-        approval=db.execute("""SELECT * FROM org_project_updates WHERE project_id=%s
-            AND kind!='reassign' ORDER BY id DESC LIMIT 1""",(project,)).fetchone()
-        if (not approval or approval["status"]!="done" or approval["member_id"]!=approval["manager_id"]
-                or approval["member_id"]==work["member_id"]):
-            raise store.Conflict("The manager must sign off on the submitted revision.")
-        proof.append(approval["id"])
-        if work["kind"]=="storyboard":
-            from . import org_storyboard
-            info=org_storyboard._load(db,now,project,ident)[3]
-            if info["issues"] or info["review"] not in ("manager","owner"):
-                raise store.Conflict("A storyboard needs a current, cleared media review.")
-            proof.extend([info["pin"],info["review_id"]])
-    elif (work["kind"] not in ("program","chart") or work["ok"]!=1
-            or (actor and actor!=work["member_id"])):
-        raise store.Conflict("Use your own successful calculation or an accepted project submission.")
+    row=db.execute("""SELECT * FROM org_projects WHERE id=%s AND work_id=%s AND status='done'
+        AND updated_at<=%s AND manager_id!=%s""",(project,ident,now,work["member_id"])).fetchone()
+    if (not row or (actor and actor not in (work["member_id"],row["manager_id"],row["lead_id"],org_roster.coordinator(db)))
+            or not org_projects.confirmed(db,project,ident) or not checks.projects(db,now,[row])):
+        raise store.Conflict("Choose a current, independently accepted project submission.")
+    approval=db.execute("""SELECT * FROM org_project_updates WHERE project_id=%s
+        AND kind!='reassign' ORDER BY id DESC LIMIT 1""",(project,)).fetchone()
+    if (not approval or approval["status"]!="done" or approval["member_id"]!=approval["manager_id"]
+            or approval["member_id"]==work["member_id"]):
+        raise store.Conflict("The manager must sign off on the submitted revision.")
+    proof.append(approval["id"])
+    if work["kind"]=="storyboard":
+        from . import org_storyboard
+        info=org_storyboard._load(db,now,project,ident)[3]
+        if info["issues"] or info["review"] not in ("manager","owner"):
+            raise store.Conflict("A storyboard needs a current, cleared media review.")
+        proof.extend([info["pin"],info["review_id"]])
     return _digest([proof,sorted(checks.seen.items())])
 
 
@@ -225,7 +219,7 @@ def owner_details(db, report):
         else:
             key,version=map(int,ref.rsplit("work:",1)[1].split("/v:"))
             source=db.execute("SELECT title FROM org_work WHERE id=%s AND version=%s",(key,version)).fetchone()
-            kind="Accepted project" if ref.startswith("project:") else "Checked calculation"
+            kind="Accepted project"
         if source:
             detail["deliverable"]=dict(kind=kind,version=version)
             if safe(source["title"]):

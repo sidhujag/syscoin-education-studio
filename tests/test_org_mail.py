@@ -72,7 +72,7 @@ class AgentMailTests(MailFixture):
         result = mail.provision(KEY, "first", "Digital Example", "workspace-first")
         self.assertEqual(result, mail.provision(KEY, "first", "Digital Example", "workspace-first"))
         self.assertEqual(self.calls[:2], self.calls[2:])
-        self.assertEqual(self.calls[0][2], {"display_name": "Digital Example (Syscoin Studio digital member)",
+        self.assertEqual(self.calls[0][2], {"display_name": "Digital Example (Studio digital member)",
                                             "client_id": "workspace-first"})
         self.replies.extend([dict(INBOX, client_id="elsewhere"), INBOX, dict(INBOX, email="other@example.org"),
                              INBOX, dict(INBOX, client_id="other")])

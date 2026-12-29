@@ -4,25 +4,22 @@ import os,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 from unicodedata import normalize
+from tests.agent_fixture import operator_directory
 from studio import agent_models,agent_wasm,source_ref,agent_tools
 from studio.agent import Agent
 
 @unittest.skipUnless(find_spec("wasmtime"), "Use the standalone tools extra.")
 class Local(unittest.TestCase):
-    postgres=False
+    hosted=False
     def setUp(self):
         self.root=Path(self.enterContext(tempfile.TemporaryDirectory()))
-        if self.postgres:
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with pool.connection() as pg:schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        if self.hosted:
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             seed=os.urandom(32)
-            self.a=Agent.create(Postgres(pool,"local-composite",seed),"Private fixture")
+            self.a=Agent.create(Slot(directory,"local-composite",seed),"Private fixture")
             def cold():
-                fresh=Pool(pool.fixture_dsn,schema=schema);self.addCleanup(fresh.close)
-                return Agent(Postgres(fresh,"local-composite",seed))
+                return Agent(Slot(directory,"local-composite",seed))
             self.cold=cold
         else:
             self.a=Agent.create(self.root/"local-composite","Private fixture")
@@ -103,5 +100,4 @@ class Local(unittest.TestCase):
                 current=self.cold().run(goal=goal,route="local:extractive",steps=3)
                 self.assertEqual((current["state"],current.get("text")),("completed",f"{words[2]} / Rome"),current)
                 self.assertEqual(self.cold().run(goal=goal),current)
-@unittest.skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
-class Postgres(Local):postgres=True
+class Hosted(Local):hosted=True

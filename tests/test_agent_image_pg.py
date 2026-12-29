@@ -1,22 +1,23 @@
-"""Actual encrypted disposable PostgreSQL: same-project image pool and crash receipts."""
+"""Same-project image pool and crash receipts across operator file reopens."""
 import json
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from studio.agent import Agent
 from studio.agent_cloud import Fleet, grant_pool
 from studio import agent_image, agent_inference as ai, agent_model_pool as pools, agent_local
-from tests.pg_fixture import pg_pool
 from tests.test_agent_image import PROFILE, ROUTE
-from tests.test_appearance import png
+from tests.png_fixture import png
 
 
 class ImagePool(TestCase):
     def test_sealed_key_revoked_during_connect_never_dispatches_or_retries(self):
         from studio import agent_cloud
-        with pg_pool() as pg:
-            fleet=Fleet(pg,os.urandom(32))
+        with TemporaryDirectory() as directory:
+            fleet=Fleet(Path(directory).resolve(),os.urandom(32))
             a=Agent.create(fleet.slot("pictures"),"Test")
             with patch.dict(os.environ,{"AGENT_IMAGE_GENERATION":json.dumps([PROFILE])}):
                 agent_cloud.grant_model(a,"picture-key",ROUTE,value="synthetic-local-image-key",private=True,
@@ -42,8 +43,8 @@ class ImagePool(TestCase):
     def test_decoder_loss_prevents_new_dispatch_but_not_valid_asset_settlement(self):
         from PIL import Image, features
         from studio import agent_cloud
-        with pg_pool() as pg:
-            fleet = Fleet(pg, os.urandom(32))
+        with TemporaryDirectory() as directory:
+            fleet = Fleet(Path(directory).resolve(), os.urandom(32))
             a = Agent.create(fleet.slot("codec"), "Test")
             with patch.dict(os.environ, {"AGENT_IMAGE_GENERATION": json.dumps([PROFILE])}):
                 agent_cloud.grant_model(a, "picture-key", ROUTE, value="synthetic-local-image-key", private=True,
@@ -80,8 +81,8 @@ class ImagePool(TestCase):
                     self.assertEqual(tuple(ai._window(db, "own", agent_local.now())), (1,50000,0))
 
     def test_four_keys_one_payer_and_no_unknown_retry(self):
-        with pg_pool() as pg:
-            fleet=Fleet(pg,os.urandom(32))
+        with TemporaryDirectory() as directory:
+            fleet=Fleet(Path(directory).resolve(),os.urandom(32))
             a=Agent.create(fleet.slot("pictures"),"Test")
             names=["TEST_IMG_"+str(n) for n in range(4)]
             values=["synthetic-image-key-"+str(n) for n in range(4)]
@@ -120,8 +121,8 @@ class ImagePool(TestCase):
 
 
     def test_same_project_pool_edits_private_asset_after_reopen(self):
-        with pg_pool() as pg:
-            fleet=Fleet(pg,os.urandom(32))
+        with TemporaryDirectory() as directory:
+            fleet=Fleet(Path(directory).resolve(),os.urandom(32))
             a=Agent.create(fleet.slot("edits"),"Test")
             names=["TEST_EDIT_"+str(n) for n in range(4)]
             values=["synthetic-edit-key-"+str(n) for n in range(4)]

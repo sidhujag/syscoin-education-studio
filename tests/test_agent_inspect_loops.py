@@ -1,12 +1,13 @@
 """A personal snapshot reads loop display policies once, not once per goal."""
 import os
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_inference as ai, agent_models
+from studio import agent_inference as ai, agent_iterative, agent_models
 from studio.agent import Agent
 
 
@@ -43,6 +44,8 @@ class InspectPolicies(TestCase):
             with patch.object(Agent,"store",observed):
                 result = worker.inspect(person_only=person_only)
             policies = [query for query in sql if "agent_goal_loops" in query]
+            spend = [query for query in sql if "sum(max(coalesce(r.cost,0),coalesce(r.reserve,0)))" in query]
+            self.assertLessEqual(len(spend),1)
             return result, policies
 
         self.assertEqual(inspect(a)[1],[])
@@ -75,6 +78,7 @@ class InspectPolicies(TestCase):
         terminal = a.goal("Finished iteration",text="Check another value.",loop=dict(loop,steps=3))
         provider.return_value = ('{"action":"answer","text":"Complete.","next":"keep"}',(30,8))
         self.assertEqual(a.run(goal=terminal,steps=1)["state"],"completed")
+        retained = [a.goal("Retained iteration",text=f"Check observation {i}.",loop=loop) for i in range(24)]
         mixed, mixed_probes = inspect(a)
         by_id = {g["id"]:g for g in mixed["goals"]}
         self.assertEqual([by_id[g] for g in goals],before["goals"])
@@ -84,6 +88,7 @@ class InspectPolicies(TestCase):
             reserved_micros=0,next_route=ROUTE,next_effort="low"))
         self.assertEqual(by_id[terminal]["loop"]["remaining_steps"],2)
         self.assertEqual(by_id[terminal]["loop"]["reserved_micros"],0)
+        self.assertTrue(all(by_id[key]["loop"]==by_id[pending]["loop"] for key in retained))
         self.assertEqual(inspect(a,person_only=True), (dict(person=mixed["person"]),[]))
         self.assertEqual(inspect(Agent(path))[0],mixed)
 
@@ -102,6 +107,30 @@ class InspectPolicies(TestCase):
         self.assertEqual(len(ordinary_probes),1)
         self.assertEqual(len(mixed_probes),2)
         self.assertEqual(len(restored_probes),2)
+
+
+class InspectSpend(TestCase):
+    def test_grouped_reserved_cost_matches_individual_receipt_sums(self):
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        self.assertEqual(agent_iterative._spent_by_goal(db,"actor",["g1"]),{})
+        db.executescript("""CREATE TABLE agent_model_steps(actor,usage_ref,goal,task,root);
+            CREATE TABLE agent_model_runs(actor,usage_ref,cost,reserve);
+            CREATE INDEX agent_model_chain ON agent_model_steps(actor,goal,root);""")
+        rows=[("actor","a","g1",7,2),("actor","b","g1",3,9),("actor","c","g1",None,4),
+              ("actor","d","g2",8,None),("actor","e","g2",None,None),
+              ("other","f","g1",500,500),("actor","g","unselected",99,100)]
+        db.executemany("INSERT INTO agent_model_steps VALUES(?,?,?,NULL,NULL)",
+                       ((actor,ref,goal) for actor,ref,goal,_,_ in rows))
+        db.executemany("INSERT INTO agent_model_runs VALUES(?,?,?,?)",
+                       ((actor,ref,cost,reserve) for actor,ref,_,cost,reserve in rows))
+        db.execute("INSERT INTO agent_model_steps VALUES('actor','missing','g3',NULL,NULL)")
+        goals=["g1","g2","g3","g4"]
+        actual=agent_iterative._spent_by_goal(db,"actor",goals)
+        self.assertEqual(actual,{"g1":20,"g2":8})
+        self.assertEqual([actual.get(key,0) for key in goals],
+                         [agent_iterative._spent(db,"actor",key) for key in goals])
+        self.assertEqual(agent_iterative._spent_by_goal(db,"actor",[]),{})
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable local PostgreSQL.")

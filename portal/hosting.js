@@ -291,7 +291,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   }
   // WebKit does not implicitly tab into overflowing text. Give the saved
   // overview a named local reader only while it can actually scroll.
-  const overviewReader=$("shared-overview");
+  const overviewReader=$("shared-overview"),overviewText=overviewReader.firstElementChild;
   function fitOverviewReader(){
     const overflow=overviewReader.clientHeight&&overviewReader.scrollHeight>overviewReader.clientHeight;
     if(overflow||document.activeElement===overviewReader){
@@ -303,7 +303,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       overviewReader.removeAttribute("aria-label");overviewReader.removeAttribute("tabindex");
     }
   }
-  new ResizeObserver(fitOverviewReader).observe(overviewReader);
+  // The capped scrollport can keep its size when text grows. Observe the
+  // stable intrinsic block as well as the outer reader.
+  const overviewSize=new ResizeObserver(fitOverviewReader);
+  overviewSize.observe(overviewReader);overviewSize.observe(overviewText);
   overviewReader.addEventListener("blur",()=>queueMicrotask(fitOverviewReader));
   function overview(data,received=true){
     text("meet-pause",pauseState());
@@ -334,7 +337,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     const copy=pending?"Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.":
       unavailable?"Shared work is unavailable. Refresh to review the current settings.":
       latest?.goal||"Set a goal below and open shared work to begin.";
-    if(overviewReader.textContent!==copy){overviewReader.textContent=copy;fitOverviewReader();}
+    if(overviewText.textContent!==copy){overviewText.textContent=copy;fitOverviewReader();}
   }
   function lockShared(explicitReset=false){
     const a=team?.access;

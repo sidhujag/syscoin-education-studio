@@ -266,6 +266,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #host-scope[open]{padding-bottom:1px}
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
 #shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
+#shared-overview>span{display:block}
 #work-team-actions{flex-wrap:wrap}
 #service-health>.row{flex-wrap:wrap}
 #service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}

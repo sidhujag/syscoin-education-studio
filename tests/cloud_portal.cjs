@@ -27714,6 +27714,50 @@ for(const width of [320,1180])test("Work return · an interrupted briefing resum
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["unchanged","changed","withdrawn","newer"])test("Work linked discussion return · "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await chatDesk(t,width);
+ await open();await p.locator("#workspace-work").press("Enter");
+ const scope=p.locator("#directory-work"),card=scope.locator(".task-card");
+ await card.press("Enter");await scope.locator(".task-conversation").last().press("Enter");
+ const source=scope.locator(".task-open");await source.waitFor();
+ const geometry=()=>p.evaluate(()=>{const a=document.activeElement,b=document.querySelector("#directory-work .task-open"),r=b?.getBoundingClientRect();return {active:a.id||a.dataset.workControl||a.tagName,focus:b===a,scrollY,top:r?.top,bottom:r?.bottom,hit:!!r&&b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),hash:location.hash,source:document.querySelector("#directory-work .task-target")?.textContent};});
+ await source.scrollIntoViewIfNeeded();await source.focus();const before=await geometry();assert.ok(before.focus&&before.hit,JSON.stringify(before));
+ const old=await source.elementHandle();await source.press("Enter");await p.waitForSelector('#messages [data-message="44"]');
+ const base=handlers.conversation;
+ handlers.conversation=(...args)=>{const data=base(...args);return {...data,items:mode==="withdrawn"?[]:data.items.map(m=>m.id===44&&mode==="changed"?{...m,body:"Refreshed linked source"}:m)}};
+ await p.clock.fastForward(17000);
+ if(mode==="changed")await scope.locator(".task-target").filter({hasText:"Refreshed linked source"}).waitFor({state:"attached"});
+ if(mode==="withdrawn")await scope.getByText("This message is no longer available.",{exact:true}).waitFor({state:"attached"});
+ const retained=await old.evaluate(el=>el.isConnected),during=await geometry();
+ assert.equal(retained,mode==="unchanged"||mode==="newer");
+ assert.equal(before.active,"open:group:7:44");
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail",{state:"hidden"});
+ const after=await geometry();console.log("WORK_LINKED_RETURN",JSON.stringify({width,mode,before,during,retained,after,reads:reads.filter(r=>r==="conversation").length}));
+ assert.equal(after.hash,"#activity");assert.deepEqual(posts,[]);
+ if(mode==="withdrawn"){
+   assert.equal(after.active,"back");
+   assert.ok(await scope.locator(".task-back").evaluate(el=>{const r=el.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await p.keyboard.press("Enter");await scope.locator(".task-conversation").last().waitFor();assert.ok(await p.isHidden("#detail"));
+ }else{
+   assert.ok(after.focus&&after.hit,JSON.stringify(after));
+   assert.equal(after.active,before.active);
+   assert.equal(after.scrollY,before.scrollY);
+   if(mode==="newer"){
+     await p.keyboard.press("Shift+Tab");
+     const chosen=await p.evaluate(()=>document.activeElement.dataset.workControl);
+     assert.equal(chosen,"refresh");
+     handlers.conversation=(...args)=>{const data=base(...args);return {...data,items:data.items.map(m=>m.id===44?{...m,body:"Later linked source"}:m)};};
+     await p.clock.fastForward(17000);await scope.locator(".task-target").filter({hasText:"Later linked source"}).waitFor();
+     assert.equal(await p.evaluate(()=>document.activeElement.dataset.workControl),chosen);
+     assert.ok(await p.isHidden("#detail"));
+   }else{
+     await p.keyboard.press("Enter");await p.waitForSelector('#messages [data-message="44"]');
+     assert.equal(await p.locator("#detail").isVisible(),true);
+   }
+ }
+ assert.deepEqual(posts,[]);
+});
+
 for(const close of ["button","Escape"])test("Work return · follow the same row after a history refresh and "+close,async t=>{
   const {p,open,handlers,posts,reads}=await chatDesk(t,390);
   const row='#conversations [data-thread="dm:eng"]';
@@ -50979,4 +51023,76 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
   }else assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
   assert.equal(reads.filter(op=>op==="briefing").length,count+1);
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["stationary","newer resources disclosure","native Tab","reader wheel"])test("Independent onboarding pending destination "+width+" "+mode,async t=>{
+ const {p,open,handlers,config,user,posts,reads}=await portal(t,{width});
+ Object.assign(config,independentConfig,{founder_pending:false});
+ user.briefing=true;user.conversations=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ hostingFixture(handlers);
+ const info={revision:0,configured:false};
+ handlers.resources=()=>({servers:{sequencer:{...info},explorer:{...info},faucet:{...info}},
+   providers:{clore:{...info},runpod:{...info}}});
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:true,goal:"Review the release."}});
+ await open();await p.waitForSelector("#team-sharing");
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve(config));
+ handlers.settings=()=>{started.resolve();return held.promise;};
+ const count=reads.filter(r=>r==="settings").length;
+ await p.locator("#team-sharing").press("Enter");await started.promise;await p.waitForSelector("#settings:visible");
+ const geometry=()=>p.evaluate(()=>({active:document.activeElement?.id,tag:document.activeElement?.tagName,scrollY,
+   viewport:[innerWidth,innerHeight],
+   resourceFocus:document.activeElement===document.querySelector("#resources > summary"),
+   resourceRect:document.querySelector("#resources > summary").getBoundingClientRect().toJSON(),
+   resourceOpen:document.querySelector("#resources").open,manageOpen:document.querySelector("#hosting").open,
+   ready:document.querySelector("#settings").dataset.ready}));
+ const pending=await geometry();
+ if(mode==="newer resources disclosure"){
+   await p.locator("#resources > summary").click();await p.waitForFunction(()=>document.querySelector("#resources").open);
+   assert.ok((await geometry()).resourceFocus);
+ }
+ if(mode==="native Tab")await p.keyboard.press("Tab");
+ if(mode==="reader wheel"){
+   // Mobile WebKit has no native wheel in this fixture; keep genuine
+   // hardware-key scrolling rather than simulating a programmatic offset.
+   if(width<500&&p.context().browser().browserType().name()==="webkit")
+     await p.keyboard.press("PageDown",{delay:100});
+   else {await p.mouse.move(10,200);await p.mouse.wheel(0,190);}
+   await p.waitForFunction(()=>scrollY>20);
+   // Native scrolling can still be animating after its first displacement.
+   // Sample the reader only after an actually stationary run of frames.
+   await p.evaluate(()=>{window.onboardingScroll={last:scrollY,frames:0};});
+   await p.waitForFunction(()=>{
+     const state=window.onboardingScroll,y=scrollY;
+     state.frames=y===state.last?state.frames+1:0;state.last=y;
+     return state.frames>=6;
+   });
+ }
+ const chosen=await geometry();await p.waitForSelector("#settings:not([data-ready])");
+ const readerAnchor=mode==="reader wheel"?await p.locator("#resources > summary").elementHandle():null;
+ const assemblyCount=reads.filter(r=>r==="assembly").length;
+ held.resolve(config);await p.waitForSelector("#settings[data-ready=true]");
+ if(mode==="stationary")await p.waitForSelector("#shared-goal");
+ const after=await geometry();
+ console.log("ONBOARDING_DESTINATION",JSON.stringify({width,mode,pending,chosen,after}));
+ assert.equal(reads.filter(r=>r==="settings").length,count+1);assert.deepEqual(posts,[]);
+ if(mode==="stationary"){
+   assert.ok(after.manageOpen);assert.equal(await p.inputValue("#shared-goal"),"Review the release.");
+   assert.equal(after.active,"shared-goal");
+ }else {
+   assert.ok(!after.manageOpen);assert.equal(reads.filter(r=>r==="assembly").length,assemblyCount);
+   assert.equal(after.resourceOpen,chosen.resourceOpen);assert.equal(after.active,chosen.active);
+   assert.equal(after.resourceFocus,chosen.resourceFocus);
+   if(mode==="reader wheel"){
+     assert.ok(chosen.scrollY>pending.scrollY+20);
+     // Some engines anchor the same visible disclosure as current Settings
+     // controls arrive above it; others keep the same numeric scroll offset.
+     const visible=({resourceRect:r,viewport:[w,h]})=>r.width>0&&r.height>0&&
+       r.left>=-.5&&r.right<=w+.5&&r.top>=-.5&&r.bottom<=h+.5;
+     const anchored=await readerAnchor.evaluate(el=>el.isConnected&&el===document.querySelector("#resources > summary"))&&
+       visible(chosen)&&visible(after)&&Math.abs(chosen.resourceRect.top-after.resourceRect.top)<=1&&
+       Math.abs(chosen.resourceRect.bottom-after.resourceRect.bottom)<=1;
+     assert.ok(after.scrollY===chosen.scrollY||anchored,JSON.stringify({chosen,after,anchored}));
+   }
+ }
 });

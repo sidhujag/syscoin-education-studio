@@ -27,6 +27,8 @@ def _terms(people, problems, witness):
         agent = person.agent
         if not agent._studio or agent._binding.actor != member:
             raise Unavailable("Attach the intended personal worker to Studio.")
+        if agent._studio.session(agent.identity) != agent._binding:
+            raise Unavailable("Reconnect before volunteering with different permissions.")
         signed[member] = [agent.identity, agent._binding.workspace, agent._binding.revision,
                           person.calls, digest(person.examples)]
     if len({s[1] for s in signed.values()}) != 1:

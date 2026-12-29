@@ -115,7 +115,7 @@ def prepare(root,workspace):
                         selection=source_ref.records(context + earlier["input"], by_format=True)),
         "update": dict(brief=later["input"], expected=later["output"],
                        selection=source_ref.records(later["input"], by_format=True))},
-        examples={member: dict(initial=[_sample(), _sample()], update=[_sample("debug"), _sample("test")])
+        examples={member: dict(initial=[_sample(), _sample(compound=True)], update=[_sample("debug"), _sample("test")])
                   for member in LIMITS})
     _write(root / "fixture.json", fixture)
 

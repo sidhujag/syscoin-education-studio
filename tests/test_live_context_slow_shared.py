@@ -24,7 +24,7 @@ class SlowShared(TestCase):
         with self.agent.store() as db:
             self.grant._record=agent_live._seat(db,self.agent)
         events=[]
-        for i in range(18):
+        for i in range(33):
             text=f"Workshop topic {i:02d}."
             key=self.f.dm(text)
             events.append(dict(type="session.thinking.append",delegation_id=None,

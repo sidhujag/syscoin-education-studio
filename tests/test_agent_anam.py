@@ -836,7 +836,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Check the native catalog.",str(self.requests[2]["input"]))
         self.assertEqual(checked,[{"t0"},{"t0"}])
 
-    async def _direct_after_cache(self,discard):
+    async def _direct_after_cache(self,discard=False,*,denial=None,refresh=False,route_both=False):
         from tests.test_live_context_private import Context, accounts
         from studio import agent_live, agent_messages, agent_observation_turn as attention, cloud_live_chat
         from unittest.mock import AsyncMock
@@ -863,15 +863,39 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             self.assertIn(text,relay.renderer_context[0])
         direct=dict(type="session.thinking.append",delegation_id=None,
                     content=cloud_live_chat._parts(first,"",owner=True)[0],event_id=f"chat-{event}-end-"+"a"*32)
+        frames=[direct]
+        if route_both:
+            frames.append(dict(direct,event_id=f"chat-{sibling}-end-"+"b"*32,
+                               content=cloud_live_chat._parts(other,"",owner=True)[0]))
         with self.assertRaises(StopAsyncIteration):
-            await relay.incoming(AsyncMock(side_effect=[direct,StopAsyncIteration()]))
+            await relay.incoming(AsyncMock(side_effect=[*frames,StopAsyncIteration()]))
         if discard:
             f.agent.consume_observations([items[sibling]["id"]],retain=False)
+        ident=items[event]["id"]
+        if denial=="discard":
+            f.agent.consume_observations([ident],retain=False)
+        if denial=="corrected":
+            f.f.act("message",member_id=f.f.actor,body="Use the new schedule.",supersedes=event)
+            agent_messages.catch_up(f.agent,f.f.team.exchange)
+        if denial in ("signed","race"):
+            def proof(pins,native):
+                visible,current=f.grant.source_snapshot(pins,native)
+                if denial=="signed":
+                    visible.pop(ident,None)
+                else:
+                    f.agent.consume_observations([ident],retain=False)
+                return visible,current
+            self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=proof))
+        if refresh:
+            await relay.refresh_context()
         self.assertFalse(self.requests)
         await self.hear("Any updates?")
         await until(lambda:len(self.requests)==1 and self.live.reply.done())
-        self.assertEqual(str(self.requests[0]).count(first),1)
+        self.assertEqual(str(self.requests[0]).count(first),int(not denial))
         self.assertEqual(str(self.requests[0]).count(other),int(not discard))
+        self.assertNotIn("_chat_event",str(self.requests[0]))
+        if denial:
+            return
         updated="The Aspen panel begins at seven."
         f.f.act("message",member_id=f.f.actor,body=updated,supersedes=event)
         await relay.refresh_context()
@@ -879,6 +903,27 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await until(lambda:len(self.requests)==2 and self.live.reply.done())
         self.assertEqual(str(self.requests[1]).count(updated),1)
         self.assertIn("corrected or withdrawn",self.requests[1]["instructions"])
+
+    async def test_direct_discard_before_first_prompt(self):
+        await self._direct_after_cache(denial="discard")
+
+    async def test_direct_discard_before_refreshed_first_prompt(self):
+        await self._direct_after_cache(denial="discard",refresh=True)
+
+    async def test_direct_deny_before_first_prompt(self):
+        await self._direct_after_cache(denial="signed")
+
+    async def test_direct_deny_before_refreshed_first_prompt(self):
+        await self._direct_after_cache(denial="signed",refresh=True)
+
+    async def test_direct_signed_denial_keeps_other_routed_message(self):
+        await self._direct_after_cache(denial="signed",route_both=True)
+
+    async def test_direct_correction_before_first_prompt(self):
+        await self._direct_after_cache(denial="corrected",route_both=True)
+
+    async def test_direct_discard_after_first_proof(self):
+        await self._direct_after_cache(denial="race")
 
     async def test_direct_after_cache_keeps_both_messages_once(self):
         await self._direct_after_cache(False)

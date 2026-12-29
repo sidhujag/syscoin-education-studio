@@ -457,6 +457,11 @@ class _Relay:
             if end:
                 return
 
+    def _chat_source(self,event):
+        from . import agent_observation_turn as attention
+        seat=[self.grant._record[k] for k in ("workspace","reference","member")]
+        return attention.qualify("studio_chat",event,seat,{})
+
     async def incoming(self,receive):
         # The sender serializes each DM, but signed history can catch up
         # between its fragments. Admit one complete message on one path.
@@ -513,9 +518,7 @@ class _Relay:
                 chat=(kind=="session.thinking.append" and
                       client_live.CHAT_FRAME.fullmatch(event.get("event_id","")))
                 if chat:
-                    from . import agent_observation_turn as attention
-                    seat=[self.grant._record[k] for k in ("workspace","reference","member")]
-                    ident=attention.qualify("studio_chat",int(chat[1]),seat,{})
+                    ident=self._chat_source(int(chat[1]))
                     if pending!=ident:
                         pending,parts,size=ident,[],0
                     if ident in self.context_seen or ident in self._chat_inputs:
@@ -1296,6 +1299,19 @@ class _Relay:
         """One exact fresh input boundary for ambient and private tool data."""
         return self._probe(self._renderer_context,_query,ids)
 
+    def _pending_chat(self,db,keys):
+        """A routed message may precede the signed history copy. A discarded one has a row."""
+        from . import agent_observation_turn as attention
+        actor=self.grant._agent
+        pins={item["id"]:item["body_stamp"] for item in attention.open_ids(db,actor,list(keys))
+              if not item["body"].get("withheld") and not attention.stale(item["body"])}
+        seat=[self.grant._record[k] for k in ("workspace","reference","member")]
+        for ident,event in keys.items():
+            if ident not in pins and not attention._row(db,actor,dict(
+                    scope=seat,source="studio_chat",source_id=event)):
+                pins[ident]=None
+        return pins
+
     def _renderer_context(self,_query,ids):
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
@@ -1313,6 +1329,14 @@ class _Relay:
                 _require(self._current() and self._can_deliver())
                 return "",set()
             return "",set(),admit_empty
+        # The provider's tool IDs are strings. The visit's event numbers
+        # name messages still waiting for their first reasoning request.
+        events={self._chat_source(key):key for key in ids if type(key) is int}
+        ids=ids.difference(events.values())
+        direct={}
+        if events:
+            with self.grant._agent.store() as db:
+                direct=self._pending_chat(db,events)
         recall=self.recall_results.copy()
         native=ids-recall.keys()
         # Identical ordered pages and exact source/body pins share checks
@@ -1322,6 +1346,8 @@ class _Relay:
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
         required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
+        if direct:
+            required.append({key:pin for key,pin in direct.items() if pin is not None})
         records=self.native.selected_results(native) if self.native and native else {}
         visible,valid=({},set())
         if (self.native and native) or any(required) or (self.grant.context=="meet" and (context or groups)):
@@ -1333,6 +1359,10 @@ class _Relay:
             # complete; no provider or workspace I/O occurs in this read.
             with self.grant._agent.store() as db:
                 allowed=set()
+                if direct:
+                    now=self._pending_chat(db,events)
+                    allowed.update(events[key] for key,stamp in direct.items() & now.items()
+                                   if stamp is None or visible.get(key)==stamp)
                 for (page,pins,shared_pins,_),calls in groups.values():
                     current=self.grant.recall_current(page,pins,
                          {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp},db=db)

@@ -500,14 +500,16 @@ class Conversation:
             instructions += _DIRECTION
         private={row.get("call_id") for row in items if row.get("type")=="function_call_output"
                  and row.get("call_id") in self.private_tools}
+        pending={row["_chat_event"] for row in items if "_chat_event" in row}
         current=set()
         if self.private_input_context:
             # Ambient and explicit tool sources share one actual reasoning
             # boundary. A later observer cannot invalidate an earlier read.
             query=" ".join(row.get("content","") for row in reversed(items)
-                           if row.get("role")=="user" and isinstance(row.get("content"),str))[:2000]
+                           if row.get("role")=="user" and "_chat_event" not in row
+                           and isinstance(row.get("content"),str))[:2000]
             try:
-                _,_,admit=await asyncio.to_thread(self.private_input_context,query,private)
+                _,_,admit=await asyncio.to_thread(self.private_input_context,query,private|pending)
                 # A completed proof may wait on the event loop while the
                 # local owner withdraws a selected source. Consume only
                 # its current local pins immediately before the provider
@@ -526,6 +528,12 @@ class Conversation:
                    for row in items]
         if not self._reply_current(turn):
             return
+        if pending:
+            # A queued call update becomes ordinary call history only on
+            # its first actual request. Keep local IDs out of model input.
+            items=[row for row in items if "_chat_event" not in row or row["_chat_event"] in current]
+            for row in items:
+                row.pop("_chat_event",None)
         self.preparing = None
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
                                                     store=False, stream=True)
@@ -618,7 +626,10 @@ class Conversation:
             # Do not remember an expired invitation as a new turn. Its
             # preceding context remains available for a later natural reply.
             if not invite or idle:
-                self.history.append([dict(role="user", content="[Call context] " + event["content"])])
+                row=dict(role="user", content="[Call context] " + event["content"])
+                if not invite and (chat:=client_live.CHAT_FRAME.fullmatch(event.get("event_id") or "")):
+                    row["_chat_event"]=int(chat[1])
+                self.history.append([row])
                 if invite:
                     self.answer()
             if key := event.get("event_id"):

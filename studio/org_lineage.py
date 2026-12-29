@@ -223,10 +223,8 @@ class Inputs:
         self.inference = None
         self.inference_route = None
         self.member_route = None
-        self.setup_views = []
         self.peer_view = None
         self.conversation_scope = self.conversation_view = None
-        self.setup_status = None
         self.personal_scope = None
         self.calendar_current = None
         self.personal_views = []
@@ -289,10 +287,6 @@ class Inputs:
             return False
         if self.conversation_view and not departure_only and not self.conversation_view.current(db,now):
             return False
-        if self.setup_views:
-            from . import org_setup
-            if not org_setup.current(db,now,self):
-                return False
         if self.personal_scope or self.personal_views:
             from . import org_personal
             if self.personal_scope:

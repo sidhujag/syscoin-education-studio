@@ -421,3 +421,13 @@ No actor-local application, media, SDK, provider, current Storyboard,
 Team/Work, or current Community source/auth semantics changed. Current
 receipt tests run in synthetic offline Chromium; backend native
 `tests/test_project_distribution.py` remains untouched.
+
+### Retired hosted compute admission and setup lookup
+
+The old central model compute offer, prompt and admission helpers are removed.
+Existing compute records, evidence and exact worker completion/expiry remain
+readable and settle through the original receipt paths. Independent workers
+continue to select the shared peer compute API with current authorization.
+The disconnected central `@setup` model lookup and its recipient pin state are
+also removed; current placement-bound reply contacts and onboarding health
+checks are unchanged.

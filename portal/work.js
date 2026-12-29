@@ -216,6 +216,10 @@ function focusedInitiativeAction(){
   const active=document.activeElement;
   return initiativeActions.has(active)&&active.closest("#initiatives")?active:null;
 }
+function focusedInitiativeTitle(){
+  const active=document.activeElement;
+  return active.matches("#initiatives > .initiative > strong[tabindex]")?active:null;
+}
 let initiativeReader;
 function focusedDecisionSummary(){
   const active=document.activeElement;
@@ -227,7 +231,7 @@ function focusedWorkPager(){
 }
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedDecisionSummary()||focusedWorkPager(),
+    focused:()=>focusedInitiativeAction()||focusedInitiativeTitle()||focusedDecisionSummary()||focusedWorkPager(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 // A passive read can retire either page control. Capture its ownership
@@ -326,11 +330,11 @@ export function reconcileWorkContacts(available,root=$("initiatives")){
   }
 }
 export function drawWork(items,actions,previous=expandedWork()){
-  const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction();
+  const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction(),title=focusedInitiativeTitle();
   watchWorkReader();
-  const prior=root.contains(active)&&(action||active.matches(".initiative > details > summary"))&&active.closest("article.initiative");
-  const uniqueAction=action&&prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
-  const moved=carriedActionMotion.has(active)||action&&initiativeReader.focused()===action;
+  const prior=root.contains(active)&&(action||title||active.matches(".initiative > details > summary"))&&active.closest("article.initiative");
+  const uniquePrior=prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
+  const moved=carriedActionMotion.has(active)||(action||title)&&initiativeReader.focused()===active;
   const reveal=prior&&visibleWorkRead(active)&&!moved;
   const selection=document.getSelection(),reader=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
     root.contains(selection.anchorNode)&&root.contains(selection.focusNode)&&[...root.children].find(row=>{
@@ -378,18 +382,19 @@ export function drawWork(items,actions,previous=expandedWork()){
   }else root.replaceChildren(...(cards.length?cards:[node("p","empty","Team initiatives will appear here.")]));
   if(prior&&(document.activeElement===document.body||document.activeElement===active)){
     const matches=cards.filter(item=>item.dataset.key===prior.dataset.key),card=matches[0];
-    const equivalent=uniqueAction&&matches.length===1?[...card.querySelectorAll(":scope > .buttons > button")]
+    const equivalent=action&&uniquePrior&&matches.length===1?[...card.querySelectorAll(":scope > .buttons > button")]
       .filter(button=>initiativeActions.get(button)===initiativeActions.get(action)):[];
-    let current=action?(equivalent.length===1?equivalent[0]:null):card?.querySelector(":scope > details > summary");
+    let current=action?(equivalent.length===1?equivalent[0]:null):title?
+      (uniquePrior&&matches.length===1?card.querySelector(":scope > strong"):null):card?.querySelector(":scope > details > summary");
     // An expanded, unchanged brief retains its exact authorized controls.
     // A changed brief returns to its summary rather than a new draft action.
-    if(action?.closest("details"))current=uniqueAction&&matches.length===1?
+    if(action?.closest("details"))current=uniquePrior&&matches.length===1?
       (card.contains(action)?action:card.querySelector(":scope > details > summary")):null;
     const target=current||$("initiatives-title");
-    if(!current)target.tabIndex=-1;
+    if(!current||title)target.tabIndex=-1;
     if(document.activeElement!==target)focusWorkRead(target,reveal);
     else if(reveal&&!visibleWorkRead(target))focusWorkRead(target,true);
-    // Replacing the exact action does not end a reader's deliberate scroll
+    // Replacing the exact control does not end a reader's deliberate scroll
     // lifetime. An actual later blur/refocus does.
     if(moved&&current&&document.activeElement===current){
       carriedActionMotion.add(current);

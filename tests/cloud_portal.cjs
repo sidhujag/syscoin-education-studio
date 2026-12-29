@@ -49985,3 +49985,41 @@ for(const width of [320,1180])for(const total of [10,30])test("Work · local exp
   }
   assert.equal(await pager.isVisible(),false);assert.equal(reads,readCount);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const total of [10,30])test("Agent0 pressure · Work title survives actual passive sibling repaint "+width+" total="+total,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;let reads=0;
+ const items=Array.from({length:total},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Planning "+(i+1),status:"active",updated_at:now,revision:i+1}));
+ handlers.briefing=()=>{reads++;return {threads:[],retired:[],items};};
+ await open("/#activity");const pager=p.locator("#show-more");await pager.waitFor();await pager.focus();await p.keyboard.press("Enter");
+ const title=p.locator('#initiatives article[data-key="Project-7"] > strong');await ownedResizeTarget(p,'#initiatives article[data-key="Project-7"] > strong');
+ const prior=await title.elementHandle(),before=await p.evaluate(()=>({y:scrollY,active:document.activeElement.textContent}));
+ await pauseAfterSetup(p);const readCount=reads;items[1]={...items[1],title:"Updated sibling"};
+ await p.clock.fastForward(5200);await p.locator('#initiatives article[data-key="Project-2"] > strong').getByText("Updated sibling",{exact:true}).waitFor();
+ const after=await title.evaluate(el=>({owned:el===document.activeElement,current:el.textContent,active:document.activeElement.tagName,y:scrollY}));
+ console.log("WORK_TITLE_REPAINT",JSON.stringify({width,total,before,after,reads:reads-readCount,detached:await prior.evaluate(el=>!el.isConnected)}));
+ assert.equal(reads,readCount+1);assert.deepEqual(posts,[]);assert.ok(await prior.evaluate(el=>!el.isConnected));
+ assert.ok(after.owned,JSON.stringify(after));await ownedResizeTarget(p,'#initiatives article[data-key="Project-7"] > strong');
+ await p.keyboard.press("Tab");assert.ok(await p.locator('#initiatives article[data-key="Project-7"] > details > summary').evaluate(el=>el===document.activeElement));
+});
+
+for(const width of [320,1180])for(const mode of ["wheel","removed","duplicate","newer focus"])test("Work · expanded title passive ownership "+mode+" at "+width,async t=>{
+ const {p,open,handlers,user,posts}=await portal(t,{width,wheel:mode==="wheel"});user.briefing=true;let reads=0;
+ const items=Array.from({length:30},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Planning "+(i+1),status:"active",updated_at:now,revision:i+1}));
+ handlers.briefing=()=>{reads++;return {threads:[],retired:[],items};};
+ await open("/#activity");const pager=p.locator("#show-more");await pager.waitFor();await pager.focus();await p.keyboard.press("Enter");
+ const title=p.locator('#initiatives article[data-key="Project-7"] > strong');await ownedResizeTarget(p,'#initiatives article[data-key="Project-7"] > strong');
+ await pauseAfterSetup(p);
+ if(mode==="wheel"){await p.mouse.move(width/2,350);await boardWheel(p,300);assert.ok(await title.evaluate(el=>el===document.activeElement));}
+ if(mode==="newer focus")await p.locator("#work-back").focus();
+ const chosen=await p.evaluate(()=>scrollY),count=reads;
+ if(mode==="removed")items.splice(6,1);
+ if(mode==="duplicate")items[7]={...items[6],title:"Duplicate current identity"};
+ items[1]={...items[1],title:"Updated sibling"};
+ await p.clock.fastForward(5200);await p.locator('#initiatives article[data-key="Project-2"] > strong').getByText("Updated sibling",{exact:true}).waitFor();
+ const active=await p.evaluate(()=>({id:document.activeElement.id,key:document.activeElement.closest("article")?.dataset.key,text:document.activeElement.textContent,y:scrollY}));
+ console.log("EXPANDED_TITLE_OWNERSHIP",JSON.stringify({width,mode,chosen,active}));
+ if(mode==="wheel"){assert.equal(active.key,"Project-7");assert.equal(active.text,"Planning 7");assert.ok(Math.abs(active.y-chosen)<=1);}
+ else if(mode==="newer focus")assert.equal(active.id,"work-back");
+ else{assert.equal(active.id,"initiatives-title");await ownedResizeTarget(p,"#initiatives-title");}
+ assert.equal(reads,count+1);assert.deepEqual(posts,[]);
+});

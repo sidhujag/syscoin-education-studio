@@ -49738,3 +49738,73 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const width of [320,1180])for(const mode of ["untouched LF","reason only","untouched mixed","edit other","replace multiline","explicit split"])
+test("Research subjects · preserve each exact entry across line display "+mode+" at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const mixed=["untouched mixed","edit other","replace multiline"].includes(mode);
+ const subjects=mixed?["Data\r\nretention","Quality\rchecks","Whitespace\t  detail","Next\u0085line","Unicode\u2028line","Paragraph\u2029line","Repeat\n\nline"]:
+   ["Data\nretention","Quality checks"];
+ let item={scope_id:1,scope_revision:2,author:"dev-1",title:"Source comparison",decision:"amend",reviewer:"owner",
+   brief:"Review the public sources.",criterion:"Document a supported finding for each required subject.",
+   subjects,trial_rule:null,trial_approved:false};
+ const original=structuredClone(item),expected=subjects.slice(),lines=subjects.map(s=>s.replace(/[\r\n\u0085\u2028\u2029]+/g," "));
+ handlers.briefing=()=>({items:[],threads:[],benchmarks:[],retired:[],research:[item]});
+ handlers["research-scope"]=body=>{
+   item={...item,...body,reviewer:"owner",scope_revision:3,decision:body.decision};
+   return {ok:true,scope_id:item.scope_id,scope_revision:3,decision:body.decision};
+ };
+ await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+ await board.locator("summary").click();await board.getByRole("button",{name:"Amend scope"}).click();
+ const editor=form.getByLabel("Required subjects"),before=await editor.inputValue();
+ assert.deepEqual(before.split("\n"),lines,"Each accepted subject owns exactly one editor line");
+ if(mode==="edit other"){expected[1]=lines[1]="Release checks";await editor.fill(lines.join("\n"));}
+ else if(mode==="replace multiline"){expected[0]=lines[0]="Storage policy";await editor.fill(lines.join("\n"));}
+ else if(mode==="explicit split"){expected.splice(0,1,"Data","retention");lines.splice(0,1,"Data","retention");await editor.fill(lines.join("\n"));}
+ if(mode!=="reason only")await form.getByLabel("Public brief").fill("Review the public sources and clarify the reporting date.");
+ await form.getByLabel("Reason for this decision").fill("Retain the intended exact requirements.");
+ await form.getByRole("button",{name:"Save new version"}).click();await board.getByText(/#1 v3/).waitFor();
+ assert.equal(posts.length,1);assert.equal(posts[0].op,"research-scope");
+ assert.equal(posts[0].body.scope_revision,2);
+ assert.deepEqual(posts[0].body.subjects,expected,"Untouched entries are exact; only deliberate replacements change");
+ console.log("SUBJECT ENTRY",JSON.stringify({mode,width,old:original.subjects,display:before,posted:posts[0].body.subjects}));
+});
+
+for(const width of [320,1180])for(const mode of ["distinct edit","reason only","explicit new","explicit remove","reorder","duplicate"])
+test("Research subjects · exact format-control identity "+mode+" at "+width,async t=>{
+ const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
+ const subjects=mode==="explicit new"?["Data\nretention","Quality checks"]:
+   mode==="explicit remove"?["\uFEFFData\nretention","Quality checks"]:
+   ["Data retention","\uFEFFData\nretention","Data\nretention\uFEFF","Quality checks"];
+ let item={scope_id:1,scope_revision:2,author:"dev-1",title:"Source comparison",decision:"amend",reviewer:"owner",
+   brief:"Review the public sources.",criterion:"Document a supported finding for each required subject.",
+   subjects,trial_rule:null,trial_approved:false};
+ const original=structuredClone(item),expected=subjects.slice(),lines=subjects.map(s=>s.replace(/[\r\n\u0085\u2028\u2029]+/g," "));
+ handlers.briefing=()=>({items:[],threads:[],benchmarks:[],retired:[],research:[item]});
+ handlers["research-scope"]=body=>{
+   item={...item,...body,reviewer:"owner",scope_revision:3,decision:body.decision};
+   return {ok:true,scope_id:item.scope_id,scope_revision:3,decision:body.decision};
+ };
+ await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
+ await board.locator("summary").click();await board.getByRole("button",{name:"Amend scope"}).click();
+ const editor=form.getByLabel("Required subjects"),before=await editor.inputValue();
+ assert.deepEqual(before.split("\n"),lines);
+ if(mode==="distinct edit"){expected[expected.length-1]=lines[lines.length-1]="Release checks";}
+ else if(mode==="explicit new"){expected[1]="\uFEFFRelease checks\uFEFF";lines[1]="  \uFEFFRelease checks\uFEFF \u0085";}
+ else if(mode==="explicit remove"){expected[0]=lines[0]="Data retention";}
+ else if(mode==="reorder"){expected.reverse();lines.reverse();}
+ else if(mode==="duplicate"){lines.push(lines[1]);}
+ if(mode!=="reason only")await editor.fill(lines.join("\n"));
+ if(!["reason only","reorder"].includes(mode))await form.getByLabel("Public brief").fill("Review the public sources and clarify the reporting date.");
+ await form.getByLabel("Reason for this decision").fill("Retain the intended exact requirements.");
+ await form.getByRole("button",{name:"Save new version"}).click();
+ if(mode==="duplicate"){
+   await form.getByText("Use 1–8 distinct subjects, up to 60 characters each.",{exact:true}).waitFor();
+   assert.deepEqual(posts,[]);assert.equal(await editor.inputValue(),lines.join("\n"));
+ }else{
+   await board.getByText(/#1 v3/).waitFor();assert.equal(posts.length,1);
+   assert.equal(posts[0].op,"research-scope");assert.equal(posts[0].body.scope_revision,2);
+   assert.deepEqual(posts[0].body.subjects,expected);
+ }
+ console.log("FORMAT SUBJECT",JSON.stringify({mode,width,before:original.subjects,display:before,posted:posts[0]?.body.subjects}));
+});

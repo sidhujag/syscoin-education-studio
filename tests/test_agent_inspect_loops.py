@@ -2,11 +2,10 @@
 import os
 import sqlite3
 from contextlib import contextmanager
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_inference as ai, agent_iterative, agent_models
 from studio.agent import Agent
 
@@ -15,15 +14,14 @@ ROUTE = "llama:inspect-fixture"
 
 
 class InspectPolicies(TestCase):
-    postgres = False
+    hosted = False
 
     def test_retained_ordinary_and_loop_goals_share_one_read_only_projection(self):
-        directory = Path(self.enterContext(TemporaryDirectory()))
-        if self.postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            path, restored_path = (Postgres(pool, name, os.urandom(32)) for name in ("original","restored"))
+        directory = operator_directory(self)
+        if self.hosted:
+            from studio.agent_store import Slot
+            key = os.urandom(32)
+            path, restored_path = (Slot(directory, name, key) for name in ("original","restored"))
         else:
             path, restored_path = directory/"original", directory/"restored"
         a = Agent.create(path,"Synthetic Worker")
@@ -133,6 +131,5 @@ class InspectSpend(TestCase):
         self.assertEqual(agent_iterative._spent_by_goal(db,"actor",[]),{})
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable local PostgreSQL.")
-class PostgresInspectPolicies(InspectPolicies):
-    postgres = True
+class HostedInspectPolicies(InspectPolicies):
+    hosted = True

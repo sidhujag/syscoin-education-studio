@@ -22,7 +22,7 @@ class DepartureFollow(TestCase):
             self.enterContext(patch.object(cloud_operator_live, "route", return_value="synthetic-paired"))
             self.enterContext(patch.object(cloud_operator_live, "operator", return_value=agent_arrival.public_key(agent)))
             service.vault = SimpleNamespace(metadata=lambda: dict(configured=True, revision=1),
-                for_sector=Mock(side_effect=AssertionError("No hosted provider")))
+                read=Mock(side_effect=AssertionError("No hosted provider")))
             self.assertTrue(agent_arrival.voice(agent, w.transport, enabled=True)["enabled"])
             invite = event(actor, w.now)
             with w.db(write=True) as db:
@@ -96,7 +96,7 @@ class DepartureFollow(TestCase):
             w.now += org_attendance.FRESH
             self.assertEqual(page(), [])
             self.assertEqual(len(changes()), 1)
-            service.vault.for_sector.assert_not_called()
+            service.vault.read.assert_not_called()
             service.swarm.org_api_request.assert_not_called()
 
     def test_current_departure_follow(self):

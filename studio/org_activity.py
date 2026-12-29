@@ -12,7 +12,7 @@ from . import org_research, org_sessions, org_store as store
 
 _MAX = 2**63 - 1
 _HISTORY = 12
-_KEY = re.compile(r"(project|session|job|case|research|work):([1-9][0-9]{0,18})")
+_KEY = re.compile(r"(project|session|case|research|work):([1-9][0-9]{0,18})")
 
 
 def _member(db, key):
@@ -183,41 +183,11 @@ def _session(db, now, key, before):
                    job["brief"], events, before)
 
 
-def _job(db, now, key, before):
-    from . import cloud_engineering, org_initiative
-    rows = cloud_engineering._rows(db, job=key)
-    if not rows:
-        return
-    row = rows[0]
-    item = cloud_engineering._job(db, row, cloud_engineering._repositories(db))
-    if not item["current"] or db.execute("SELECT 1 FROM org_reading WHERE member_id IN (%s,%s)",
-                                         (row["engineer_id"], row["lead"])).fetchone():
-        return
-    creator, supervisor = "owner", row["lead"]
-    if db.execute("SELECT 1 FROM org_improve_jobs WHERE job_id=%s", (key,)).fetchone():
-        creator = "coordinator"  # historical hosted improvement jobs belong to the original actor
-    elif org_initiative.installed(db):
-        grant = db.execute("SELECT actor,reviewer FROM org_patch_proposals WHERE job=%s", (key,)).fetchone()
-        if grant:
-            creator, supervisor = grant
-    state = item["status"]
-    decision = db.execute("SELECT note,at FROM org_code_reviews WHERE job_id=%s AND head=%s",
-                          (key, row["head"])).fetchone()
-    if decision:
-        event = _event(key, "owner", decision["at"], state, decision["note"])
-    else:
-        event = _event(key, None, item["updated_at"], state, item["detail"])
-    return _result(f"job:{key}", item["title"], state, state in ("accepted", "failed", "cancelled"),
-                   item["updated_at"], creator, supervisor, row["engineer_id"], row["description"], [event], before)
-
-
 def _case(db, now, key, before):
-    # Only support assignments. Private community conversations and coding
-    # jobs have separate owners and separate evidence rules.
+    # Only support assignments. Private community conversations use separate evidence rules.
     row = db.execute("""SELECT title,criteria,next_action,status,lead_id,updated_at FROM org_cases
         WHERE id=%s AND lead_id NOT IN (SELECT member_id FROM org_reading)
-        AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=org_cases.id)
-        AND NOT EXISTS (SELECT 1 FROM org_coding WHERE case_id=org_cases.id)""", (key,)).fetchone()
+        AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=org_cases.id)""", (key,)).fetchone()
     if not row:
         return
     if _installed(db, "org_public_briefs") and db.execute(
@@ -249,7 +219,7 @@ def _research(db, now, key, before):
                    reviewer, row["actor"], row["brief"] + "\n" + row["criterion"], [event], before)
 
 
-_TYPES = dict(project=_project, work=_work, session=_session, job=_job, case=_case, research=_research)
+_TYPES = dict(project=_project, work=_work, session=_session, case=_case, research=_research)
 
 
 def _lookup(db, now, key, before):
@@ -282,7 +252,7 @@ def _sources(db, *, titles=False):
     yield f"""SELECT 'project:'||id AS key,updated_at AS updated{title('title')} FROM org_projects
         WHERE (%(who)s='' OR %(who)s IN (manager_id,lead_id,proposer_id))"""
     yield f"""SELECT 'case:'||id,updated_at{title('c.title')} FROM org_cases c
-        WHERE (%(who)s='' OR lead_id=%(who)s) AND NOT EXISTS (SELECT 1 FROM org_coding WHERE case_id=c.id)"""
+        WHERE (%(who)s='' OR lead_id=%(who)s)"""
     attachments = "SELECT work_id FROM org_projects WHERE work_id IS NOT NULL"
     if org_coordination.integrated(db):
         attachments += """ UNION SELECT engineering_work FROM org_briefs_workflow
@@ -304,17 +274,6 @@ def _sources(db, *, titles=False):
                 WHERE t.job=org_sessions.id AND %(who)s IN (a.origin,v.reviewer))"""
         yield f"""SELECT 'session:'||id,{_session_updated(db)}{title('title')} FROM org_sessions
             WHERE ({involved}) AND {org_sessions.visible_sql(db)}"""
-    if _installed(db, "org_cloud_jobs"):
-        involved = """%(who)s='' OR %(who)s IN (j.lead,j.engineer_id) OR
-            (%(who)s=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') AND EXISTS (SELECT 1 FROM org_improve_jobs WHERE job_id=j.id))"""
-        if _installed(db, "org_patch_proposals"):
-            involved += """ OR EXISTS (SELECT 1 FROM org_patch_proposals
-                WHERE job=j.id AND %(who)s IN (actor,reviewer))"""
-        case = "JOIN org_cases c ON c.id=j.case_id" if titles else ""
-        yield f"""SELECT 'job:'||j.id,j.updated_at{title('c.title')} FROM org_coding j
-            JOIN org_cloud_jobs ON job_id=j.id {case}
-            WHERE ({involved}) AND j.id=(SELECT max(id) FROM org_coding WHERE case_id=j.case_id)"""
-
     if org_research.scopes_installed(db):
         yield f"""SELECT 'research:'||a.id,v.decided{title('v.title')} FROM org_research_scopes a
             JOIN org_research_versions v ON v.scope=a.id AND v.revision=a.revision

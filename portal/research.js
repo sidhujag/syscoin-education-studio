@@ -357,6 +357,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(dialog&&!dialog.open){dialog.remove();dialog=null;}
     if(dialog||!ready()||!item)return;
     const amend=decision==="amend",decline=decision==="decline",verify=decision==="verify";
+    // The authoritative list may contain line breaks inside a single subject.
+    // One visible editor line must still stand for one exact original entry.
+    const subjectLines=!decline&&!verify?item.subjects.map(subject=>subject.replace(/[\r\n\u0085\u2028\u2029]+/g," ")):[];
     const caption={confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
     const modal=dialog=node("dialog","learn review-editor research-editor"),form=node("form"),fields=node("fieldset");
     const body=node("div","review-body"),title=node("h2","",caption);
@@ -391,7 +394,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(!decline&&!verify){
       // HTML maxlength counts UTF-16 units. Allow room for eight 60-character
       // subjects even when every character is a supplementary Unicode point.
-      field("Required subjects · one per line, up to eight","subjects",1000,item?.subjects.join("\n"));
+      field("Required subjects · one per line, up to eight","subjects",1000,subjectLines.join("\n"));
       if(amend)fields.append(node("small","","If removing a subject, update the brief or criterion to match."));
     }
     const evidence=!decline&&evidenceEditor(fields,item,amend,benchmarks,registry);
@@ -438,12 +441,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       if(!pending){
         status.textContent="";
         const body=Object.fromEntries(new FormData(form));
-        for(const k in body)body[k]=body[k].trim();
+        for(const k in body)if(k!=="subjects")body[k]=body[k].trim();
         if(verify){
           body.job=item.job;
           if(!evidence.apply(body))return;
         }else if(!decline){
-          body.subjects=body.subjects.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+          body.subjects=body.subjects.split(/\r?\n/).map(v=>{
+            const i=subjectLines.indexOf(v);
+            // Match the exact displayed entry before cleaning a new line.
+            // JavaScript trim also erases U+FEFF, which is not server whitespace.
+            return i<0?v.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,""):item.subjects[i];
+          }).filter(Boolean);
           const names=body.subjects.map(plainSubjectKey),plain=names.filter(name=>name!==null);
           if(!names.length||names.length>8||new Set(body.subjects).size!==names.length||
              new Set(plain).size!==plain.length||body.subjects.some(v=>[...v].length>60)){
@@ -595,17 +603,20 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
     rendered=null;
     const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
-    const moved=focusedBoardAction()===active&&boardMoved(active)?boardIdentity(active):null;
+    // A fresh card can still offer the same action. Remember its reader
+    // independently of whether the old evidence can stay on screen.
+    const owner=boardIdentity(focusedBoardAction()),readerMoved=owner&&boardMoved(active);
+    const focusAt=owner&&!readerMoved&&document.hasFocus()&&active.matches(":focus-visible:not(:active)")?
+      elementPlacement(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
-    // An unrelated assignment can change while a reader selects this exact
-    // card. Leave only that owned, unambiguous card physically connected.
-    const reading=(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
-      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
+    // A genuine newer keyboard focus owns its exact card even when the
+    // browser retains an older text range. With no focused card, preserve
+    // the same unambiguous selection for the reader.
+    const reading=prior.find(row=>row.contains(active))||(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)));
     const key=rowKeys.get(reading),candidate=key&&
       prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
     let anchor=renderedContext===context?candidate:null;
-    // Keep an exact visible selection at its reader-chosen position when the
-    // retained card is reordered. Layout may already have anchored it.
     const range=candidate&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
       !selection.isCollapsed&&candidate.contains(selection.anchorNode)&&candidate.contains(selection.focusNode)?
       selection.getRangeAt(0):null;
@@ -682,13 +693,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
       }
     }
-    if(focused&&document.activeElement!==active){
-      const retired=document.activeElement===document.body;
-      restore(focused);
-      const next=focusedBoardAction();
-      // Only our own restoration of the same unique current action can
-      // inherit motion. Genuine focus changes already close its reader.
-      if(retired&&moved&&boardIdentity(next)===moved)boardMotion=next;
+    const retired=focused&&!active.isConnected&&document.activeElement===document.body;
+    if(retired)restore(focused);
+    const current=focusedBoardAction();
+    if(owner&&(retired||current===active)&&boardIdentity(current)===owner){
+      // Only our own restoration inherits motion. Layout may already
+      // have anchored a retained button at its previous position.
+      if(retired&&readerMoved)boardMotion=current;
+      if(focusAt?.full&&document.hasFocus()){
+        const delta=current.getBoundingClientRect().top-focusAt.rect.top;
+        if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+      }
     }
     rendered=projection;renderedContext=context;
   }

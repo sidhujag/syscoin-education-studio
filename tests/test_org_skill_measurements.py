@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from studio import org_skills as skills, org_store as store
 from tests import historical_workspace_fixture as historical, test_org_shared_skills as shared
-from tests.test_org_skills import apply, PUBLIC
+from tests.test_org_skills import apply, lookup_refs
 
 
 QUESTION="What does the last measurement show?"
@@ -20,7 +20,7 @@ class SkillInputs(TestCase):
             else:
                 shared.approved(db)
             if run:
-                skills.call(db,"marketing",f.now,1,1,PUBLIC)
+                skills.call(db,"marketing",f.now,1,1,lookup_refs(db,"marketing"))
         f.restart()
         return f
 
@@ -82,7 +82,7 @@ class SkillInputs(TestCase):
             shown=self.offered(db,"marketing",f.now)
             prior,=shown["skill_measurements"]
             for _ in range(65):
-                skills.call(db,"marketing",f.now,1,1,PUBLIC)
+                skills.call(db,"marketing",f.now,1,1,lookup_refs(db,"marketing"))
             self.assertNotIn(prior,skills.recent(db,"marketing",f.now))
             self.assertTrue(skills.offer_current(db,f.now,"marketing",shown))
 
@@ -101,7 +101,7 @@ class SkillInputs(TestCase):
     def test_external_withdrawal_does_not_revoke_team_calculation(self):
         f=self.worker()
         with store.database(f.path,write=True) as db:
-            skills.call(db,"rpc",f.now,1,1,PUBLIC)
+            skills.call(db,"rpc",f.now,1,1,lookup_refs(db,"rpc"))
             shown=self.offered(db,"rpc",f.now,shared.TOPIC)
             self.assertEqual(shown["skills"][0]["name"],shared.SHARE["name"])
             self.assertTrue(shown["skill_measurements"][0]["active"])

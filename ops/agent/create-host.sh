@@ -22,28 +22,28 @@ case "$image" in ''|*[!a-zA-Z0-9._/:@-]*|-*) exit 2;; esac
 docker image inspect "$image" >/dev/null
 mkdir -p "$(dirname "$dest")"
 mkdir -m 700 "$dest"
-cp "$location/compose.yaml" "$location/init-store.sh" "$dest"
+cp "$location/compose.yaml" "$dest"
 cd "$dest"
-mkdir operator
+mkdir operator data
 openssl rand -base64 32 >operator/agent.key
-# Only the read-only operator mount is visible to uid 65534. Parent stays 0700.
-chmod 444 operator/agent.key
-chmod 755 operator
+# Bind mounts preserve ownership. Never run the worker itself as root.
+uid=$(id -u)
+user=$uid:$(id -g)
+if test "$uid" = 0; then
+    user=65534:65534
+    chown "$user" operator operator/agent.key data
+fi
 : >worker.env
 cat >.env <<CONFIG
 COMPOSE_PROJECT_NAME=studio-agent-$id
 AGENT_IMAGE=$image
-AGENT_DATA_VOLUME=studio_agent_$id
-AGENT_OPERATOR_DIR=./operator
+AGENT_USER=$user
 AGENT_COMMAND=serve --decide $slot
 AGENT_POLL_SECONDS=60
 CONFIG
 # Use only this installation's Compose settings, even on a shared operator host.
 unset COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_ENV_FILES COMPOSE_DISABLE_ENV_FILE
-unset AGENT_IMAGE AGENT_COMMAND AGENT_OPERATOR_DIR AGENT_DATA_VOLUME AGENT_POLL_SECONDS AGENT_REALTIME
-docker volume create "studio_agent_$id" >/dev/null
-docker compose run -T --rm --no-deps --entrypoint sh database -s <init-store.sh
-docker compose up -d --wait database
+unset AGENT_IMAGE AGENT_COMMAND AGENT_USER AGENT_POLL_SECONDS AGENT_REALTIME
 docker compose run -T --no-deps --rm worker agent --cloud "$slot" init -- "$2" >/dev/null
 docker compose up -d --wait worker
-printf 'Operator host ready in %s\nBack up operator/agent.key separately from the database.\n' "$dest"
+printf 'Operator host ready in %s\nBack up data/ and keep operator/agent.key separately.\n' "$dest"

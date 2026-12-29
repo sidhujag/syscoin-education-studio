@@ -2,7 +2,7 @@
 from unittest import TestCase
 from tests import archived_review_fixture
 
-from studio import (org_knowledge, org_lineage, org_perspective,
+from studio import (org_knowledge, org_lineage,
                     org_review_links, org_store as store)
 from tests import historical_note_lookup, test_org_review_memory as review
 
@@ -24,13 +24,13 @@ class LookupSources(TestCase):
 
     def seed(self,body=NOTE,*,title="Review",lesson=False,job=None):
         job=self.job if job is None else job
-        context=self.t.reviewed(job)
+        self.t.reviewed(job)
         with store.database(self.f.path,write=True) as db:
             author=store.member(db,self.t.boss)
-            before=db.execute("SELECT max(id) FROM org_notes").fetchone()[0]
             note=store.remember(db,self.f.now,author["id"],"team" if lesson else "personal",
                                 author,"lesson" if lesson else "note",title,body,"Personal reflection")
-            org_perspective.link_results(db,context,dict(quality=review.q.vote(job)),before,note,None,None)
+            source=db.execute("SELECT note FROM org_sessions WHERE id=%s AND state='completed'",(job,)).fetchone()[0]
+            org_knowledge.depends_on(db,note,[source])
             self.note=note
         self.f.now+=4*store.DAY
         return note
@@ -52,12 +52,16 @@ class LookupSources(TestCase):
         # Explicit old history using the same current source comparison and
         # note ancestry rules; never execute or reconstruct a model request.
         with store.database(self.f.path,write=True) as db:
-            before=db.execute("SELECT max(id) FROM org_notes").fetchone()[0]
             event=store.event(db,self.f.now,self.actor,"report","Checked",report,peer="owner")
             jobs=org_review_links.dependencies(db,self.context,dict(body=report))
             org_review_links.bind(db,event,jobs)
             note=self.t.note(db,memory,actor=self.actor)
-            org_perspective.link_results(db,self.context,{"memory":memory},before,note,None,None)
+            # Seed only the source edges evidenced by the current reader's
+            # actually visible excerpts, not an obsolete hosted model turn.
+            copied=set(org_review_links.copied(db,self.context,memory))
+            sources=[db.execute("SELECT note FROM org_sessions WHERE id=%s",(job,)).fetchone()[0]
+                     for job in sorted(copied)]
+            org_knowledge.depends_on(db,note,sources)
         return event
 
     def visible(self,event,memory=ANSWER):

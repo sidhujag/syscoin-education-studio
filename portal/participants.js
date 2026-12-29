@@ -471,7 +471,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function showMenu(open){
     menu=open;layout();
-    focusNavigation(open?identity.querySelector(".ph-mobile"):base.querySelector(".ph-mobile"));
+    focusNavigation(open?identity.querySelector(".ph-mobile"):
+      compact.matches&&detail?side.querySelector(".ph-head button"):base.querySelector(".ph-mobile"));
   }
   function heading(title,sub="",inset=false){
     const h=node("div","ph-head"),copy=node("div","ph-heading");
@@ -492,10 +493,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(event?.detail===0)focusNavigation(base);
   }
   function inspect(next){
-    if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
+    const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
+    if(same&&!menu)return;
     apps()?.leave();
-    if(detail)stack.push(detail);
-    detail=next;menu=false;layout();
+    if(!same){if(detail)stack.push(detail);detail=next;}
+    menu=false;layout();
     focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(){
@@ -532,6 +534,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Opening a detail moves focus into it. Keep the channel anchored to
     // its first visible post even if the old launcher moves as text wraps.
     const restore=feed?.getClientRects().length&&side.hidden===!!detail?rememberPosition(feed,{requireAnchor:!!detail}):null;
+    // Keep the directory that owns focus when the compact drawer takes over.
+    if(event&&compact.matches&&sidebar.contains(document.activeElement))menu=true;
     if(!compact.matches)menu=false;
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);

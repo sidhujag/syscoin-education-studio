@@ -31,14 +31,14 @@ def placed(test, one, two):
     from studio import agent_cloud, agent_inference
     from studio.agent import Agent
     from tests.test_agent_arrival import PROFILE
-    from tests.native_pg_fixture import native_pool
+    from tests.agent_fixture import operator_directory
     from tests.test_peer_placement import Placement
     from tests.test_agent_hiring import PARENT, ORIGIN
     test.enterContext(patch.object(Placement.exchange,"studio_origin",wire.https(ORIGIN).studio_origin,create=True))
     f = Placement()
     test.addCleanup(f.doCleanups)
     token = f.workspace()
-    f.fleet = agent_cloud.Fleet(native_pool(test), token_bytes(32))
+    f.fleet = agent_cloud.Fleet(operator_directory(test), token_bytes(32))
     f.agent = Agent.create(f.fleet.slot(PARENT), "Aster Venn")
     reply = wire.join(f.agent, token, dict(PROFILE,name="Aster Venn"), f.exchange)
     test.assertEqual(reply["member"], "coordinator")

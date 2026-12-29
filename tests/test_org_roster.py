@@ -18,11 +18,11 @@ class RosterTests(TestCase):
             with seeded_roster.workspace("demo",now=100):
                 with patch("studio.org_chat.upgrade",side_effect=RuntimeError("interrupted")):
                     with self.assertRaisesRegex(RuntimeError,"interrupted"):
-                        pg_workspace.Workspace(pool,None)
+                        pg_workspace.Workspace(pool)
                 with pool.connection() as pg:
                     self.assertIsNone(pg.execute("SELECT to_regclass('org_members')").fetchone()[0])
-                w=pg_workspace.Workspace(pool,None)
-                cold=pg_workspace.Workspace(pool,None)
+                w=pg_workspace.Workspace(pool)
+                cold=pg_workspace.Workspace(pool)
             with org_store.database(cold) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM org_members").fetchone()[0],len(self.members()))
 

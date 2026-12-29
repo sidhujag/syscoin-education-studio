@@ -403,6 +403,48 @@ class SignedServices(TestCase):
         self.assertNotIn("response", result)
         self.transport.assert_called_once()
 
+    def test_shared_key_rotation_during_transport_settles_old_charge(self):
+        self.prepare()
+        queued = self.call(self.request)
+        def rotate(*args):
+            os.environ["STUDIO_CONNECTION_SAMPLE_KEY"] = "fixture-only-rotated-service"
+            return self.transport.return_value
+        self.transport.side_effect = rotate
+        self.assertTrue(self.tick())
+        result = self.call(self.lookup)
+        self.assertEqual((result["id"],result["state"],result["spent_micros"]),(queued["id"],"withheld",25))
+        self.assertEqual(len(result["receipt"]),64)
+        self.assertNotIn("response",result)
+        self.assertEqual(self.usage(),(25,0,1))
+        self.assertFalse(self.tick())
+        self.transport.assert_called_once()
+        with self.w.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_work").fetchone())
+
+    def test_shared_key_rotation_after_response_cannot_publish_the_result(self):
+        self.prepare()
+        queued = self.call(self.request)
+        dispatcher = cloud_services.dispatcher
+        def rotated_dispatcher(*args,**kwargs):
+            send,verify = dispatcher(*args,**kwargs)
+            def rotated_send(plan,*,authorized):
+                result = send(plan,authorized=authorized)
+                self.assertEqual(result["response"],{"state":"worker-only"})
+                os.environ["STUDIO_CONNECTION_SAMPLE_KEY"] = "fixture-only-rotated-service"
+                return result
+            return rotated_send,verify
+        with patch.object(cloud_services,"dispatcher",side_effect=rotated_dispatcher):
+            self.assertTrue(self.tick())
+        result = self.call(self.lookup)
+        self.assertEqual((result["id"],result["state"],result["spent_micros"]),(queued["id"],"withheld",25))
+        self.assertEqual(len(result["receipt"]),64)
+        self.assertNotIn("response",result)
+        self.assertEqual(self.usage(),(25,0,1))
+        self.assertFalse(self.tick())
+        self.transport.assert_called_once()
+        with self.w.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_work").fetchone())
+
     def test_worker_lost_after_lease_never_retries_or_drops_hold(self):
         self.prepare()
         self.call(self.request)

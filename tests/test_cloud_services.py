@@ -6,7 +6,7 @@ import socket
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
-from studio import cloud_services as services
+from studio import cloud_requests, cloud_services as services
 
 
 KEY = "simulated-connection-credential"
@@ -153,6 +153,63 @@ class Connections(TestCase):
         self.assertEqual(services.catalogue(), {})
         self.assertFalse(services.execute(added, authorized=lambda: True)["dispatched"])
         self.assertEqual(self.wire().count(b"GET "), 2)
+
+    def test_bound_shared_receipt_keeps_charge_after_key_rotation(self):
+        plan = self.prepare("compute", "compute", count=1)
+        send, check = services.dispatcher(None,"worker",plan,None)
+        self.reply({"value":"private result","cost":40})
+        self.sock.sendall.side_effect = lambda _:os.environ.__setitem__(ENV,KEY+"-rotated")
+        result = send(plan,authorized=lambda:True)
+        self.assertEqual((result["dispatched"],result["response"]),(True,{}))
+        self.assertTrue(check(plan,result))
+        self.assertFalse(services.verify(plan,result))  # Public verification still requires current approval.
+        self.assertEqual(cloud_requests._checked(plan,result,check),("withheld",40,result["receipt"],None))
+        self.assertEqual(self.wire().count(b"POST "),1)
+
+    def test_bound_dispatch_rechecks_key_before_the_http_write(self):
+        plan = self.prepare("compute", "compute", count=1)
+        send,check = services.dispatcher(None,"worker",plan,None)
+        os.environ[ENV] = KEY+"-rotated"
+        result = send(plan,authorized=lambda:True)
+        self.assertEqual(cloud_requests._checked(plan,result,check),("held",0,"",None))
+        self.dns.assert_not_called()
+
+        os.environ[ENV] = KEY
+        send,check = services.dispatcher(None,"worker",plan,None)
+        def rotate(*args,**kwargs):
+            os.environ.pop(ENV)
+            return self.sock
+        self.tls.side_effect = rotate
+        result = send(plan,authorized=lambda:True)
+        self.assertEqual(cloud_requests._checked(plan,result,check),("held",0,"",None))
+        self.assertFalse(check(plan,result))
+        self.sock.sendall.assert_not_called()
+
+    def test_bound_dispatch_receipt_belongs_to_one_exact_send(self):
+        plan = self.prepare("compute", "compute", count=1)
+        send,check = services.dispatcher(None,"worker",plan,None)
+        other_send,other_check = services.dispatcher(None,"worker",plan,None)
+        for changed in (dict(plan,arguments={"count":True}),dict(plan,arguments={"count":1.0}),
+                        dict(plan,max_micros=60.0),dict(plan,digest="changed")):
+            with self.assertRaises(ValueError):
+                send(changed,authorized=lambda:True)
+        self.sock.sendall.assert_not_called()
+        self.reply({"value":1,"cost":20})
+        first = send(plan,authorized=lambda:True)
+        self.assertTrue(check(plan,first))
+        self.assertFalse(other_check(plan,first))
+        self.assertFalse(check(dict(plan,arguments={"count":True}),first))
+        for changed in (dict(first,spent_micros=1),dict(first,response={"value":99}),dict(first,receipt="0"*64)):
+            self.assertFalse(check(plan,changed))
+        with self.assertRaises(ValueError):
+            send(plan,authorized=lambda:True)
+        self.assertEqual(self.wire().count(b"POST "),1)
+        self.reply({"value":2,"cost":30})
+        second = other_send(plan,authorized=lambda:True)
+        self.assertTrue(other_check(plan,second))
+        self.assertFalse(other_check(plan,first))
+        self.assertFalse(check(plan,second))
+        self.assertEqual(self.wire().count(b"POST "),2)
 
     def test_stale_plan_and_invalid_args_never_dispatch(self):
         for operation, args in [("admin", {}), ("write", {}), ("GET /stations/foo", {}),

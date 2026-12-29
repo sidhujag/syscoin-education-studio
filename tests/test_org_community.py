@@ -317,8 +317,12 @@ class Community(TestCase):
             self.assertEqual(self.member(self.b),member)
         self.assertEqual(set(self.metrics()),{"return_7d","question_resolution","repeat_questions"})
         with store.database(self.path) as db:
-            for table in ("org_developer_plans","org_developer_receipts","org_tutorial_readings"):
+            for table in ("org_developer_plans","org_developer_consent","org_developer_receipts","org_tutorial_readings"):
                 self.assertFalse(db.table_exists(table))
+            columns = {row[0] for row in db.execute("""SELECT column_name FROM information_schema.columns
+                WHERE table_schema=current_schema() AND table_name='org_community_members'""")}
+            self.assertTrue({"joined","first_action","returned"} <= columns)
+            self.assertFalse({"attempted","stopped","completed"} & columns)
 
     def test_proposals_owner_feedback_removed_access_and_retry(self):
         self.invite(self.b,kind="general")

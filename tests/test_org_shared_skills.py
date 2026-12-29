@@ -2,6 +2,7 @@
 import json
 from threading import Event
 from unittest import TestCase
+from unittest.mock import patch
 
 from studio import org_economy as eco, org_skills as skills, org_store as store
 from tests import historical_workspace_fixture as historical
@@ -257,11 +258,17 @@ class SharedSkills(TestCase):
             self.assertFalse(eco.receipt(db,NOW+4,credit["id"])["earned"])
             self.assertFalse(skills.recent(db,"marketing",NOW+4))
 
-    def test_team_credit_rechecks_legacy_winners_without_rewriting_receipts(self):
-        # Reproduce the old, genuine six-check receipts on the same two inputs.
-        # Only one of these two claimed objectives is actually a largest gap.
+    def test_team_credit_rechecks_lucky_retained_receipts_without_rewriting(self):
+        # These chosen independent cases have adjacent min/max, so both
+        # claimed objectives happen to pass all six ordinary comparisons.
+        # The separate fixed controls must still reject the wrong objective.
         from studio import org_skill_comparison as checks
-        with store.database(self.f.path,write=True) as db:
+        lucky = [[3,11,7], [5,13,9,10], [21,4,10], [12,3,6,9], [17,2,8,11,15]]
+        def cases(field, key, seen):
+            self.assertEqual(field, "lookup_speedup")
+            self.assertFalse(any(tuple(sorted(x)) in seen for x in lucky))
+            return iter(lucky)
+        with store.database(self.f.path,write=True) as db, patch.object(checks,"_cases",cases):
             self.assertIn("awaits",apply(db,"visual",**PROPOSE))
             self.assertIn("passed",apply(db,"design",**CHECK))
             self.assertIn("approved",apply(db,"design",**dict(APPROVE,action="promote")))

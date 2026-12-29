@@ -1,0 +1,106 @@
+"""Explicit local goal/replan JSON must not silently replace typed values."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from studio import agent_cli, agent_models
+from studio.agent import Agent
+
+
+class TypedArguments(TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "worker"
+        self.agent = Agent.create(self.path, "Exact input reader")
+        model = self.enterContext(patch.object(
+            agent_models, "complete", side_effect=AssertionError("No inference needed")))
+        self.addCleanup(model.assert_not_called)
+
+    def command(self, *args, factory=Agent):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                code = agent_cli.main(factory, ["--db", str(self.path), *args])
+            except SystemExit as error:
+                code = error.code
+        return code, out.getvalue(), err.getvalue()
+
+    def held(self):
+        goal = self.agent.goal("Count items.", tool="auto", args={"count": 1}, local_only=True)
+        self.assertEqual(self.agent.run(goal=goal)["state"], "help")
+        return goal
+
+    def input(self, command, raw):
+        if command == "goal":
+            query = ["goal", "Count items.", "--tool", "auto", "--local-only"]
+        else:
+            query = ["replan", self.held(), "--tool", "auto"]
+        return [*query, "--args", raw]
+
+    def snapshot(self):
+        with self.agent.store() as db:
+            return [list(map(tuple, db.execute("SELECT * FROM " + table + " ORDER BY rowid")))
+                    for table in ("goals", "checkpoints", "agent_model_runs")]
+
+    def accepted(self, command, raw):
+        code, out, err = self.command(*self.input(command, raw))
+        self.assertEqual((code, err), (0, ""))
+        result = json.loads(out)
+        with self.agent.store() as db:
+            state, args = db.execute("SELECT state,arguments FROM goals WHERE id=?",
+                                     (result["goal"],)).fetchone()
+        self.assertEqual(state, "ready")
+        return json.loads(args)
+
+    def refused(self, command, raw, reason):
+        request = self.input(command, raw)
+        before = self.snapshot()
+        factory = Mock(wraps=Agent)
+        code, out, err = self.command(*request, factory=factory)
+        self.assertEqual(code, 2, (out, err))
+        self.assertEqual(out, "")
+        self.assertIn("argument --args:", err)
+        self.assertIn(reason, err)
+        factory.assert_not_called()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_large_integral_decimal_tokens_keep_exact_integer_value(self):
+        for command in ("goal", "replan"):
+            for raw, expected in (("9007199254740993.0", 9007199254740993),
+                                  ("-9.007199254740993e15", -9007199254740993)):
+                with self.subTest(command=command, raw=raw):
+                    value = self.accepted(command, '{"count":' + raw + '}')["count"]
+                    self.assertIs(type(value), int)
+                    self.assertEqual(value, expected)
+
+    def test_rounded_fraction_and_repeated_fields_cannot_mutate_a_goal(self):
+        cases = [('{"ratio":0.1234567890123456789}', "Use exact JSON numbers."),
+                 ('{"ratio":9007199254740992.5}', "Use exact JSON numbers."),
+                 ('{"count":2,"count":3}', "Repeated JSON field."),
+                 ('{"items":[{"count":2,"count":3}]}', "Repeated JSON field.")]
+        for command in ("goal", "replan"):
+            for raw, reason in cases:
+                with self.subTest(command=command, raw=raw):
+                    self.refused(command, raw, reason)
+
+    def test_nonfinite_values_are_refused_before_opening_state(self):
+        for command in ("goal", "replan"):
+            for raw in ("NaN", '{"count":Infinity}', "[-Infinity]"):
+                with self.subTest(command=command, raw=raw):
+                    self.refused(command, raw, "Use exact JSON numbers.")
+
+    def test_exact_ordinary_values_and_existing_cli_syntax_error(self):
+        valid = '{"count":9007199254740993,"ratio":0.125,"items":[true,null,"résumé"]}'
+        for command in ("goal", "replan"):
+            with self.subTest(command=command):
+                self.assertEqual(self.accepted(command, valid), dict(
+                    count=9007199254740993, ratio=0.125, items=[True, None, "résumé"]))
+                self.assertEqual(self.accepted(command, '"résumé"'), "résumé")
+                self.refused(command, '{"count":', "argument --args:")
+        # Keep the existing null/omitted argument meaning, rather than
+        # turning an optional selector into a replacement typed input.
+        self.assertIsNone(self.accepted("goal", "null"))
+        self.assertEqual(self.accepted("replan", "null"), {"count": 1})

@@ -259,7 +259,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     return {kind,term:search.value,key,offset:start?0:scroll.scrollTop,anchor:offsetOf(from)??anchor,
       path:cursors.slice(start,i+1)};
   }
-  const revision=item=>item.revision||item.release?"Revision "+(item.revision||item.version):item.version;
+  const revision=item=>item.revision?"Revision "+item.revision:
+    item.release&&item.version?"Revision "+item.version:item.version;
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
   function source(item,showChecked=true){
     const box=node("div","kb-source");

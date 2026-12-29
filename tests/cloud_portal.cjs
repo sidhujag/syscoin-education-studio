@@ -25139,15 +25139,15 @@ for(const width of [320,1180])test("Knowledge · release evidence agrees with ba
   const approved=(key,title,skill)=>({...base,key,title,release:key,skill,state:"approved",status:"reference",runs:3,reusers:1});
   const portable=approved("wasm:"+"a".repeat(32)+":2","Read a file",false);
   const numeric=approved("skill:6:2","Weekly totals",true);
-  const pending={...base,key:"peer:8:2",release:"peer:8:2",title:"Reconcile dates",published:false,
-    state:"pending",reviewer:"eng",reviewer_name:"Sam",reviews_left:2,citation:""};
+  const pending={...base,key:"peer:8:2",release:"peer:8:2",title:"Reconcile dates",published:false,body:"",summary:"",
+    state:"pending",status:"reference",reviewer:"eng",reviewer_name:"Sam",reviews_left:2,citation:""};
   const rows=[peer,tool,portable,numeric],source=[portable,numeric,pending];
   // A pasted identifier can open a permitted owner review, but cannot
   // make that pending revision available for citation or publication.
   handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,
     body:source.map(row=>row.key+" · "+row.title+" · Revision 2").join("\n")}]});
   handlers.knowledge=(_a,_b,_c,q)=>q.has("item")?{item:[...rows,pending].find(row=>row.key===q.get("item"))}:
-    {items:rows,before:"",total:rows.length,disputed:0};
+    {items:rows.map(({runs,reusers,...card})=>card),before:"",total:rows.length,disputed:0};
   await start();await p.click(aster);const links=p.locator("#messages .kb-link");await links.first().waitFor();
   assert.deepEqual(await links.allTextContents(),source.map(row=>row.title));
   await p.fill("#draft","Retain my draft.");await p.click("#top-knowledge");

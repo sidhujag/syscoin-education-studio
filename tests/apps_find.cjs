@@ -157,9 +157,11 @@ for(const width of [320,1180])test("Find · current tools and skills retain exac
   Object.assign(peer,{skill:true,status:"untested",state:"approved",release:"peer:1:3",checks:0,uses:0});
   const cases=[["wasm:"+"a".repeat(32)+":3","Portable formatter",false,"Tool","2 other users"],
     ["skill:4:3","Monthly totals",true,"Skill","2 adopters"]];
-  for(const [id,title,skill] of cases)
-    rows.push({...peer,id,reference:id,release:id,title,skill,status:"reference",runs:5,reusers:2});
   state.knowledgeDetails={"tool:1":{published:true,status:"contested",checks:1}};
+  for(const [id,title,skill] of cases){
+    rows.push({...peer,id,reference:id,release:id,title,skill,status:"reference"});
+    state.knowledgeDetails[id]={published:true,runs:5,reusers:2};
+  }
   await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});await find();
   const row=pick(peer.title);await row.waitFor();
   assert.match(await row.innerText(),/Skill.*Independent check passed/);
@@ -173,12 +175,12 @@ for(const width of [320,1180])test("Find · current tools and skills retain exac
     const current=pick(title);await current.waitFor();
     const check=async box=>{
       assert.match(await box.locator(".ap-kind").innerText(),new RegExp(kind+" · Approved"));
-      assert.ok((await box.innerText()).includes("5 runs · "+users));
       assert.doesNotMatch(await box.innerText(),/Other operator groups|No reported checks/);
     };
     await check(current);assert.match(await current.innerText(),/Revision 3/);
+    assert.doesNotMatch(await current.innerText(),/runs|adopters|other users/);
     await current.click();await panel.getByText("Current text for "+id).waitFor();
-    await check(panel);assert.ok((await panel.innerText()).includes(id+" · 5 runs"));
+    await check(panel);assert.ok((await panel.innerText()).includes(id+" · 5 runs · "+users));
     await shot("current-"+kind);
   }
   assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1",...cases.map(row=>row[0])]);

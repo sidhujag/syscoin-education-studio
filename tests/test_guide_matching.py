@@ -40,7 +40,11 @@ class GuideMatching(TestCase):
 
     def test_explicit_queries_and_fields_share_inflections_without_broadening_symbols(self):
         for single,plural in (("garden","gardens"),("orchid","orchids"),("map","maps"),
-                              ("comet","comets"),("test","tests"),("note","notes")):
+                              ("comet","comets"),("test","tests"),("note","notes"),
+                              ("drive","drives"),("reserve","reserves"),("curve","curves"),
+                              ("valve","valves"),("class","classes"),("library","libraries"),
+                              ("brush","brushes"),("base","bases"),("movie","movies"),
+                              ("person","people"),("focus","foci"),("nursery","nurseries")):
             for written,query in ((single,plural),(plural,single)):
                 card=dict(kind="official link",title=written+" planning",summary="Reference",example="",url="")
                 for text in (query,"@guides:"+query,"Please show me "+query):

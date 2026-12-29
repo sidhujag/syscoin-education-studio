@@ -393,17 +393,21 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
     from . import org_agent_library as library, org_knowledge, guide_sources, client_terms
-    from inflection import singularize
+    from functools import lru_cache
+    from pluralizer import Pluralizer
     terms=_tokens(" ".join(client_terms._terms(topic)))
     series=next((name for name,aliases in guide_sources.SERIES if topic.casefold() in aliases),None)
     symbols=[re.compile(r"(?<!\w)"+re.escape(key)+r"\b",re.I)
              for key in set(_SYMBOL.findall(topic.casefold()))]
+    singular=lru_cache(maxsize=2048)(Pluralizer().singular)
+
     def search_words(tokens):
-        # Always retain literal words. Expand ordinary English plurals with
-        # noun inflection, which also knows about invariant nouns.
+        # Retain the spelling of identifiers, short words and stop words.
+        # Count a noun once even when both forms occur in a single field.
         words=set(tokens)
-        return words | {singularize(word) for word in client_terms._kept_terms(words)
-                        if word.isascii() and word.isalpha() and len(word)>3 and word.endswith("s")}
+        ordinary={w for w in client_terms._kept_terms(words) if w.isascii() and w.isalpha() and len(w)>3}
+        return (words-ordinary) | {singular(w) for w in ordinary}
+
     explicit=targeted or not hosted
     # Consume whole symbols before tokenizing prose. Punctuation or an
     # adjacent topic must not turn command or identifier fragments into hits.

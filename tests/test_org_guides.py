@@ -1,4 +1,5 @@
 """Historical reference-card projection and exact source checks; no hosted dispatch."""
+from tests import numeric_history as history
 from tests import historical_session_fixture as historical_sessions
 from unittest import TestCase
 from unittest.mock import patch
@@ -79,12 +80,12 @@ class Guides(TestCase):
         with store.database(self.f.path,write=True) as db:
             test_org_skills.approved(db)
             inputs=org_lineage.Inputs()
-            receipt=org_skills.call(db,"rpc",self.f.now,1,1,test_org_skills.lookup_refs(db,"rpc"))
+            receipt=history.call(db,"rpc",self.f.now,1,1,test_org_skills.lookup_refs(db,"rpc"))
             inputs.skills.append(("rpc",receipt))
             job=self.assignment(db,inputs)
             current=lambda:org_sessions.sources_current(db,job,self.f.now,org_lineage.Inputs())
             self.assertTrue(current())
-            org_skills.adopt(db,"protocol",self.f.now,1,1,"rollback","Withdraw this tool.")
+            history.adopt(db,"protocol",self.f.now,1,1,"rollback","Withdraw this tool.")
             self.assertFalse(current())
 
     def test_author_only_compare_and_swap_and_inflight_retraction(self):

@@ -1,4 +1,5 @@
 """Historical skill offer selection and audience filters, no hosted dispatch."""
+from tests import numeric_history as history
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
@@ -64,13 +65,13 @@ class Discovery(TestCase):
             refs=examples.lookup_refs(db,"coordinator")
             action=examples.action(action="run",id=1,revision=1,refs=refs)
             who=store.member(db,"coordinator")
-            result=skills.apply(db,who,context,dict(skill=action),self.f.now)
+            result=history.apply(db,who,context,action,self.f.now)
             self.assertIn("calculation ran",result)
             self.assertNotIn('"'+refs[0]+'"',result)
             self.assertNotIn("artifact_sha256",result)
             other=dict(messages=[dict(body="Is the painting dry?")])
             skills.select(db,who,other,self.f.now)
-            self.assertIn("held",skills.apply(db,who,other,dict(skill=action),self.f.now))
+            self.assertIn("held",history.apply(db,who,other,action,self.f.now))
             self.assertEqual(db.execute("SELECT count(*) FROM org_skill_trials WHERE phase='run'").fetchone()[0],1)
 
     def test_lookup_shows_only_redacted_authorized_cross_team_operation(self):
@@ -85,13 +86,13 @@ class Discovery(TestCase):
             self.assertNotIn(shared.SHARE["name"],str(output))
             self.assertNotIn(shared.SHARE["intent"],str(output))
             self.assertTrue(inputs.current(db,self.f.now))
-            skills.adopt(db,"operations",self.f.now,2,1,"withdraw_studio","Scope changed.")
+            history.adopt(db,"operations",self.f.now,2,1,"withdraw_studio","Scope changed.")
             # Redacted cross-team labels are not source pins; the actual
             # typed operation must recheck current permission instead.
             self.assertFalse(org_guides.discover(db,store.member(db,"marketing"),"@guides:lookup speedup",
                                                 org_lineage.Inputs(),self.f.now).get("approved_skills"))
             with self.assertRaises(ValueError):
-                skills.call(db,"marketing",self.f.now,2,1,examples.lookup_refs(db,"marketing"))
+                history.call(db,"marketing",self.f.now,2,1,examples.lookup_refs(db,"marketing"))
 
     def test_other_rooms_hidden_posts_and_idle_history_dont_influence_routing(self):
         packet=dict(group_request=dict(group_id=3,posts=[1]),group_chats=[

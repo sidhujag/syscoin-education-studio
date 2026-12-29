@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_economy as eco, org_skills as skills, org_store as store
+from tests import numeric_history as history
 from tests import historical_workspace_fixture as historical
 from tests.test_org_economy import allocate, run
 from tests.test_org_skills import action, apply, NOW, PROPOSE, lookup_refs
@@ -31,9 +32,8 @@ def approved(db, *, proposal=SHARE, check=CHECK):
 
 def packet(db,actor):
     context = {"messages":[{"body":TOPIC}]}
-    schema = {"properties":{}}
     who = store.member(db,actor)
-    skills.offer(db,who,context,schema,NOW)
+    history.offer(db,who,context,NOW)
     return context
 
 
@@ -76,13 +76,13 @@ class SharedSkills(TestCase):
             self.assertIn("withdrawn",apply(db,"operations",**WITHDRAW))
             self.assertIn("rolled back",apply(db,"engineering-team",**dict(APPROVE,revision=2,action="rollback")))
             self.assertFalse(skills.discover(db,"marketing",TOPIC,NOW))
-            self.assertTrue(skills.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc"))["ok"])
+            self.assertTrue(history.call(db,"rpc",NOW,1,1,lookup_refs(db,"rpc"))["ok"])
 
     def test_same_calculation_needs_independent_revalidation_after_reapproval(self):
         with store.database(self.f.path,write=True) as db:
             approved(db)
             trial=run(db,1,"marketing")
-            initial=eco.adopt(db,"marketing",NOW,trial,"largest_gap","Compare working notes.")
+            initial=history.adopt_use(db,"marketing",NOW,trial,"largest_gap","Compare working notes.")
             allocate(db,initial)
             proposal=dict(SHARE,id=1,revision=1,intent="Measure spacing in the updated tutorial.")
             self.assertIn("awaits",apply(db,"operations",now=NOW+1,**proposal))
@@ -91,32 +91,32 @@ class SharedSkills(TestCase):
         self.f.restart()
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(eco.receipt(db,NOW+4,initial["id"])["status"],"invalidated")
-            skills.call(db,"marketing",NOW+5,1,2,lookup_refs(db,"marketing"))
+            history.call(db,"marketing",NOW+5,1,2,lookup_refs(db,"marketing"))
             same=next(r for r in skills.recent(db,"marketing",NOW+5) if r["phase"]=="run")
-            prior=eco.adopt(db,"marketing",NOW+5,same["trial_id"],"largest_gap","Same inputs.")
+            prior=history.adopt_use(db,"marketing",NOW+5,same["trial_id"],"largest_gap","Same inputs.")
             self.assertEqual((prior["id"],prior["status"]),(initial["id"],"invalidated"))
             self.assertEqual(len(eco.evidence(db,NOW+5)),1)
-            skills.call(db,"marketing",NOW+6,1,2,lookup_refs(db,"marketing",3))
+            history.call(db,"marketing",NOW+6,1,2,lookup_refs(db,"marketing",3))
             current=next(r for r in skills.recent(db,"marketing",NOW+6) if r["phase"]=="run")
             self.assertEqual(skills.trial(db,"marketing",current["trial_id"])["refs"],lookup_refs(db,"marketing",3))
-            new=eco.adopt(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Three pages.")
+            new=history.adopt_use(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Three pages.")
             self.assertTrue(new["earned"])
             self.assertFalse(new["allocated"])
             self.assertNotEqual(initial["id"],new["id"])
             self.assertEqual(eco.summary(db,"operations",NOW+7)["earned"],1)
-            self.assertEqual(eco.adopt(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Replay."),new)
+            self.assertEqual(history.adopt_use(db,"marketing",NOW+7,current["trial_id"],"largest_gap","Replay."),new)
             self.assertEqual(len(eco.evidence(db,NOW+7)),2)
 
     def test_unused_successor_cannot_restore_an_old_priority_on_rollback(self):
         with store.database(self.f.path,write=True) as db:
             approved(db)
-            initial=eco.adopt(db,"marketing",NOW,run(db,1,"marketing"),"largest_gap","Spacing.")
+            initial=history.adopt_use(db,"marketing",NOW,run(db,1,"marketing"),"largest_gap","Spacing.")
             allocate(db,initial)
             self.assertIn("awaits",apply(db,"operations",now=NOW+1,
                           **dict(SHARE,id=1,revision=1,intent="Compare adjacent lookup timings.")))
             self.assertIn("passed",apply(db,"engineering-team",now=NOW+2,**dict(CHECK,revision=2)))
             self.assertIn("approved",release(db,now=NOW+3,**dict(APPROVE,revision=2)))
-            skills.adopt(db,"engineering-team",NOW+4,1,2,"rollback","Restore the prior version.")
+            history.adopt(db,"engineering-team",NOW+4,1,2,"rollback","Restore the prior version.")
             restored=eco.receipt(db,NOW+5,initial["id"])
             self.assertTrue(restored["earned"] and restored["available"])
             self.assertFalse(restored["allocated"])
@@ -131,7 +131,7 @@ class SharedSkills(TestCase):
             stale = packet(db,actor["id"])
             self.assertIn("held",apply(db,"marketing",**WITHDRAW))
             self.assertIn("withdrawn",apply(db,"operations",**WITHDRAW))
-            self.assertIn("held",skills.apply(db,actor,stale,{"skill":action(**APPROVE)},NOW))
+            self.assertIn("held",history.apply(db,actor,stale,action(**APPROVE),NOW))
             self.assertFalse(skills.due(db,NOW))
             self.assertFalse(skills.discover(db,"marketing",TOPIC,NOW))
 
@@ -139,39 +139,39 @@ class SharedSkills(TestCase):
         with store.database(self.f.path,write=True) as db:
             approved(db)
             job = dict(id=81,actor="visual",title=TOPIC,brief="Compare sources.")
-            pin, = skills.session_tools(db,job,start=NOW)
-            result = skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once")
-            self.assertEqual(result,skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once"))
+            pin, = history.session_tools(db,job,start=NOW)
+            result = history.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once")
+            self.assertEqual(result,history.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once"))
             self.assertTrue(skills.current(db,"visual",result))
             self.assertFalse(skills.current(db,"marketing",result))
             self.assertFalse(skills.current(db,"operations",result))
             db.execute("INSERT INTO org_skill_outputs VALUES(%s,%s,%s)",(81,"once",store.compact(result)))
             self.assertTrue(skills.session_current(db,job))
-            self.assertEqual(skills.session_tools(db,job),[pin])
+            self.assertEqual(history.session_tools(db,job),[pin])
             trial, = skills.recent(db,"visual",NOW)
             self.assertNotIn("orchid",json.dumps(trial))
             self.assertIsNone(skills.trial(db,"operations",trial["trial_id"]))
-            contribution = eco.adopt(db,"visual",NOW,trial["trial_id"],"largest_gap","Measured change.")
+            contribution = history.adopt_use(db,"visual",NOW,trial["trial_id"],"largest_gap","Measured change.")
             allocate(db,contribution)
             self.assertEqual(eco.preferred(db,NOW,["rpc","operations"],1),"operations")
             self.assertIn("withdrawn",apply(db,"engineering-team",**WITHDRAW))
         self.f.restart()
         with store.database(self.f.path,write=True) as db:
             self.assertFalse(skills.session_current(db,job))
-            self.assertFalse(skills.session_tools(db,job))
+            self.assertFalse(history.session_tools(db,job))
             self.assertIsNone(skills.trial(db,"visual",trial["trial_id"]))
             self.assertFalse(skills.recent(db,"visual",NOW))
             self.assertEqual(eco.receipt(db,NOW,contribution["id"])["status"],"invalidated")
             self.assertIsNone(eco.preferred(db,NOW,["rpc","operations"],1))
             self.assertFalse(eco.summary(db,"operations",NOW)["earned"])
             with self.assertRaises(ValueError):
-                skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once")
+                history.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"),turn=-81,call_id="once")
 
     def test_retired_moved_or_simulated_participants_cannot_back_a_preference(self):
         with store.database(self.f.path,write=True) as db:
             approved(db)
             trial = run(db,1,"visual")
-            entry = eco.adopt(db,"visual",NOW,trial,"largest_gap","Used in a report.")
+            entry = history.adopt_use(db,"visual",NOW,trial,"largest_gap","Used in a report.")
             allocate(db,entry)
             for actor in ("operations","engineering-team","visual"):
                 for sql in ("UPDATE org_members SET active=0,retired_at=1800000001 WHERE id=%s",
@@ -182,7 +182,7 @@ class SharedSkills(TestCase):
                         self.assertFalse(eco.receipt(db,NOW,entry["id"])["earned"])
                         self.assertIsNone(eco.preferred(db,NOW,["auxpow","operations"],1))
                         with self.assertRaises(ValueError):
-                            skills.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"))
+                            history.call(db,"visual",NOW,1,1,lookup_refs(db,"visual"))
                         db.execute("ROLLBACK TO control")
                         db.execute("RELEASE control")
             self.assertTrue(eco.receipt(db,NOW,entry["id"])["earned"])
@@ -198,11 +198,11 @@ class SharedSkills(TestCase):
             for actor in ("operations","engineering-team"):
                 ident = run(db,1,actor)
                 with self.assertRaises(ValueError):
-                    eco.adopt(db,actor,NOW,ident,"largest_gap","My own check.")
+                    history.adopt_use(db,actor,NOW,ident,"largest_gap","My own check.")
             trial = run(db,1,"marketing")
             with self.assertRaises(ValueError):
-                eco.adopt(db,"visual",NOW,trial,"largest_gap","Someone else's run.")
-            failed = eco.adopt(db,"marketing",NOW,trial,"spread","Same value on two inputs.")
+                history.adopt_use(db,"visual",NOW,trial,"largest_gap","Someone else's run.")
+            failed = history.adopt_use(db,"marketing",NOW,trial,"spread","Same value on two inputs.")
             self.assertEqual(failed["outcome"],"quality_failed")
             self.assertFalse(eco.summary(db,"operations",NOW)["earned"])
             self.assertIn("awaits",apply(db,"auxpow",**dict(SHARE,name="new_alias")))
@@ -210,14 +210,14 @@ class SharedSkills(TestCase):
             self.assertIn("approved",release(db,"protocol",**dict(APPROVE,id=2)))
             trial = run(db,1,"visual")
             clone = run(db,2,"visual")
-            proof = eco.adopt(db,"visual",NOW,trial,"largest_gap","My own use.")
-            self.assertEqual(eco.adopt(db,"visual",NOW,clone,"largest_gap","Double count."),proof)
+            proof = history.adopt_use(db,"visual",NOW,trial,"largest_gap","My own use.")
+            self.assertEqual(history.adopt_use(db,"visual",NOW,clone,"largest_gap","Double count."),proof)
             self.assertEqual(eco.summary(db,"auxpow",NOW)["earned"],0)
             self.assertEqual(eco.summary(db,"operations",NOW)["earned"],1)
             self.assertEqual(len(eco.evidence(db,NOW)),2)
             eco.withdraw(db,"visual",NOW,proof["id"],"This comparison was superseded.")
             self.assertEqual(eco.summary(db,"operations",NOW)["earned"],0)
-            withdrawn=eco.adopt(db,"visual",NOW,clone,"largest_gap","Retry the withdrawn use.")
+            withdrawn=history.adopt_use(db,"visual",NOW,clone,"largest_gap","Retry the withdrawn use.")
             self.assertEqual((withdrawn["id"],withdrawn["status"]),(proof["id"],"withdrawn"))
             self.assertEqual(len(eco.evidence(db,NOW)),2)
 
@@ -247,9 +247,9 @@ class SharedSkills(TestCase):
                              ("marketing","marketing",job,1))
             for other in ("operations","engineering-team","visual","coordinator"):
                 with self.assertRaises(ValueError):
-                    skills.call(db,other,NOW+2,1,1,[str(job)])
+                    history.call(db,other,NOW+2,1,1,[str(job)])
             trial = run(db,1,"marketing",refs=[str(job)],now=NOW+2)
-            credit = eco.adopt(db,"marketing",NOW+2,trial,"max","Recorded the measured peak.")
+            credit = history.adopt_use(db,"marketing",NOW+2,trial,"max","Recorded the measured peak.")
             self.assertTrue(credit["earned"])
             self.assertIsNone(skills.trial(db,"operations",trial))
             self.assertFalse(eco.recent(db,"operations",NOW+2))
@@ -261,7 +261,7 @@ class SharedSkills(TestCase):
     def test_legacy_winners_missing_controls_remain_history_without_current_credit(self):
         # Both old six-check records lack the evidence needed to distinguish
         # these objectives. Reading history cannot execute either calculation.
-        from studio import org_skill_comparison as checks
+        from tests import numeric_comparison as checks
         lucky = [[3,11,7], [5,13,9,10], [21,4,10], [12,3,6,9], [17,2,8,11,15]]
         def cases(field, key, seen):
             self.assertEqual(field, "lookup_speedup")
@@ -274,7 +274,7 @@ class SharedSkills(TestCase):
             for actor,objective in (("marketing","spread"),("changes","largest_gap")):
                 ident = run(db,1,actor)
                 trial = skills.trial(db,actor,ident)
-                result = eco.adopt(db,actor,NOW,ident,objective,"Checked a pair.")
+                result = history.adopt_use(db,actor,NOW,ident,objective,"Checked a pair.")
                 self.assertEqual((result["passed"],result["checks"]),(6,6))
                 self.assertEqual(result["earned"],actor=="changes")
                 self.assertEqual(result["control_passed"]==result["control_checks"],actor=="changes")
@@ -304,11 +304,11 @@ class SharedSkills(TestCase):
             self.assertIn("approved",apply(db,"coordinator",**APPROVE))
             self.assertFalse(skills.discover(db,"visual","Review the Studio roster.",NOW))
             job = dict(id=82,actor="operations",title=TOPIC,brief="")
-            original, = skills.session_tools(db,job,start=NOW)
+            original, = history.session_tools(db,job,start=NOW)
             self.assertEqual(original["name"],SHARE["name"])
             db.execute("UPDATE org_members SET sector='community' WHERE id='operations'")
-            refreshed, = skills.session_tools(db,job)
+            refreshed, = history.session_tools(db,job)
             self.assertEqual(refreshed["digest"],original["digest"])
             self.assertNotIn(SHARE["name"],json.dumps(refreshed))
             self.assertIn("withdrawn",apply(db,"engineering",**WITHDRAW))
-            self.assertFalse(skills.session_tools(db,job))
+            self.assertFalse(history.session_tools(db,job))

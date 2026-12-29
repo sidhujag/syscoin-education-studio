@@ -4,8 +4,9 @@ from statistics import median
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import (org_economy as eco, org_skill_comparison as checks, org_skill_ops as ops,
-                    org_skills as skills, org_store as store)
+from studio import org_economy as eco, org_skills as skills, org_store as store
+from tests import numeric_history as history
+from tests import numeric_comparison as checks
 from tests.test_org_skills import apply, NOW, lookup_refs
 from tests import seeded_roster
 
@@ -14,33 +15,33 @@ def tool(db,author,name,steps,field="lookup_speedup"):
     reviewer = store.member(db,author)["parent_id"] or "engineering"
     data = [3,7,14]
     proposal = apply(db,author,action="propose",name=name,intent="Measured lookup speedup comparison",
-                     field=field,steps=steps,example=data,expected=ops.run(steps,data))
+                     field=field,steps=steps,example=data,expected=history.run(steps,data))
     if "awaits" not in proposal:
         raise AssertionError(proposal)
     ident = db.execute("SELECT max(id) FROM org_skills").fetchone()[0]
     other = [2,10,11,16]
-    checked = apply(db,reviewer,action="test",id=ident,revision=1,example=other,expected=ops.run(steps,other))
+    checked = apply(db,reviewer,action="test",id=ident,revision=1,example=other,expected=history.run(steps,other))
     if "passed" not in checked:
         raise AssertionError(checked)
-    skills.adopt(db,reviewer,NOW,ident,1,"promote","Independent arithmetic check.")
+    history.adopt(db,reviewer,NOW,ident,1,"promote","Independent arithmetic check.")
     return ident
 
 
 def run(db,ident,actor="rpc",*,refs=None,turn=0,call_id="",now=NOW):
-    skills.call(db,actor,now,ident,1,lookup_refs(db,actor) if refs is None else refs,turn=turn,call_id=call_id)
+    history.call(db,actor,now,ident,1,lookup_refs(db,actor) if refs is None else refs,turn=turn,call_id=call_id)
     return db.execute("""SELECT max(id) FROM org_skill_trials WHERE phase='run' AND actor=%s AND skill=%s""",
                       (actor,ident)).fetchone()[0]
 
 
 def clock(steps,values):
     # Synthetic clock only. The actual pipelines and independent checks still execute.
-    ops.run(steps,values)
+    history.run(steps,values)
     return checks.BATCH*{4:100,3:80,2:60,1:50}[len(steps)]
 
 
 def adopt(db,ident,actor="rpc",*,objective="max",now=NOW,refs=None):
     ident = run(db,ident,actor,now=now,refs=refs)
-    return eco.adopt(db,actor,now,ident,objective,"Used this comparison in the report.")
+    return history.adopt_use(db,actor,now,ident,objective,"Used this comparison in the report.")
 
 
 def allocate(db,contribution,now=NOW,replace=0):
@@ -81,7 +82,7 @@ class Economy(TestCase):
             self.assertEqual(eco.team(db,NOW,"engineering")["earned"],1)
             self.assertEqual(sum(item["earned"] for item in eco.evidence(db,NOW)),1)
         with store.database(self.path,write=True) as db:
-            skills.adopt(db,"engineering-team",NOW,3,1,"rollback","Withdraw the newest comparison.")
+            history.adopt(db,"engineering-team",NOW,3,1,"rollback","Withdraw the newest comparison.")
             self.assertTrue(eco.receipt(db,NOW,improved["id"])["earned"])
             self.assertEqual(eco.receipt(db,NOW,third["id"])["status"],"invalidated")
             self.assertEqual(eco.summary(db,"operations",NOW)["earned"],0)
@@ -106,9 +107,9 @@ class Economy(TestCase):
     def test_replay_clone_and_duplicated_claim_never_mint_another_credit(self):
         with store.database(self.path,write=True) as db:
             use = run(db,self.old,turn=14,call_id="fc_1")
-            original = eco.adopt(db,"rpc",NOW,use,"max","Read the result.")
+            original = history.adopt_use(db,"rpc",NOW,use,"max","Read the result.")
             self.assertEqual(use,run(db,self.old,turn=14,call_id="fc_1"))
-            self.assertEqual(eco.adopt(db,"rpc",NOW,use,"max","Repeated."),original)
+            self.assertEqual(history.adopt_use(db,"rpc",NOW,use,"max","Repeated."),original)
             self.assertEqual(adopt(db,self.old),original)
             clone = tool(db,"operations","duplicate",["sort","sort","sort","max"])
             self.assertEqual(adopt(db,clone),original)
@@ -116,7 +117,7 @@ class Economy(TestCase):
             self.assertEqual(eco.summary(db,"operations",NOW)["earned"],0)
             self.assertEqual(len(eco.evidence(db,NOW)),1)
             with self.assertRaises(ValueError):
-                eco.adopt(db,"rpc",NOW,use,"mean","Changed target.")
+                history.adopt_use(db,"rpc",NOW,use,"mean","Changed target.")
             second = adopt(db,self.old,"operations")
             self.assertNotEqual(second["id"],original["id"])
             self.assertEqual(eco.summary(db,"auxpow",NOW)["reputation"],2)
@@ -129,9 +130,9 @@ class Economy(TestCase):
             ident = run(db,self.old)
             for actor in ("operations","marketing","engineering"):
                 with self.assertRaises(ValueError):
-                    eco.adopt(db,actor,NOW,ident,"max","Wrong use.")
+                    history.adopt_use(db,actor,NOW,ident,"max","Wrong use.")
             with self.assertRaises(ValueError):
-                eco.adopt(db,"rpc",NOW,1,"max","An author example.")
+                history.adopt_use(db,"rpc",NOW,1,"max","An author example.")
             self.assertEqual(eco.evidence(db,NOW),[])
             self.assertEqual(eco.team(db,NOW,"engineering")["earned"],0)
 
@@ -143,7 +144,7 @@ class Economy(TestCase):
             trial = run(db,ident)
             data = skills.trial(db,"rpc",trial)
             self.assertEqual(data["observed"],max(data["inputs"])-min(data["inputs"]))
-            receipt = eco.adopt(db,"rpc",NOW,trial,"spread","Compare overall spread.")
+            receipt = history.adopt_use(db,"rpc",NOW,trial,"spread","Compare overall spread.")
             self.assertEqual(receipt["outcome"],"quality_failed")
             self.assertLess(receipt["passed"],receipt["checks"])
             self.assertFalse(receipt["earned"])
@@ -217,9 +218,9 @@ class Economy(TestCase):
             trial = run(db,self.old)
             db.execute("INSERT INTO org_reading(member_id) VALUES('rpc')")
             with self.assertRaises(ValueError):
-                eco.adopt(db,"rpc",NOW,trial,"max","Simulated participant.")
+                history.adopt_use(db,"rpc",NOW,trial,"max","Simulated participant.")
             db.execute("DELETE FROM org_reading WHERE member_id='rpc'")
-            receipt = eco.adopt(db,"rpc",NOW,trial,"max","A useful checked result.")
+            receipt = history.adopt_use(db,"rpc",NOW,trial,"max","A useful checked result.")
             self.assertEqual(receipt["outcome"],"adopted")
             self.assertNotIn('"inputs"',json.dumps([receipt,eco.overview(db,NOW),eco.recent(db,"rpc",NOW)]))
             with self.assertRaises(ValueError):
@@ -236,7 +237,7 @@ class Economy(TestCase):
             allocate(db,first)
             adopt(db,self.best)
             self.assertEqual(eco.overview(db,NOW)["allocations"],[])
-            skills.adopt(db,"engineering-team",NOW,3,1,"rollback","Retry the original.")
+            history.adopt(db,"engineering-team",NOW,3,1,"rollback","Retry the original.")
             self.assertEqual(eco.overview(db,NOW)["allocations"],[])
             self.assertEqual(eco.summary(db,"auxpow",NOW)["available"],1)
             allocate(db,first)
@@ -272,7 +273,7 @@ class Economy(TestCase):
             self.assertFalse(eco.evidence(db,NOW))
             # Historical offline measurement derives its proof and cost
             # from the exact run, not arbitrary reported fields.
-            result=eco.adopt(db,"rpc",NOW,trial,"max","A useful checked result.")
+            result=history.adopt_use(db,"rpc",NOW,trial,"max","A useful checked result.")
             self.assertEqual(result["passed"],6)
             self.assertEqual(result["checks"],6)
             self.assertIsNone(result["saved_cents"])
@@ -326,12 +327,12 @@ class Economy(TestCase):
             self.assertTrue(current["active"])
             self.assertEqual(current["refs"],[str(fresh)])
             with self.assertRaises(ValueError):
-                eco.adopt(db,"rpc",NOW+63,trial,"mean","Different objective.")
-            restored=eco.adopt(db,"rpc",NOW+63,trial,"max","A new batch.")
+                history.adopt_use(db,"rpc",NOW+63,trial,"mean","Different objective.")
+            restored=history.adopt_use(db,"rpc",NOW+63,trial,"max","A new batch.")
             self.assertTrue(restored["earned"])
             self.assertFalse(restored["allocated"])
             self.assertEqual(eco.receipt(db,NOW+64,contribution["id"])["status"],"invalidated")
-            self.assertEqual(eco.adopt(db,"rpc",NOW+64,trial,"max","Replay."),restored)
+            self.assertEqual(history.adopt_use(db,"rpc",NOW+64,trial,"max","Replay."),restored)
             self.assertEqual(len(eco.evidence(db,NOW+64)),2)
             allocate(db,restored,now=NOW+65)
             self.assertEqual([(r["recipient"],r["contribution"]) for r in eco.overview(db,NOW+66)["allocations"]],[("operations",restored["id"])])
@@ -349,14 +350,14 @@ class Economy(TestCase):
             self.assertIn("awaits",apply(db,"operations",now=NOW+3,**proposal))
             self.assertIn("passed",apply(db,"engineering-team",now=NOW+4,action="test",id=ident,
                                         revision=2,example=[3,5,8],expected=8))
-            skills.adopt(db,"engineering-team",NOW+5,ident,2,"promote","Independent review.")
+            history.adopt(db,"engineering-team",NOW+5,ident,2,"promote","Independent review.")
             second=self.benchmark(db,NOW+60,2)
-            skills.call(db,"rpc",NOW+62,ident,2,[str(second)])
+            history.call(db,"rpc",NOW+62,ident,2,[str(second)])
             use=next(r for r in skills.recent(db,"rpc",NOW+62) if r["phase"]=="run" and r["revision"]==2)
             self.assertEqual(skills.trial(db,"rpc",use["trial_id"])["refs"],[str(second)])
-            v2=eco.adopt(db,"rpc",NOW+63,use["trial_id"],"max","New measurement.")
+            v2=history.adopt_use(db,"rpc",NOW+63,use["trial_id"],"max","New measurement.")
             self.assertTrue(v2["earned"])
-            skills.adopt(db,"engineering-team",NOW+65,ident,2,"rollback","Restore the prior version.")
+            history.adopt(db,"engineering-team",NOW+65,ident,2,"rollback","Restore the prior version.")
             self.assertTrue(eco.receipt(db,NOW+66,initial["id"])["earned"])
             note=db.execute("SELECT note FROM org_compute WHERE id=%s",(first,)).fetchone()[0]
             org_knowledge.withdraw(db,note,now=NOW+67)

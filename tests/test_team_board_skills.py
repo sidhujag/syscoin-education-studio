@@ -3,6 +3,7 @@
 from unittest import TestCase
 
 from studio import org_economy as economy, org_knowledge, org_skills as skills, org_store as store
+from tests import numeric_history as history
 from tests import seeded_roster, test_org_economy
 from tests.native_pg_fixture import reopen_workspace
 from tests.test_org_economy import run, tool
@@ -50,11 +51,11 @@ class TeamSkills(TestCase):
             trial = run(db, 1, "visual", turn=-81, call_id="original")
             self.assertEqual(trial, run(db, 1, "visual", turn=-81, call_id="original"))
             refs = skills.trial(db, "visual", trial)["refs"]
-            self.assertFalse(skills.call(db, "visual", NOW, 1, 1, refs[:1])["ok"])
+            self.assertFalse(history.call(db, "visual", NOW, 1, 1, refs[:1])["ok"])
             counts(1, 0)
-            use = economy.adopt(db, "visual", NOW, trial, "largest_gap", "Used in a report.")
+            use = history.adopt_use(db, "visual", NOW, trial, "largest_gap", "Used in a report.")
             other = run(db, 1, "marketing")
-            economy.adopt(db, "marketing", NOW, other, "spread", "Unreliable comparison.")
+            history.adopt_use(db, "marketing", NOW, other, "spread", "Unreliable comparison.")
             counts(2, 1)
             db.execute("SAVEPOINT good")
             db.execute("UPDATE org_skill_trials SET artifact='stale' WHERE id=%s", (trial,))
@@ -82,7 +83,7 @@ class TeamSkills(TestCase):
             self.assertEqual(items(), {("skill:1:1", "approved", 1), ("skill:1:2", "checked", None)})
             self.assertIn("approved", release(db, **dict(APPROVE, revision=2)))
             self.assertEqual(items(), {("skill:1:2", "approved", 0)})
-            skills.adopt(db, "engineering-team", NOW, 1, 2, "rollback", "Restore the original.")
+            history.adopt(db, "engineering-team", NOW, 1, 2, "rollback", "Restore the original.")
             self.assertEqual(items(), {("skill:1:1", "approved", 1)})
             self.assertIn("withdrawn", apply(db, "operations", **WITHDRAW))
             self.assertFalse(items())
@@ -95,7 +96,7 @@ class TeamSkills(TestCase):
                      check=dict(CHECK, expected=9))
             job = test_org_economy.Economy().benchmark(db, NOW, 1)
             trial = run(db, 1, "rpc", refs=[str(job)], now=NOW+2)
-            economy.adopt(db, "rpc", NOW+2, trial, "max", "Used the peak.")
+            history.adopt_use(db, "rpc", NOW+2, trial, "max", "Used the peak.")
 
             def usage():
                 row, = skills.team_versions(db, NOW+4)

@@ -12,6 +12,7 @@ from tests.test_org_shared_skills import APPROVE, CHECK, SHARE, WITHDRAW, approv
 from tests.test_org_skills import NOW, apply
 from tests.test_peer_records import HTTPStatusError
 from tests.tool_signatures import sign_release
+from tests import numeric_history as history
 
 
 class Releases(TestCase):
@@ -55,7 +56,7 @@ class Releases(TestCase):
             sign_release(db, reviewer, ident, 1, now=self.w.now, reason="Checked.", registry=org_portable_tools)
 
     def read_only(self):
-        for module in (agent_wasm, org_skill_ops):
+        for module in (agent_wasm, history):
             self.enterContext(patch.object(module, "run", side_effect=AssertionError("Read executed a tool")))
 
     def test_pending_is_exact_owner_only_and_never_a_citation(self):
@@ -161,7 +162,7 @@ class Releases(TestCase):
                 self.assertRaises(org_store.Conflict, library.fetch, scope, key)
         host.revoke(author)
         with self.w.db(write=True) as db:
-            self.assertIn("withdrawn", org_skills.adopt(db, self.actor, self.w.now, 1, 1,
+            self.assertIn("withdrawn", history.adopt(db, self.actor, self.w.now, 1, 1,
                                                         WITHDRAW["action"], WITHDRAW["reason"]))
         for key in (wasm, self.skill):
             self.assertRaises(org_store.Conflict, self.owner, item=key)
@@ -223,19 +224,26 @@ class Releases(TestCase):
 
 
 class StoredEvidence(TestCase):
+    def test_studio_has_no_numerical_writer_or_executor(self):
+        for module, names in ((org_skills, ("apply", "call", "adopt", "offer", "session_tools")),
+                              (org_skill_ops, ("run", "measure")), (org_economy, ("adopt",))):
+            for name in names:
+                self.assertFalse(hasattr(module, name), (module, name))
+
     def test_live_adoption_requires_intact_proof_and_examples_without_execution(self):
         path = seeded_roster.init(self, now=NOW)
         with org_store.database(path, write=True) as db:
             db.execute("UPDATE org_control SET enabled=1")
             approved(db)
             trial = run(db, 1, "visual")
-            org_economy.adopt(db, "visual", NOW, trial, "largest_gap", "Used for comparison.")
-        with org_store.database(path, write=True) as db, patch.object(org_skill_ops, "run", side_effect=AssertionError):
+            history.adopt_use(db, "visual", NOW, trial, "largest_gap", "Used for comparison.")
+        with org_store.database(path, write=True) as db, patch.object(history, "run", side_effect=AssertionError):
             def counts():
                 row, = org_skills.team_versions(db, NOW)
                 org_skills.team_usage(db, [row], NOW)
                 return row["runs"], row["reusers"]
             self.assertEqual(counts(), (1, 1))
+            self.assertTrue(org_skills.trial(db, "visual", trial)["ok"])
             overview = org_economy.overview(db, NOW)
             self.assertEqual(overview["evidence"][0]["status"], "active")
             self.assertTrue(org_economy.receipt(db, NOW, overview["evidence"][0]["id"])["earned"])

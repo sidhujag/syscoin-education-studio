@@ -7,6 +7,7 @@ from tests import portable_history
 from studio import agent_tools, org_portable_tools as tools, org_skills as skills, org_store as store, org_tool_review
 from studio.agent import Agent
 from tests.portable_history import Studio
+from tests import numeric_history as history
 from tests.test_agent_tools import NOW, TRAIN, BLIND
 from tests.test_org_skills import apply, PROPOSE
 from tests import seeded_roster
@@ -145,11 +146,11 @@ class Signatures(TestCase):
                 self.assertFalse(skills.discover(db, "marketing", PROPOSE["intent"], NOW))
                 if i:
                     with self.assertRaises(ValueError):
-                        skills.adopt(db,self.route[0],NOW,1,1,"promote_studio","Replay")
+                        history.adopt(db,self.route[0],NOW,1,1,"promote_studio","Replay")
                 if actor!="coordinator":
                     with self.assertRaises(ValueError):
-                        skills.adopt(db,"coordinator",NOW,1,1,"promote_studio","Skip")
-                skills.adopt(db,actor,NOW,1,1,"promote_studio","Reviewed")
+                        history.adopt(db,"coordinator",NOW,1,1,"promote_studio","Skip")
+                history.adopt(db,actor,NOW,1,1,"promote_studio","Reviewed")
         with self.write() as db:
             self.assertTrue(skills.discover(db, "marketing", PROPOSE["intent"], NOW))
 
@@ -162,10 +163,10 @@ class Signatures(TestCase):
                 self.assertIn("awaits", apply(db,author,**proposal))
                 self.assertIn("passed", apply(db,manager,action="test",id=1,revision=revision,
                                              example=[3,10,7],expected=7))
-                skills.adopt(db,manager,NOW,1,revision,"promote"+scope,"Verified")
+                history.adopt(db,manager,NOW,1,revision,"promote"+scope,"Verified")
                 if revision == 1:
-                    skills.adopt(db,author,NOW,1,1,"withdraw_studio","Keep for our team.")
-            reply = skills.adopt(db,manager,NOW,1,2,"rollback","Use the original method.")
+                    history.adopt(db,author,NOW,1,1,"withdraw_studio","Keep for our team.")
+            reply = history.adopt(db,manager,NOW,1,2,"rollback","Use the original method.")
             self.assertIn("rolled back to v1", reply)
             self.assertTrue(skills.discover(db,"rpc",PROPOSE["intent"],NOW))
             self.assertFalse(skills.discover(db,"marketing",PROPOSE["intent"],NOW))
@@ -180,9 +181,9 @@ class Signatures(TestCase):
                 self.assertIn("passed", apply(db,self.route[0],action="test",id=1,revision=revision,
                                              example=[3,10,7],expected=7))
                 for manager in org_tool_review.path(db, self.author):
-                    skills.adopt(db,manager,NOW,1,revision,"promote_studio","Verified")
+                    history.adopt(db,manager,NOW,1,revision,"promote_studio","Verified")
                 self.assertTrue(skills.discover(db,"marketing",PROPOSE["intent"],NOW))
-            reply = skills.adopt(db,self.route[0],NOW,1,2,"rollback","Review again")
+            reply = history.adopt(db,self.route[0],NOW,1,2,"rollback","Review again")
             self.assertIn("disabled",reply)
         with self.write() as db:
             self.assertEqual(db.execute("SELECT active FROM org_skills WHERE id=1").fetchone()[0], 0)

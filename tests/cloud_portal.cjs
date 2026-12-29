@@ -49959,7 +49959,7 @@ for(const width of [320,1180])test("Owner Team directory · visible member retir
   for(let i=0;i<48;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"engineering",name:"Directory QA "+i,role:"Contributor"});
   await open();await p.click("#team-people");const search=p.locator("#find"),row=p.locator('#people [data-member="person-40"]');
   await search.fill("Directory QA");await row.focus();await pauseAfterSetup(p);
-  const before=await p.evaluate(()=>scrollY);await p.mouse.move(width/2,500);await p.mouse.wheel(0,46);
+  const before=await p.evaluate(()=>scrollY);await p.mouse.move(width/2,500);await boardWheel(p,46);
   await p.clock.runFor(150);await p.waitForFunction(y=>scrollY>y,before);
   const chosen=await p.evaluate(()=>scrollY);assert.ok(await row.evaluate(e=>e===document.activeElement&&e.getBoundingClientRect().top>=0&&e.getBoundingClientRect().bottom<=innerHeight));
   members.find(m=>m.id==="person-40").name="No matching name";

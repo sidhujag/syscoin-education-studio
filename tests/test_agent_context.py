@@ -25,6 +25,31 @@ class AgentContextTests(TestCase):
         self.sources=["studio_chat","meet_calls","studio_callbacks"]
         self.rows=self.enterContext(patch.object(attention,"observations"))
 
+    def test_limit_counts_admitted_rows_and_preserves_source_text(self):
+        stop=dict(text="Pickup cancelled.")
+        unbroken=[(i,dict(text="é"*2000)) for i in range(8)]
+        records,omitted=agent_context.pack([*unbroken,(8,stop),(9,dict(text="later"))],limit=1)
+        self.assertTrue(omitted)
+        self.assertEqual(records,[(8,stop)])
+        text="仕入れの確認が必要です。明日の到着予定を調べてください。"*60
+        captions=[(i,dict(text=text,id=i)) for i in range(8)]
+        records,omitted=agent_context.pack([*captions,(8,stop)],limit=8)
+        self.assertTrue(omitted)
+        self.assertIn((8,stop),records)
+        self.assertLessEqual(len(encode([row for _,row in records]).encode()),3600)
+        self.assertTrue(records[0][1]["excerpt"])
+        start,end=records[0][1]["text"].split(" … ")
+        self.assertTrue(text.startswith(start) and text.endswith(end))
+        self.assertEqual(captions[0][1]["text"],text)
+
+    def test_flattened_tool_groups_at_the_exact_byte_boundary(self):
+        spoken=dict(role="user",content="Pour demain. "*70)
+        tool=[dict(type="function_call",call_id="a"),dict(type="function_call_output",call_id="a",output="OK")]
+        entries=[("latest",tool),("spoken",[spoken])]
+        budget=len(encode([spoken,*tool]).encode())
+        self.assertEqual(agent_context.pack(entries,budget=budget),(entries,False))
+
+
     def test_busy_thread_preserves_other_recent_conversations_then_fills_by_time(self):
         group=observation(1,"group:5")
         meet=observation(2,None,source="meet_calls")

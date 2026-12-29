@@ -1,6 +1,7 @@
 """Select a shared private window from the agent's approved local observations."""
 from collections import Counter
 from typing import NamedTuple
+from unicodedata import category
 
 from . import agent_observation_turn as attention
 from .agent_store import encode
@@ -120,7 +121,11 @@ def _excerpt(text):
         if len(lines)>1:
             return part.removesuffix(lines[-1]).rstrip() if first else part.removeprefix(lines[0]).lstrip()
         words=part.rsplit(None,1) if first else part.split(None,1)
-        return (words[0] if first else words[1]) if len(words)==2 else ""
+        if len(words)==2:
+            return words[0] if first else words[1]
+        # Some writing systems separate sentences with punctuation alone.
+        cuts=[i+1 for i,c in enumerate(part) if category(c)=="Po" and not c.isascii()]
+        return (part[:cuts[-1]] if first else part[cuts[0]:]) if cuts else ""
     raw=text.encode()
     start=edge(raw[:256].decode(errors="ignore"),True)
     end=edge(raw[-256:].decode(errors="ignore"),False)
@@ -142,36 +147,52 @@ def _short(value):
             return [dict(row,content=excerpt)]
 
 
-def pack(entries,*,budget=3600,keep_first=False):
-    """Pack in selection order. Return original handles and model-only representations."""
+def _cost(value):
+    # Call history groups are flattened into the same input array. Count
+    # one separator per row, without charging for their internal brackets.
+    size=len(encode(value).encode())
+    if isinstance(value,(tuple,list)):
+        return size-1 if value else 0
+    return size+1
+
+
+def pack(entries,*,budget=3600,limit=None,required=(),keep_first=False):
+    """Keep required positions intact, then fill available slots in priority order."""
     entries=list(entries)
-    sizes=[len(encode(value).encode())+1 for _,value in entries]
-    # The first byte and the per-entry separator also cover both array brackets.
-    if sum(sizes)+1<=budget:
+    sizes=[_cost(value) for _,value in entries]
+    # The first byte and the per-entry separators cover both array brackets.
+    if sum(sizes)+1<=budget and (limit is None or len(entries)<=limit):
         return entries,False
-    # Reserve readable sources before expanding the newest ones. An active
-    # question / tool continuation always stays intact. Nothing is rewritten
-    # in history and an excerpt never counts as a model-authored reflection.
-    available=budget-1
-    selected={}
+    # Reserve the current request and its continuation before considering
+    # older history, even when other events arrived between them.
+    reserved=set(required)
+    if entries and keep_first:
+        reserved.add(0)
+    available=budget-1-sum(sizes[i] for i in reserved)
+    selected={i:entries[i][1] for i in reserved}
     for index,(_,value) in enumerate(entries):
-        if index==0 and keep_first:
-            available-=sizes[index]
-            selected[index]=value
+        if limit is not None and len(selected)>=limit:
+            break
+        if index in reserved:
             continue
         short=_short(value)
-        size=len(encode(short).encode())+1 if short else sizes[index]
+        size=_cost(short) if short else sizes[index]
         if size<=available:
             selected[index]=short or value
             available-=size
-    for index,value in selected.items():
-        original=entries[index][1]
+    # Restore full passages where they fit. Skipped records do not take a
+    # slot and excerpts never replace the originals in the agent's history.
+    result=[]
+    for index in sorted(selected):
+        handle,original=entries[index]
+        value=selected[index]
         if value is not original:
-            extra=sizes[index]-len(encode(value).encode())-1
+            extra=sizes[index]-_cost(value)
             if extra<=available:
-                selected[index]=original
+                value=original
                 available-=extra
-    return [(entries[i][0],value) for i,value in selected.items()],True
+        result.append((handle,value))
+    return result,True
 
 
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),

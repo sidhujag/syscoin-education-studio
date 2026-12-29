@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import uuid
 
 from . import client_dialogue, client_live, agent_call_memory, agent_context
+from .agent_store import encode
 
 
 # Anam Director Notes vocabulary for text-driven Cara 4 sessions. The
@@ -112,6 +113,7 @@ def _choice(item, output):
 class Conversation:
     """One full-duplex media session and at most one streaming text reply."""
     question = ""
+    _request = _result = None
 
     def __init__(self, client, avatar, media, *, speaker=None, duration=None):
         import anam
@@ -246,6 +248,8 @@ class Conversation:
                 output=agent_call_memory.OUTPUT_PARTIAL
             final=_caption(output,key,value,start,end)
         self.turn += 1
+        self.question = ""
+        self._request = self._result = None
         if self.reply and not self.reply.done() and self.reply is not asyncio.current_task():
             if output == agent_call_memory.OUTPUT_INTERRUPTED and self.preparing is None and not self.playback:
                 # Keep at most one unspoken request for its usage receipt.
@@ -297,7 +301,8 @@ class Conversation:
         start = self.heard if self.heard is not None else end
         self.heard = self.ended = self.onset = None
         self.question = value[:2000]
-        self.history.append([dict(role="user",content=value)])
+        self._request = [dict(role="user",content=value)]
+        self.history.append(self._request)
         if final:
             await self._enqueue(final)
         await self._enqueue(_caption(agent_call_memory.INPUT_COMPLETE,key,value,start,end))
@@ -475,7 +480,21 @@ class Conversation:
         # Keep the stable identity prefix and recent complete exchanges. A
         # screen is a disposable input to this request, never call history.
         items = list(self.config["input"])
-        recent,pressure=agent_context.pack(enumerate(reversed(self.history)),budget=64000,keep_first=True)
+        groups = list(reversed(self.history))
+        required = []
+        # Preserve the exact turn, even after intervening room updates have
+        # pushed its groups out of the bounded deque. Equal words can belong
+        # to different speakers and different turns.
+        for anchor in (self._result, self._request):
+            if anchor is None:
+                continue
+            index = next((i for i, group in enumerate(groups) if group is anchor), len(groups))
+            if index == len(groups):
+                groups.append(anchor)
+            required.append(index)
+        prefix = len(encode(items).encode()) - 1 if items else 0
+        recent,pressure=agent_context.pack(enumerate(groups),budget=64000-prefix,
+                                           required=required,keep_first=not required)
         for _,group in reversed(recent):
             items.extend(group)
         if self.image:
@@ -630,6 +649,8 @@ class Conversation:
                     row["_chat_event"]=int(chat[1])
                 self.history.append([row])
                 if invite:
+                    self.question = ""
+                    self._request, self._result = self.history[-1], None
                     self.answer()
             if key := event.get("event_id"):
                 await self._enqueue(SimpleNamespace(type="session.thinking.appended", client_event_id=key))
@@ -646,7 +667,8 @@ class Conversation:
                 # A view is usable once, for the request that asked to see it.
                 self.image = result
                 result = dict(result, output="Previously viewed a presentation. Request a fresh view if needed.")
-            self.history.append([item, result])
+            self._result = [item, result]
+            self.history.append(self._result)
             self.continue_turn = turn
         elif kind == "response.create":
             if self.continue_turn == self.turn:

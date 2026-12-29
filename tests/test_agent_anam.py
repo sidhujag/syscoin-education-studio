@@ -89,6 +89,41 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items[-1],dict(role="user",content="When should we meet?"))
         self.assertEqual([group[0] for group in list(self.live.history)[:10]],original)
 
+    async def test_active_speech_survives_multiple_tools_and_interleaved_room_updates(self):
+        await self.start()
+        self.live.config["input"]=[dict(role="developer",content="Session guide. "*50)]
+        question="Please read the notes. "*26+"Wait for my decision. "+"Check the date. "*26
+        result="Summary of the work. "*320
+        def context(query,keys):
+            self.assertIn(query,(question,"Start a different task."))
+            return "",set(keys),lambda:("",set(keys))
+        self.live.private_input_context=context
+        self.replies.extend([[tool("one")],[tool("two")],[],[]])
+        for i in range(13):
+            self.live.history.append([dict(role="user",content=f"Earlier {i}. "+result)])
+        await self.hear(question)
+        await self.live.reply
+        for i,cid in enumerate(("one","two")):
+            answer=dict(type="function_call_output",call_id=cid,output=result)
+            await self.live.send_current_tool(dict(type="response.item.create",item=answer))
+            for n in range(1 if not i else 98):
+                await self.live.send(dict(type="session.thinking.append",
+                                          content=f"Room {n}. "+"An update arrived. "*55))
+            await self.live.send(dict(type="response.create"))
+            await self.live.reply
+            items=self.requests[-1]["input"]
+            self.assertLessEqual(len(json.dumps(items,ensure_ascii=False,separators=(",",":")).encode()),64000)
+            self.assertEqual(items.count(dict(role="user",content=question)),1)
+            self.assertEqual(items[0],self.live.config["input"][0])
+            self.assertEqual(items[items.index(answer)-1]["call_id"],cid)
+            self.assertLess(items.index(dict(role="user",content=question)),items.index(answer))
+            self.assertIn("Room ",items[-1]["content"])
+        await self.hear("Start a different task.",key="second")
+        await self.live.reply
+        self.assertNotIn(question,str(self.requests[-1]["input"]))
+        self.assertNotIn(answer,self.requests[-1]["input"])
+
+
     async def test_terminal_drains_full_admitted_queue_without_dropping_input(self):
         await self.start()
         await self.session.data("speechText",message_id="admitted",role="user",

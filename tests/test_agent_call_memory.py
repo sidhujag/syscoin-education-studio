@@ -29,6 +29,32 @@ class CallMemory(IsolatedAsyncioTestCase):
         record=self.f.record(agent,channel=channel,content=digest(packet))
         return agent_live.reserve(self.f.f.fleet,cfg or self.f.cfg,record,packet=packet)
 
+    async def test_previous_forwarding_receipts_survive_reopen_retry_and_discard(self):
+        grant=self.open(channel="Meet")
+        sid="existing-room"
+        grant.dispatch()
+        grant.settle({"session_id":sid},final=False)
+        grant.begin_observer(sid)
+        event=dict(type=agent_call_memory.MEET_TEXT,event_id="earlier",start_ms=0,end_ms=0,delta="Room update.")
+        grant.remember_captions(sid,[event])
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE agent_private_captions SET role='context' WHERE event='text:earlier'")
+            old,=attention.observations(db,self.agent,["meet_calls"],limit=8)
+            self.assertEqual(old["body"]["speech"],"context_sent")
+            selector=dict(open=[old["id"]],cursor="",query="")
+            page,pin=agent_recall.capture_page(db,self.agent,selector)
+        grant.remember_captions(sid,[event,dict(event,event_id="current")])
+        with self.agent.store() as db:
+            self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),page)
+            items=attention.observations(db,self.agent,["meet_calls"],limit=8)
+            self.assertCountEqual([i["body"]["speech"] for i in items],["context_sent","context_received"])
+        self.agent.consume_observations([old["id"]],retain=False)
+        grant.remember_captions(sid,[event])
+        self.assertFalse(self.agent.open_observations([old["id"]])["items"])
+        with self.assertRaises(ValueError):
+            grant.remember_captions(sid,[dict(event,delta="Different room update.")])
+
+
     async def test_capture_arrival_times_survive_delayed_batch_and_duplicate(self):
         grant=self.open()
         sid="arrival-times"
@@ -547,7 +573,7 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertTrue(updated)
             self.assertNotEqual(updated,pin)
             self.assertEqual([r[0] for r in db.execute("SELECT role FROM agent_private_captions ORDER BY rowid")],
-                             ["draft_interrupted","context","context"])
+                             ["draft_interrupted","room_input","room_input"])
         self.agent.consume_observations([item["id"]],retain=False)
         grant.remember_captions(sid,[interrupted],admitted=True)
         self.assertFalse(self.agent.open_observations([item["id"]])["items"])
@@ -729,7 +755,7 @@ class CallMemory(IsolatedAsyncioTestCase):
                                          WHERE ticket=? ORDER BY rowid""",(grant.ticket,)).fetchall()
                     self.assertEqual(len(rows),5)
                     self.assertIn(("same","user",speech.delta),[tuple(r) for r in rows])
-                    self.assertIn(("text:same","context",keyed["content"]),[tuple(r) for r in rows])
+                    self.assertIn(("text:same","room_input",keyed["content"]),[tuple(r) for r in rows])
                     self.assertIn(("draft","draft",draft.delta),[tuple(r) for r in rows])
                     repeated=[r["event"] for r in rows if r["body"]==unkeyed["content"]]
                     self.assertEqual(len(set(repeated)),2)
@@ -828,7 +854,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.agent.store() as db:
             rows=db.execute("SELECT ticket,event,role,body FROM agent_private_captions").fetchall()
             self.assertEqual([tuple(row) for row in rows],
-                             [(grant.ticket,"text:not-sent","context","Unsent meeting text")])
+                             [(grant.ticket,"text:not-sent","room_input","Unsent meeting text")])
 
     async def test_meet_renderer_closing_keeps_only_received_context(self):
         from studio.agent_anam import Conversation
@@ -863,7 +889,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.agent.store() as db:
             rows=db.execute("SELECT ticket,event,role,body,start,end FROM agent_private_captions").fetchall()
             self.assertEqual([tuple(row) for row in rows],
-                             [(grant.ticket,"text:late","context","Text too late for this meeting",0,0)])
+                             [(grant.ticket,"text:late","room_input","Text too late for this meeting",0,0)])
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
 
     async def test_local_attention_sources_separate_exact_call_and_meet_receipts(self):

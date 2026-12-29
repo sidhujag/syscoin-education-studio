@@ -116,15 +116,16 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         # provider caption IDs and forwarded client event IDs cannot collide.
         if forwarded:
             event_id="text:"+event_id
-        values=(scope(record),"context" if forwarded else _ROLES[kind],start,end,body)
+        # Older receipts used different roles. Match exact retries, but
+        # leave the stored originals and their evidence pins untouched.
+        values=(scope(record),"room_input" if forwarded else _ROLES[kind],start,end,body)
+        original_role={"draft":"assistant","room_input":"context"}.get(values[1])
         if _has_dispositions(db) and (prior:=db.execute(
                 "SELECT stamp,retained FROM agent_caption_dispositions WHERE ticket=? AND event=?",
                 (record["ticket"],event_id)).fetchone()) and not prior["retained"]:
             stamps={digest(list(values))}
-            if values[1]=="draft":
-                # Earlier output observations have the same unconfirmed role,
-                # even if the stored receipt called it assistant.
-                stamps.add(digest([values[0],"assistant",*values[2:]]))
+            if original_role:
+                stamps.add(digest([values[0],original_role,*values[2:]]))
             if client_live.rendered_id(call["model"]) and kind in (*RENDERER_OUTPUTS,client_live.OUTPUT_DRAFT):
                 # The body was erased, but its exact prior role/timing and
                 # content stamp remain. An update cannot resurrect it.
@@ -142,8 +143,8 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         old=db.execute("""SELECT scope,role,start,end,body FROM agent_private_captions
                        WHERE ticket=? AND event=?""",(record["ticket"],event_id)).fetchone()
         original=tuple(old)
-        if original[1]=="assistant":
-            original=(original[0],"draft",*original[2:])
+        if original[1]==original_role:
+            original=(original[0],values[1],*original[2:])
         if original!=values:
             # Only the actor-local Anam adapter may advance a single exact
             # cumulative message. Preserve its first observed time; changing
@@ -187,7 +188,7 @@ def _receipt_filter(db):
     """The original relay qualifies received input and own drafts at capture."""
     # An admitted room update is received context even when the other tile's
     # audio was suppressed. Its zero timestamps never qualify it as speech.
-    received="(o.role IN ('user_complete','user_partial','context') OR (o.role='user' AND o.end>o.start))"
+    received="(o.role IN ('user_complete','user_partial','context','room_input') OR (o.role='user' AND o.end>o.start))"
     valid=" AND (o.role!='user' OR o.end>o.start)"
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
         # A worker can stop before writing a terminal. Expiry and voice
@@ -504,8 +505,8 @@ def live_context(grant,query="",seen=None):
             if already and (not isinstance(seen,dict) or seen[item["id"]] in (None,item["body_stamp"])):
                 continue
             eligible.append((item,agent_context.payload(item)))
-        selected,reduced=agent_context.pack(eligible[:8])
-        if reduced or len(eligible)>8:
+        selected,reduced=agent_context.pack(eligible,limit=8)
+        if reduced:
             omitted=True
             complete=False
         withdrawn=list(dict.fromkeys(withdrawn))

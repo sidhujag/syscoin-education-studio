@@ -155,8 +155,11 @@ def _call_body(original):
         from . import agent_call_memory
         agent_call_memory.output_status(body,body["role"],body["start"],body["end"])
         body.update(role="draft",speech="playback_unconfirmed")
-    elif body["role"]=="context":
-        body["speech"]="context_received"
+    elif body["role"] in ("context","room_input"):
+        # Earlier forwarded rows were recorded after send. A new room
+        # input is observed at ingress, independent of provider delivery.
+        body["speech"]="context_sent" if body["role"]=="context" else "context_received"
+        body["role"]="context"
     if not _safe_prose([body["text"]]) or len(agent_store.encode(body).encode())>_MAX_BYTES-512:
         return dict(id=original["id"],withheld=True)
     return body

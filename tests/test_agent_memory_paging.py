@@ -681,6 +681,7 @@ class IterativePageRecoveryCases:
             page,pin=capture(db,agent,lookup)
             self.assertTrue(page["items"][0]["excerpt"])
             selected["view"]=pin.pop("view")
+            self.assertEqual(pin.pop("ranking"),6)
             return page,pin
         def old_restore(db,agent,lookup,pin,**options):
             # The original generic query produced the same excerpt before

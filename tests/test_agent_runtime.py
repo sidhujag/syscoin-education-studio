@@ -269,7 +269,7 @@ class Personal(TestCase):
         self.person.remember("Merge mining was discussed.")
         generic = self.person.remember("Explain proof of work separately.")
         reopened = Agent(self.file)
-        for query, expected in (("proof of work",[generic,scattered,english]),
+        for query, expected in (("proof of work",[generic,english,scattered]),
                                 ("prueba de trabajo",[spanish]),("PoW",[]),("AuxPoW",[])):
             self.assertEqual([m["id"] for m in reopened.recall(query)], expected)
 

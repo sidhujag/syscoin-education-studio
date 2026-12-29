@@ -14,23 +14,24 @@ CASES = [dict(input=t, output=t) for t in ("private checker 1117", "private chec
 
 
 class ReceiptAccounting(TestCase):
-    def test_only_peer_claims_discard_execution_telemetry(self):
-        from studio.org_peer_methods import _record
-        db, inputs, request = Mock(), ["input digest"], ("ref","signature","goal")
-        result = dict(id="tool",version=1,ok=False,calls=1,executions=1,fuel=74,elapsed_ns=85)
-        for phase in ("regression","transfer","baseline","review","run"):
-            trial = dict(result,fresh_ok=True) if phase=="review" else result
-            with self.subTest(phase=phase), patch.object(org_expenses,"record") as bill:
-                receipt = _record(db,"reviewer",7,request,phase,inputs,trial)
-                self.assertEqual(receipt,dict(trial,usage_ref="ref"))
-                self.assertEqual(json.loads(db.execute.call_args.args[1][7]),receipt)
-                bill.assert_called_once_with(db,7,objective="goal",kind="tools",usage_ref="ref",
-                                             actor="reviewer",state="completed" if phase=="review" else "failed")
+    def test_recording_a_review_never_reports_hosted_execution(self):
+        from studio.org_peer_methods import _record_review
+        db = Mock()
+        card = dict(id="peer-1", version=1, digest=digest("submission"))
+        report = dict(stamp=digest(card), inputs=[digest("private input")], ok=False)
         with patch.object(org_expenses,"record") as bill:
-            receipt = _record(db,"reviewer",7,request,"peer_review",inputs,result)
+            receipt = _record_review(db, "reviewer", 7, card, report)
             bill.assert_not_called()
-            self.assertEqual(receipt,dict(result,usage_ref="ref",inputs_sha256=agent_wasm.digest(inputs),
-                                          calls=0,executions=0,fuel=0,elapsed_ns=0))
+        row = db.execute.call_args.args[1]
+        self.assertEqual(row[:5], (receipt["usage_ref"], "reviewer", "peer-1", 1, "peer_review"))
+        self.assertTrue(row[0].startswith("peer-review:"))
+        self.assertEqual(json.loads(row[6]), report["inputs"])
+        self.assertEqual(json.loads(row[7]), receipt)
+        self.assertEqual(receipt["inputs_sha256"], agent_wasm.digest(report["inputs"]))
+        self.assertNotIn("inputs",receipt)
+        self.assertFalse(receipt["ok"])
+        for field in ("calls","executions","fuel","elapsed_ns"):
+            self.assertEqual(receipt[field], 0)
 
 
 class PrivateExamples(TestCase):

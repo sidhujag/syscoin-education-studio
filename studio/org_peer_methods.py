@@ -2,7 +2,7 @@
 from contextlib import closing
 import json
 
-from . import agent_peer_tools, agent_skill, agent_tools, agent_wasm, org_expenses, org_peer_tasks, org_tool_review, org_store as store
+from . import agent_peer_tools, agent_skill, agent_tools, agent_wasm, org_peer_tasks, org_tool_review, org_store as store
 from .agent_store import digest
 from .agent_release import release_parts
 
@@ -26,17 +26,15 @@ def install(db):
     db.execute("CREATE INDEX IF NOT EXISTS agent_tool_actor_audit ON agent_tool_decisions(actor)")
 
 
-def _record(db, actor, now, request, phase, inputs, result):
-    ref, signature, goal = request
-    response = dict(result, usage_ref=ref)
-    if phase=="peer_review":
-        # The reviewer ran the checks privately. No hosted execution occurred.
-        response.update(inputs_sha256=agent_wasm.digest(inputs),calls=0,executions=0,fuel=0,elapsed_ns=0)
-    elif result.get("assessment") != "examples":
-        org_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
-                            state="completed" if result.get("fresh_ok", result["ok"]) else "failed")
+def _record_review(db, actor, now, card, report):
+    """Save a worker's report with the reviewed version. Studio performed no runs."""
+    ref = "peer-review:" + digest([actor, report["stamp"]])
+    response = dict(report, id=card["id"], version=card["version"], digest=card["digest"],
+                    usage_ref=ref, calls=0, executions=0, fuel=0, elapsed_ns=0)
+    inputs = response.pop("inputs")
+    response["inputs_sha256"] = agent_wasm.digest(inputs)
     db.execute("INSERT INTO agent_tool_runs VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-               (ref, actor, result["id"], result["version"], phase, signature,
+               (ref, actor, card["id"], card["version"], "peer_review", digest([card, report]),
                 agent_wasm.canonical(inputs), agent_wasm.canonical(response), agent_wasm.digest(response), now))
     return response
 
@@ -337,11 +335,7 @@ def decide(board, entry, stamp, decision, *, report=None, reason=""):
         if card["state"]!="pending":
             raise store.Conflict("This version has already been checked.")
         agent_peer_review.validate(report,stamp,selected["artifact"])
-        request = agent_tools._request(actor,scope.goal,"peer-review/"+checksum+"/"+str(entry),
-                                       "peer_review",[card,report])
-        check = dict(report,id=card["id"],version=card["version"],digest=checksum)
-        inputs = check.pop("inputs")
-        result = _record(db,actor,now,request,"peer_review",inputs,check)
+        result = _record_review(db,actor,now,card,report)
         state = "checked" if result["ok"] else "rejected"
         decision = state
         proof = agent_wasm.digest(result)

@@ -1108,6 +1108,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
       answers?.();
+      // A read started before hiding can replace a private editor. Recheck
+      // the channel on return even when its revision has not changed.
+      if(document.hidden&&answers)retryEarlier=true;
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
       write.el.hidden=false;write.sync();

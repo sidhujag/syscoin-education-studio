@@ -721,7 +721,8 @@ export function createApps(host){
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView,matchFocus;
   const installs=new Map();
   const current=()=>stack.at(-1);
-  const valid=o=>!document.hidden&&(!host.current||host.current(o));
+  const currentSource=o=>!host.current||host.current(o);
+  const valid=o=>!document.hidden&&currentSource(o);
   const live=token=>token===serial&&!!current()&&valid(origin);
   const message=e=>e?.status>=400&&e.status<500?e.message:"Couldn’t load this right now. Check your connection and try again.";
   const definite=e=>e?.status>=400&&e.status<500&&e.status!==408;
@@ -3255,8 +3256,9 @@ export function createApps(host){
     }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
-    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
-      (valid(bound)||sameInlineSource(slot,bound));
+    const attached=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
+      (currentSource(bound)||sameInlineSource(slot,bound));
+    const mounted=()=>!document.hidden&&attached();
     for(const action of choices){
       const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
@@ -3268,9 +3270,9 @@ export function createApps(host){
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
     render.confirmQuestion=scope=>{
       render.confirmed=scope;
-      // A refusal can arrive in a background tab. Recover it only after a
-      // fresh read confirms the same question in a visible, authorized row.
-      if(answer?.refusal&&!editing&&mounted()){restoreAnswer(answer);render();}
+      // A background redraw can replace the row. Show retained inputs only
+      // after a fresh read confirms the same question in a visible reader.
+      if(answer?.draft&&!answer.sending&&!editing&&mounted()){restoreAnswer(answer);render();}
     };
     render.confirmQuestion(questions.get(c.event));
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
@@ -3283,7 +3285,7 @@ export function createApps(host){
       render.restoreAnswer=restored=>{if(!answer)restoreAnswer(restored);};
     }
     render.refresh=next=>{
-      if(!mounted()||projection!==responseProjection(next))return false;
+      if(!attached()||projection!==responseProjection(next))return false;
       // The full reader may outlive its inline launcher. A successful
       // read also confirms a reused editor, including receipt-only changes.
       render.confirmQuestion(questions.get(c.event));
@@ -3304,7 +3306,7 @@ export function createApps(host){
       const index=choices.findIndex(action=>action.id===restored.action),context=host.origin(slot);
       // A passive repaint can replace the row while its send is in flight.
       // The exact reader keeps the answer but displays no submitted fields.
-      if(!restored.draft||index<0||!mounted()||bound.readOnly||context.readOnly||!c.can_respond||
+      if(!restored.draft||index<0||!attached()||bound.readOnly||context.readOnly||!c.can_respond||
          restored.revision!==context.revision||restored.revision!==bound.revision||restored.projection!==projection){
         if(answer===restored)answer=null;
         dropResponse(view);return;
@@ -3312,6 +3314,8 @@ export function createApps(host){
       if(restored.sending){
         if(votes.get(c.event)?.response===restored)answer=restored;
         else dropResponse(view);
+      }else if(document.hidden){
+        answer=restored;render();
       }else choose(c.actions[index],buttons[index],restored);
     }
     function focus(control,reveal=true){
@@ -3373,7 +3377,7 @@ export function createApps(host){
       function draw(){
         if(own&&!answer.draft){answer=null;dropResponse(view);}
         if(own&&answer?.refusal&&!document.hidden)restoreAnswer(answer);
-        const blocked=!!job&&!job.done||!!answer?.refusal&&!editing;
+        const blocked=!!job&&!job.done||!!answer?.draft&&!editing;
         buttons.forEach(b=>{
           setButtonDestination(b,blocked);
           b.disabled=!c.can_respond||blocked;

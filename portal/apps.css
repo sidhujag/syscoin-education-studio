@@ -133,6 +133,10 @@
 .ap-settings[open]{padding:0 8px 8px;background:#182822;border-radius:11px}
 .ap-settings[open] summary{padding-inline:0}
 .ap-settings .ap-hint{margin:6px 0 10px}
+.ap-setting-copy{display:grid;min-width:0}
+.ap-setting-copy>span,.ap-setting-copy::after{grid-area:1/1;min-width:0;align-self:center}
+.ap-setting-copy::after{content:attr(data-alternate);visibility:hidden;pointer-events:none}
+.ap-follow .ap-setting-copy{pointer-events:none}
 .ap-settings button+.ap-hint{margin-top:18px}
 .ap-settings .ap-btn.ap-link{color:#ffc49a;padding-left:0}
 .ap-turnoff{display:grid;gap:10px;grid-template-columns:minmax(0,1fr)}

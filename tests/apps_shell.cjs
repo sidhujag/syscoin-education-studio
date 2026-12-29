@@ -3982,20 +3982,21 @@ test("App preference · reading above a pending save survives "+result,async t=>
   assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
 });
 
-for(const [role,width] of [["owner",320],["owner",1180],["participant",320],["participant",1180]])
+for(const role of ["owner","participant"])
+for(const [width,height,large] of [[320,240],[1180,240],[360,600,true]])
 for(const result of ["saved","lost reply"])
-for(const input of ["Tab","click","held press","change while pressed"])
+for(const input of large?["change while pressed","reverse while pressed"]:["Tab","click","held press","change while pressed"])
 test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+result+
-  (input==="Tab"?"":" · "+input),async t=>{
-  const {p,dm,pick,app,channel,requests,writes,state}=await mount(t,{role,width,height:240});
-  const initial=input==="held press",label=on=>on?"Unfollow updates":"Follow updates";
+  (input==="Tab"?"":" · "+input)+(large?" at 2×":""),async t=>{
+  const {p,dm,pick,app,channel,requests,writes,state}=await mount(t,{role,width,height});
+  const initial=input==="held press"||input==="reverse while pressed",label=on=>on?"Unfollow updates":"Follow updates";
   app.preference_stamp="reviewed";app.subscribed=initial;
   if(role==="owner")await dm();
   await pick(role==="owner"?"#send":".ph-main");
   const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),follow=button(panel,label(initial));
-  assert.equal(await panel.evaluate(el=>el.matches(":modal")),width===320);
+  assert.equal(await panel.evaluate(el=>el.matches(":modal")),width<600);
   await panel.locator(".ap-settings summary").press("Enter");
-  if(role==="participant")await enlargeComposerText(p,1.5,".apps-host .ap-settings");
+  if(!large&&role==="participant")await enlargeComposerText(p,1.5,".apps-host .ap-settings");
   const saves=[],held=Promise.withResolvers(),before=requests.length;
   t.after(()=>held.resolve());
   await p.route("**/api/studio?op=apps",async route=>{
@@ -4009,6 +4010,12 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
   await follow.press("Enter");
   const notice=panel.locator(".ap-follow + [role=status]:focus");
   await notice.filter({hasText:/Saving/}).waitFor();
+  if(large){
+    await enlargeComposerText(p,2,".apps-host .ap-settings");
+    // A tall pane can start at the top. Read the enlarged notice first
+    // so the wheel below really does scroll away from it on both engines.
+    await notice.scrollIntoViewIfNeeded();
+  }
   const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   async function wheel(view,distance){
     await p.mouse.move(view.x+20,view.y+view.height/2);
@@ -4042,7 +4049,7 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
   }
   await changeFollowing(initial);
   const reading=await pane.evaluate(el=>[el.scrollTop,el.querySelector(".ap-follow + [role=status]:focus")?.textContent]);
-  if(result==="lost reply"){
+  if(result==="lost reply"&&!large){
     await resizeViewport(p,width===320?1180:320,240);
     await paint();
     assert.equal(await panel.evaluate(el=>el.matches(":modal")),width!==320);
@@ -4070,7 +4077,7 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     const point=await disable.evaluate(hit);assert.ok(point.inside);
     // A refresh already in flight can finish even during a short press.
     let release,refreshed;
-    if(input==="change while pressed"){
+    if(input.endsWith("while pressed")){
       const started=Promise.withResolvers();
       release=Promise.withResolvers();t.after(()=>release.resolve());
       state.hook=async request=>{
@@ -4087,8 +4094,12 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
       await p.mouse.down();await paint();
       if(release){
         assert.deepEqual(await disable.evaluate(hit),point);
+        const rowHeights=()=>panel.locator(".ap-follow, .ap-follow + [role=status]").evaluateAll(
+          rows=>rows.map(el=>el.getBoundingClientRect().height));
+        const heights=await rowHeights();
         release.resolve();await refreshed;
         assert.equal(await panel.locator(".ap-follow + [role=status]").textContent(),status(!initial));
+        assert.deepEqual(await rowHeights(),heights);
       }
       assert.deepEqual(await disable.evaluate(hit),point);
       await p.mouse.up();

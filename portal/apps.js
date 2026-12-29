@@ -1118,19 +1118,30 @@ export function createApps(host){
     pin.classList.add("ap-pin");showPin(pin,app);
     top.querySelector(".ap-size").before(pin);
   }
+  // Sharing one grid cell lets both wordings size the row at the reader's
+  // current font and width. Only the current value is real text.
+  function settingText(control,text,alternate){
+    if(!alternate){control.textContent=text;return;}
+    if(control.textContent===text&&control.firstElementChild?.dataset.alternate===alternate)return;
+    const copy=node("span","ap-setting-copy");
+    copy.dataset.alternate=alternate;
+    copy.append(node("span","",text));
+    control.replaceChildren(copy);
+  }
   function showFollow(follow,app){
     setButtonDestination(follow,!!app.subscribed);
     follow.dataset.returnKey=app.subscribed?"unfollow":"follow";
-    const label=app.subscribed?"Unfollow updates":"Follow updates";
-    if(follow.textContent!==label)follow.textContent=label;
+    const label=on=>on?"Unfollow updates":"Follow updates";
+    settingText(follow,label(app.subscribed),label(!app.subscribed));
   }
   function followStatus(app){
-    return !app.subscribed?"No longer following.":app.native?
+    const status=on=>!on?"No longer following.":app.native?
       "Following new changes privately.":"Following shared updates.";
+    return [status(app.subscribed),status(!app.subscribed)];
   }
   function syncPreferences(app){
     const pin=top.querySelector(".ap-pin"),follow=main.querySelector(".ap-follow");
-    function refreshNotice(control,text){
+    function refreshNotice(control,text,alternate){
       const note=control.nextElementSibling;
       if(control.disabled||note?.getAttribute("role")!=="status")return;
       // A press can move focus before the next read finishes. Keep the
@@ -1138,7 +1149,7 @@ export function createApps(host){
       // row above the control being pressed. Only follow focused text.
       const visible=note===document.activeElement&&main.contains(note)&&elementPlacement(note)?.full;
       delete note.dataset.returnKey;
-      note.textContent=text;
+      settingText(note,text,alternate);
       if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
       // Tab retires the keyboard anchor. A pointer press or dock
       // transfer can also blur it, without ending the interaction.
@@ -1154,7 +1165,7 @@ export function createApps(host){
       showPin(pin,app);
     }
     if(follow){
-      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))refreshNotice(follow,followStatus(app));
+      if(follow.dataset.returnKey!==(app.subscribed?"unfollow":"follow"))refreshNotice(follow,...followStatus(app));
       showFollow(follow,app);
     }
   }
@@ -1875,17 +1886,17 @@ export function createApps(host){
     let removeInfo=false;
     const onStatus=()=>document.hasFocus()&&document.activeElement===info;
     const inView=()=>elementPlacement(info)?.full;
-    function feedback(text){
+    function feedback(text,alternate){
       // Check the old notice before the response changes its height. The
       // button can still peek into the pane after the reader scrolls away.
       const follow=main.contains(info)&&onStatus()&&inView();
-      info.textContent=text;
+      settingText(info,text,alternate);
       if(follow)info.scrollIntoView({block:"nearest",behavior:"instant"});
     }
     // A matching read after a lost response confirms exactly the same
     // choice. Keep the same feedback and keyboard position in both cases.
     function confirmed(){
-      if("subscribed" in values)feedback(followStatus(app));
+      if("subscribed" in values)feedback(...followStatus(app));
       else removeInfo=true;
     }
     // Activation moves focus to the status before the browser necessarily

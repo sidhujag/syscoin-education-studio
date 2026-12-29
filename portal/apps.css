@@ -280,8 +280,9 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   max-width:60%;text-align:right;
   font:12px/1.25 var(--mono);color:var(--ap-note);
 }
-/* Measure the cap in each label's own character size, retaining chart space. */
-.ap-range>span{max-width:max(34cqi,min(60cqi,10ch))}
+/* Give a seven-character signed decimal room at large type while longer
+   extrema retain the half-width chart budget at ordinary enlarged sizes. */
+.ap-range>span{max-width:max(34cqi,min(50cqi,10ch),min(60cqi,7ch))}
 .ap-range:has(:only-child){justify-content:center}
 :is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{
   flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;

@@ -8,7 +8,8 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 const ordinary=['+123.45','-123.45'],long=['+123456789012345.67890123456789','-123456789012345.67890123456789'];
-for(const width of [280,320,480])for(const scale of [1,2,3])for(const inherited of [true,false])for(const forcedColors of ['none','active'])
+const scientific=['+1.7976931348623157e+308','-1.7976931348623157e+308'];
+for(const width of [280,296,320,480])for(const scale of [1,2,3])for(const inherited of [true,false])for(const forcedColors of ['none','active'])
 test('Plot numeric labels '+width+'px '+scale+'× '+(inherited?'range':'label')+' '+forcedColors,async t=>{
   const page=await browser.newPage({viewport:{width:Math.max(320,width),height:340},offline:true,serviceWorkers:'block',forcedColors});
   t.after(()=>page.close());
@@ -49,5 +50,12 @@ test('Plot numeric labels '+width+'px '+scale+'× '+(inherited?'range':'label')+
   const extreme=await measure(long);common(extreme,long);
   assert.ok(extreme.readings.every(r=>r.lines>1),JSON.stringify(extreme));
   assert.equal(extreme.height,normal.height,'Long labels must not stretch the chart');
+  // Keep the established half-plot chart allocation for extreme labels at
+  // ordinary and twice-enlarged text, including a 270px plot. The seven-
+  // character cap permits extra room only when the larger type needs it.
+  const exponent=await measure(scientific);common(exponent,scientific);
+  if(scale<=2)for(const result of [extreme,exponent])
+    assert.ok(result.chart>=result.plot/2-result.gap-.6,JSON.stringify(result));
+  assert.equal(exponent.height,normal.height);
   assert.deepEqual(requests,[]);
 });

@@ -750,6 +750,15 @@ export function createApps(host){
     if(document.activeElement===document.body&&control?.isConnected&&!document.hidden)
       control.focus({preventScroll:true});
   }
+  // A short pane may not fit both the control and its scroll margins.
+  // Move just this pane, and only far enough to uncover the control.
+  function revealInPane(control,pane){
+    if(!pane||!control.getClientRects().length)return;
+    const rect=control.getBoundingClientRect(),box=pane.getBoundingClientRect();
+    const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+    if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
+    else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
+  }
   function dropResponse(view){
     view?.responseDraft?.draft.clear();
     if(view)delete view.responseDraft;
@@ -1253,6 +1262,13 @@ export function createApps(host){
     const headerFocus=top.contains(active)?active.dataset.panelControl:null;
     paint(true,replace,{headerFocus,refusal});
   }
+  function setPanelHeading(title,v){
+    // A saved publication route identifies the author by ID. Resolve its
+    // current roster label on Back and on a live rename, without a new read.
+    const person=v.author&&host.members?.()?.get(v.author);
+    const text=person?"Published by "+memberDisplayName(host.memberLabel?.(v.author,person.name)||person.name):v.title;
+    if(title&&title.textContent!==text)title.textContent=title.title=text;
+  }
   function paint(returning=false,focus=true,{headerFocus,refusal}={}){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
@@ -1268,8 +1284,8 @@ export function createApps(host){
     const followRefusal=focus&&refusal&&refusal.contains(document.activeElement)&&elementPlacement(refusal)?.full;
     clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     if(bar.parentElement!==frame)frame.append(bar);
-    const title=node("h2","ap-heading",v.title);
-    title.tabIndex=-1;title.title=v.title;
+    const title=node("h2","ap-heading");
+    title.tabIndex=-1;setPanelHeading(title,v);
     if(v.app?.provider)title.dataset.provider=v.app.provider;
     const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
     size.classList.add("ap-size");size.dataset.panelControl="size";
@@ -1338,7 +1354,10 @@ export function createApps(host){
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
-          // Reinstating an offscreen focus must not undo a previous scroll.
+          // A resized pane or reordered results can move a visible control
+          // past its old offset. Keep a deliberately offscreen focus parked.
+          if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full)
+            revealInPane(control,control.closest(".ap-scroll,.ap-bar"));
           if(v.focusVisible===false)restoredOffscreen=control;
           try{control.focus({preventScroll:true});}
           finally{restoredOffscreen=null;}
@@ -1360,7 +1379,8 @@ export function createApps(host){
   function open(app=null,launcher,searchOnOpen=false){
     launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Find & apps",searchOnOpen},launcher);
   }
-  const find=(launcher,author,name)=>launch({kind:"directory",title:author?"Published by "+name:"Find in Studio",author,searchOnOpen:true},launcher);
+  const findView=author=>({kind:"directory",title:author?"Published references":"Find in Studio",author});
+  const find=(launcher,author)=>launch({...findView(author),searchOnOpen:true},launcher);
   const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
   function openApp(app,opening){
     const view={kind:"app",title:app.name,app};
@@ -1695,7 +1715,7 @@ export function createApps(host){
       const reveal=focused&&initial.focusVisible;
       const pane=direct.closest(".ap-scroll,.ap-bar");
       progressInStatus(info,"Opening…","Still opening…");
-      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus(pane);}
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealInPane(info,pane);}
       const scroll=pane?.scrollTop,statusScroll=body.scrollTop;
       let owned=focused&&document.activeElement===info;
       const abandon=()=>{owned=false;};
@@ -1722,7 +1742,7 @@ export function createApps(host){
         if(current()){
           const show=owned&&document.activeElement===info&&reveal&&pane?.scrollTop===scroll;
           info.textContent=message(e);
-          if(show)revealStatus(pane);
+          if(show)revealInPane(info,pane);
         }
       }
       finally{
@@ -1751,15 +1771,6 @@ export function createApps(host){
       pressedWhileDisabled=direct.disabled;
       if(pressedWhileDisabled)e.preventDefault();
     };
-    // The status may fall below a short pane even when the original
-    // control was completely visible. Move only its own scrollport.
-    function revealStatus(pane){
-      if(!pane||!info.getClientRects().length)return;
-      const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
-      const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
-      if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
-      else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
-    }
     function check(){
       if(direct.hidden)return;
       if(eligible()){updateLabel();return;}
@@ -1769,7 +1780,7 @@ export function createApps(host){
       info.textContent="This contact changed. Refresh results.";
       if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
       direct.hidden=true;
-      if(reveal&&document.activeElement===info)revealStatus(pane);
+      if(reveal&&document.activeElement===info)revealInPane(info,pane);
     }
     contactChecks.set(direct,check);
     return [direct,info];
@@ -1902,7 +1913,7 @@ export function createApps(host){
       if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
         row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
-      main.append(button("Published references",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
+      main.append(button("Published references",()=>push(findView(id)),"ap-link"));
       const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary",labelNode:label});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));
@@ -3499,6 +3510,7 @@ export function createApps(host){
           rows.find(row=>{const r=row.getBoundingClientRect();return r.bottom>top&&r.top<bottom;});
         if(marker)offset=marker.getBoundingClientRect().top-top;
       }
+      if(current()?.author)setPanelHeading(top.querySelector(".ap-heading"),current());
       for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
       if(marker&&body.contains(marker)&&document.activeElement===focused)

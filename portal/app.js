@@ -3730,7 +3730,7 @@ $("new-group").onclick=()=>{
 $("work-attention-open").onclick=()=>{if(owner()&&!retired&&view==="activity"&&!$("work-attention").hidden)$("open-inbox").click();};
 $("profile-methods").onclick=()=>{
   const p=roster.get(selected);
-  if(owner()&&!thread&&p)apps?.find($("profile-methods"),p.id,p.name);
+  if(owner()&&!thread&&p)apps?.find($("profile-methods"),p.id);
 };
 window.addEventListener("hashchange",navigate);
 // WebKit may scroll just the caret into view. Reveal the field on a

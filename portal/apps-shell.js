@@ -745,7 +745,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   check();panel.catalog().catch(()=>{});
   return {
-    composer,leave,check,earlier,find:(launcher,author,name)=>{if(alive())panel.find(launcher,author,name);},obscured:()=>full()||menu.open,
+    composer,leave,check,earlier,find:(launcher,author)=>{if(alive())panel.find(launcher,author);},obscured:()=>full()||menu.open,
     workspace(view){
       if(guest?.space===view?.space)return;
       leave();

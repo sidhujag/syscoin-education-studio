@@ -1900,6 +1900,71 @@ for(const [width,height] of [[320,640],[568,320],[1180,800],[320,240],[568,240]]
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });
 
+for(const mode of ["resize","reorder","source","scrolled"])test("Find return · keyboard contact after "+mode,async t=>{
+ const {resizeViewport}=require("./support/draft_reader.cjs");
+ const {p,panel,directory,find,pick,button,rows,calls}=await mount(t,1180,mode==="resize"||mode==="source"?800:430);
+ await directory();await find();await pick("Release helper").waitFor();
+ const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+ if(mode==="source"){
+   await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+   await contact.focus();
+ }else{await pick("Sam Ray").focus();await p.keyboard.press("Tab");}
+ const sample=()=>contact.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js");
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const {rect,full}=elementPlacement(el);
+   return {focus:el===document.activeElement,full,hit:el.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),
+     scroll:el.closest(".ap-scroll").scrollTop};
+ });
+ const start=await sample();assert.ok(start.focus&&start.full&&start.hit,JSON.stringify(start));
+ if(mode==="scrolled")await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+ const before=await sample();assert.ok(before.focus);assert.equal(before.full,mode!=="scrolled");
+ await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+ if(mode==="resize"||mode==="source")await resizeViewport(p,320,240);
+ if(mode==="reorder")rows.push(rows.shift());
+ await p.locator("#close").press("Enter");await panel.waitFor();await contact.waitFor();
+ const after=await sample();
+ console.log("FIND_RETURN_RELAYOUT",JSON.stringify({mode,before,after}));
+ assert.ok(after.focus);
+ if(mode==="scrolled"){assert.equal(after.scroll,before.scroll);assert.ok(!after.full&&!after.hit);}
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const route of ["Back","open"])test("Find return · current publication heading on "+route,async t=>{
+ const {p,panel,directory,find,pick,button,rows,state,calls}=await mount(t,1180,800,false,true);
+ await directory();await find();await pick("Sam Ray").press("Enter");await button("Published references").press("Enter");
+ const heading=panel.locator("h2.ap-heading");
+ await pick("Release helper").waitFor();assert.equal(await heading.innerText(),"Published by Sam Ray");
+ if(route==="Back"){
+   await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+   await button("Message Sam Ray").press("Enter");await p.waitForSelector("#messages article");
+ }
+ const tick=async()=>{
+   const snapshot=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+   await p.clock.fastForward(16000);await(await snapshot).finished();await p.clock.fastForward(100);
+ };
+ const person=state.members.find(m=>m.id==="sam");
+ state.members.push({...person,id:"other"});
+ person.name=rows.find(r=>r.id==="sam").title="Alex Tan";
+ for(const row of rows)if(row.author==="sam")row.byline=person.name;
+ await tick();
+ if(route==="Back"){
+   await p.locator("#close").press("Enter");await panel.getByText("Current text for tool:1").waitFor();
+   await button("Back").press("Enter");await pick("Release helper").waitFor();
+   assert.match(await pick("Release helper").innerText(),/Alex Tan/);
+ }
+ assert.equal(await heading.innerText(),"Published by Alex Tan");assert.equal(await heading.getAttribute("title"),"Published by Alex Tan");
+ // A different person now has the old name. Never relabel or redirect
+ // the historical publications to that person when the author leaves.
+ state.members.splice(state.members.indexOf(person),1);await tick();
+ assert.equal(await heading.innerText(),"Published references");
+ await panel.getByLabel("Filter results").selectOption("methods");await pick("Verify release files").waitFor();
+ const reads=calls.filter(c=>c.author);
+ assert.equal(reads.at(-1).author,"sam");assert.ok(reads.every(c=>c.author==="sam"));
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
 for(const width of [320,1180])for(const mode of ["withdrawn source","withdrawn peer","newer opening"])test("Independent Find restored contact respects current authority and newer view "+width+" "+mode,async t=>{
  const {p,panel,directory,find,pick,button,calls,state,rows}=await mount(t,width,640,false,true);
  await directory();await find();await pick("Release helper").waitFor();

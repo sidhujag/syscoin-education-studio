@@ -3349,8 +3349,9 @@ test("Private response · thread delayed refusal · "+mode,async t=>{
   assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
 });
 
-for(const hidden of [false,true])
-test("Private response · participant remount after "+(hidden?"hidden":"visible")+" refusal",async t=>{
+for(const [hidden,redraw] of [[false,true],[true,true],[true,false]])
+test("Private response · participant "+(redraw?"remount after "+(hidden?"hidden":"visible")+" refusal":
+  "returns to an unchanged channel after a hidden refusal"),async t=>{
   const {p,card,history,channel,writes}=await mount(t,{role:"participant",width:390});
   const row=p.locator('.ph-main .ph-feed [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
   await row.locator(".ap-card").waitFor();
@@ -3365,20 +3366,23 @@ test("Private response · participant remount after "+(hidden?"hidden":"visible"
     return route.fulfill({status:422,json:{error:"Check this answer."}});
   });
   await button(row,"Choose build").click();await field.fill("Monday");
-  const prior=await row.elementHandle();
+  const prior=await row.elementHandle(),reads=[];
+  p.on("request",r=>{if(r.url().includes("op=channel-read"))reads.push(r.url());});
   await button(row,"Send privately").press("Enter");
   const sending=row.getByText("Sending privately…",{exact:true});await sending.waitFor();
-  await p.route("**/api/studio?op=channel-read**",async route=>{await page.promise;return route.fallback();});
-  const started=p.waitForRequest(r=>r.url().includes("op=channel-read"));
-  history.at(-1).discussion={root:39,count:1,latest:40,participants:["eng"],member_id:"eng",body:history.at(-1).body};
-  channel.app_revision++;await p.clock.fastForward(6100);await started;
+  if(redraw){
+    await p.route("**/api/studio?op=channel-read**",async route=>{await page.promise;return route.fallback();});
+    const started=p.waitForRequest(r=>r.url().includes("op=channel-read"));
+    history.at(-1).discussion={root:39,count:1,latest:40,participants:["eng"],member_id:"eng",body:history.at(-1).body};
+    channel.app_revision++;await p.clock.fastForward(6100);await started;
+  }
   if(hidden)await p.evaluate(()=>{
     Object.defineProperty(document,"hidden",{configurable:true,value:true});
     document.dispatchEvent(new Event("visibilitychange"));
   });
   answer.resolve();await sending.waitFor({state:"detached"});
-  page.resolve();await row.getByText("1 reply",{exact:true}).waitFor();
-  assert.equal(await prior.evaluate(n=>n.isConnected),false);
+  if(redraw){page.resolve();await row.getByText("1 reply",{exact:true}).waitFor();}
+  assert.equal(await prior.evaluate(n=>n.isConnected),!redraw);
   if(hidden){
     assert.equal(await field.count(),0);
     // No further channel change. A fresh read must still confirm this card.
@@ -3388,6 +3392,7 @@ test("Private response · participant remount after "+(hidden?"hidden":"visible"
   }
   await field.waitFor();assert.equal(await field.inputValue(),"Monday");
   await row.getByText("Check this answer.",{exact:true}).waitFor();
+  if(!redraw){await p.clock.fastForward(6100);assert.equal(reads.length,1);}
   assert.deepEqual(attempts.map(a=>a.values),[{build:"Monday"}]);assert.deepEqual(writes,[]);
 });
 

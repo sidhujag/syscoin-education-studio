@@ -1108,9 +1108,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
       answers?.();
-      // A read started before hiding can replace a private editor. Recheck
-      // the channel on return even when its revision has not changed.
-      if(document.hidden&&answers)retryEarlier=true;
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
       write.el.hidden=false;write.sync();
@@ -1154,6 +1151,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
+      // Recheck a deferred answer on return even if the question and
+      // channel revision stayed the same while this tab was hidden.
+      if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
       if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
     }
     async function read(cursor=0,stamp=snapshot){

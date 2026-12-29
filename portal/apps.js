@@ -2251,6 +2251,11 @@ export function createApps(host){
     restore.hasDraft=()=>entry===session&&[...held.values()].some(responseDirty);
     return restore;
   }
+  function needsResponseCheck(scope){
+    for(const [slot,render] of cards)
+      if(render?.deferred?.()&&scope.contains(slot))return true;
+    return false;
+  }
   // Only explicit navigation can ask. Session and access changes still
   // retire the editor immediately.
   function canReplace(scope,other=false){
@@ -3268,11 +3273,12 @@ export function createApps(host){
     // its Retry button beside a replacement that reused the event number.
     const previous=votes.get(c.event);
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
+    render.deferred=()=>!!answer?.draft&&!answer.sending&&!editing;
     render.confirmQuestion=scope=>{
       render.confirmed=scope;
       // A background redraw can replace the row. Show retained inputs only
       // after a fresh read confirms the same question in a visible reader.
-      if(answer?.draft&&!answer.sending&&!editing&&mounted()){restoreAnswer(answer);render();}
+      if(render.deferred()&&mounted()){restoreAnswer(answer);render();}
     };
     render.confirmQuestion(questions.get(c.event));
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
@@ -3377,7 +3383,7 @@ export function createApps(host){
       function draw(){
         if(own&&!answer.draft){answer=null;dropResponse(view);}
         if(own&&answer?.refusal&&!document.hidden)restoreAnswer(answer);
-        const blocked=!!job&&!job.done||!!answer?.draft&&!editing;
+        const blocked=!!job&&!job.done||render.deferred();
         buttons.forEach(b=>{
           setButtonDestination(b,blocked);
           b.disabled=!c.can_respond||blocked;
@@ -3495,7 +3501,7 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,canReplace,canDiscard,
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current

@@ -51450,3 +51450,25 @@ test("Agent2 settled server receipt during passive report "+width+" "+mode,async
    assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
  }else assert.equal(after.text,before.text);
 });
+
+for(const width of [320,1180])for(const mode of ["different job","different author","duplicate job","same job","passive duplicate job"])
+test("Research modal return · passive "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,posts,reads}=await portal(t,{width});user.briefing=true;
+  const scope=(job,author="eng")=>({scope_id:8,scope_revision:2,author,reviewer:"owner",title:"Comparison "+job,
+    brief:"Compare published results.",criterion:"Report original dates.",subjects:["Public reports"],trial_rule:null,decision:"verify",job});
+  let research=mode.includes("duplicate job")?[scope(7),scope(8)]:[scope(8)];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng","dev-1"]});
+  await open("/#activity");const board=p.locator("#research-scopes");await board.locator(":scope > summary").press("Enter");
+  const old=board.locator("article").filter({hasText:"Past work #8"}).getByRole("button",{name:"Review earlier evidence",exact:true});
+  const passive=mode==="passive duplicate job",editor=p.locator(".research-editor[open]");
+  if(passive)await old.focus();else{await old.press("Enter");await editor.waitFor();assert.match(await editor.textContent(),/work #8/);}
+  const prior=await old.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+  research=mode==="different job"?[{...scope(14),scope_revision:3}]:mode==="different author"?[{...scope(8,"dev-1"),scope_revision:3}]:mode.includes("duplicate job")?[{...scope(7),scope_revision:3},{...scope(8),scope_revision:3}]:[{...scope(8),scope_revision:3}];
+  await p.clock.fastForward(16000);await board.getByText(/#8 v3/).first().waitFor();assert.ok(!await prior.evaluate(e=>e.isConnected));
+  if(!passive){assert.match(await editor.textContent(),/work #8/);await editor.getByRole("button",{name:"Cancel"}).press("Enter");await p.locator(".research-editor").waitFor({state:"detached"});}
+  const state=await board.evaluate(el=>({summary:document.activeElement===el.querySelector(":scope > summary"),active:document.activeElement?.tagName,action:document.activeElement?.dataset?.action,article:document.activeElement?.closest("article")?.textContent}));
+  console.log("RESEARCH_MODAL_RETURN",JSON.stringify({width,mode,state}));
+  if(mode.startsWith("different"))assert.ok(state.summary,JSON.stringify(state));
+  else{assert.equal(state.action,"verify-8");assert.match(state.article,/Past work #8 ·/);assert.doesNotMatch(state.article,/Past work #7 ·/);}
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+});

@@ -89,7 +89,8 @@ class Mission:
             seen |= ready
         with self.coordinator.store(write=True) as db:
             db.execute("CREATE TABLE IF NOT EXISTS agent_missions(id TEXT PRIMARY KEY, data TEXT NOT NULL)")
-            db.execute("CREATE INDEX IF NOT EXISTS agent_missions_objective ON agent_missions(json_extract(data,'$.objective'))")
+            db.execute("""CREATE INDEX IF NOT EXISTS agent_missions_objective
+                ON agent_missions(json_extract(data,'$.objective'))""")
             if not db.execute("SELECT 1 FROM agent_missions WHERE id=?", (self.key,)).fetchone():
                 _paused(db)
                 db.execute("INSERT INTO agent_missions VALUES(?,?)",

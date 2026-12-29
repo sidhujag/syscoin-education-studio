@@ -14038,6 +14038,60 @@ for(const width of [320,1180])test("Calendar tag · copy the current private tag
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["Space changed","pointer changed","Space unchanged","pointer unchanged","Space changed then returned","pointer changed then returned","focused removed","Space removed","pointer removed"])test("Calendar tag exact current press "+mode+" at "+width,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width});user.voice=true;handlers.snapshot().members[1].independent=true;
+ const first="[Studio:Sam-1679f0929e36d47df34c]",second="[Studio:Sam-56dcf14544c10af8732a]";let tag=first;
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:member==="eng"?tag:undefined});
+ await p.addInitScript(()=>{window.copies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{copies.push(v);}}});});
+ await pauseBeforeOpen(p,2);await open();await p.click("#branches button");await p.click("#profile-toggle");
+ await p.setViewportSize({width,height:340});const button=p.locator("#copy-calendar-tag"),pane=p.locator("#person-more");
+ await button.waitFor();
+ await p.fill("#draft","Keep my private draft.");
+ await p.locator("#draft").evaluate(el=>el.setSelectionRange(4,10,"backward"));
+ await button.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geo=()=>button.evaluate(el=>{const r=el.getBoundingClientRect(),pane=el.closest("#person-more").getBoundingClientRect(),hit=el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));return {r:r.toJSON(),pane:pane.toJSON(),focus:document.activeElement.id||document.activeElement.tagName,enabled:!el.disabled,hit,scroll:el.closest("#person-more").scrollTop};});
+ const before=await geo();assert.equal(before.focus,"copy-calendar-tag");assert.ok(before.hit);
+ const box=await button.boundingBox(),pointer=mode.startsWith("pointer"),removed=mode.endsWith("removed");
+ if(pointer){await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.down();}
+ else if(mode!=="focused removed")await p.keyboard.down("Space");
+ assert.deepEqual(await p.evaluate(()=>copies),[]);
+ const count=reads.filter(op=>op==="messages").length;
+ tag=removed?undefined:mode.includes("unchanged")?first:second;
+ await p.clock.fastForward(4100);
+ await p.waitForFunction(tag=>document.querySelector("#calendar-tag").textContent===(tag||""),tag??"");
+ assert.equal(reads.filter(op=>op==="messages").length,count+1);
+ if(mode.endsWith("changed then returned")){
+  tag=first;await p.clock.fastForward(4100);await p.waitForFunction(tag=>document.querySelector("#calendar-tag").textContent===tag,tag);
+  assert.equal(reads.filter(op=>op==="messages").length,count+2);
+ }
+ const afterPoll=await geo(),beforeRelease=reads.length;
+ if(removed){
+  console.log("CALENDAR_REMOVED",JSON.stringify({width,before,afterPoll}));
+  assert.equal(afterPoll.focus,"side-close", "A removed focused private tag action must leave focus at safe current profile control");
+  assert.ok(await p.isHidden("#calendar-invite"));assert.deepEqual(await p.evaluate(()=>copies),[]);
+  if(pointer)await p.mouse.up();else if(mode!=="focused removed")await p.keyboard.up("Space");
+  const close=p.locator("#side-close");assert.ok(await close.evaluate(el=>{
+   const r=el.getBoundingClientRect();return el===document.activeElement&&r.width>0&&r.height>0&&
+    r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }),"The old release cannot activate the safe current Close control");
+  assert.ok(await pane.isVisible());assert.deepEqual(await p.evaluate(()=>copies),[]);
+ }else{
+  assert.equal(afterPoll.focus,"copy-calendar-tag");assert.ok(afterPoll.enabled&&afterPoll.hit);
+  if(pointer)await p.mouse.up();else await p.keyboard.up("Space");
+  await p.waitForTimeout(100);
+  const actual=await p.evaluate(()=>copies.slice());console.log("CALENDAR_PRESS",JSON.stringify({width,mode,before,afterPoll,actual}));
+  assert.deepEqual(actual,mode.includes("unchanged")?[first]:[],"An old held press cannot follow a changed private tag");
+  if(!mode.includes("unchanged")){
+   await button.press("Space");await p.waitForSelector("#calendar-copy-status:text-is('Copied')");
+   assert.deepEqual(await p.evaluate(()=>copies),[tag],"A fresh key press copies exactly the current tag");
+  }
+ }
+ assert.equal(reads.length,beforeRelease);
+ assert.equal(await p.inputValue("#draft"),"Keep my private draft.");
+ assert.deepEqual(await p.locator("#draft").evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[4,10,"backward"]);
+ assert.deepEqual(posts,[]);
+});
+
 test("Calendar tag · reject stale confirmations and preserve verified addresses without hosted preferences",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.voice=true;handlers.snapshot().members[1].independent=true;

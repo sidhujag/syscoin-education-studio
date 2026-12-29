@@ -390,7 +390,7 @@ class Inputs:
             ids=store.compact([item["id"] for item in items])
             self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference,m.kind
                 FROM jsonb_array_elements_text(%s::jsonb) shown JOIN org_milestones m ON m.id=shown.value::bigint
-                WHERE m.member_id=%s AND (m.kind IN ('verified','accepted','review','repair')
+                WHERE m.member_id=%s AND (m.kind IN ('verified','accepted','review')
                     OR m.work_id IS NOT NULL)""",(ids,context["you"]["id"])))
 
     def observe_skills(self,context):

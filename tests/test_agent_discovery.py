@@ -202,7 +202,11 @@ class Methods(Connected):
         self.assertEqual(self.agent.run(goal=self.goal())["state"], "help")
         self.assertFalse(self.agent.search("diagnostics"))
         with org_store.database(self.team) as db:
-            item, = org_portable_tools.versions(db, "auxpow")
+            with patch("time.time", return_value=NOW + 59):
+                item, = org_portable_tools.versions(db, "auxpow")
+            with patch("time.time", return_value=NOW + 60):
+                self.assertEqual(org_portable_tools.versions(db, "auxpow"), [])
+                self.assertEqual(org_portable_tools.versions(db, "auxpow", now=NOW), [item])
         self.approve(item, item["reviewer"])
         with patch.object(self.reader, "methods", side_effect=AssertionError("Not opted in")):
             self.assertEqual(self.agent.run(goal=self.goal(shared=False))["state"], "help")

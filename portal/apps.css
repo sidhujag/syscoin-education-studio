@@ -175,6 +175,7 @@
 /* The native Find category needs room for its label and arrow. Stack only
    when the actual search width is constrained by the current text size. */
 .ap-panel .ap-search:has(>select[data-find="true"]){container:find-filter/inline-size;flex-wrap:wrap}
+.ap-panel .ap-search select[data-find="true"]{min-width:min(100%,9em)}
 @container app (min-width:361px){
   @container find-filter (max-width:16.5em){
     .ap-panel .ap-search>input[type=search]{flex-basis:100%}
@@ -408,7 +409,6 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   .ap-content:has(.ap-list){max-width:920px}
   .ap-list{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:24px}
   .ap-panel .ap-search select{max-width:145px}
-  .ap-panel .ap-search select[data-find="true"]{max-width:max(145px,8em)}
 }
 /* An app can resolve to a form or a wider operation list. Give settings
    the same width while loading and after either response. */

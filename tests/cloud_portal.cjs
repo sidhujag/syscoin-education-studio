@@ -38067,6 +38067,32 @@ async function teamToolsDesk(t,width){
   return {...f,tools,action,row,reviews,published,pending,checked,approved,author,details,lookups,releases,inspect,back};
 }
 
+for(const [width,scheme] of [[320,"light"],[320,"dark"],[1180,"light"],[1180,"dark"]])
+test("Team tools & skills · keyboard focus stays distinct from expansion at "+width+" "+scheme,async t=>{
+  const {p,ready,reviews,published,row,pending}=await teamToolsDesk(t,width);
+  await p.emulateMedia({forcedColors:"active",colorScheme:scheme,reducedMotion:"reduce"});
+  await ready();await reviews.waitFor();
+  const marker=()=>reviews.evaluate(el=>{
+    const style=getComputedStyle(el);
+    return {expanded:el.getAttribute("aria-expanded"),focused:el===document.activeElement&&el.matches(":focus-visible"),
+      outline:style.outline,width:parseFloat(style.outlineWidth),offset:parseFloat(style.outlineOffset),
+      w:el.offsetWidth,h:el.offsetHeight};
+  });
+  for(const open of [false,true]){
+    await published.focus();
+    const idle=await marker();
+    assert.equal(idle.expanded,String(open));
+    await p.keyboard.press("Shift+Tab");
+    const active=await marker();
+    assert.ok(active.focused&&active.width>=2&&active.offset>=0,JSON.stringify(active));
+    assert.notEqual(active.outline,idle.outline);
+    assert.deepEqual([active.w,active.h],[idle.w,idle.h]);
+    assert.equal(await row(pending).isVisible(),open);
+    await reviews.press("Enter");
+    await row(pending).waitFor({state:open?"hidden":"visible"});
+  }
+});
+
 for(const [width,height] of [[320,640],[568,300]])
 test("Team tools & skills · decisions and tasks precede the single review list at "+width,async t=>{
   const {p,board,ready,tools,reviews,row,pending,checked,lookups}=await teamToolsDesk(t,width);

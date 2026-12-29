@@ -404,7 +404,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         return _card_audience(db,now,applicant,room,scope=card_scope)
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
-        extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+        extra += " AND NOT EXISTS (SELECT 1 FROM org_portable_relay rly WHERE rly.event=e.id)"
     posted = "FALSE"
     if _installed(db, "org_arrival_mail"):
         posted = "EXISTS(SELECT 1 FROM org_arrival_mail m WHERE m.event=e.id AND starts_with(m.operation,'post:'))"

@@ -209,23 +209,6 @@ async def _append_context(grant,side,receive,send,relay):
             pending.discard(event.client_event_id)
 
 
-async def _context(grant,receive,send):
-    """Check any insight sources before opening the private hint channel."""
-    original = grant
-    if ids := getattr(grant,"references",()):
-        with contextlib.suppress(Exception):
-            async with asyncio.timeout(.8):
-                await send(dict(type="recall",ids=list(ids)))
-                candidate = grant.informed(await receive())
-                if await asyncio.to_thread(candidate.current):
-                    grant = candidate
-    if grant.instructions and not await grant.confirm(receive,send,background=True):
-        # The private call is authorized but a selected lesson changed before
-        # the first send. The original profile has no Studio-derived material.
-        grant = original
-    return grant
-
-
 async def _receive(live):
     if not hasattr(live,"recv_bytes"):
         return await live.recv()
@@ -1819,15 +1802,12 @@ async def _avatar(grant, config, packet, names, receive, send, dispatch, *, tran
         live.private_input_context=relay.current_renderer_context
         async with _opened(relay):
             if private:
-                grant = relay.grant = await _context(grant, receive, send)
                 # The ordinary signed event stream updates the private cache
                 # before natural responses, independently of speech generation.
                 result = dict(type="private",id=sid,sdp=answer,voice_transport="worker_relay")
                 if grant.instructions:
+                    _require(await grant.confirm(receive,send,background=True))
                     config["instructions"] += "\nPrivate context. Do not disclose. " + grant.instructions
-                    if sources := getattr(grant,"verified_sources",()):
-                        _require(await grant.confirm(receive,send,background=True))
-                        result["sources"] = list(sources)
             else:
                 result = dict(type="session.started",session=dict(id=sid))
             _bounded(result,_keys(grant),256*1024)
@@ -1881,17 +1861,15 @@ async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transp
             sid=await _native_started(grant,first)
             relay=_Relay(grant,_PCM(live),speaker.send,names,sid,worker=speaker,native=native)
             async with _opened(relay):
-                selected=await _context(grant,receive,send)
-                relay.grant=selected
-                if selected.instructions:
-                    await _append_context(selected,live,receive,send,relay)
+                if grant.instructions:
+                    # Confirm the call survived provider startup before handing
+                    # off the profile. Each fragment then checks again at send.
+                    _require(await grant.confirm(receive,send,background=True))
+                    await _append_context(grant,live,receive,send,relay)
                 # Optional local recall continues on the already admitted call.
                 await relay.prime_context()
                 _require(await asyncio.to_thread(grant.current))
                 result=dict(type="private",id=sid,sdp=answer,voice_transport="worker_relay")
-                if sources:=getattr(selected,"verified_sources",()):
-                    if await selected.confirm(receive,send,background=True) and await asyncio.to_thread(selected.current):
-                        result["sources"]=list(sources)
                 await send(result)
                 await speaker.run(relay.live,relay)
 

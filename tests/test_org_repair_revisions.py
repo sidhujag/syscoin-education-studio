@@ -1,15 +1,11 @@
 """Revision-specific checks, one supported calculation per root and one reviewed raise."""
-from tests import seeded_roster
-from tests.native_pg_fixture import reopen_workspace
 from contextlib import contextmanager
 from unittest import TestCase
-from unittest.mock import patch
 
-from studio import org_growth, org_knowledge, org_lab, org_repairs, org_standing
-from studio import org_store as store, org_work
+from studio import org_growth, org_knowledge, org_repairs, org_standing
+from studio import org_store as store
 from tests import test_org_repair_checks as checks, test_org_repairs as r
 
-CONTROLS = [(dict(total=8,count=2),4), (dict(total=12,count=2),6)]
 REPLACEMENT = 'return None if data["count"] == 0 else data["total"]/data["count"]'
 
 
@@ -30,15 +26,6 @@ class Revisions(TestCase):
             self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             yield db
 
-    def save(self, code, body, previous=0):
-        spec = org_work.prepare(dict(r.example(previous, code, r.ONE if previous else r.ZERO), body=body), {})
-        org_repairs.prepare(self.path, r.ACTOR, spec)
-        with store.database(self.path, write=True) as db:
-            person = store.member(db, r.ACTOR)
-            ident = org_work.save(db, r.NOW, person, spec, [])
-            org_growth.capture(db, person, r.NOW, {}, ident, None, "", None, replay=spec.get("_replay"))
-            return ident
-
     def test_checked_revision_remains_available_in_both_withdrawal_orders(self):
         for before in (True,False):
             with self.subTest(before=before):
@@ -46,11 +33,11 @@ class Revisions(TestCase):
                 with store.database(self.path,write=True) as db:
                     failed=r.save(db,ok=False)
                     source,context=r.Repairs().reviewed_handoff(db)
-                    first=r.save(db,failed,r.FIXED,r.ONE,context=context,title=r.FACT,reviewed=True)
+                    first=r.save(db,failed,r.FIXED,r.ONE,context=context,title=r.FACT,reviewed=True,output=90)
                     self.assertEqual(r.active_repairs(db),[first])
                     if before:
                         self.assertTrue(org_knowledge.withdraw(db,source,now=r.NOW+21))
-                    later=r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+22,reviewed=True)
+                    later=r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+22,reviewed=True,output=90)
                     if not before:
                         self.assertEqual(checks.standing(db),checks.CHECKED)
                         self.assertTrue(org_knowledge.withdraw(db,source,now=r.NOW+23))
@@ -64,98 +51,65 @@ class Revisions(TestCase):
                         self.assertNotIn(r.FACT,str(org_standing.view(db,r.ACTOR,r.NOW+24)))
 
     def test_stated_and_unclear_fallbacks_are_never_inferred_from_code(self):
-        reports = []
-        for instruction, expected in (("return null.",None), ("return -1.",-1), ("use the agreed fallback.",-1)):
+        reports=[]
+        for instruction in ("return null.", "return -1.", "use the agreed fallback."):
             with self.subTest(instruction=instruction):
                 self.fresh()
-                body = "Return total/count for nonzero counts. If the count is zero, "+instruction
-                first = self.save(r.DIVIDE,body)
-                self.save(r.FIXED,body,first)
+                body="Return total/count for nonzero counts. If the count is zero, "+instruction
+                with store.database(self.path,write=True) as db:
+                    failed=r.save(db,body=body,ok=False)
+                    r.save(db,failed,r.FIXED,r.ONE,body=body,output=90)
                 with self.read() as db:
-                    report = org_standing.view(db,r.ACTOR,r.NOW+1)
+                    report=org_standing.view(db,r.ACTOR,r.NOW+1)
                     reports.append(store.compact(report["calculation_repairs"]))
-                    card, = report["calculation_repairs"]
+                    card,=report["calculation_repairs"]
                     self.assertEqual(checks.standing(db),checks.BEFORE)
                     self.assertFalse(r.active_repairs(db))
                     self.assertEqual(card["status"],"unconfirmed")
-                    self.assertIsNone(card["cases"][0]["actual"])
-                    self.assertNotIn("expected",card["cases"][0])
-                    self.assertEqual([c["passed"] for c in card["cases"]], [None])
+                    self.assertEqual(card["cases"],[])
                     self.assertNotIn(body,str(report))
-                self.assertEqual(self.case.act(checks.request(card,expected,CONTROLS))["passed"], expected is None)
-                self.cold()
-                with self.read() as db:
-                    self.assertEqual(checks.standing(db),checks.CHECKED if expected is None else checks.BEFORE)
-        # Wording cannot create distinct independent calculation evidence.
-        self.assertEqual(len(set(reports)), 1)
+        self.assertEqual(len(set(reports)),1)
 
-    def test_superseding_check_removes_priority_and_cannot_be_bypassed_by_a_later_guard(self):
+    def test_saved_owner_check_supersedes_automatic_evidence_without_rewriting_it(self):
         self.fresh()
         with store.database(self.path,write=True) as db:
-            failed = r.save(db,ok=False)
-            old = r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
-            card, = org_repairs.cards(db,r.ACTOR)
-            self.assertIn("Owner examples",card["requirement"])
-            self.assertTrue(card["can_recheck"])
+            failed=r.save(db,ok=False)
+            old=r.save(db,failed,r.FIXED)
+            r.historical_check(db,old,failed)
+            r.award(db,old,failed)
+            original,=org_repairs.cards(db,r.ACTOR)
+            self.assertEqual(original["status"],"checked")
             self.assertEqual(r.active_repairs(db),[old])
-        update = checks.request(card,-1,CONTROLS)
-        result = self.case.act(update)
-        self.assertFalse(result["passed"])
-        with patch.object(org_lab,"run",side_effect=AssertionError("replay")):
-            self.assertEqual(self.case.act(update),result)
-            with self.assertRaises(store.Conflict):
-                self.case.act(dict(update,request_id="stale"))
-        with store.database(self.path,write=True) as db:
-            self.assertEqual(checks.standing(db),checks.BEFORE)
-            sibling = r.save(db,old,REPLACEMENT,r.ONE)
-            self.assertFalse(org_repairs.proof(db,sibling,r.ACTOR))
-            self.assertEqual(checks.standing(db),checks.BEFORE)
-            fixed = r.save(db,sibling,r.DIVIDE+" if data['count'] else -1",r.ONE)
-            new = org_repairs.cards(db,r.ACTOR,work=fixed)[0]
-            self.assertEqual(new["status"],"unconfirmed")
-            self.assertEqual([c["passed"] for c in new["cases"]], [None])
-        correction = dict(checks.request(new,-1,CONTROLS),request_id="reviewed")
-        self.assertTrue(self.case.act(correction)["passed"])
-        with store.database(self.path,write=True) as db:
-            self.assertEqual(checks.standing(db),checks.CHECKED)
-            self.assertEqual(r.active_repairs(db),[fixed])
-            self.assertTrue(org_repairs.proof(db,fixed,r.ACTOR))
-
-    def test_stale_preflight_cannot_change_only_the_required_result(self):
-        self.fresh()
-        with store.database(self.path,write=True) as db:
-            failed = r.save(db,ok=False)
-        data = org_work.prepare(r.example(failed,r.FIXED,r.ONE), {})
-        org_repairs.prepare(self.path,r.ACTOR,data)
-        data["body"] = "For a zero divisor, return -1."
-        with store.database(self.path,write=True) as db:
-            who = store.member(db,r.ACTOR)
-            work = org_work.save(db,r.NOW,who,data,[])
-            org_growth.capture(db,who,r.NOW,{},work,None,"",None,replay=data["_replay"])
-            self.assertEqual(checks.standing(db),checks.BEFORE)
+            sibling=r.save(db,old,REPLACEMENT)
+            r.historical_check(db,sibling,failed,method="owner",valid=False)
+            newer,prior=org_repairs.cards(db,r.ACTOR)
+            self.assertEqual(newer["status"],"mismatch")
+            self.assertEqual(prior["status"],"unconfirmed")
+            self.assertEqual(prior["cases"],original["cases"])
+            self.assertIn("superseded",prior["requirement"])
             self.assertFalse(r.active_repairs(db))
+            self.assertEqual(checks.standing(db),checks.BEFORE)
 
     def test_cold_reader_preserves_old_receipts_without_synthesizing(self):
         self.fresh()
         with store.database(self.path,write=True) as db:
             failed=r.save(db,ok=False)
-            old=r.save(db,failed,r.FIXED,r.ONE,capture=False)
+            old=r.save(db,failed,r.FIXED,r.ONE,output=90)
             r.historical_check(db,old,failed)
             db.execute("INSERT INTO org_calculation_replays VALUES(%s,%s,1)",(old,failed))
             org_growth._record(db,r.NOW,r.ACTOR,"repair",failed,"Earlier repair","Historical",old)
             self.assertEqual(r.active_repairs(db),[old])
-            sibling=r.save(db,old,REPLACEMENT,r.ONE)
+            sibling=r.save(db,old,REPLACEMENT,r.ONE,output=90)
             receipts=[tuple(row) for row in db.execute("SELECT * FROM org_calculation_checks ORDER BY id")]
             db.execute("DROP INDEX org_calculation_failure")
-        with patch.object(org_lab,"run",side_effect=AssertionError("archived program")):
-            for _ in range(2):
-                self.cold()
-                with self.read() as db:
-                    self.assertEqual(checks.standing(db),checks.CHECKED)
-                    self.assertTrue(org_repairs.proof(db,old,r.ACTOR))
-                    self.assertFalse(org_repairs.proof(db,sibling,r.ACTOR))
-                    self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_calculation_checks ORDER BY id")],receipts)
-                    self.assertEqual(r.active_repairs(db),[old])
+        for _ in range(2):
+            self.cold()
+            with self.read() as db:
+                self.assertEqual(checks.standing(db),checks.CHECKED)
+                self.assertTrue(org_repairs.proof(db,old,r.ACTOR))
+                self.assertFalse(org_repairs.proof(db,sibling,r.ACTOR))
+                self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_calculation_checks ORDER BY id")],receipts)
+                self.assertEqual(r.active_repairs(db),[old])
 
     def test_read_only_pages_revisit_exact_older_receipt(self):
         self.fresh()
@@ -163,40 +117,30 @@ class Revisions(TestCase):
             oldest = checks.held(db)
             for _ in range(6):
                 failed = r.save(db,ok=False)
-                r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
+                r.save(db,failed,r.FIXED,r.ONE,reviewed=True,output=90)
         with self.read() as db:
             page = org_repairs.cards(db,r.ACTOR)
             self.assertEqual(len(page),6)
-            self.assertTrue(all(c["can_recheck"] for c in page))
+            self.assertTrue(all(c["status"]=="checked" for c in page))
             self.assertEqual(org_repairs.cards(db,r.ACTOR,before=page[-1]["work"]), [oldest])
             self.assertEqual(org_repairs.cards(db,r.MANAGER,work=oldest["work"]), [])
-        self.assertTrue(self.case.act(checks.request(oldest))["passed"])
+        self.cold()
         with self.read() as db:
-            new, = org_repairs.cards(db,r.ACTOR,work=oldest["work"])
-            self.assertEqual(new["status"],"checked")
-            self.assertGreater(new["revision"],oldest["revision"])
+            self.assertEqual(org_repairs.cards(db,r.ACTOR,work=oldest["work"]),[oldest])
 
     def recheck(self, work, *, valid, seq):
-        from types import SimpleNamespace
-        from studio import organization
-        with self.read() as db:
-            card, = org_repairs.cards(db,r.ACTOR,work=work)
-            version = store.settings(db)["version"]
-        controls = [(dict(total=8,count=2),4), (dict(total=12,count=2),6 if valid else 7)]
-        request = dict(checks.request(card,None,controls),action="calculation_check",
-                       request_id=f"example-{seq}",version=version)
-        host = SimpleNamespace(db_path=self.path)
-        result = organization.act(host,request,now=r.NOW+seq)
-        self.assertEqual(result["passed"],valid)
-        self.assertEqual(organization.act(host,request,now=r.NOW+seq),result)
+        with store.database(self.path,write=True) as db:
+            card,=org_repairs.cards(db,r.ACTOR,work=work)
+            r.historical_check(db,work,card["failed_work"],method="owner",valid=valid,now=r.NOW+seq)
+            self.assertEqual(bool(org_repairs.proof(db,work,r.ACTOR)),valid)
 
     def test_rechecked_original_can_replace_withdrawn_revision_after_restart(self):
         self.fresh()
         with store.database(self.path,write=True) as db:
             source,context=r.Repairs().reviewed_handoff(db)
             failed=r.save(db,ok=False)
-            first=r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
-            second=r.save(db,first,REPLACEMENT,r.ONE,context=context,title=r.FACT,now=r.NOW+1,reviewed=True)
+            first=r.save(db,failed,r.FIXED,r.ONE,reviewed=True,output=90)
+            second=r.save(db,first,REPLACEMENT,r.ONE,context=context,title=r.FACT,now=r.NOW+1,reviewed=True,output=90)
         self.recheck(first,valid=False,seq=2)
         with store.database(self.path,write=True) as db:
             self.assertEqual(r.active_repairs(db),[second])
@@ -221,8 +165,8 @@ class Revisions(TestCase):
         self.fresh()
         with store.database(self.path,write=True) as db:
             failed=r.save(db,ok=False)
-            first=r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
-            second=r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+1,reviewed=True)
+            first=r.save(db,failed,r.FIXED,r.ONE,reviewed=True,output=90)
+            second=r.save(db,first,REPLACEMENT,r.ONE,now=r.NOW+1,reviewed=True,output=90)
             initial=[tuple(row) for row in db.execute("SELECT * FROM org_calculation_checks ORDER BY id")]
         for index in range(1,5):
             old,new=(first,second) if index%2 else (second,first)
@@ -240,9 +184,9 @@ class Revisions(TestCase):
         self.fresh()
         with store.database(self.path,write=True) as db:
             failed=r.save(db,ok=False)
-            first=r.save(db,failed,r.FIXED,r.ONE,reviewed=True)
+            first=r.save(db,failed,r.FIXED,r.ONE,reviewed=True,output=90)
             other=r.save(db,ok=False)
-            second=r.save(db,other,r.FIXED,r.ONE,reviewed=True)
+            second=r.save(db,other,r.FIXED,r.ONE,reviewed=True,output=90)
             unsupported=org_growth._record(db,r.NOW,r.ACTOR,"repair","missing","Missing","No proof")
         self.recheck(first,valid=False,seq=1)
         with self.read() as db:

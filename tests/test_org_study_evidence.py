@@ -107,9 +107,9 @@ class Controls(TestCase):
     def test_checked_program_without_project_then_private_revision(self):
         f=self.f
         def calculate(previous=0):
-            data=org_work.prepare(dict(kind="program",title="Compare sample sizes",body="Internal fixture",
-                code="return sum(data['counts'])",fixture='{"counts":[2,3]}',revision_of=previous),{})
-            self.assertTrue(data["ok"])
+            from tests.historical_calculation_fixture import snapshot
+            data=snapshot("return sum(data['counts'])",'{"counts":[2,3]}',5,
+                          title="Compare sample sizes",body="Internal fixture",revision_of=previous)
             return org_work.save(self.db,f.now,store.member(self.db,"rpc"),data,[])
         ident=calculate()
         ref=f"work:{ident}/v:1"

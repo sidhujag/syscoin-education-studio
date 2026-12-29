@@ -120,8 +120,9 @@ class OwnerEvidence(TestCase):
         self.addCleanup(t.doCleanups)
         t.setUp()
         def calculation(title,prior=0):
-            prepared=org_work.prepare(dict(kind="program",title=title,body="Do not copy this data.",
-                code="return sum(data['numbers'])",fixture='{"numbers":[3,4]}',revision_of=prior),{})
+            from tests.historical_calculation_fixture import snapshot
+            prepared=snapshot("return sum(data['numbers'])",'{"numbers":[3,4]}',7,
+                              title=title,body="Do not copy this data.",revision_of=prior)
             return org_work.save(t.db,t.now,store.member(t.db,"rpc"),prepared,[])
         first=calculation("Count independent results")
         active=t.propose(artifact=f"work:{first}/v:1")

@@ -231,6 +231,38 @@ class HumanChat(TestCase):
         fresh = self.post("@Leo Grey Please check.", "new", revision=4)
         self.assertEqual([row["id"] for row in self.poll()], [fresh["event_id"]])
 
+    def test_pending_human_stays_use_one_exact_batch_across_current_rooms(self):
+        from tests.native_signed_checks import measured
+        other=self.create("Independent second stay")
+        self.assertEqual(self.add(other,1),self.actor)
+        first=[]; second=[]
+        for i in range(16):
+            first.append(self.post(f"@Leo Grey First room {i}?",f"first-{i}")["event_id"])
+            second.append(self.post(f"@Leo Grey Other room {i}?",f"other-{i}",group_id=other)["event_id"])
+        def pending(expected, candidates=None):
+            with store.database(self.p.path) as db:
+                sql=[]
+                with measured(db,sql=sql):
+                    rows=org_replies.pending(db,self.p.now,actor=self.t.member,
+                                             incoming_groups=True,events=candidates,committed=True)
+                self.assertEqual([r["event"] for r in rows],expected)
+                stays=[q for q in sql if "JOIN org_people_channels c ON l.thread='group:'||c.group_id" in q]
+                self.assertEqual(len(stays),1)
+                self.assertIn("jsonb_to_recordset",stays[0])
+                self.assertTrue(all(r["sender"]==self.actor for r in rows))
+        requested=sorted(first+second)
+        pending(requested,requested)
+        pending(requested)
+        self.change(self.room,2,action="remove",id=self.actor)
+        pending(second,requested)
+        self.assertEqual(self.add(self.room,3),self.actor)
+        fresh=self.post("@Leo Grey New current stay?", "fresh-batch",revision=4)["event_id"]
+        # The same person's other room is still available; the previous
+        # stay never becomes current merely by rejoining this room.
+        pending(second+[fresh],requested+[fresh])
+        pending(second+[fresh])
+        self.assertEqual([m["id"] for m in self.poll()],second[:12])
+
     def test_archive_stops_unanswered_human_requests(self):
         self.post("@Leo Grey Please check.")
         self.assertEqual(len(self.poll()), 1)

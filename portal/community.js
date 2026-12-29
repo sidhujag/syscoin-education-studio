@@ -397,6 +397,7 @@ export function communityPanel(api){
         if(!m.attempted)box.append(button("Ya empecé la prueba",()=>send("attempt")));
         else if(!m.completed){
           const [f,go]=form("Registrar resultado",body=>send("outcome",body));
+          f.dataset.key="outcome-"+m.id+"-"+(m.stopped||"first");
           field(f,m.stopped?"Si ya terminaste":"¿Dónde te detuviste por primera vez?","step",0,
             {"":"Elige un resultado",...(!m.stopped?steps:{}),completed:"Pude ver un bloque de prueba"});
           f.append(go);box.append(f);

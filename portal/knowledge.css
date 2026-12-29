@@ -97,7 +97,7 @@
   /* System colors may erase the current card fill and border. Mark only its title. */
   #knowledge .kb-card[aria-current=true]>strong{text-decoration:underline 2px ButtonText;text-underline-offset:.2em}
 }
-.kb-summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:14px;line-height:1.48;color:#cfdfd7}
+.kb-summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;font-size:14px;line-height:1.48;color:#cfdfd7;unicode-bidi:plaintext}
 #knowledge .kb-meta{display:block;font-size:12px;line-height:1.5;color:var(--sub)}
 #knowledge .kb-card .kb-meta{margin-top:auto;padding:12px 0 7px}
 #knowledge .kb-row{display:flex;gap:4px;flex-wrap:wrap;align-items:center;border-top:1px solid #31413b;padding-top:4px}

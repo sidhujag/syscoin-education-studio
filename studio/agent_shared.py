@@ -16,6 +16,11 @@ def _offer(method, description, binding, **details):
                 description=description, **details), binding
 
 
+def local_method(entry):
+    """Server offers have their own method namespace."""
+    return entry.get("method") if "server" not in entry else None
+
+
 def _catalog(agent, transport, public):
     client = agent_resources.Client(agent, transport)
     catalog = client.catalog()
@@ -276,13 +281,14 @@ def _launch_report(job, arguments, data):
 def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False, before_submit=None):
     """One authorized action, or collect its receipt. Results are evidence, never instructions."""
     try:
-        if entry.get("method")=="managed_sandbox" and "server" not in entry:
+        local = local_method(entry)
+        if local == "managed_sandbox":
             from . import agent_managed
             item = {k:v for k,v in entry.items() if k!="paid"}
             return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner,before_submit=before_submit)
-        if owner and "server" not in entry:
+        if owner and local:
             from . import agent_session_controls as controls
-            if entry.get("method") in controls.METHODS:
+            if local in controls.METHODS:
                 return controls.use(agent,entry,purpose,arguments,operation,current=current)
         transport = _transport(agent, transport)
         row = _pin(agent, transport, entry, purpose, arguments, operation, current)

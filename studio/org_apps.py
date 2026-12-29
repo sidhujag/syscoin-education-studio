@@ -158,6 +158,13 @@ class Access:
         return bool(names) if tool is None else tool in names
 
     @cached_property
+    def presentable(self):
+        """Operations eligible to supply evidence for an owner reply."""
+        if self.native:
+            return {name for name, tool in self.native.tools.items() if tool.readable}
+        return set(self.allowed.get("present", ()))
+
+    @cached_property
     def binding(self):
         # A directory can contain thousands of unused listings. Hash the
         # binding only to check a saved preference, grant or receipt.
@@ -360,7 +367,7 @@ class Directory:
                 if r["subscribed"] and (item := self.access(db, now, actor, app))
                 and item.enabled and item.permits("subscribe")}
 
-    def listings(self, db, now, actor, data, *, describe=False):
+    def listings(self, db, now, actor, data, *, describe=False, guided=False):
         fields(data, optional="query filter cursor")
         kind = data.get("filter", "all")
         if kind not in ("all", "pinned", "enabled", "subscribed"):
@@ -381,9 +388,13 @@ class Directory:
             profile = access.profile(preference=False)
             if kind != "all" and not profile[kind]:
                 continue
-            if describe and access.native and access.enabled:
-                profile["_tools"] = access.native.listings()
             operations = () if access.native and not access.enabled else access.allowed.get("invoke", ())
+            if guided:
+                if not access.enabled or not (access.presentable or access.permits("subscribe")):
+                    continue
+                operations = tuple(name for name in operations if name in access.presentable)
+            if describe and access.native and access.enabled:
+                profile["_tools"] = [access.native.tools[name].describe() for name in operations]
             yield dict(profile, _operations=operations)
 
     def following(self, db, now, actor):
@@ -406,8 +417,8 @@ class Directory:
             if name in stamps:
                 profile["preference_stamp"] = stamps[name]
 
-    def catalog(self, db, now, actor, data, *, semantic=None):
-        page = app_discovery.search(self.listings(db, now, actor, data), data.get("query", ""),
+    def catalog(self, db, now, actor, data, *, semantic=None, guided=False):
+        page = app_discovery.search(self.listings(db, now, actor, data, guided=guided), data.get("query", ""),
                                     data.get("cursor", 0), semantic=semantic)
         # The full list remains searchable and paginated via filter=pinned.
         identity, prefs = self.principal(db, now, actor)

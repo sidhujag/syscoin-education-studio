@@ -140,11 +140,9 @@ class Turn:
         cursor = pending.get("cursor", 0)
         if intent["query"] and not pending.get("directory"):
             page = self.client.discover(intent["query"], kinds=["operation", "app"], cursor=cursor)
-            # A private-only first page can still have an eligible match later.
-            # Keep its search cursor rather than switching to an unrelated directory.
-            if (cursor or page["next"] is not None
-                    or any(i.get("usable") or i.get("enabled") and i.get("permissions") for i in page["items"])):
-                return tools.menu(page, self.pointers, last=last)
+            task, offer = tools.menu(page, self.pointers, last=last)
+            if cursor or task["choices"] or task["more"]:
+                return task, offer
         page = self.client.catalog(filter="enabled", cursor=cursor)
         return tools.menu(page, self.pointers, directory=True, last=last)
 

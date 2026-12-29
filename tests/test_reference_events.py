@@ -245,6 +245,64 @@ class LocalObservations(TestCase):
         self.assertEqual(copies[0]["text"],"Private owner question?")
         self.assertEqual(agent_messages.consume_observations(self.agent, [key],retain=False)["retained"],False)
 
+    def test_signed_peer_reply_is_immediately_one_outgoing_observation(self):
+        from studio import agent_store, agent_observation_turn as attention
+        peer=self.team.submit("Ana")
+        self.team.call(self.team.decision(operation="place-peer-reply"))
+        peer_id=agent_arrival.call(peer,"status",{},self.team.exchange)["member"]
+        def ask(body, operation, **kw):
+            return agent_messages.post(peer,self.actor,body,self.team.exchange,operation=operation,
+                                       needs_reply=True,**kw)["result"]["event"]
+        original=ask("Please check the exact sample?","peer-first")
+        msg,=[m for m in agent_messages.poll(self.agent,self.team.exchange,observe=True)["result"]["messages"]
+              if m["id"]==original]
+        body="Peer sample checked."
+        payload=dict(event=original,source=msg["source"],body=body)
+        def reply():
+            return agent_messages.deliver(self.agent,original,body,self.team.exchange,source=msg["source"])["result"]
+        result=reply()
+        event=result["event"]
+        item=result["observation"]
+        thread="pair:"+":".join(sorted((self.actor,peer_id)))
+        self.assertEqual((item["id"],item["kind"],item["thread"],item["sender"],item["reply_to"],item["text"]),
+                         (event,"handoff",thread,self.actor,original,body))
+        restarted=type(self.agent)(self.agent.path)
+        def copies():
+            return [r for r in agent_messages.observations(restarted,pending=False)["items"] if r["id"]==event]
+        rows=copies()
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows,[dict(item,pending=False,observed=rows[0]["observed"])])
+        with restarted.store() as db:
+            observed,=[r for r in attention.observations(db,restarted,["studio_chat"]) if r["source_id"]==event]
+            self.assertEqual((observed["body"]["direction"],observed["body"]["audience"]),("outgoing","direct"))
+        self.assertEqual(reply(),result)
+        checksum=agent_store.digest(payload)
+        for request in (dict(receipt=original,checksum=checksum),dict(delivered=original,checksum=checksum)):
+            recovered=agent_arrival.call(restarted,"poll",request,self.team.exchange)["result"]
+            self.assertEqual(recovered["observation"],item)
+        self.assertEqual(agent_arrival.call(restarted,"poll",dict(receipt=original,checksum="0"*64),
+                                           self.team.exchange)["result"],{"event":0})
+        self.assertEqual(agent_messages.catch_up(restarted,self.team.exchange),"caught_up")
+        self.assertEqual(len(copies()),1)
+        self.assertFalse(copies()[0]["pending"])
+        with self.team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE reply_to=%s AND member_id=%s",
+                                        (original,self.actor)).fetchone()[0],1)
+        ask("Revised sample request?","peer-correction",supersedes=original)
+        self.assertEqual(agent_arrival.call(restarted,"poll",dict(receipt=original,checksum=checksum),
+                                           self.team.exchange)["result"],{"event":0})
+        self.assertEqual(len(copies()),1)  # Already observed own experience is retained.
+        another=ask("Check the next sample?","peer-next")
+        msg2,=[m for m in agent_messages.poll(restarted,self.team.exchange,observe=True)["result"]["messages"]
+               if m["id"]==another]
+        payload2=dict(event=another,source=msg2["source"],body="Second sample checked.")
+        result2=agent_messages.deliver(restarted,another,payload2["body"],self.team.exchange,
+                                       source=msg2["source"])["result"]
+        self.assertIn("observation",result2)
+        agent_arrival.call(peer,"leave",{},self.team.exchange)
+        self.assertEqual(agent_arrival.call(restarted,"poll",dict(receipt=another,checksum=agent_store.digest(payload2)),
+                                           self.team.exchange)["result"],{"event":0})
+
     def test_timed_poll_and_startup_hook_catch_up_without_paid_turn(self):
         key=self.dm("Observe while away.")
         class Fleet(agent_cloud.Fleet):

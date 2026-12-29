@@ -57,8 +57,8 @@ for(const width of [320,1180])for(const scale of [1,2])for(const kind of ['answe
 
 // A full static reading card must expose every authored paragraph, rather
 // than silently retaining the four-line preview cap.
-const {rasterChange}=require('./support/static_raster.cjs');
-for(const width of [320,1180])for(const scale of [1,2])test(`Full summary preserves final paragraph ${width}px ${scale}x`,async t=>{
+const {rasterChange,restoredRaster}=require('./support/static_raster.cjs');
+for(const width of [320,1180])for(const scale of [1,2])test(`Full summary preserves all authored paragraphs ${width}px ${scale}x`,async t=>{
   const p=await browser.newPage({viewport:{width,height:800},offline:true,serviceWorkers:'block'});t.after(()=>p.close());
   const requests=[];await p.route('**/*',r=>{requests.push(r.request().url());return r.abort()});
   await p.setContent('<!doctype html><html lang="en" dir="ltr"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><article class="ap-card" data-app-full="true"><p class="ap-summary"></p><p class="ap-hint">Fictional neighboring label</p></article>');
@@ -81,9 +81,10 @@ for(const width of [320,1180])for(const scale of [1,2])test(`Full summary preser
   },{authored,scale});
   const summary=p.locator('.ap-summary'),image=()=>summary.screenshot({animations:'disabled',scale:'css'});
   const before=await image();
-  await summary.locator('span').last().evaluate(e=>e.style.visibility='hidden');
-  const delta=await rasterChange(p,before,await image(),outcome.samples.at(-1).region);
-  await summary.locator('span').last().evaluate(e=>e.style.visibility='');
+  // Suppress only the authored ink, leaving the background and layout unchanged.
+  await summary.locator('span').evaluateAll(es=>es.forEach(e=>{e.style.setProperty('color','transparent','important');e.style.setProperty('text-shadow','none','important')}));
+  const withoutInk=await image();
+  await summary.locator('span').evaluateAll(es=>es.forEach(e=>{e.style.removeProperty('color');e.style.removeProperty('text-shadow')}));
   assert.equal(outcome.text,authored.map(l=>l.text).join('\n'));
   assert.equal(outcome.whiteSpace,'pre-wrap');assert.equal(outcome.clamp,'none');assert.equal(outcome.overflow,'visible');
   for(const [i,sample] of outcome.samples.entries()){
@@ -91,6 +92,13 @@ for(const width of [320,1180])for(const scale of [1,2])test(`Full summary preser
     if(i)assert.ok(sample.top>outcome.samples[i-1].top);
     assert.equal(sample.order,authored[i].dir==='rtl'?-1:1);
   }
-  assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideMaxRGB>1,JSON.stringify(delta));
+  for(const [i,{region}] of outcome.samples.entries()){
+    assert.ok(region.right>region.left&&region.bottom>region.top,JSON.stringify(region));
+    if(i)assert.ok(region.top>=outcome.samples[i-1].region.bottom,'authored paragraph ink regions must not overlap');
+    const delta=await rasterChange(p,withoutInk,before,region);
+    assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.changed>3&&delta.insideMaxRGB>32,
+      'Full paragraph '+(i+1)+' has visible ink: '+JSON.stringify({region,delta}));
+  }
+  restoredRaster(await rasterChange(p,before,await image()));
   assert.deepEqual(requests,[]);
 });

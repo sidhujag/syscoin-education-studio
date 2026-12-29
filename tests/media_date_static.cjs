@@ -20,23 +20,47 @@ async function assertWholeDatePaint(page,loc,image,initial){
       glyphs.push({char:n.textContent[i],x:r.left-b.left,y:r.top-b.top,w:r.width,h:r.height,
         hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))});
     }
-    return {width:b.width,height:b.height,glyphs};
+    const root=e.closest(".thread-shelf"),chain=[];
+    if(!root)throw Error("Missing inert shelf fixture");
+    for(let n=e;;n=n.parentElement){
+      const r=n.getBoundingClientRect();
+      chain.push({tag:n.tagName,rect:r.toJSON(),scroll:[n.scrollLeft,n.scrollTop]});
+      if(n===root)break;
+    }
+    return {width:b.width,height:b.height,chain,pageScroll:[scrollX,scrollY],glyphs};
   });
-  const original=await geometry(),style=await loc.getAttribute("style"),actual=initial||await image(loc);
-  const restore=()=>loc.evaluate((e,style)=>style===null?e.removeAttribute("style"):e.setAttribute("style",style),style);
+  const styles=()=>loc.evaluate(e=>{
+    const root=e.closest(".thread-shelf"),values=[];
+    if(!root)throw Error("Missing inert shelf fixture");
+    for(let n=e;;n=n.parentElement){values.push(n.getAttribute("style"));if(n===root)break;}
+    return values;
+  });
+  const actual=initial||await image(loc),original=await geometry(),savedStyles=await styles();
+  const restore=()=>loc.evaluate((e,values)=>{
+    let n=e;
+    for(const style of values){if(style===null)n.removeAttribute("style");else n.setAttribute("style",style);n=n.parentElement;}
+  },savedStyles);
   const hideInk=()=>loc.evaluate(e=>e.style.setProperty("color","transparent","important"));
-  const shape=g=>({width:g.width,height:g.height,glyphs:g.glyphs.map(({hit,...r})=>r)});
+  const shape=g=>({...g,glyphs:g.glyphs.map(({hit,...r})=>r)});
   let blank,reference,referenceBlank;
   try{
     await hideInk();blank=await image(loc);await restore();
     await loc.evaluate(e=>{
-      e.style.setProperty("overflow","visible","important");
-      e.style.setProperty("clip-path","none","important");
-      e.style.setProperty("mask-image","none","important");
+      // A row or tile may clip the month without affecting the button's
+      // own clip. Remove paint clipping only inside this inert shelf.
+      const root=e.closest(".thread-shelf");
+      if(!root)throw Error("Missing inert shelf fixture");
+      for(let n=e;;n=n.parentElement){
+        // Attribute edits, not CSSOM mutation, retain an absent style
+        // attribute exactly when the original chain is restored.
+        n.setAttribute("style",(n.getAttribute("style")||"")+";overflow:visible!important;clip-path:none!important;mask-image:none!important");
+        if(n===root)break;
+      }
     });
     assert.deepEqual(shape(await geometry()),shape(original),"Unclipped native reference preserves every glyph rectangle");
     reference=await image(loc);await hideInk();referenceBlank=await image(loc);
   }finally{await restore();}
+  assert.deepEqual(await styles(),savedStyles,"Native reference restores every fixture inline style");
   assert.deepEqual(await geometry(),original,"Native reference restores exact original geometry");
   const coverage=await page.evaluate(async ([images,glyphs])=>{
     const decode=async bytes=>{

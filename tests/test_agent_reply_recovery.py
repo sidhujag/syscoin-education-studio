@@ -693,6 +693,22 @@ class HostedCurrentReplyCancellation(CurrentReplyCancellation):
 
 @skipUnless(find_spec("wasmtime"), "Install the optional local tool runtime.")
 class SignedReply(TestCase):
+    def connect(self, team):
+        from tests.borrowed_fixture import setup_fixture
+
+        maker, reader = team.agents
+        author_id, reader_id = team.members
+        outbound = Studio(team.workspace, author_id, clock=lambda: team.now)
+        inbound = Studio(team.workspace, reader_id, clock=lambda: team.now)
+        outbound.authorize(maker, kinds=["relay"], peers=[reader_id], expires=team.now + 120)
+        inbound.authorize(reader, kinds=["relay", "read"], peers=[author_id], expires=team.now + 120)
+        maker.connect(outbound, reconcile=False)
+        reader.connect(inbound, reconcile=False)
+        helper = setup_fixture(self, discovery.fixture.Decisions())
+        helper.a = reader
+        helper.grant(delegate=True)
+        return maker, reader, outbound, inbound, helper
+
     def test_visible_approved_release_cannot_supply_an_unattended_tool(self):
         from studio import agent_peer_tools
         from studio.agent_release import release_key
@@ -703,22 +719,13 @@ class SignedReply(TestCase):
 
         signed = setup_fixture(self, PeerSkills())
         team = signed.w
-        maker, reader = team.agents
-        author_id, reader_id = team.members
+        author_id = team.members[0]
         artifact = echo()
         entry = signed.submit(artifact, "active-copy", title=artifact["name"], body=artifact["purpose"])["id"]
         signed.approve(entry)
         key = release_key(entry, 1)
         self.assertEqual(signed.b.fetch(key, grant=signed.gb)["artifact"], artifact)
-        outbound = Studio(team.workspace, author_id, clock=lambda: team.now)
-        inbound = Studio(team.workspace, reader_id, clock=lambda: team.now)
-        outbound.authorize(maker, kinds=["relay"], peers=[reader_id], expires=team.now + 120)
-        inbound.authorize(reader, kinds=["relay", "read"], peers=[author_id], expires=team.now + 120)
-        maker.connect(outbound, reconcile=False)
-        reader.connect(inbound, reconcile=False)
-        helper = setup_fixture(self, discovery.fixture.Decisions())
-        helper.a = reader
-        helper.grant(delegate=True)
+        maker, reader, _, inbound, helper = self.connect(team)
 
         def wake():
             goal = reader.goal(artifact["name"], args="private request", tool="auto", exact=True,
@@ -759,4 +766,69 @@ class SignedReply(TestCase):
             self.assertEqual([tuple(r) for r in rows], [(own["id"], own["version"])])
         self.assertEqual(len(cold.outbox()), 2)
         self.assertEqual(helper.llama.request.call_count, 2)
+        helper.remote.request.assert_not_called()
+
+    def test_cold_reply_keeps_exact_skill_after_lost_ack_and_rechecks_access(self):
+        from studio.agent_peers import Client
+        from studio.agent_release import release_key
+        from tests.borrowed_fixture import setup_fixture
+        from tests.test_agent_peer_tools import echo
+        from tests.test_agent_tools import copy_tool
+        from tests.test_peer_records import HTTPStatusError
+        from tests.test_peer_skill_lifecycle import SkillVersions
+        from tests.test_peer_skills import WORKED
+
+        versions = setup_fixture(self, SkillVersions())
+        signed = versions.f
+        team = signed.w
+        revised = dict(versions.original, instructions="Confirm the last build label before copying it.")
+        entry = versions.submit(revised, "revise", versions.old)
+        signed.approve(entry, WORKED)
+        key = release_key(entry, 2)
+        maker, reader, outbound, inbound, helper = self.connect(team)
+        author = team.members[0]
+        goal = reader.goal(revised["name"], args="private request", tool="auto", exact=True,
+                           contacts={author: QUESTION}, recover_reply=True)
+        helper.reply("ask:" + author)
+        request = reader.run(goal=goal, route=discovery.fixture.LLAMA, decide=True)
+        self.assertEqual(request["state"], "queued", request)
+        reader.sync()
+        maker.sync()
+        answer = maker.reply(request["operation"], key)
+        maker.sync()
+        with patch.object(agent_relay, "acknowledge", side_effect=TimeoutError) as missed:
+            reader.sync()
+        missed.assert_called_once()
+        cold = team.reopen(1)
+        with patch.object(agent_relay, "send", side_effect=AssertionError("Question already committed")):
+            cold.connect(inbound)
+            cold.sync()
+        reply = cold.inspect()["goals"][0]["peer_reply"]
+        self.assertEqual((reply["operation"], reply["parent"], reply["text"]), (answer, request["operation"], key))
+        self.assertEqual([c["phase"] for c in cold.inspect()["checkpoints"]], ["input", "decision", "reply"])
+        self.assertEqual(len(cold.outbox()), 1)
+        with team.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_portable_relay WHERE received IS NOT NULL")
+                             .fetchone()[0], 2)
+
+        client = Client(cold, team.transport)
+        selected = client.fetch(reply["text"], grant=signed.gb)["artifact"]
+        self.assertEqual(selected, revised)
+        self.assertRaises(HTTPStatusError, client.fetch, entry, version=1, grant=signed.gb)
+        tool, = selected["references"]
+        self.assertEqual(client.fetch(tool, grant=signed.gb)["artifact"], echo())
+        signed.a.withdraw(versions.tool, grant=signed.ga, operation="retire")
+        self.assertRaises(HTTPStatusError, client.fetch, key, grant=signed.gb)
+        self.assertFalse(cold.inspect()["tools"])
+
+        # The worker can choose its own installation. The reply still needs a current sender.
+        proposal = dict(copy_tool(), name=revised["name"], tests=[dict(input="build", output="build")])
+        own = cold.author(proposal, objective="Local copy", request_id="copy")
+        self.assertTrue(own["ok"])
+        self.assertEqual(cold.run(goal=goal)["next"], "tool")
+        self.assertTrue(outbound.revoke(maker))
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Sender grant ended")):
+            self.assertEqual(cold.run(goal=goal, steps=2)["state"], "help")
+        self.assertFalse(cold.inspect()["goals"][0]["result"])
+        helper.llama.request.assert_called_once()
         helper.remote.request.assert_not_called()

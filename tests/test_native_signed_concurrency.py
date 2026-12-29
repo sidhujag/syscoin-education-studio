@@ -23,7 +23,6 @@ class ConcurrentSigned(TestCase):
         from psycopg.errors import SerializationFailure
         from studio import cloud_assembly, org_arrivals, org_peers, org_shared_work, pg_workspace
         from studio.pg_store import Pool
-        from tests.native_pg_fixture import SOURCES
         from tests.test_peer_placement import GOAL
         from tests.test_peer_records import need
         f,p=self.f,self.p
@@ -33,7 +32,7 @@ class ConcurrentSigned(TestCase):
                          options=f'-csearch_path={schema} -cdefault_transaction_isolation=repeatable\\ read')
         pool=Pool(dsn,shared=True)
         self.addCleanup(pool.close)
-        reader=pg_workspace.Workspace(pool,SOURCES)
+        reader=pg_workspace.Workspace(pool)
         with pool.connection() as pg:
             self.assertEqual(pg.execute('SHOW default_transaction_isolation').fetchone()[0],'repeatable read')
             effective=pg.execute('SHOW transaction_isolation').fetchone()[0]
@@ -98,7 +97,6 @@ class ConcurrentSigned(TestCase):
         from psycopg.conninfo import make_conninfo
         from studio import pg_workspace
         from studio.pg_store import Pool
-        from tests.native_pg_fixture import SOURCES
         with self.p.path.pool.connection() as pg:
             schema,=pg.execute("SELECT current_schema()").fetchone()
         dsn=make_conninfo(self.p.path.pool.fixture_dsn,
@@ -110,10 +108,10 @@ class ConcurrentSigned(TestCase):
         self.assertTrue(shared.shared_coordination)
         self.assertFalse(personal.shared_coordination)
         with self.assertRaises(ValueError):
-            pg_workspace.Workspace(personal,SOURCES)
+            pg_workspace.Workspace(personal)
         with personal.connection() as pg:
             self.assertEqual(pg.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
-        workspace=pg_workspace.Workspace(shared,SOURCES)
+        workspace=pg_workspace.Workspace(shared)
         with shared.portal_read(), shared.connection() as pg:
             self.assertEqual(pg.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
             self.assertEqual(pg.execute("SHOW transaction_read_only").fetchone()[0],"on")

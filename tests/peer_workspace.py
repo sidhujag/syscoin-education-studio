@@ -21,10 +21,6 @@ GOAL = "Which missing package has no rule to make its build target?"
 _ORIGIN = "https://peers.example.invalid"
 
 
-def _pool(stack, *, shared=False):
-    return stack.enter_context(pg_pool(shared=shared))
-
-
 def _service(pool):
     config = cloud.Config(_ORIGIN, "123-test.apps.googleusercontent.com", "owner@example.org", (),
                           urlsafe_b64encode(token_bytes(32)).decode(), "", deployment="fixture")
@@ -40,9 +36,9 @@ class PeerWorkspace:
 
     def __init__(self, stack, *, signed_only=False):
         self.now = int(time.time())
-        self.service = _service(_pool(stack, shared=True))
+        self.service = _service(stack.enter_context(pg_pool(shared=True)))
         self.workspace = self.service.swarm.db_path
-        self.pools = tuple(_pool(stack) for _ in self.names)
+        self.directories = tuple(Path(stack.enter_context(TemporaryDirectory())).resolve() for _ in self.names)
         self._keys = tuple(token_bytes(32) for _ in self.names)
         self.root = Path(stack.enter_context(TemporaryDirectory()))
         self.leads = {}
@@ -81,10 +77,10 @@ class PeerWorkspace:
         return reply.json()
 
     def fleet(self, index):
-        return agent_cloud.Fleet(self.pools[index], self._keys[index])
+        return agent_cloud.Fleet(self.directories[index], self._keys[index])
 
     def _slot(self, index):
-        # Identical slot names are intentional. Each deployment has its own key and pool.
+        # Identical slot names are intentional. Each deployment has its own key and directory.
         return self.fleet(index).slot("worker")
 
     def reopen(self, index):

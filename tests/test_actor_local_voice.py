@@ -33,7 +33,7 @@ class ActorLocalCalls(TestCase):
         self.service.swarm.org_deployment=self.service.config.deployment
         self.service.swarm.org_index=SimpleNamespace(query=lambda _:None)
         self.service.vault=SimpleNamespace(metadata=lambda:dict(configured=True,revision=1),
-                                           for_sector=Mock(side_effect=AssertionError("No avatar credential in Studio")))
+                                           read=Mock(side_effect=AssertionError("No avatar credential in Studio")))
         self.service.pool=t.path.pool
         assets=test_appearance.MemoryAssets()
         self.enterContext(patch.object(cloud_appearance,"Assets",return_value=assets))
@@ -154,7 +154,7 @@ class ActorLocalCalls(TestCase):
         self.assertFalse(page()["meet_voice"])
         with self.assertRaises(ValueError):
             change(returned,"join")
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
 
     def test_old_vault_route_unavailable_and_paired_voice_never_admits_an_avatar(self):
         agent_arrival.voice(self.agents[0],self.team.exchange,enabled=False)
@@ -173,7 +173,7 @@ class ActorLocalCalls(TestCase):
                     cloud_voice.reserve(self.service,self.members[0],self.data(0)["ticket"])
             direct.assert_not_called()
             relay.assert_not_called()
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
 
     def test_five_workers_have_separate_signed_call_admissions(self):
         for i in range(5):
@@ -212,7 +212,7 @@ class ActorLocalCalls(TestCase):
         self.assertEqual({actor for actor,_,_ in opened},set(self.members))
         self.assertEqual(len({username for _,username,_ in opened}),5)
         self.assertEqual(len({credential for _,_,credential in opened}),5)
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
         with self.team.db() as db:
             self.assertEqual(dict(db.execute("SELECT actor,remote FROM org_calls WHERE status='live'")),
                              {actor:f"session-{i}" for i,actor in enumerate(self.members)})
@@ -543,7 +543,7 @@ class ActorLocalCalls(TestCase):
         current=client.render_capabilities()
         client.render_capabilities(previous=current["revision"],inventory=[expected],policy=None)
         self.external_meet(client,actor,expected)
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
 
     def external_meet(self,client,actor,expected):
         """Same external renderer sends actual PCM and JPEG over the current Meet visit."""

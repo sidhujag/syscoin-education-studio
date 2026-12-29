@@ -74,10 +74,3 @@
 !/scripts/setup_org_models.py
 !/scripts/build_portal.py
 !/scripts/stage_call_assets.py
-!/sources
-/sources/*
-!/sources/catalog.json
-!/sources/*.md
-!/sources/licenses
-/sources/licenses/*
-!/sources/licenses/syscoin-core.txt

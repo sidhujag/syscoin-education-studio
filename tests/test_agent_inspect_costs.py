@@ -3,9 +3,10 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import client_expenses as expenses
 from studio.agent import Agent
 
@@ -109,10 +110,8 @@ class SQLiteInspectCosts(InspectCosts,TestCase):
         self.agent=Agent.create(root/"worker","Cost review")
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use a disposable PostgreSQL server")
-class PostgresInspectCosts(InspectCosts,TestCase):
+class HostedInspectCosts(InspectCosts,TestCase):
     def setUp(self):
-        from studio.agent_postgres import Postgres
-        from tests.pg_fixture import pg_pool
-        pool=self.enterContext(pg_pool())
-        self.agent=Agent.create(Postgres(pool,"worker",os.urandom(32)),"Cost review")
+        from studio.agent_store import Slot
+        directory=operator_directory(self)
+        self.agent=Agent.create(Slot(directory,"worker",os.urandom(32)),"Cost review")

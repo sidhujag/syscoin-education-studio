@@ -144,7 +144,7 @@ def _reap(dispatchers):
 
 def _schedule(service, interval, heartbeat):
     """Coordinate shared services. Independent agents own every model call."""
-    from . import cloud_servers, cloud_readings, cloud_email_invites
+    from . import cloud_servers, cloud_email_invites
     swarm=service.swarm
     stop=swarm.org_shutdown
     due=maintenance=0
@@ -170,8 +170,6 @@ def _schedule(service, interval, heartbeat):
                             scheduled.append(cloud_servers.tick)
                         if reader is not None:
                             scheduled.append(reader.tick)
-                        if cloud_readings.enabled():
-                            scheduled.append(cloud_readings.tick)
                     if interval>1 and hasattr(swarm.db_path,"revision"):
                         try:
                             revision=swarm.db_path.revision()

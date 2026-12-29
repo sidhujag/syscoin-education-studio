@@ -1,7 +1,6 @@
 """Ordinary local display preferences must leave both recall paths usable."""
 import json
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_recall, agent_store
@@ -10,14 +9,14 @@ from tests.test_agent_cli_person import PersonChecks
 
 
 class Local(TestCase):
-    postgres = False
+    hosted = False
 
     def setUp(self):
         PersonChecks.setUp(self)
         self.agent = Agent.create(PersonChecks.location(self, "personal"), "Reader")
         for i in range(8):
             self.agent.remember(f"Ceramic tile {i}.")
-        if not self.postgres:
+        if not self.hosted:
             for target in ("socket.socket.connect", "socket.getaddrinfo"):
                 self.enterContext(patch(target, side_effect=AssertionError("Offline only")))
 
@@ -75,6 +74,5 @@ class Local(TestCase):
                 self.assertIs(type(json.loads(self.raw(restored))["recall"]), int)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL")
-class Postgres(Local):
-    postgres = True
+class Hosted(Local):
+    hosted = True

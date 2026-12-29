@@ -2,21 +2,21 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_local, agent_models, agent_store
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_session_skills import echo
 
 
 class ReadyInspection(TestCase):
-    def _ready(self, postgres=False):
+    def _ready(self, hosted=False):
         root = Path(self.enterContext(TemporaryDirectory()))
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "worker", os.urandom(32))
         else:
             path = root / "worker"
         a = Agent.create(path, "Local plan worker")
@@ -60,6 +60,5 @@ class ReadyInspection(TestCase):
     def test_ready_previous_steps_use_existing_display_request(self):
         self._ready()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_ready_previous_steps_use_existing_display_request_postgres(self):
-        self._ready(postgres=True)
+    def test_ready_previous_steps_use_existing_display_request_hosted(self):
+        self._ready(hosted=True)

@@ -1,11 +1,9 @@
 """Native shared organization fixture: isolated loopback schema, never user data."""
 from contextlib import contextmanager
-from pathlib import Path
 
 from tests.pg_fixture import pg_pool
 from studio import pg_workspace
 
-SOURCES = Path(__file__).resolve().parents[1] / "sources"
 
 @contextmanager
 def native_workspace(mode="independent", *, now=None):
@@ -17,7 +15,7 @@ def native_workspace(mode="independent", *, now=None):
     from tests import seeded_roster
     with pg_pool(shared=True) as pool:
         with seeded_roster.workspace(mode, now=now):
-            workspace = pg_workspace.Workspace(pool, SOURCES)
+            workspace = pg_workspace.Workspace(pool)
         with pool.connection() as pg:
             direct, snapshot = pg.execute(
                 "SELECT to_regclass('org_members'), to_regclass('studio_block')"
@@ -57,7 +55,7 @@ def reopen_workspace(testcase, workspace):
     from tests.activity_fixture import register_activity_drains
     register_activity_drains(testcase)
     pool.fixture_dsn = workspace.pool.fixture_dsn
-    return pg_workspace.Workspace(pool, SOURCES)
+    return pg_workspace.Workspace(pool)
 
 
 def restart_community(testcase, fixture):

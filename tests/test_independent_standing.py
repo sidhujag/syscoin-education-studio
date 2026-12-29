@@ -2,20 +2,17 @@
 from contextlib import ExitStack
 from secrets import token_bytes
 import os
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import sdk, org_arrivals, org_standing, org_formation, org_peer_access as access, org_store
-from studio.agent_postgres import Postgres
-from studio.agent_store import digest
+from studio.agent_store import Slot, digest
 
 # The fixture only supplies the offline transport/SQL backend; all state and
 # identity/receipt/evidence semantics below use production SDK code.
 from tests import test_peer_placement as placement
-from tests.peer_workspace import _pool
+from tests.agent_fixture import operator_directory
 from tests.native_pg_fixture import native_workspace
 from tests.native_signed_checks import unvalidated_fks
 
@@ -47,10 +44,10 @@ class Standing(TestCase):
             p.share(True)
             # Two distinct trusted storage roots, another SDK seat on the first root,
             # plus a plain external file SDK whose attribution is deliberately unknown.
-            lp,rp=_pool(stack),_pool(stack)
+            lp,rp=operator_directory(self),operator_directory(self)
             k1,k2=token_bytes(32),token_bytes(32)
-            paths={"Author":Postgres(lp,"author",k1),"Sibling":Postgres(lp,"sibling",k1),
-                   "Reviewer":Postgres(rp,"reviewer",k2),"Remote":p.root/"remote-sdk"}
+            paths={"Author":Slot(lp,"author",k1),"Sibling":Slot(lp,"sibling",k1),
+                   "Reviewer":Slot(rp,"reviewer",k2),"Remote":p.root/"remote-sdk"}
             actors={}
             for name,path in paths.items():
                 c=sdk.Client.create(path,p.exchange)
@@ -138,30 +135,29 @@ class Standing(TestCase):
                 self.assertFalse(unvalidated_fks(db))
 
     def test_legacy_hosted_members_never_qualify_as_other_operator_groups(self):
-        self._hosted_evidence(postgres=False)
+        self._hosted_evidence(managed=False)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-    def test_legacy_hosted_members_postgres(self):
-        self._hosted_evidence(postgres=True)
+    def test_legacy_hosted_members_managed(self):
+        self._hosted_evidence(managed=True)
 
-    def _hosted_evidence(self, *, postgres):
-        from studio import app_knowledge, cloud_assembly, org_library_view, org_shared_work, pg_workspace
+    def _hosted_evidence(self, *, managed):
+        from studio import app_knowledge, cloud_assembly, org_library_view, org_shared_work
         from tests import seeded_roster
         from tests.test_app_search import Context
         from tests.independent_fixtures import place
         with ExitStack() as stack:
-            root=Path(stack.enter_context(TemporaryDirectory()))
-            # Both retained test wrappers now exercise the current native
-            # fixture. A distinct sealed actor pool cannot be the shared store.
-            pool=_pool(stack)
+            directory=operator_directory(self)
             workspace=stack.enter_context(native_workspace("founder",now=placement.NOW))
             now=placement.NOW
             service=SimpleNamespace(swarm=SimpleNamespace(db_path=workspace),
                                     config=SimpleNamespace(deployment="offline"))
             stack.enter_context(patch.object(cloud_assembly,"time",SimpleNamespace(time=lambda:now)))
             transport=lambda packet: cloud_assembly.exchange(service,packet)
-            hosted=sdk.Client.create(root/"hosted-signer",transport)
-            remote=sdk.Client.create(Postgres(pool,"independent-signer",token_bytes(32)),transport)
+            local=operator_directory(self)
+            signer=Slot(local,"hosted-signer",token_bytes(32)) if managed else local/"hosted-signer"
+            hosted=sdk.Client.create(signer,transport)
+            remote=sdk.Client.create(Slot(directory,"independent-signer",token_bytes(32)),transport)
             batch="legacy-mixed-fixture"
             def db():
                 return org_store.database(workspace,write=True)

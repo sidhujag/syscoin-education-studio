@@ -104,6 +104,34 @@ class MailProgress(TestCase):
         self.assertEqual([m["id"] for m in self.inbox(f.a)], [first])
         self.model.assert_called_once()
 
+    def test_retired_group_draft_yields_to_affordable_owner_mail_without_releasing_the_slot(self):
+        f = self.f
+        self.grant(70)
+        _, group = f.group_question()
+        staged = []
+        def drop(packet):
+            if packet["action"] == "deliver":
+                staged.append(packet["data"])
+                raise OSError("offline before delivery")
+            return self.send(packet)
+
+        self.model.return_value = json.dumps(dict(action="answer", text="Group answer.")), self.usage
+        with self.assertRaises(OSError):
+            mail.run_one(f.a, drop, automatic=True, decide=True)
+        self.assertEqual(staged[0]["event"], group)
+        long = f.owner(body="Review the build.\n" + "编译 " * 340)["event_id"]
+        target = f.owner(body="Which release?")["event_id"]
+        self.model.return_value = "Amber.", self.usage
+        self.assertEqual(self.wake()["event"], target)
+        self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"]=="deliver"], [target])
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], [long])
+        held = self.wake()
+        self.assertEqual(held["state"], "held")
+        self.assertFalse(held.get("inactive"))
+        self.assertEqual(self.wake(decide=True)["state"], "delivered")
+        self.assertEqual([p["data"] for p in f.p.sent if p["action"]=="deliver"], staged)
+        self.assertEqual(self.model.call_count, 2)
+
     def test_filled_pair_displaced_during_structured_answer_rechecks_exact_source(self):
         f = self.f
         f.a.memory(enabled=True)

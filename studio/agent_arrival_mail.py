@@ -306,16 +306,15 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     if remember:
         agent_mail_media.remember(agent, target)
     notice = {} if advertise is None else dict(media_previews=advertise)
-    # If delivery failed before commitment, an unrelated held question
-    # cannot yield to fresh work, but must not hide this exact pending draft.
-    # The ordinary original-turn and payload checksum guards still apply.
+    # Try one exact draft first. A retired or blocked turn can still have
+    # an unresolved checksum, but must not hide the normal inbox.
     scope = {"mail_after":after} if after else {}
     if staged:
         retry = agent_arrival.call(agent,"poll",staged,transport)
         if retry["state"]!="placed":
             return {"state":"held"}
         if any(automatic_reply(m) for m in retry["result"]["messages"]):
-            scope, pushed = staged, None
+            pushed = None
         else:
             staged = None
     fallback = {"state": "idle"}
@@ -323,8 +322,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     while True:
         # Preserve capability announcements and aged or interrupted turns on the
         # normal signed path. Only a fresh message can avoid the first poll.
-        inbox = retry["result"] if staged else _pushed(agent, pushed) if automatic and pushed and not (
-            scope or deferred or remember or advertise is False) else None
+        inbox = retry["result"] if staged else None
+        if automatic and pushed and not (scope or deferred or remember or advertise is False):
+            inbox = _pushed(agent, pushed)
         if inbox is None:
             pushed = None
             inbox = poll(agent, transport, **scope, **({} if "groups_after" in scope else notice),
@@ -369,7 +369,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             msg, skipped, mode, pending, first_pin = _next(db, reference, messages, mail_tools, fallback, deferred, decide)
             if not msg:
                 if staged:
-                    return skipped
+                    fallback = dict(state="held", event=staged["event"])
+                    staged = None
+                    continue
                 if automatic and inbox.get("mail_after"):
                     # All actionable rows on this page have been considered.
                     # Never advance a read cursor or discard a held request.
@@ -392,19 +394,22 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 return {"state":"held", "event":event}
 
             def unavailable(db):
-                # No model or tool was dispatched for a fresh request. Keep
-                # its status and preferences unchanged but free this automatic
-                # turn if no earlier selected request has an uncertain receipt.
+                # A fresh refusal consumed no inference. Continue checking
+                # this inbox, but yield to other work only when earlier
+                # attempts have no uncertain receipts.
                 result = {"state": "held", "event": event}
                 if choice.get("reason"):
                     result["reason"] = choice["reason"]
-                if (automatic and pending is None and mode != "resume" and not lost
-                        and (skipped["state"] == "idle" or skipped.get("inactive")
-                             or skipped.get("confirmed_wait"))
-                        and not (agent_mail_outbox._has(db, "arrival_outgoing") and db.execute(
-                            "SELECT 1 FROM arrival_outgoing WHERE reference=? AND reply IS NULL",
-                            (reference,)).fetchone())):
-                    result["inactive"] = True
+                if automatic and pending is None and mode != "resume":
+                    if (not lost and (skipped["state"] == "idle" or skipped.get("inactive")
+                            or skipped.get("confirmed_wait"))
+                            and not (agent_mail_outbox._has(db, "arrival_outgoing") and db.execute(
+                                "SELECT 1 FROM arrival_outgoing WHERE reference=? AND reply IS NULL",
+                                (reference,)).fetchone())):
+                        result["inactive"] = True
+                    if len(deferred) < _PAGE:
+                        deferred[msg["source"]] = result
+                        return None
                 return result
 
             if msg["kind"] == "handoff":
@@ -481,8 +486,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
                                (reference,event))
                 result = unavailable(db)
-                if result.get("inactive") and len(deferred) < _PAGE:
-                    deferred[msg["source"]] = result
+                if result is None:
                     continue
                 return result
             generation = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
@@ -534,8 +538,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                                   mail_tools=mail_tools, resources=resources, private_text=private_text, apps=apps)
                 if not choice["available"]:
                     result = unavailable(db)
-                    if result.get("inactive") and len(deferred) < _PAGE:
-                        deferred[msg["source"]] = result
+                    if result is None:
                         continue
                     return result
                 if (not choice["structured"] or choice["payer"] != previous["payer"]
@@ -557,7 +560,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                             **({"pushed":pushed} if pushed else {}))
         if pushed and result["state"] == "delivered":
             result["single"] = True
-        if not (automatic and not staged and (result.get("disabled_tools") is True
+        if not (automatic and (result.get("disabled_tools") is True
                               or result["state"] == "waiting" and result.get("confirmed_wait") is True)):
             return result
         # A retired optional read or receipt-only check leaves this poll's
@@ -565,6 +568,9 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
         if len(deferred) >= _PAGE:
             return dict(state=result["state"], event=event)
         deferred[msg["source"]] = result
+        if staged:
+            fallback = dict(state="held", event=event)
+            staged = None
 
     operation = _operation(reference, event)
     suggestion = None
@@ -622,7 +628,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     # A fresh push is checked by Studio's delivery transaction. No extra
     # read is needed between a new answer and that same signed write.
     if not pushed:
-        latest = agent_arrival.call(agent, "poll", scope, transport)["result"]
+        latest = agent_arrival.call(agent, "poll", staged or scope, transport)["result"]
         if not any(item["source"] == msg["source"] and not item.get("reply_deferred") for item in latest["messages"]):
             return dict(receipt, state="held")
     # Send only the answer. The Studio never sees inference receipts, cost or credentials.

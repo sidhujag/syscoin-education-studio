@@ -328,8 +328,15 @@ def database(path, *, write=False, detached=False, nowait=False):
             raise StoreError("Choose the original agent file.")
         if not file.exists():
             raise FileNotFoundError("The personal agent has not been created.")
-    with _open(file, slot, write=write, detached=detached, nowait=nowait) as db:
-        yield db
+    try:
+        with _open(file, slot, write=write, detached=detached, nowait=nowait) as db:
+            yield db
+    except sqlite3.DatabaseError as error:
+        # A damaged file belongs to one agent. Other workers can still run.
+        code = getattr(error, "sqlite_errorcode", 0) & 0xff
+        if slot and code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+            raise StoreError("Check the agent file and restore a verified backup if needed.") from error
+        raise
 
 
 @contextmanager

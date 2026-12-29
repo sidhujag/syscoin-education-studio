@@ -469,6 +469,9 @@ class Mailbox(TestCase):
         from studio.agent import Agent
         self.candidate=sent_message(self)
         self.agent=Agent(self.agent.path)
+        for changed in (dict(to=["other@example.org"]),dict(labels=["received"]),dict(text=text+" Changed.")):
+            with self.subTest(changed=tuple(changed)), patch.dict(self.candidate,changed), self.assertRaises(org_mail.MailError):
+                self.agent.mailbox.open(ident,purpose=PURPOSE)
         assert_original(self,ident,"outgoing",text)
         with TemporaryDirectory() as directory:
             archive=Path(directory)/"transfer"
@@ -557,6 +560,67 @@ class Mailbox(TestCase):
         self.assertNotIn(outgoing,str(self.f.f.sent))
         self.assertNotIn(incoming,str(self.f.f.sent))
 
+    def test_considered_mail_reopens_only_the_unchanged_screened_original(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from studio import agent_recall
+        from studio.agent import Agent
+        self.configure(recipients=[],daily=0)
+        self.f.now+=1
+        text="North quay weather. "+("Storm expected overnight. "*90)+"Close the pier."
+        self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
+            labels=["received"],to=[INBOX],subject="Marine advisory",text=text,**{"from":CONTACT})
+        self.assertEqual(self.agent.mailbox.poll(),"observed")
+        pending,=self.agent.observations()["items"]
+        ident=pending["id"]
+        self.assertEqual(pending["text"],text[:600])
+        self.agent.consume_observations([ident],retain=True)
+        self.agent=Agent(self.agent.path)
+        local_card,=self.agent.open_observations([ident])["items"]
+        self.assertEqual((local_card["claimed_sender"],local_card["pending"]),(CONTACT,False))
+        self.assertNotIn(text[:100],str(local_card))
+        count=len(self.requests)
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.open(ident,purpose="Different purpose")
+        self.assertEqual(len(self.requests),count)
+        first=self.agent.mailbox.open(ident,purpose=PURPOSE)
+        self.assertEqual((first["claimed_sender"],first["direction"],first["offset"]),(CONTACT,"incoming",0))
+        offset=first["next_offset"]
+        self.assertEqual(offset,len(first["text"]))
+        # A different continuation with the same preview must not be spliced in.
+        for changed in (dict(text=text[:-4]+"bay."),{"from":"other@example.org"},
+                        dict(labels=["spam","received"]),dict(extracted_code="123456")):
+            with self.subTest(changed=tuple(changed)), patch.dict(self.native,changed), self.assertRaises(org_mail.MailError):
+                self.agent.mailbox.open(ident,purpose=PURPOSE,offset=offset)
+        last=self.agent.mailbox.open(ident,purpose=PURPOSE,offset=offset)
+        self.assertEqual((last["id"],last["offset"],last["next_offset"]),(ident,offset,None))
+        self.assertEqual(first["text"]+last["text"],text)
+        with self.agent.store() as db:
+            raw=db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0]
+            self.assertNotIn(text[:100],raw)
+            self.assertNotIn("Close the pier.",raw)
+            self.assertTrue(agent_recall.record_pin(db,ident,self.agent))
+        with TemporaryDirectory() as directory:
+            archive=Path(directory)/"portable"
+            self.agent.export(archive)
+            self.assertNotIn(text[:100],archive.read_text())
+            self.assertNotIn(ident,archive.read_text())
+            restored=Agent.restore(Path(directory)/"restored",archive)
+            self.assertEqual(restored.open_observations([ident]),{"items":[]})
+        # A newly suppressed source revokes the old reference even after recovery.
+        with patch.dict(self.native,extracted_code="123456"):
+            hidden,=self.agent.mailbox.read(purpose=PURPOSE)["items"]
+            self.assertTrue(hidden["redacted"])
+        self.agent=Agent(self.agent.path)
+        count=len(self.requests)
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.open(ident,purpose=PURPOSE)
+        self.assertEqual(len(self.requests),count)
+        with self.agent.store() as db:
+            self.assertIsNone(agent_recall.record_pin(db,ident,self.agent))
+            self.assertIsNone(db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
+        self.assertFalse(self.sent)
+
     def test_saved_outgoing_excerpt_restores_original_recipient_presentation(self):
         from studio import agent_recall as recall
         self.configure()
@@ -583,6 +647,7 @@ class Mailbox(TestCase):
         self.lost=True
         self.assertEqual(self.send(text=text)["state"],"unknown")
         self.assertNotIn(text,str(self.agent.history("fir")))
+        self.assertFalse(self.agent.history("Build")["personal"]["items"])
         self.candidate=dict(inbox_id=INBOX,message_id="sent-lost",labels=["sent"],to=[CONTACT],
                             subject="Build",text=text,timestamp=self.f.now,**{"from":INBOX})
         fields=dict(purpose=PURPOSE,to=CONTACT,subject="Build",text=text,candidate="sent-lost",confirmed=True)
@@ -590,6 +655,7 @@ class Mailbox(TestCase):
         with self.assertRaises(ValueError):
             self.agent.mailbox.recover("first",**fields)
         self.assertNotIn(text,str(self.agent.history("fir")))
+        self.assertFalse(self.agent.history("Build")["personal"]["items"])
         self.candidate["to"]=[CONTACT]
         for _ in range(2):
             self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
@@ -637,10 +703,10 @@ class Mailbox(TestCase):
         with self.agent.store() as db:
             self.assertNotEqual(local._policy(db)["permission"],old)
             self.assertEqual(db.execute("SELECT generation FROM personal_mail_observations").fetchone()[0],old)
-        self.assertNotIn(text,str(self.agent.history("larch")))
+        self.assertFalse(self.agent.history("Build")["personal"]["items"])
         self.assertEqual(self.send(text=text)["state"],"accepted")
         self.assertEqual(len(self.sent),1)
-        self.assertNotIn(text,str(self.agent.history("larch")))
+        self.assertFalse(self.agent.history(CONTACT)["personal"]["items"])
 
     def test_reconfiguration_stopped_during_verification_cannot_restore_mailbox(self):
         self.configure()

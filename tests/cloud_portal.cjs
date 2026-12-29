@@ -23979,7 +23979,7 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
  await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
  const measure=()=>p.evaluate(()=>{
   const d=document.querySelector("dialog"),port=d.querySelector(".portrait-options"),radio=document.activeElement,proxy=radio.nextElementSibling,s=getComputedStyle(proxy),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
-  const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
+  const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
   return {focus:radio.matches("input[type=radio]:checked:focus"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
  });
  const first=await measure();for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
@@ -24004,7 +24004,7 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
    const radio=document.activeElement;
    if(!radio?.matches(".portrait-option input[type=radio]"))return {active:false,id:radio?.id};
    const port=d.querySelector(".portrait-options"),proxy=radio.nextElementSibling,s=getComputedStyle(proxy),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
-   const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
+   const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=Math.max(0,parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset));
    const left=Math.max(0,q.left+port.clientLeft,z.left+d.clientLeft),right=Math.min(innerWidth,q.left+port.clientLeft+port.clientWidth,z.left+d.clientLeft+d.clientWidth);
    return {active:radio.matches(":focus"),checked:radio.checked,value:radio.value,
      marker:getComputedStyle(proxy,"::before").content,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),

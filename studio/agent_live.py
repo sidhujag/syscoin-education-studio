@@ -405,6 +405,45 @@ class Grant:
         from . import agent_call_memory
         return agent_call_memory.live_context(self,query,seen)
 
+    def turn_reminders(self,query,exclude):
+        """Select the same local context as a text question, on the approved worker."""
+        from . import agent_call_memory,agent_context
+        if self.context not in ("private","meet") or not query:
+            return None
+        with self._agent.store() as db:
+            authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)
+            if not authority:
+                return None
+            frame=agent_memory.conversation_query(db,query[:2000],int(time.time()))
+            if not frame:
+                return None
+            # The private opening already supplies the configured core and style.
+            profile=self.context=="meet" and bool(agent_memory.room_profile(db))
+            selected=[]
+            pins={}
+            for card in frame.cards:
+                kind=card["view"]["source_kind"]
+                key=card["view"]["source_id"]
+                if agent_context.projected_ids((card,)) & exclude:
+                    continue
+                if kind=="note":
+                    if self.context=="private":
+                        continue
+                else:
+                    pin=agent_context.private_pin(db,self._agent,authority[1],key)
+                    if not pin:
+                        continue
+                    pins[key]=pin
+                selected.append(card)
+            if not selected and not profile:
+                return None
+            frame=replace(frame,cards=tuple(selected),profile=frame.profile if profile else "")
+            _,keys=_source(db,self._agent,self._cfg)
+            encoded=encode(frame.projection())
+            if any(key in encoded for key in (*keys,*((self._anam.key,) if self._anam else ()))):
+                return None
+            return frame,pins
+
     def context_access(self,sources=(),*,pins=None,db=None):
         from . import agent_call_memory,agent_context
         # The same worker-owned reasoning route handles automatic context

@@ -1293,9 +1293,9 @@ class _Relay:
     def current_tool_results(self,ids):
         return self.current_renderer_context("",ids)[1]
 
-    def current_renderer_context(self,_query,ids):
+    def current_renderer_context(self,query,ids):
         """One exact fresh input boundary for ambient and private tool data."""
-        return self._probe(self._renderer_context,_query,ids)
+        return self._probe(self._renderer_context,query,ids)
 
     def _pending_chat(self,db,events):
         """Reopen exact visit inputs in the current agent placement."""
@@ -1371,7 +1371,8 @@ class _Relay:
                     self.context_seen.pop(ident,None)
                 return
 
-    def _renderer_context(self,_query,ids):
+    def _renderer_context(self,query,ids):
+        from dataclasses import replace
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
         # A direct DM can arrive after the cache was built. Only that
@@ -1383,7 +1384,9 @@ class _Relay:
         # provider request under this call's current local consent.
         if not self._can_deliver() or not self._current():
             raise ValueError("Check the current call authority.")
-        if not context and not ids:
+        select=getattr(self.grant,"turn_reminders",None)
+        personal=select(query,self._chat_inputs.copy()) if query and select else None
+        if not context and not ids and not personal:
             def admit_empty():
                 _require(self._current() and self._can_deliver())
                 return "",set()
@@ -1405,13 +1408,18 @@ class _Relay:
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
         required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
+        if personal:
+            frame,links=personal
+            if proofs:=agent_context.shared(links):
+                required.append(proofs)
         if direct:
             required.append({key:pin for key,pin in direct.values() if pin is not None})
         records=self.native.selected_results(native) if self.native and native else {}
         visible,valid=({},set())
-        if (self.native and native) or any(required) or (self.grant.context=="meet" and (context or groups)):
+        if (self.native and native) or any(required) or (self.grant.context=="meet" and (context or groups or personal)):
             checks=self.native.source_checks(records) if self.native else []
-            visible,valid=read_current(lambda:self.grant.source_snapshot(required,checks),self._current)
+            batch=required if len(required)>1 else required[0]
+            visible,valid=read_current(lambda:self.grant.source_snapshot(batch,checks),self._current)
         def local():
             # Every admitted group, ambient source and native approval must
             # coexist in one actor-local snapshot. The signed proof is already
@@ -1430,8 +1438,25 @@ class _Relay:
                         allowed.update(calls)
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
-                accepted=context if (context and all(visible.get(key)==stamp for key,stamp in shared.items())
-                                    and self.grant.context_access(sources,pins=ambient,db=db)) else ""
+                selected=[]
+                reminders=""
+                if personal and self.grant.context_access(db=db) and replace(frame,cards=()).current(db):
+                    for card in frame.cards:
+                        key=card["view"]["source_id"]
+                        if (key in links and not agent_context.visible(key,links[key],visible)
+                                or not replace(frame,cards=(card,)).current(db)):
+                            continue
+                        selected.append(card)
+                    if selected or frame.profile:
+                        reminders=("\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION+
+                                   "\n"+agent_store.encode(replace(frame,cards=tuple(selected)).projection()))
+                # A current reminder can already include the exact source.
+                view,kinds,pins,needed=context,sources,ambient,shared
+                if selected and ambient:
+                    view,kinds,pins,needed=ambient.renderer_view(context,agent_context.projected_ids(selected))
+                accepted=view if (view and all(visible.get(key)==stamp for key,stamp in needed.items())
+                                  and self.grant.context_access(kinds,pins=pins,db=db)) else ""
+                accepted=reminders+accepted
                 if not self._current(self.grant.current,db) or not self._can_deliver():
                     raise ValueError("Check the current call authority.")
                 return accepted,allowed

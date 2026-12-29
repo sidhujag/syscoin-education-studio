@@ -113,6 +113,38 @@ class Standalone(PrivateTurn):
         self.model.assert_called_once()
         self.check_private(json.loads(text[text.index("[{"):]) if text else [])
 
+    def test_current_spoken_question_selects_the_same_private_reminder_as_text(self):
+        grant=replace(self.grant,context="private",_media_json=json.dumps(MEDIA))
+        live=SimpleNamespace()
+        relay=agent_live_sdk._Relay(grant,live,None,{"local_recall"},"fixture")
+        asyncio.run(relay.refresh_context())
+        ask=live.private_input_context
+        ordinary=ask("",set())[0]
+        self.assertEqual(ordinary.count(THOUGHT),1)
+        with self.agent.store() as db:
+            expected=agent_memory.conversation(db,dict(message="Seedlings"),0)
+        self.assertEqual(expected.cards[0]["view"]["source_id"],self.memo)
+        initial,_,admit=ask("Seedlings",set())
+        self.assertIn(('"source_id":"'+self.memo+'"'),initial)
+        self.assertEqual(initial.count(THOUGHT),1)
+        self.assertEqual(initial,admit()[0])
+        self.assertEqual(ask("Ferry timetables",set())[0],ordinary)
+        self.model.assert_called_once()
+        self.agent.memory(enabled=False)
+        self.assertEqual(admit()[0],"")
+        self.assertNotIn(THOUGHT,ask("Seedlings",set())[0])
+
+    def test_query_before_first_refresh_needs_no_new_turn_or_publication(self):
+        grant=replace(self.grant,_media_json=json.dumps(MEDIA))
+        def publish(*args):
+            self.fail("A question or reminder reached the room.")
+        relay=agent_live_sdk._Relay(grant,SimpleNamespace(),publish,{"local_recall"},"fixture")
+        value,allowed,admit=relay.current_renderer_context("Seedlings",set())
+        self.assertIn(THOUGHT,value)
+        self.assertFalse(allowed)
+        self.assertEqual(value,admit()[0])
+        self.model.assert_called_once()
+
     def test_fresh_meet_input(self):
         asyncio.run(self.voice(False))
 

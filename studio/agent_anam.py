@@ -111,6 +111,8 @@ def _choice(item, output):
 
 class Conversation:
     """One full-duplex media session and at most one streaming text reply."""
+    question = ""
+
     def __init__(self, client, avatar, media, *, speaker=None, duration=None):
         import anam
         self.client, self.avatar, self.media = client, avatar, media
@@ -294,6 +296,7 @@ class Conversation:
         end = self.ended or self._ms()
         start = self.heard if self.heard is not None else end
         self.heard = self.ended = self.onset = None
+        self.question = value[:2000]
         self.history.append([dict(role="user",content=value)])
         if final:
             await self._enqueue(final)
@@ -505,9 +508,9 @@ class Conversation:
         if self.private_input_context:
             # Ambient and explicit tool sources share one actual reasoning
             # boundary. A later observer cannot invalidate an earlier read.
-            query=" ".join(row.get("content","") for row in reversed(items)
-                           if row.get("role")=="user" and "_chat_event" not in row
-                           and isinstance(row.get("content"),str))[:2000]
+            # Only this utterance drives personal retrieval. Appended hints,
+            # old questions and model input templates are separate evidence.
+            query=self.question
             try:
                 _,_,admit=await asyncio.to_thread(self.private_input_context,query,private|pending)
                 # A completed proof may wait on the event loop while the

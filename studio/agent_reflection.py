@@ -126,7 +126,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             events.update(line["id"] for line in frame.recent if type(line.get("id")) is int)
             if frame.event:
                 events.add(frame.event)
-            excluded.update(card["view"]["source_id"] for card in frame.cards if "source_id" in card["view"])
+            excluded.update(agent_context.projected_ids(frame.cards))
         if event:=getattr(decision,"event",None):
             events.add(event)
         if decision:

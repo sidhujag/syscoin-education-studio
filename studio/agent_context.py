@@ -94,6 +94,13 @@ def _personal(db,agent,approved,exclude):
                            provenance=view["provenance"]),pin
 
 
+def projected_ids(cards):
+    """Exact records already included in a reminder, including opened evidence."""
+    return {value for card in cards for value in (
+        card["view"].get("source_id"),*(row.get("id") for row in card["view"].get("sources",())))
+        if value}
+
+
 def payload(item):
     """Keep the original source labels and evidence, without reply controls."""
     return {k:v for k,v in item["body"].items() if k not in ("reply_allowed","reply_purpose")}

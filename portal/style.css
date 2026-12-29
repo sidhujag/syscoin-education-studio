@@ -334,7 +334,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #project-accounts p:empty{display:none}
 #project-accounts details{margin-top:16px}
 #project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
-#compute #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
+#resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
 #resource-body>div{min-width:0}

@@ -11,10 +11,9 @@ export function resourcePanel({api,visible,expires,members}){
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
   const projects=projectAccounts({members,visible:resourceVisible});
   const serviceSlot=()=>$("provider").value;
-  function placeStatus(inForm=false,keepFocus=false){
+  function placeStatus(before=refresh,keepFocus=false){
     const focused=keepFocus&&document.activeElement===status;
-    if(inForm)$("compute").querySelector(".buttons").before(status);
-    else if(status.nextElementSibling!==refresh)refresh.before(status);
+    if(status.nextElementSibling!==before)before.before(status);
     if(focused&&document.activeElement!==status)status.focus({preventScroll:true});
   }
   const selectedProvider=()=>inventory?.providers[serviceSlot()]||{revision:0,configured:false};
@@ -53,10 +52,15 @@ export function resourcePanel({api,visible,expires,members}){
     $("retired-mail").hidden=!retiredList.childElementCount;
   }
   function closeLogin(){
-    $("ssh").reset();
-    $("ssh").hidden=true;
-    $("ssh-open").hidden=false;
-    $("ssh-key").value=$("ssh-phrase").value="";
+    const close=()=>{
+      if($("ssh").contains(status))placeStatus(refresh,true);
+      $("ssh").reset();
+      $("ssh").hidden=true;
+      $("ssh-open").hidden=false;
+      $("ssh-key").value=$("ssh-phrase").value="";
+    };
+    if($("ssh").contains(status)&&readingRefresh)readingRefresh.relocate(close);
+    else close();
   }
   let loginRevision;
   function showLogin(replace=false,focus=false){
@@ -103,23 +107,30 @@ export function resourcePanel({api,visible,expires,members}){
     const payload={slot,revision,action:login?"connect":"update",unit:$("ssh-unit").value.trim(),
       label:$("ssh-label").value.trim(),jobs:$("ssh-jobs").checked};
     const current=()=>epoch===resourceEpoch&&resourceVisible()&&fresh()&&slot===$("server").value;
-    requesting=true;clearTimeout(resourceTimer);resourceControls();
-    let clear=false;
+    const save=$("ssh-save"), origin=document.activeElement;
+    const reader=event.isTrusted&&event.submitter===save&&$("ssh").contains(origin)&&
+      (origin===save||origin.matches("input"))&&origin.matches(":focus-visible")?
+      ownedReader(origin,{current:()=>epoch===resourceEpoch&&resourceVisible()}):null;
+    const busy=()=>{requesting=true;clearTimeout(resourceTimer);resourceControls();};
+    placeStatus(save.parentElement);
+    text("resource-status",login?"Checking the server identity…":"Testing the server…");
+    if(reader){readingRefresh=reader;reader.park(status,busy);}
+    else busy();
+    let clear=false, close=false, selected, outcome;
     try{
       if(login){
         const file=$("ssh-key").files[0];
         if(!file||file.size>16384||!file.size){
-          text("resource-status","Choose a private key file up to 16 KiB.");return;
+          outcome="Choose a private key file up to 16 KiB.";return;
         }
         const host=$("ssh-host").value.trim();
-        text("resource-status","Checking the server identity…");
         const {host_key,fingerprint}=await api("resource",{action:"identify",slot,revision,host});
         if(!current()||!fingerprint||!host_key)return;
         const changed=server?.fingerprint&&server.fingerprint!==fingerprint;
         const warning=changed?"The host key changed. Verify the new key before replacing this login.\n\n":"";
         if(!confirm(warning+"Check the fingerprint for "+host+" with your server administrator.\n\n"+
             fingerprint+"\n\nDoes it match? Confirm to test the login and save the encrypted key for "+payload.label+".")){
-          text("resource-status","No login saved.");return;
+          outcome="No login saved.";return;
         }
         Object.assign(payload,{host,username:$("ssh-user").value.trim(),host_key,fingerprint,
           passphrase:$("ssh-phrase").value,key:await file.text()});
@@ -127,25 +138,40 @@ export function resourcePanel({api,visible,expires,members}){
       }
       clear=true;
       $("ssh-key").value=$("ssh-phrase").value="";
-      text("resource-status","Testing the server…");
+      if(login){
+        const testing=()=>text("resource-status","Testing the server…");
+        if(reader)reader.relocate(testing);else testing();
+      }
       const result=await api("resource",payload);
       if(!current())return;
       if(result.servers?.[result.selected]?.revision!==revision+1)throw Error();
-      inventory=result;
-      closeLogin();syncServers(result.selected);
-      text("resource-status","SSH login verified. Server saved.");
+      inventory=result;close=true;selected=result.selected;
+      outcome="SSH login verified. Server saved.";
     }catch(e){
       if(!current())return;
-      text("resource-status",e.status?e.message:"No confirmation. Refresh before trying again.");
-      if(!e.status||e.status===409){closeLogin();inventory=null;}
+      outcome=e.status?e.message:"No confirmation. Refresh before trying again.";
+      if(!e.status||e.status===409){close=true;inventory=null;}
     }finally{
       delete payload.key; delete payload.passphrase;
       if(resourceEpoch===epoch){
         requesting=false;
         if(clear||!fresh())$("ssh-key").value=$("ssh-phrase").value="";
-        if(!fresh())closeLogin();
-        drawResources();nextReport();
+        const finish=()=>{
+          if(close||!fresh()){
+            // An accepted edit retains the current server control. A refused
+            // snapshot must keep its feedback outside the retired editor.
+            placeStatus(inventory&&fresh()?$("ssh-open").parentElement:refresh,true);
+            closeLogin();
+            if(selected!==undefined)syncServers(selected);
+          }
+          if(outcome!==undefined)text("resource-status",outcome);
+          drawResources();
+        };
+        if(reader){reader.relocate(finish);reader.beforeApply();}
+        else finish();
+        nextReport();
       }
+      if(reader&&readingRefresh===reader)clearRefreshFocus();
     }
   }
   $("ssh").onsubmit=connectServer;
@@ -470,7 +496,8 @@ export function resourcePanel({api,visible,expires,members}){
     const prev=retired?inventory.providers[slot]:server?inventory?.servers[slot]:selectedProvider();
     const name=target.selectedOptions[0].textContent;
     const token=action==="save"?tokenFile():undefined;
-    const origin=action==="remove"?retired?.button||removeKey:action==="check"?$("compute-check"):!action&&!poll?refresh:null;
+    const reportStatus=poll&&document.activeElement===status&&$("resource-body").contains(status)&&!!status.textContent;
+    const origin=action==="remove"?retired?.button||removeKey:action==="check"?$("compute-check"):!action&&!poll?refresh:reportStatus?status:null;
     if(action==="remove"){
       const ready=()=>prev?.configured&&inventory?.providers[slot]===prev&&!requesting&&resourceVisible()&&fresh()&&
         !keyEditing()&&!origin.disabled&&(retired?retiredList.contains(origin)&&prev.retired&&prev.revision===retired.revision:current()===slot);
@@ -489,17 +516,17 @@ export function resourcePanel({api,visible,expires,members}){
     clearTimeout(resourceTimer);hideResources();
     const parked=captureSelectorFocus(poll,epoch);
     const busy=()=>{requesting=true;resourceControls();};
-    if(!poll){placeStatus(action==="check");text("resource-status",action?"Checking…":"Refreshing…");}
+    if(!poll){placeStatus(action==="check"?$("compute").querySelector(".buttons"):refresh);text("resource-status",action?"Checking…":"Refreshing…");}
     if(readFocus){
       readingRefresh=readFocus;readFocus.park(status,busy);
     }else if(parked)parked.reader.park(parked.label,busy);
     else busy();
-    let helpFocus,selectorFocused,revealCheck=false;
+    let helpFocus,selectorFocused,revealCheck=false,reportRefused=false,reportMessage;
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
       captureProjectMotion();
-      if(readFocus?.beforeApply()&&action==="check")revealCheck=true;
+      if(!reportRefused&&readFocus?.beforeApply()&&action==="check")revealCheck=true;
       parked?.reader.beforeApply();
       selectorFocused??=parked&&document.activeElement===parked.label;
       if(poll)helpFocus??=captureHelpFocus();
@@ -559,21 +586,31 @@ export function resourcePanel({api,visible,expires,members}){
       if(epoch!==resourceEpoch||!resourceVisible())return;
       // A failed check hides its form. Move its existing status outside while
       // retaining only the current reader, before sampling the final handoff.
+      reportRefused=reportStatus;
       if(action==="check"){
-        if(readFocus)readFocus.relocate(()=>placeStatus(false,true));
-        else placeStatus(false,true);
+        if(readFocus)readFocus.relocate(()=>placeStatus(refresh,true));
+        else placeStatus(refresh,true);
       }
       captureViewport();
-      placeStatus();
+      if(!reportRefused)placeStatus();
       const pendingImage=!action&&preparation()?.state==="unconfirmed";
       inventory=null;
-      text("resource-status",pendingImage?uncertainImage+" Refresh Resources for the latest report.":
+      const message=pendingImage?uncertainImage+" Refresh Resources for the latest report.":
         retired?"No confirmation. Refresh Resources before trying again.":
-        e.status?e.message:action?"No confirmation. Refresh before trying again.":"Could not load Resources. Refresh to try again.");
+        e.status?e.message:action?"No confirmation. Refresh before trying again.":"Could not load Resources. Refresh to try again.";
+      if(reportRefused)reportMessage=message;
+      else text("resource-status",message);
     }finally{
       captureProjectMotion();
       if(epoch===resourceEpoch){
-        requesting=false;drawResources(projectMotion);
+        requesting=false;
+        if(reportRefused){
+          // Keep the exact surviving receipt through the whole refusal,
+          // including the native clamp when the previous body is hidden.
+          const apply=()=>{placeStatus(refresh,true);text("resource-status",reportMessage);drawResources(projectMotion);};
+          if(readFocus){readFocus.relocate(apply);readFocus.beforeApply();}
+          else apply();
+        }else drawResources(projectMotion);
         if(parked&&readingSelector===parked){
           const same=parked.control.isConnected&&!parked.control.disabled&&parked.same()&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an
@@ -590,7 +627,9 @@ export function resourcePanel({api,visible,expires,members}){
         if(readingRefresh===readFocus){
           const same=action==="check"&&inventory&&current()===slot&&selectedProvider().revision===prev.revision&&
             !origin.hidden&&!origin.disabled;
-          const next=same?origin:refresh;
+          // A healthy passive report is not a new action: leave the reader
+          // alone. Only its refusal relocates the same current receipt.
+          const next=reportStatus?(reportRefused&&!elementPlacement(status)?.full?status:null):same?origin:refresh;
           readFocus?.handoff(next);
           // When the reader still owns a Check, keep its result and the
           // current action together whenever both fit in this viewport.

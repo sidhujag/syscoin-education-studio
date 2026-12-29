@@ -565,8 +565,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(pane?.el.querySelector(".ph-review,.ph-prompt .recipient-list"))pane.sync();
     // A wider window removes the drawer controls. Loss of access can
     // replace the whole channel. Neither should activate a different action.
-    if(retiring&&[active,document.body].includes(document.activeElement))
-      focusNavigation(base.querySelector("#ph-current"),!!reveal);
+    if(retiring&&[active,document.body].includes(document.activeElement)){
+      // An intermediate width can keep the side detail while CSS hides
+      // the main pane. Never hand a retiring drawer control to hidden text.
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading,!!reveal);
+    }
     return pending;
   }
   function memberButton(person,names=directoryNames){

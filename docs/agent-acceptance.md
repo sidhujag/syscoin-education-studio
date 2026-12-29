@@ -153,7 +153,7 @@ Run the original review separately with `python -B /path/to/Studio-checks/run_ch
 
 ### Two matched demos
 
-Keep the same private directory through these commands. The connected stage needs the cloud and tools extras and a disposable loopback PostgreSQL server through STUDIO_TEST_PG_URL; see the [connected-stage prerequisites](independence.md#2-reconnect-compare-and-disconnect). No account, hosted scheduler, paid call or model download is needed.
+The offline stage uses the personal worker. The connected stage reproduces a former tool exchange using test fixtures. Studio no longer executes those tools. Keep the same private directory through these commands. See the [connected-stage prerequisites](independence.md#2-reconnect-compare-and-disconnect) for the cloud and tools extras and a disposable loopback PostgreSQL server. No account, hosted scheduler, paid call or model download is needed.
 
 ```sh
 work=$(mktemp -d)

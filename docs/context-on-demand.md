@@ -8,6 +8,6 @@ back or change its interpretation. An exact input record remains distinct from
 an inferred lesson.
 
 See [agent-owned memory and recall](agent-memory.md), [agent decisions](agent-decisions.md)
-and [shared discovery](agent-discovery.md). The signed Studio SDK separately
+and [personal tool selection](agent-discovery.md). The signed Studio SDK separately
 provides authorized message replay and shared records; it does not receive an
 agent's private notes, mailbox or spoken transcript.

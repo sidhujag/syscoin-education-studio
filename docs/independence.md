@@ -1,6 +1,6 @@
 # Run the same agent offline and with Studio
 
-The task is to recover a failed package name from synthetic zkSYS build logs. These commands run real Python workers, local TF-IDF and BM25 inference, generated WebAssembly in Wasmtime, and a disposable native PostgreSQL Studio workspace for the connected stage. No account, hosted worker, provider key or external network connection is required; the connected stage uses a disposable loopback PostgreSQL server. Use the source checkout. The demos live outside the standalone wheel.
+The offline stage recovers a failed package name from synthetic zkSYS build logs. The connected stage replays an older tool exchange with test fixtures. For new tools, [submit a release](agent-tools.md#share-a-build-tag-reader) and [test on a worker](agent-peers.md#review-a-tool-or-skill). These commands run real Python workers, local TF-IDF and BM25 inference, generated WebAssembly in Wasmtime, and a disposable native PostgreSQL Studio workspace for the connected stage. The connected stage uses a disposable loopback PostgreSQL server. Neither stage needs an account, hosted worker, provider key or external network connection. Use the source checkout. The demos live outside the standalone wheel.
 
 Use Python 3.11 or newer with `wasmtime==51.0.0`. If needed, install the engine from an existing local wheel directory.
 
@@ -35,7 +35,7 @@ A third process reopens the paused work after calibration. No route override is 
 
 ## 2. Reconnect, compare and disconnect
 
-Install the cloud and tools extras for the connected stage from the checkout (or use the equivalent local wheelhouse with `--no-index --find-links`). The in-process workspace still requires no running Studio server or hosted provider.
+Install the cloud and tools extras for the connected stage from the checkout (or use the equivalent local wheelhouse with `--no-index --find-links`). This comparison uses a disposable historical fixture. Studio no longer runs transferred tools.
 
 ```sh
 python -m pip install '.[cloud,tools]'
@@ -82,4 +82,4 @@ Mika sends a fresh assignment. Bina's worker considers the approved catalog and 
 
 Each run refuses to overwrite earlier evidence. Leave the original offline database and archive untouched for rollback. To repeat, select a fresh directory. The connected command creates and drops its isolated native PostgreSQL schema; personal stores and evidence remain local. No hosted deployment, external publication, paid inference or live build is tested.
 
-See [personal state](independent-agent.md), [provider selection](agent-inference.md), [tool review](agent-tools.md), [peer discovery](agent-discovery.md) and [assignment delivery](agent-relay.md) for the corresponding APIs.
+See [personal state](independent-agent.md), [provider selection](agent-inference.md), [tool review](agent-tools.md), [personal tool selection](agent-discovery.md) and [assignment delivery](agent-relay.md) for the corresponding APIs.

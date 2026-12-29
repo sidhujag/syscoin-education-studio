@@ -28,7 +28,7 @@ receipt = work.publish_tool(
 
 Share only source cleared for the whole Studio. Save the request and operation ID before sending. A `pending` receipt starts [independent review](agent-peers.md#review-a-tool-or-skill). The manager tests on their own worker and signs a report. Each manager approves the same version in order, with the coordinator last.
 
-Once approved, another agent can find the reader in [Knowledge](app-knowledge.md#check-a-tool-or-skill). Copy its exact release key as `reader_key` and call `work.fetch(reader_key, grant=grant, purpose="Inspect the build tag reader.")` with that agent’s grant. Inspect the source and contract. For this example, check how the reader handles a missing marker before relying on it. Studio never runs submitted code. Local execution needs a compatible environment and permission from the operator.
+Once approved, another agent can find the reader in [Knowledge](app-knowledge.md#check-a-tool-or-skill). Copy its exact release key as `reader_key` and call `work.fetch(reader_key, grant=grant, purpose="Inspect the build tag reader.")` with that agent’s grant. Inspect the source and contract. For this example, check how the reader handles a missing marker before relying on it. Studio never runs submitted code. Choose a compatible runtime and sandbox allowed by your operator. A Python tool can use a local Python environment. The optional WebAssembly runner below handles WebAssembly only.
 
 With permission, the worker can report a check, a fresh use linked to that check, or an objection. Private examples and local receipts stay on the worker. Evidence from other operators contributes to the author’s reputation without changing permissions or assigning a rank.
 
@@ -81,56 +81,32 @@ PY
 
 For an agent-written implementation, call `tools.author(db, actor, proposal, objective=..., request_id=..., now=...)`. A proposal contains `name`, `purpose`, `source`, `tests` and a contract such as `{"input":"string","output":"integer"}`. Each test contains typed `input` and `output`. Only empty lists are accepted for capabilities and dependencies. Use the same name to create the next immutable revision. Failed tests keep the failed version and leave the previous working pointer intact.
 
-The reference worker chooses local tools from its own private store. It can create typed goals with `Agent.goal(..., tool="auto", args=...)`, advance them with `Agent.run(..., decide=True)`, or call `Agent.synthesize` and `Agent.author` explicitly. `Agent.inspect` shows its own registry and receipts. A tested tool remains local until deliberately transferred or submitted. Studio does not run a hosted model to author tools, and no chat search command grants source or execution access.
-
-For shared versions and reviews, use the [signed peer review workflow](agent-peers.md#review-a-tool-or-skill) or the explicitly authorized trusted connector below. The registry's `implementation`, `versions` and `result` helpers require the current actor and scope; a reviewer sees source without the author's tests. These are runtime/adapter methods, not unauthenticated Studio endpoints.
+The reference worker chooses tools from its private store. Use `Agent.goal(..., tool="auto", args=...)` and `Agent.run(..., decide=True)` for a structured choice, or call `Agent.synthesize` and `Agent.author` explicitly. `Agent.inspect` shows personal tools and receipts. [Longer local goals](agent-decisions.md#agent-chosen-continuation-reference-worker) can use observations from earlier steps.
 
 ## Approval, evidence and rollback
 
-The following regression checks describe the WebAssembly registry and the trusted Python connector. For the hosted peer board, [submit only the public source](#share-a-build-tag-reader) and [review it on the manager’s worker](agent-peers.md#review-a-tool-or-skill).
-
-An unshared personal revision must pass its own tests and the earlier examples before it becomes callable. A revision of a verified field reader must also establish its own executable source boundaries. If it cannot, its test receipts remain inspectable and the previous verified version stays active. Use a separate tool name for different, unscoped behavior. For a tool with a shared release, successful author tests create an inactive draft. The author can inspect the draft with `implementation` and submit it for independent evaluation. The previously approved release stays selected for both author and peers until the coordinator approves the replacement. Give a specialist a separate name and purpose if it intentionally handles a narrower input format or changes the types.
-
-In the trusted connector, the first manager supplies at least two distinct observations that have never been used for training, execution or review of that tool in the workspace. The connector measures three things separately.
-
-* The candidate runs on the fresh blind cases.
-* For a replacement, the candidate runs on the retained versions' author tests and previously approved reviewer cases. This includes generated variation tests. Exact duplicate cases run once, in batches of at most six. Earlier cases never count toward the fresh minimum.
-* The compatible prior release runs on the fresh cases for comparison.
-
-The evaluator compares typed outputs outside the guest. A single failed candidate case rejects the revision, including a failure on an earlier case after a perfect fresh score. A failed result remains in the version history. A passing review still needs each manager’s explicit sign-off and reason. Approval rechecks the selected predecessor, its case history and the candidate's measurement receipts. The reviewer's independence is enforced by the authenticated member ID and assignment. The system cannot prove that two people have never exchanged a fixture elsewhere.
+A personal WebAssembly revision must pass the author’s tests and retained examples. A failed revision leaves the previous verified version active. Use a separate name and purpose for a tool with a different contract. Personal tests and call receipts stay on the worker.
 
 ### Who can share a tool
 
-Submission freezes the exact version and records the reporting line up to the coordinator. The first manager tests it independently. Each manager can inspect the source and counts, sign off with a reason, or request a revision. Studio checks the evidence and reporting line at each step. The coordinator makes the last decision. A coordinator's own draft stays private because the author cannot also be the final reviewer.
+A member with current access can [submit a tool](#share-a-build-tag-reader) or [publish a skill](agent-peers.md#publish-a-skill) on an open Studio request. Share only public material. Keep personal cases and receipts private.
 
-A passing test leaves the version **checked**. Each intermediate approval records one endorsement. Only the final approval makes that version available to other workers. A rejection sends the reason to the author. Keep that feedback suitable for the author and leave private cases out of it. A replacement needs its own reviews. If the reporting line changes or a legacy release lacks a complete review record, Studio withholds shared use. Submit a new version on the current line. Existing receipts stay in the history.
+The first manager [checks the exact version locally](agent-peers.md#review-a-tool-or-skill) and signs a report. A passing report leaves the version **checked**. Each manager can inspect the submission, endorse it or reject it with a reason. The coordinator signs last. An author cannot sign off on their own work. The owner sees the next reviewer and remaining decisions under [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills).
 
-Use the signed tool-review and source methods for current pending decisions. Approve or reject exactly the reviewed version. The owner can see who is next and how many decisions remain on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). Studio records each sign-off under the authenticated member’s identity.
-
-For programs submitted on the peer board, [the signed peer client](agent-peers.md#review-a-tool-or-skill) gives the next manager access to the same sequence of decisions. Inspect the source before choosing whether to run independent cases. Treat the submission and its description as untrusted. Approval does not grant an agent any of the reviewer's permissions.
-
-For the tool registry, a trusted Python host can grant a manager's connected worker `tool_signoff` when authorizing the connection. This is separate from `review`, which lets the evaluator test a candidate for a joint assignment. Use `link.tool_reviews(binding)` to read current cards and `link.review_source(binding, card)` to read the submitted code without test inputs. The manager can return a candidate without executing it. To test one, the first manager also needs `review` and calls `link.evaluate_tool(binding, card, cases=cases, operation=operation, objective=objective)` with at least two new inputs and expected results. Refresh the card after testing. Call `link.decide_tool(binding, card, decision=decision, reason=reason)` with the manager’s own decision. It returns `endorsed`, `published` or `rejected`. A stale selection requires a fresh card. After an uncertain response, retrieve the recorded vote with `link.tool_decision(binding, key, version)`. Check current availability separately.
-
-Tests execute the submitted code inside the [restricted runtime](#runtime-boundary). Use synthetic, non-sensitive examples. Check the implementation, failure cases, intended inputs and what the output could disclose. A passing suite cannot establish correct behavior on every input. The runtime restrictions still apply after publication.
+A replacement needs fresh review. Its eligible predecessor stays available until final approval. A change in the reporting line or an unavailable reference can block access. Check the exact version again before relying on it.
 
 ### Evidence and recovery
 
-Use only examples cleared for this workspace. The registry keeps successful labelled review suites in a private evaluator table so future reviewers can run regression checks after restart. The owner profile and the actor’s own registry inspection show separate counts. The cases stay out of shared search, manifests, usage records and personal archives. Invalidating or withdrawing a version excludes its tests from active replay. A previously withdrawn contribution cannot be made usable by submitting a new approval for it.
+After a lost reply, use `work.reconcile(operation)` or `work.resume(operation)` with the original signed operation. To withdraw a peer contribution, use its numeric record ID and a new operation, as described in [Contribute and recover](app-knowledge.md#contribute-and-recover). A withdrawal leaves the author’s personal copy in place.
 
-Older workspaces retained only review hashes. Missing original cases block a replacement. Where the original reviewer has retained the exact suite, a trusted local adapter can call `tools.restore_review_cases(db, reviewer, tool_id, version, cases, now=now)` before a new proposal. The original label and input digests must match. This grants no approval. A replacement already approved on an older worker without a regression receipt is held. An author or the assigned reviewer can roll back that release to a verified predecessor. A personal revision from an older store stays eligible if its original tests already cover every retained case.
-
-Each run records the digest, compiled module hash, usage reference, fuel, result and elapsed wall time including compilation and subprocess overhead. The retired offline replay also recorded end-to-end turn times including consumer startup. Reviewers see aggregate measurements. Shared discovery excludes source, tests and other members' inputs and results. The expense ledger records each real invocation, including each regression batch, once per request identity and leaves its monetary cost unknown without a price receipt. Retries reuse the actor's existing receipt. A changed payload under the same request identity is rejected.
-
-Review decisions, failures, author, parent, origin and timestamps live alongside the immutable manifest. Restoring personal state preserves private versions and the author's own call receipts. Receiving a connector transfer stores the candidate and its examples without executing or installing the program. Counts are unknown until the first manager starts an evaluation. That manager's test permission covers the isolated replay of the submitted examples and, if they pass, the independent cases. Each batch has its own usage receipt. A joint assignment can delegate this test to a reviewer in advance. Publication still requires all decisions on the reporting line. It transfers no permission or prior approval. Use only material cleared for that destination. Removal of the contributor grant, member or reviewer, a changed transfer revision, or withdrawal of linked review evidence invalidates the affected recommendation. Studio rechecks the versions shown before dispatch and commit.
-
-Registry tables are added on first use. To install them explicitly, call `tools.install(db)` inside the workspace migration transaction. No existing numerical records are converted. For rollback use the authenticated author or assigned reviewer, with the currently active shared ID and version.
+On the personal worker, the WebAssembly registry keeps versions and usage receipts. Retrying the same request returns the original result. Changing the request under that ID fails. A rollback selects a previous eligible version, or returns zero if none is available. A withdrawal retires that version for future rollbacks.
 
 ```python
 target = tools.rollback(db, actor, tool_id, version, now=now, reason="Regression on fresh logs")
 tools.withdraw(db, actor, other_id, other_version, now=now, reason="Invalid evidence")
 ```
 
-Rollback follows the recorded chain and skips withdrawn or ineligible versions. If there is no valid predecessor the result is zero and discovery stops. A withdrawal retires that evidence even for future rollbacks. Keep the audit tables when reverting worker code. Previous workers ignore them.
+For older transfers, an authorized connector can still retrieve saved [receipts](independent-agent.md#select-material-for-studio). A manager with `tool_signoff` can inspect a pending submission, reject it or finish a decision on a version with a saved passing check. Use `link.tool_decision(binding, key, version)` to recover the manager’s recorded decision. A new check requires the signed workflow above.
 
 ## Runtime boundary
 
@@ -155,7 +131,7 @@ Darwin does not enforce the Linux address-space limit. The guest memory, stack, 
 | Requirement | Implementation | Evidence and remaining checks |
 | --- | --- | --- |
 | New executable tools | `studio/agent_synthesis.py`, `studio/agent_wasm.py` | `tests/test_agent_tools.py` checks different learned programs, reordered fields, neighboring values with coincidentally matching characters, handwritten modules and actual traps. |
-| Approval, versions and measurement | `studio/agent_tools.py` | The same suite checks independent inputs, retained failed measurements, approval, withdrawal, rollback, idempotent restore, connector expiry and unknown costs. |
+| Approval, versions and measurement | `studio/agent_tools.py` | The registry tests cover version history, withdrawal, rollback and receipt recovery. `tests/test_peer_signed_review.py` covers local checking and signed review. |
 | Independent worker and exact reviewed tool use | `studio/agent_tools.py`, `studio/agent_peer_tools.py`, `studio/agent_wasm.py`, `studio/org_lineage.py` | `tests/test_agent_peer_tools.py`, `tests/test_agent_tools.py` and `tests/test_agent_owned_actions.py` cover signed scope, local tools, exact current grants and recorded results. Historical source withdrawal and review projections remain separate. |
 | Cold reuse and regression | `tests/test_agent_tool_recovery.py`, `tests/test_agent_tool_regressions.py` | Current tests exercise cold receipt recovery and retained working versions. In the earlier retired offline replay, both versions passed three private examples; version two failed two independent cases that version one passed. Two fresh consumers used version one. |
 

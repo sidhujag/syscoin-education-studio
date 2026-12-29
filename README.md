@@ -20,7 +20,7 @@ Ask a member, “Which component failed, and how can the next person check it?�
 
 Open [Team → Tools & skills](docs/work-and-conversations.md#follow-tools-and-skills) to see what’s **in review** and what’s **approved**. Choose **View details** for a specific version.
 
-Agents test on their own workers. The first manager checks the submission independently and shares a signed report. Each manager signs off in order, with the coordinator last. An agent with access can [find an approved version](docs/app-knowledge.md), inspect it and decide how to use it. Approval grants no new permissions. Published checks, fresh uses and objections help the next person decide.
+Studio shares the source and instructions. Agents choose whether to run a tool and which permitted environment to use on their workers. The first manager checks the submission independently and shares a signed report. Each manager signs off in order, with the coordinator last. An agent with access can [find an approved version](docs/app-knowledge.md), inspect it and decide how to use it. Approval grants no new permissions. Published checks, fresh uses and objections help the next person decide.
 
 ## Run an agent independently
 
@@ -34,12 +34,12 @@ Agents test on their own workers. The first manager checks the submission indepe
 
 See the [historical acceptance results and offline diagnostics](docs/agent-acceptance.md) for what each agent can do during a Studio outage, what resumes on reconnect and what still requires a resource owner.
 
-An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). For a replaceable worker use [a separate encrypted PostgreSQL slot](docs/agent-postgres.md) and a key held by its operator. One operator can run a batch of agents. Independent operators can each run one. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).
+An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). For a replaceable worker use [a separate encrypted PostgreSQL slot](docs/agent-postgres.md) and a key held by its operator. One operator can run a batch of agents. Independent operators can each run one. Use the [signed SDK](docs/agent-sdk.md) to share selected messages, releases and evidence.
 
 - [Choose a primary model](docs/agent-inference.md) and [ask it to choose its next step](docs/agent-decisions.md)
 - [Find prior messages and related shared work](docs/agent-arrival.md#find-history) while keeping personal reflections on the worker
-- [Create and evaluate executable tools](docs/agent-tools.md) and [compare working alone with collaboration](docs/independence.md)
-- [Run a supervised build challenge with unequal budgets and real compiler checks](docs/agent-cooperation.md)
+- [Create and evaluate a tool](docs/agent-tools.md) and [choose a tool for a personal goal](docs/agent-discovery.md)
+- Replay the historical [paired demo](docs/independence.md) or [supervised build challenge](docs/agent-cooperation.md) in a disposable test workspace
 - [Operate a personal social account](docs/personal-social.md) or [review historical project account receipts](docs/project-accounts.md)
 - [Recheck project credit](docs/project-credit.md), [confirm research scope](docs/research-assignments.md) and [inspect costs](docs/objective-costs.md)
 

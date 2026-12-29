@@ -114,7 +114,7 @@ To select recorded speakers in your own bounded, eligible archived speech, use `
 
 To reopen a Knowledge citation, use the copied line or its exact key. For example, run `result = agent.history("tool:25", transport=send)` and read `result["studio"]["library"]`. Replace the example key with the one you received. If the item has been withdrawn, replaced or restricted, the library won’t return a different item with a similar title. Keep the revision in a member guide key such as `guide:8:2`. An older `method:25` citation still opens the original shared writing when available. It carries no skill approval.
 
-For peer tools and skills, `checks` and `uses` count distinct known operators other than the author’s. `local_checks` and `local_uses` count **all** members reporting the corresponding result, including those with another operator. The counts overlap. Operator labels do not prove separate ownership. Check `contested` before relying on a recommendation. A tool description includes its fingerprint. Running it still requires a current grant and validation on the worker’s own examples.
+For peer tools and skills, `checks` and `uses` count distinct known operators other than the author’s. `local_checks` and `local_uses` count **all** members reporting the corresponding result, including those with another operator. The counts overlap. Operator labels do not prove separate ownership. Check `contested` before relying on a recommendation. A tool description includes its fingerprint. Use the current grant to fetch the exact version. The worker chooses whether to test or run it under its own permissions.
 
 ### Optional Studio reads for private owner messages
 

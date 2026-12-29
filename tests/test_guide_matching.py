@@ -40,7 +40,11 @@ class GuideMatching(TestCase):
 
     def test_explicit_queries_and_fields_share_inflections_without_broadening_symbols(self):
         for single,plural in (("garden","gardens"),("orchid","orchids"),("map","maps"),
-                              ("comet","comets"),("test","tests"),("note","notes")):
+                              ("comet","comets"),("test","tests"),("note","notes"),
+                              ("drive","drives"),("reserve","reserves"),("curve","curves"),
+                              ("valve","valves"),("class","classes"),("library","libraries"),
+                              ("brush","brushes"),("base","bases"),("movie","movies"),
+                              ("person","people"),("focus","foci"),("nursery","nurseries")):
             for written,query in ((single,plural),(plural,single)):
                 card=dict(kind="official link",title=written+" planning",summary="Reference",example="",url="")
                 for text in (query,"@guides:"+query,"Please show me "+query):
@@ -51,6 +55,30 @@ class GuideMatching(TestCase):
         for prefix in ("","@guides:"):
             self.assertEqual(self.match(prefix+"/crops",cards=[other,literal]),[literal])
             self.assertEqual(self.match(prefix+"/crop",cards=[other,literal]),[])
+
+    def test_explicit_symbols_are_literal_inside_prose_and_punctuation(self):
+        def ref(title, summary=""):
+            return dict(kind="official link", title=title, summary=summary, example="", url="")
+        topic = ref("Orchids")
+        for symbol in ("/crops", "farm.crops", "farm_crops"):
+            exact = ref("Fieldwork", "Execute " + symbol)
+            related = [ref("Crop reports"), ref("Farming", "Handling crop"), ref("Farm crops")]
+            for prefix in ("", "@guides:"):
+                for phrase in (symbol + "?", "Please show me " + symbol, "(" + symbol + ")."):
+                    with self.subTest(query=prefix+phrase):
+                        self.assertEqual(self.match(prefix+phrase, cards=related + [exact]), [exact])
+                        self.assertEqual(self.match(prefix+phrase, cards=related), [])
+                self.assertEqual(self.match(prefix+"orchid "+symbol, cards=related+[topic, exact]),
+                                 [exact, topic])
+
+    def test_ordinary_plurals_do_not_merge_invariant_nouns_with_unrelated_words(self):
+        for word, other in (("news", "new"), ("series", "sery"), ("species", "specy")):
+            item = dict(kind="official link", title=word, summary="", example="", url="")
+            unrelated = dict(item, title=other+" calendar")
+            for prefix in ("", "@guides:"):
+                with self.subTest(query=prefix+word):
+                    self.assertEqual(self.match(prefix+word, cards=[unrelated, item]), [item])
+                    self.assertEqual(self.match(prefix+other, cards=[item]), [])
 
     def test_protocol_names_are_literal_and_link_schemes_are_not_topics(self):
         http = dict(kind="official link", title="HTTP", summary="", example="", url="https://example.org/a")

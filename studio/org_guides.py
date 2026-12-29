@@ -392,29 +392,37 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     browse=query in ("@guides","@guides:mine")
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
-    from . import org_agent_library as library, org_knowledge, guide_sources, client_terms, app_discovery
+    from . import org_agent_library as library, org_knowledge, guide_sources, client_terms
+    from functools import lru_cache
+    from pluralizer import Pluralizer
     terms=_tokens(" ".join(client_terms._terms(topic)))
     series=next((name for name,aliases in guide_sources.SERIES if topic.casefold() in aliases),None)
-    def search_words(value):
-        # Keep literal spellings for identifiers. Only ordinary discovery
-        # terms get the same inflection handling as tool searches.
-        words=set(client_terms._words(value))
-        return words | {app_discovery._stem(word) for word in client_terms._kept_terms(words)}
+    symbols=[re.compile(r"(?<!\w)"+re.escape(key)+r"\b",re.I)
+             for key in set(_SYMBOL.findall(topic.casefold()))]
+    singular=lru_cache(maxsize=2048)(Pluralizer().singular)
+
+    def search_words(tokens):
+        # Retain the spelling of identifiers, short words and stop words.
+        # Count a noun once even when both forms occur in a single field.
+        words=set(tokens)
+        ordinary={w for w in client_terms._kept_terms(words) if w.isascii() and w.isalpha() and len(w)>3}
+        return (words-ordinary) | {singular(w) for w in ordinary}
+
     explicit=targeted or not hosted
-    # A Find query is explicit even without @guides. Preserve the existing
-    # literal symbol spelling; otherwise use the shared query terms, with
-    # ordinary words taking priority over incidental filler.
+    # Consume whole symbols before tokenizing prose. Punctuation or an
+    # adjacent topic must not turn command or identifier fragments into hits.
+    plain=_SYMBOL.sub(" ",topic.casefold()) if explicit and symbols else topic
     explicit_words=set()
-    if explicit and not browse and not _SYMBOL.fullmatch(topic.casefold()):
-        # Normalize the selected words exactly as the fields they search.
-        selected=topic if targeted else " ".join(client_terms._literal_query(topic)[0])
+    if explicit and not browse:
+        if symbols:
+            selected=client_terms._terms(plain)
+        else:
+            selected=client_terms._words(plain) if targeted else client_terms._literal_query(plain)[0]
         explicit_words=search_words(selected)
-    literal=set(islice(dict.fromkeys(org_knowledge._terms(topic)),org_knowledge.MAX_TERMS))
+    literal=set(islice(dict.fromkeys(org_knowledge._terms(plain)),org_knowledge.MAX_TERMS))
     wanted = ""
     if not hosted and not browse and not topic.isdecimal():
         wanted = library.title_key(topic)
-    symbols=[re.compile(r"(?<!\w)"+re.escape(key)+r"\b",re.I)
-             for key in set(_SYMBOL.findall(topic.casefold()))]
     matches=[]
     for card in cards:
         if query=="@guides:mine" and card.get("author")!=actor:
@@ -440,9 +448,9 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
                     library._search_field(card["summary"]+"\0"+card["example"]),
                     library._search_field(card["url"])]
             if explicit and not browse:
-                title=explicit_words & search_words(fields[0])
-                details=explicit_words & search_words(fields[1])
-                source=explicit_words & search_words(fields[2].split("://",1)[-1])
+                title=explicit_words & search_words(client_terms._words(fields[0]))
+                details=explicit_words & search_words(client_terms._words(fields[1]))
+                source=explicit_words & search_words(client_terms._words(fields[2].split("://",1)[-1]))
                 exact=any(key.search(" ".join(fields)) for key in symbols)
                 score=12*len(title)+4*len(details-title)+2*len(source-title-details)+24*exact
             else:

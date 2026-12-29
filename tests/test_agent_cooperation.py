@@ -27,7 +27,7 @@ def example(label, index, suffix="release"):
 
 
 def charter(root, *, workspace, create=False, slots=None, grants=None,
-            limit=10, caps=(6, 4), include_update=True, witness=None, independent=False):
+            limit=10, caps=(6, 4), include_update=True, witness=None, independent=False, initial=None):
     if create:
         with Studio(workspace, "protocol")._db(write=True) as db:
             db.execute("UPDATE org_control SET goal=%s", (OBJECTIVE,))
@@ -43,7 +43,10 @@ def charter(root, *, workspace, create=False, slots=None, grants=None,
                          expires=int(time.time()) + 3600)
     for member in PEOPLE:
         agents[member].connect(Studio(workspace, member), reconcile=False)
-    examples = {"initial": [example("first", "a"), example("second", "b")]}
+    # Each worker learns separately. A previously seen compound value checks
+    # whether the next revision still preserves that complete field.
+    examples = {"initial": initial if initial is not None else
+                [example("first-stable" if independent else "first", "a"), example("second", "b")]}
     from studio import source_ref
     def trial(label, index):
         brief = example(label, index)["input"]
@@ -251,18 +254,41 @@ class Cooperation(_NativeCharter,TestCase):
             self.assertFalse(receipt["checked"])
         self.assertEqual(actor.inspect()["costs"], charges)
 
+    def test_unseen_compound_value_cannot_earn_credit_for_a_partial_match(self):
+        options = dict(independent=True, initial=[example("first", "a"), example("second", "b")])
+        self.charter(create=True, **options)
+        report = advance(lambda: self.charter(**options), stop="held")
+        self.assertEqual(report["missing"], ["update:auxpow"])
+        rejected = [r for r in report["jobs"] if r["need"] == "update:auxpow"]
+        self.assertTrue(rejected)
+        for job in rejected:
+            self.assertEqual(job["state"], "rejected")
+            self.assertEqual(job["trace"]["answer"], "build")
+            self.assertFalse(any(x["passed"] for x in job["trace"]["attempts"]))
+
     def test_cold_participants_recover_private_work_and_withdraw_one_check(self):
         self.charter(create=True, independent=True)
         report = advance(lambda: self.charter(independent=True))
         self.assertEqual(len([r for r in report["jobs"] if r["state"] == "verified"]), 4)
         self.assertTrue(all(job["calls"] for job in report["jobs"]))
         study = self.charter(independent=True)
+        rejected = [j for j in report["jobs"] if j["state"] == "rejected"]
+        self.assertEqual({j["need"] for j in rejected}, {"update:auxpow", "update:protocol"})
+        for person in study.people.values():
+            with person.agent.store() as db:
+                version, state, validation = db.execute(
+                    "SELECT version,state,validation FROM agent_tool_versions ORDER BY version DESC LIMIT 1").fetchone()
+                self.assertEqual((version, state), (2, "failed"))
+                regression = json.loads(validation)["regression"]
+                self.assertFalse(regression["ok"])
+                self.assertLess(regression["passed"], regression["total"])
         owners = {}
         for j in report["jobs"]:
             self.assertEqual(digest(j["trace"]), j["evidence"])
             if j["state"] == "verified":
                 tool = j["trace"]["tool"]["tool"]
                 self.assertNotIn("operation", tool)
+                self.assertEqual(tool["version"], 1)
                 self.assertEqual(owners.setdefault(tool["id"], j["member"]), j["member"])
                 with study.people[j["member"]].agent.store() as db:
                     row = db.execute("SELECT author FROM agent_tools WHERE id=?", (tool["id"],)).fetchone()
@@ -437,5 +463,6 @@ class Cooperation(_NativeCharter,TestCase):
         self.assertLessEqual(sum(j["calls"] for j in report["jobs"]), pilot.CAP)
         ledger = pilot._ledger(root,workspace)
         self.assertEqual(ledger["combined"]["kinds"]["ordinary"], sum(j["calls"] for j in report["jobs"]))
-        self.assertLess(ledger["combined"]["charges"], sum(r["charges"] for r in ledger["stores"].values()))
+        self.assertEqual(ledger["stores"]["studio"]["charges"], 0)
+        self.assertEqual(ledger["combined"]["charges"], sum(r["charges"] for r in ledger["stores"].values()))
         self.assertGreater(ledger["combined"]["unknown"], 0)

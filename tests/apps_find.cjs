@@ -1931,6 +1931,55 @@ for(const mode of ["resize","reorder","source","scrolled"])test("Find return · 
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });
 
+for(const [width,next] of [[320,"Tab"],[1180,"wheel"]])
+test("Find return · parked focus survives late reveal then yields to "+next+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,430);
+ await directory();await find();await pick("Release helper").waitFor();
+ const contact=button("Message Sam Ray"),pane=panel.locator(".ap-scroll");
+ const wheel=async dy=>{
+   const box=await pane.boundingBox();
+   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,dy);
+   await p.waitForFunction(down=>{
+     const el=document.querySelector(".apps-host .ap-scroll");
+     return el.scrollTop===(down?el.scrollHeight-el.clientHeight:0);
+   },dy>0);
+ };
+ const sample=()=>contact.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js");
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   return {focus:el===document.activeElement,visible:elementPlacement(el).visible,scroll:el.closest(".ap-scroll").scrollTop};
+ });
+ await pick("Sam Ray").focus();await p.keyboard.press("Tab");
+ assert.ok(await contact.evaluate(el=>el===document.activeElement));
+ await wheel(10000);
+ const before=await sample();assert.ok(before.focus&&!before.visible&&before.scroll>0,JSON.stringify(before));
+ await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
+ // Exercise a late native reveal deterministically. Real focus and keyboard
+ // activation still navigate to the contact and back.
+ await p.evaluate(()=>{
+   document.addEventListener("focusin",function reveal({target}){
+     if(!target.matches(".ap-scroll [data-contact]"))return;
+     document.removeEventListener("focusin",reveal,true);
+     requestAnimationFrame(()=>{
+       target.scrollIntoView({block:"nearest",behavior:"instant"});
+       window.returnReveal=target.closest(".ap-scroll").scrollTop;
+     });
+   },true);
+ });
+ await p.locator("#close").press("Enter");await contact.waitFor();
+ await p.waitForFunction(()=>window.returnReveal!==undefined);
+ assert.ok(await p.evaluate(()=>window.returnReveal)<before.scroll);
+ assert.deepEqual(await sample(),before);
+ if(next==="Tab"){
+   await p.keyboard.press("Tab");
+   assert.ok(await pick("Verify release files").evaluate(el=>el===document.activeElement));
+ }else{
+   await wheel(-10000);
+   const after=await sample();assert.ok(after.focus&&after.scroll===0,JSON.stringify(after));
+ }
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
 for(const route of ["Back","open"])test("Find return · current publication heading on "+route,async t=>{
  const {p,panel,directory,find,pick,button,rows,state,calls}=await mount(t,1180,800,false,true);
  await directory();await find();await pick("Sam Ray").press("Enter");await button("Published references").press("Enter");

@@ -717,12 +717,14 @@ export function createApps(host){
     // A form footer can shorten the entire pane, including controls
     // reached above the form while its operations were still loading.
     const reading=main.querySelector(":scope>.ap-reading")&&target.matches("button");
-    if(movingFocus||target===body||!target.matches(":focus-visible")||
-       !reading&&!main.querySelector(".ap-settings,.ap-setting-status"))return;
+    if(movingFocus||target===body)return;
+    const parked=target===restoredOffscreen;
+    if(!parked&&(!target.matches(":focus-visible")||
+       !reading&&!main.querySelector(".ap-settings,.ap-setting-status")))return;
     // A notice taking focus back from its detail is still the same
     // reading position. Only fresh navigation should reveal it offscreen.
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
-    const revealOrigin=target===restoredOffscreen?false:reading?
+    const revealOrigin=parked?false:reading?
       (bar.contains(relatedTarget)?true:undefined):returning?undefined:true;
     settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
     settingsReader?.follow();

@@ -209,7 +209,7 @@ def observation_text(item):
     label=body.get("name") or body.get("role") or ""
     if body.get("speech"):
         label+=f" [{body['speech']}]"
-    line="\n".join(str(v) for v in (label,body.get("title"),body.get("text")) if v)
+    line="\n".join(str(v) for v in (label,body.get("title"),body.get("subject") if body.get("subject")!=body.get("title") else "",body.get("text")) if v)
     if values:=body.get("coordination",{}).get("facts",{}).get("values"):
         line+="\n"+agent_store.encode(values)
     if "card_data" in body:

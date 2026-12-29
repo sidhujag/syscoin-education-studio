@@ -46,7 +46,6 @@ class Turn:
         self.choice, self.options = choice, options
         self.client = agent_apps.Client(agent, transport, before_dispatch=current, owner_dm=msg,
                                         before_submit=self._fresh_current)
-        self.pointer = ()
         self.evidence = []
         with agent.store() as db:
             self.pointers = (memory.pending(db, self.initial) or {}).get("pointers", {})
@@ -115,8 +114,14 @@ class Turn:
         if len(encode(task).encode()) > 63000:
             return _answer("That app response is too large to review. Can you narrow the request?")
         agent_store._check(task)
-        if step in ("read", "next"):
-            task = recall.answering(self.agent, self.transport, self.msg, self.initial, task)
+        frame=None
+        if step in ("read","next"):
+            receipt=task["receipt"]
+            app=self.evidence[-1]
+            source=(tools.identity(dict(id=app["app"],revision=app["revision"]),receipt["tool"]),digest(receipt))
+            frame=recall.resume(self.agent,self.msg,self.initial,app=source)
+            if frame is None:
+                task=recall.answering(self.agent,self.transport,self.msg,self.initial,task)
         if self.evidence or offer.evidence:
             self.client.check_answer(self.evidence or offer.evidence)
         # The menu and schema reads were themselves bound to this pending
@@ -125,7 +130,7 @@ class Turn:
             outcome = ai.infer(db, self.agent.actor, encode(task), objective=self.options["objective"],
                 request_id=request, now=agent_local.now(), route=self.choice["route"], effort=self.choice["effort"],
                 context="private", personal=offer, before_send=self._fresh_current, owner_control=True,
-                source_only=step not in ("read","next"),bind_context=step in ("read","next"),
+                source_only=step not in ("read","next"),bind_context=step in ("read","next"),memory=frame,
                 output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
                 (outcome["proposal"] or {}).get("action") not in ("answer", "remember")):
@@ -291,9 +296,6 @@ class Turn:
                 return result
             decision = result["proposal"] or {}
             if decision.get("action") == "remember":
-                topic = self.msg["body"]
-                terms = sorted(memory._terms(topic) | memory._labels(topic, writing=True))[:36]
-                self.pointer = tools.identity(app, plan["tool"]["name"]), terms
                 return _answer(result["text"])
             if decision.get("action") != "next":
                 return result

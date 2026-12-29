@@ -51,14 +51,13 @@ class _Mail(Choices):
                           "Explore @guides:startup, @guides:AiDA or @guides:topic. For requested filters "
                           "use an object with query, person (DM name, ID or owner), group (title or ID, "
                           "then person is author), direction relative to you, limit 1-20 and before cursor. "
-                          "Defaults are empty strings, both, 10 and 0. For archived speech use query, speakers "
-                          "(1–3 recorded labels, not identities), limit. Never search for private material.")
+                          "Defaults are empty strings, both, 10 and 0. For your own captured calls or meetings "
+                          "use local memory recall instead of a hosted archive. Never search for private material.")
                 fields = dict(query=field, person=field, group=field, direction=dict(
                     type="string", enum=list(agent_history.DIRECTIONS)), limit=dict(type="integer"),
                     before=dict(type="integer"))
-                field = dict(anyOf=[field, *[dict(type="object", properties=shape, required=list(shape),
-                                               additionalProperties=False) for shape in (fields, dict(query=fields["query"], limit=fields["limit"],
-                            speakers=dict(type="array", items=dict(type="string"))))]])
+                field=dict(anyOf=[field,dict(type="object",properties=fields,
+                                            required=list(fields),additionalProperties=False)])
             task_list = dict(member={"type":"string"},before={"type":"string"})
             task_detail = dict(item={"type":"string"},**{k:{"type":"integer"} for k in
                                        ("before","linked_before","outputs_before")})
@@ -160,8 +159,6 @@ class _Mail(Choices):
                 raise ValueError("Choose a local memory read, not a shared Studio lookup.")
             if isinstance(text, str):
                 lookup = agent_history.selector(text)
-            elif isinstance(text, dict) and set(text)=={"query","speakers","limit"}:
-                lookup = agent_history.selector(**text)
             else:
                 lookup = dict(action="history", **text)
                 agent_history.filters(lookup)
@@ -431,6 +428,8 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
         except ValueError:
             return result("held",block=True)
         prompt["local_history"]=local_page
+        if not receipt:
+            frame=recall.resume(agent,msg,initial,local=local_page)
     elif check:
         if not first or not (lookup:=(first["proposal"] or {}).get("lookup")):
             return result("held",block=True)
@@ -444,6 +443,11 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
         if observed["check"]!=check:
             return result("held",block=True)
         prompt.update(lookup=lookup,page=agent_history.presentation(observed["page"]))
+        if not receipt:
+            if lookup["action"]=="history":
+                frame=recall.resume(agent,msg,initial,history=observed["page"])
+            elif lookup["action"]!="resources":
+                frame=recall.resume(agent,msg,initial,resource=(digest(lookup),observed["check"]))
 
     direct_action = check and not local_check and lookup["action"] == "resources"
     # Local memory pages are part of the same private decision and remain
@@ -461,7 +465,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
                 prompt["attachments"] = agent_mail_media.describe(msg,views)
                 if views:
                     attachments["previews"] = views
-            if check:
+            if check and frame is None:
                 prompt = recall.answering(agent,transport,msg,initial,prompt)
             if attachments:
                 agent_mail_media.recheck(agent,transport,msg,seat)
@@ -509,7 +513,9 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
             receipt = agent_resource_turn.advance(agent,transport,task,choice,options,operation,
                                                  current=current,verify=verify,
                                                  answer=lambda data: recall.answering(
-                                                     agent,transport,msg,initial,data))
+                                                     agent,transport,msg,initial,data),
+                                                 remember=lambda operation,stamp: recall.resume(
+                                                     agent,msg,initial,resource=(operation,stamp)))
         except agent_arrival.Superseded:
             return result("busy")
         except ValueError:
@@ -585,7 +591,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
         direct = pushed is not None and proposal == {"action": "answer"}
         anchors = {} if channel else recall.recheck(
             agent, transport, msg, initial, snapshot=pushed.context if direct else None,
-            reply=body if proposal == {"action": "answer"} else None)
+            reply=body if proposal == {"action": "answer"} else None,related=(*substeps,request))
         if channel:
             if not silent and proposal != {"action":"answer"}:
                 return result("held",block=True)
@@ -636,8 +642,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
             if not silent:
                 agent_mail_outbox.stage(db, turn["reference"], data)
             if not channel:
-                recall.sending(db, initial, data, observed["page"] if check and not local_check else {},
-                               app_pointer=app_turn.pointer if app_turn else None,local_history=local_check,related=substeps)
+                recall.sending(db,initial,data,related=(*substeps,request))
     except agent_mail_outbox.DeliveryConflict:
         # A changed permission or result can change a recovered answer. Leave
         # the original checksum for receipt checks and free the next message.
@@ -656,6 +661,16 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
         sent = agent_arrival.call(agent,"deliver",data,agent_arrival._bound(transport,destination,before_send=before_delivery))["result"]
     except DeliveryContextChanged:
         return result("held",block=True)
+    except ValueError:
+        # A signed action can be refused after a new correction commits.
+        # Capture ordinary communication independently of any delivery
+        # retry or local learned-reflection settlement.
+        from . import agent_messages
+        try:
+            agent_messages.catch_up(agent,transport)
+        except (ValueError,OSError):
+            pass
+        raise
     if sent["state"] == "delivered" and type(sent["event"]) is int and sent["event"] > event:
         with agent.store(write=True) as db:
             clear_memory(db,accepted=not channel)

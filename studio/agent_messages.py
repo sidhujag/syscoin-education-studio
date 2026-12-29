@@ -485,6 +485,47 @@ def _own_authored_replay(scope,item):
     return False
 
 
+# One factual chat event shape for signed live/history and replay inputs.
+# Live action hints stay in the inbox, not the remembered source stamp.
+# Corrections and authored attachments remain part of the actual experience.
+_OBSERVED_CHAT_REQUIRED=("id","at","kind","thread","sender","name","title","text")
+_OBSERVED_CHAT_OPTIONAL=("event_subject","reply_to","supersedes","superseded_by",
+                         "superseded","superseded_sources","attachment","card_content","media_check")
+
+
+def observed_chat(item):
+    if not isinstance(item,dict) or not all(k in item for k in _OBSERVED_CHAT_REQUIRED):
+        raise ValueError("Check the signed conversation source.")
+    if (type(item["id"]) is not int or not 0<item["id"]<=_MAX_EVENT
+            or type(item["at"]) is not int or item["at"]<=0
+            or any(type(item[k]) is not str for k in _OBSERVED_CHAT_REQUIRED[2:])
+            or item["kind"]=="coordination"):
+        raise ValueError("Check the signed conversation source.")
+    return {k:item[k] for k in (*_OBSERVED_CHAT_REQUIRED,*_OBSERVED_CHAT_OPTIONAL) if k in item}
+
+
+def capture_history(agent,db,items):
+    """Capture already-verified native chat lines, without another remote read."""
+    scope=_scope(db)
+    if not scope or not _active(db,agent,scope):
+        raise ValueError("Check the current conversation placement.")
+    facts=[observed_chat(item) for item in items]
+    _store_observations(db,scope,facts,replay=True)
+    return observed_origins(agent,db,scope,[item["id"] for item in facts])
+
+
+def observed_origins(agent,db,scope,events):
+    """Pin already-captured ordinary chat, regardless of its live read eligibility."""
+    from . import agent_observation_turn as attention
+    ids=list(dict.fromkeys(attention.qualify("studio_chat",event,scope,{}) for event in events))
+    if not ids:
+        return {}
+    records=attention.open_ids(db,agent,ids)
+    pins=[attention.pin_item(item) for item in records if not item["body"].get("withheld")]
+    page=dict(source="mixed",scope=list(scope),items=pins)
+    return {agent_store.digest(page):page} if pins else {}
+
+
 def _store_observations(db,scope,items,*,replay=False):
     if not items:
         return
@@ -520,8 +561,12 @@ def _store_observations(db,scope,items,*,replay=False):
             if any(old.get(k)!=item.get(k) for k in ("id","thread","sender","kind","text")):
                 raise ValueError("The original local message observation changed.")
             if replay:
-                # Preserve any exact inbox context; fill in canonical event metadata.
+                # First native observation fixes factual display metadata.
                 merged=dict(old,**item)
+                if "at" in old and old.get("kind")!="coordination":
+                    if old["at"]!=item.get("at",old["at"]):
+                        raise ValueError("The original event time changed.")
+                    merged.update({k:old[k] for k in ("at","name","title")})
             else:
                 # An inbox has no original event time. Do not replace the
                 # canonical history title/name/time already observed.
@@ -654,9 +699,15 @@ def observe_inbox(agent,db,link,inbox):
         kind,sender=msg["kind"],msg["sender"]
         thread=("group:"+str(msg["group_id"]) if kind=="group" else "dm:"+actor
                 if sender=="owner" else "pair:"+":".join(sorted((actor,sender))))
+        observed=msg.get("observation",{})
         item=dict(id=msg["id"],kind=kind,thread=thread,sender=sender,
-                  name="Owner" if sender=="owner" else names.get(sender,sender),
-                  title=msg["subject"],text=msg["body"])
+                  name=observed.get("name","Owner" if sender=="owner" else names.get(sender,sender)),
+                  title=observed.get("title",msg["subject"]),text=msg["body"])
+        if "at" in observed:
+            item["at"]=observed["at"]
+            if observed.get("event_subject"):
+                item["event_subject"]=observed["event_subject"]
+            observed_chat(item)
         # These are actor-scoped reply hints, not a copy of images or previews.
         item.update({k:msg[k] for k in ("source","can_reply","role_brief","reply_to",
                                        "manual_only","quiet","can_acknowledge","revision","supersedes","superseded_by","superseded","superseded_sources") if k in msg})
@@ -717,7 +768,7 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
     """The signed current receipt itself supplies the author's exact local event."""
     scope=_scope(db)
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
-    optional={"subject","supersedes","superseded_by","superseded","superseded_sources"}
+    optional={"subject","event_subject","supersedes","superseded_by","superseded","superseded_sources"}
     is_group=isinstance(item,dict) and item.get("kind")=="group"
     is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item)
     if is_card or is_group:
@@ -774,7 +825,7 @@ def observe_post(db,reference,data,result,*,channel):
         kind="handoff"
         thread="pair:"+":".join(sorted((scope[2],data["to"]))) if scope else None
     required={"id","at","kind","thread","sender","name","title","text"}
-    optional={"subject","reply_to","supersedes","superseded_by","superseded","superseded_sources","attachment","card_content"}
+    optional={"subject","event_subject","reply_to","supersedes","superseded_by","superseded","superseded_sources","attachment","card_content"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict) or not required<=item.keys()
             or item.keys()-required-optional or type(key) is not int or not 0<key<2**63 or item["id"]!=key
             or item["kind"]!=kind or item["sender"]!=scope[2] or type(item["at"]) is not int or item["at"]<=0
@@ -894,16 +945,6 @@ def observations(agent,*,after=0,limit=20,pending=True):
 
 _PLACED_EVENTS = """workspace=? AND reference=? AND member=?
                     AND event IN (SELECT value FROM json_each(?))"""
-
-
-def prior_dialogue(db,lines):
-    """Keep signed background unless this placement explicitly discarded the event."""
-    if not lines or not (scope:=_scope(db)) or not _has_observations(db):
-        return lines
-    args=(*scope,agent_store.encode([line["id"] for line in lines]))
-    discarded={row[0] for row in db.execute(
-        "SELECT event FROM arrival_observations WHERE payload IS NULL AND "+_PLACED_EVENTS,args)}
-    return [line for line in lines if line["id"] not in discarded]
 
 
 def consume_observations(agent,ids,*,retain=True):

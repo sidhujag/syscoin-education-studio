@@ -215,7 +215,8 @@ def _current(db, now, event, *related):
 
 def _group(db, now, actor, event, answer=None, *, committed=False):
     """Access starts at this stay in the room, even on receipt replay."""
-    group = db.execute("""SELECT g.id,g.revision,c.joined_after,e.reply_to FROM org_chat_routes r
+    group = db.execute("""SELECT g.id,g.revision,g.title,c.joined_after,e.reply_to,e.created_at,e.title AS subject,
+        (SELECT name FROM org_members WHERE id=e.member_id) AS sender_name FROM org_chat_routes r
         JOIN org_chat_groups g ON g.id=r.room
         JOIN org_chat_members c ON c.group_id=g.id AND c.member_id=r.member
         JOIN org_events e ON e.id=r.event AND e.kind='group'
@@ -301,7 +302,7 @@ def _receipt(db, now, applicant, data):
     name=store.member(db,actor)["name"]
     observation=dict(id=key,at=at,kind=kind,thread=thread,sender=actor,name=name,title=name,text=body,reply_to=event)
     if subject:
-        observation["subject"]=subject
+        observation.update(subject=subject,event_subject=subject)
     org_chat_sources.annotate(db,now,actor,[observation],committed=True)
     # A direct answer may also quote an earlier exchange. Its own receipt
     # must carry the same visible corrections as signed history, even when
@@ -464,7 +465,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             preference_args+=(applicant["identity"],)
         args=(*preference_args,*args)
     rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
-               e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
+               e.created_at,e.kind, e.reply_to, l.thread,
+               (SELECT name FROM org_members WHERE id=e.member_id) AS sender_name, {requested} AS requested, {posted} AS posted,
                {quiet} AS quiet, {blocked} AS blocked
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
           WHERE e.peer_id=%s AND e.unread=1{time_guard}
@@ -480,9 +482,21 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}""", args)
     direct = []
     private = False
+    facts={}
+    def observed(items):
+        for item in items:
+            yield dict(item,observation=facts[item["id"]])
     for row in rows:
         item = dict(row)
-        owner = row["sender"] == "owner"
+        at=item.pop("created_at")
+        sender=item["sender"]
+        label=item.pop("sender_name") or sender
+        owner = sender=="owner"
+        labels={actor:who["name"],sender:label}
+        facts[item["id"]]=dict(at=at,title=who["name"] if owner else " · ".join(labels[k] for k in sorted(labels)),
+                                name="Owner" if owner else label)
+        if item["subject"]:
+            facts[item["id"]]["event_subject"]=item["subject"]
         if item.pop("thread") != ("dm:"+actor if owner else org_chat.pair(actor, row["sender"])):
             continue
         if row["sender"] == actor:
@@ -557,7 +571,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         private = False
     reserved = sum(m["can_reply"] and not m.get("manual_only") for m in direct)
     if replay_after is None and (private or reserved == limit):
-        yield from direct
+        yield from observed(direct)
         return
     groups = []
     archive_pins, native_rooms, card_audiences = {}, {}, {}
@@ -599,6 +613,13 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             continue
         item = dict(id=key, sender=route["sender"], kind="group", group_id=group["id"],
                     revision=group["revision"], subject=f"Group #{group['id']}", body=body, can_reply=True)
+        facts[key]=dict(at=group["created_at"],title=group["title"])
+        if group["subject"]:
+            facts[key]["event_subject"]=group["subject"]
+        if group["sender_name"]:
+            facts[key]["name"]=group["sender_name"]
+        elif item["sender"]=="owner":
+            facts[key]["name"]="Owner"
         if card_offer:=card_audiences.get(room):
             item["reply_card"]=card_offer
         if group["reply_to"]:
@@ -621,7 +642,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
     if replay_after is not None:
-        yield from sorted(direct+groups,key=lambda item:item["id"])[:limit]
+        yield from observed(sorted(direct+groups,key=lambda item:item["id"])[:limit])
         return
     org_chat_sources.annotate(db,now,actor,groups)
     for item in groups:
@@ -639,8 +660,8 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
 
     # Reserve room for addressed questions before limiting the private
     # backlog. Keep the usual direct-then-group order for manual polling.
-    yield from direct[:limit-len(groups)]
-    yield from groups
+    yield from observed(direct[:limit-len(groups)])
+    yield from observed(groups)
 
 
 def _pair_scope(db, now, actor, recipient):
@@ -995,6 +1016,14 @@ def handle(db, now, applicant, action, data, *, intent=None, vector=None, media=
                           if key in eligible and (related is None or key in related)]
             else:
                 contacts=list(directory.values())
+        names={item["id"]:item["name"] for item in contacts}
+        people={item["sender"] for item in inbox if item["sender"].startswith("human-")}
+        if people:
+            from . import org_people
+            names.update(org_people.names(db,people))
+        for item in inbox:
+            if item["sender"] in names:
+                item["observation"]["name"]=names[item["sender"]]
         view = dict(enabled=bool(communication), busy=bool(busy), messages=list(inbox), contacts=contacts)
         if partial:
             view["contacts_partial"]=True

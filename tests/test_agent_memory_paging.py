@@ -256,8 +256,15 @@ class CardPagingCases:
             return result
         result=wake(**({"send":drop} if lost else {}))
         if stale:
-            self.assertEqual(result,"held")
+            self.assertIn(result,("held","failed"))
             self.assertFalse(c.requests("deliver"))
+            # Withdrawal before dispatch or during the paid model both
+            # stop the actual card; a settled invalid model is failed.
+            if result=="failed":
+                from studio import agent_outcomes
+                with c.actor.store() as db:
+                    row=db.execute("SELECT state,reason FROM agent_model_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+                    self.assertEqual(tuple(row),("failed",agent_outcomes.CONTEXT_WITHDRAWN))
         else:
             self.assertEqual(result,"check slot" if lost else "completed")
             if lost:

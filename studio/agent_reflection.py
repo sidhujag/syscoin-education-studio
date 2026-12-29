@@ -131,6 +131,10 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                                 if "source_id" in c["view"] and not c["view"].get("excerpt"))
         if event:=getattr(decision,"event",None):
             events.add(event)
+        if frame and frame.event and frame.source:
+            origins=json.loads(frame.source)
+            excluded.update(origins.get("local_records",{}))
+            excluded.update(item["id"] for page in origins.get("observations",{}).values() for item in page["items"])
         if decision:
             body=json.loads(original)
             context=body.get("your_memory",{})
@@ -196,7 +200,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                     if len(full.encode())<=64000:
                         return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=records,recent_pins=pins)
             return prompt,instructions+DISCLOSURE,schema,None
-        frame=memory.conversation(db,body,now,opportunities=getattr(decision,"opportunities",""))
+        frame=memory.conversation(db,body,now,opportunities=getattr(decision,"opportunities",""),
+                                  exclude_events=(getattr(decision,"event",None),))
     if frame is None and decision:
         field = getattr(decision, "opportunities", "")
         frame = memory.profile(db, now, json.loads(prompt).get(field, ()) if field else ())
@@ -254,7 +259,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             return prompt, instructions, schema, None
         frame = replace(frame, cards=frame.cards[:-1])
     fields = dict(schema["properties"]) if schema else dict(text=_TEXT)
-    advice, fields["reflection"] = _contract(db,frame.cards,frame.scope)
+    advice, fields["reflection"] = _contract(db,frame.cards,frame.learning_scope)
     if omitted and (frame.recent_observations or frame.cards):
         advice+="\n"+agent_context.CONTINUATION
     if getattr(decision,"conversation",False):

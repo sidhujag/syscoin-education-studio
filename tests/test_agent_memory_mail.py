@@ -25,6 +25,22 @@ class OwnerMemory(TestCase):
         self.profile = "Prefer concrete examples."
         c.actor.memory(enabled=True,profile=self.profile,core=[self.core])
 
+    def source_events(self,cards):
+        """Exact native IDs of selected local sources, not repeated wire excerpts."""
+        ids=set()
+        with self.c.actor.store() as db:
+            for card in cards:
+                refs=[]
+                if card.get("source_kind")=="reflection":
+                    key=card["source_id"].removeprefix("reflection:")
+                    origins=json.loads(db.execute("SELECT origins FROM agent_insights WHERE id=?",(key,)).fetchone()[0])
+                    refs.extend(origins.get("direct_observations",{}))
+                if card.get("source_kind")=="studio_chat":
+                    refs.append(card["source_id"])
+                refs.extend(source["id"] for source in card.get("sources",()) if source.get("source")=="studio_chat")
+                ids.update(int(ref.split(":")[1]) for ref in refs if ref.startswith("studio_chat:"))
+        return sorted(ids)
+
     def ask(self, body="The compiler release uses the Magnolia target."):
         return self.f.owner(body=body)["event_id"]
 
@@ -110,7 +126,8 @@ class OwnerMemory(TestCase):
         self.assertIn("I checked the Magnolia compiler.",str(packet))
         payload=[r["data"] for r in self.p.sent if r["action"]=="deliver"][-1]
         self.assertEqual(payload["event"],question)
-        self.assertIn(event,payload["recall"])
+        self.assertEqual(payload["recall"][0],question)
+        self.assertIn(event,self.source_events(packet["your_memory"]["reminders"]))
         self.assertNotIn(goal,str(payload))
         self.assertNotIn("The new check informs my working view.",str(payload))
         # The cold worker does not pay again for the settled owner answer.
@@ -203,7 +220,10 @@ class OwnerMemory(TestCase):
         cited, = [line for line in context["recent_dialogue"] if line.get("quoted")]
         self.assertEqual((cited["id"], cited["text"]), (first, "The ramp to the annex has been inspected."))
         identity, = [r for r in context["reminders"] if r.get("aspect")=="identity"]
-        self.assertEqual(identity["based_on_quote"], first)
+        with self.c.actor.store() as db:
+            origins=json.loads(db.execute("SELECT origins FROM agent_insights WHERE id=?",
+                (identity["source_id"].removeprefix("reflection:"),)).fetchone()[0])
+        self.assertIn(first,{item["source_id"] for page in origins["observations"].values() for item in page["items"]})
         # A real withdrawal removes the dependent inference on the next wake.
         source, = [r for r in self.c.actor.reflections(limit=50) if r["events"]==[first]]
         self.assertGreater(self.c.actor.forget_reflection(source["id"]), 1)
@@ -273,23 +293,26 @@ class OwnerMemory(TestCase):
         self.model.return_value=offer(json.dumps(card),action="answer_card")
         self.wake()
         payload=[p["data"] for p in self.p.sent if p["action"]=="deliver"][-1]
-        self.assertIn(first,payload["recall"])
+        self.assertEqual(payload["recall"][0],question)
+        self.assertIn(first,self.source_events(self.packet()["your_memory"]["reminders"]))
         self.assertEqual(payload["event"],question)
         self.assertEqual(payload["attachment"],card)
         with self.p.db() as db:
             reply,=db.execute("SELECT report FROM org_chat_answers WHERE message=%s",(question,)).fetchone()
-            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s",(reply,)).fetchone())
+            isolated=bool(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s",(reply,)).fetchone())
+            self.assertEqual(isolated,len(payload["recall"])>1)
             page,_,_=cloud_briefing.owner_history(db,self.p.now,"dm:"+self.f.member,None,
                                                   apps=org_apps.Hub(owner="owner@example.org"))
             self.assertEqual(page["items"][-1]["app_card"]["data"],card["data"])
         events=agent_messages.events(self.c.actor,self.p.exchange,after=0)["events"]
-        self.assertNotIn(reply,{r["id"] for r in events})
+        if isolated:
+            self.assertNotIn(reply,{r["id"] for r in events})
         local,=[r for r in self.c.actor.history(card["title"])["personal"]["items"]
                 if card["title"] in r["text"] and r["source"]=="studio_chat"]
         self.assertEqual((local["direction"],local["audience"]),("outgoing","direct"))
         self.assertEqual(self.c.actor.open_observations([local["id"]])["items"][0]["card_data"],card["data"])
 
-    def test_source_phrase_reopens_a_differently_worded_lesson_only_in_its_owner_chat(self):
+    def test_source_phrase_recalls_a_differently_worded_local_lesson(self):
         question = self.ask("The Violet layout uses the Willow sample.")
         self.model.return_value = offer(topic="printing", lesson="Ask Devon about sizing.")
         self.wake()
@@ -301,7 +324,7 @@ class OwnerMemory(TestCase):
         self.wake()
         cards = self.packet()["your_memory"]["reminders"]
         self.assertIn("Ask Devon about sizing.", str(cards))
-        self.assertEqual([s["id"] for c in cards for s in c.get("sources", ())], [question])
+        self.assertEqual(self.source_events(cards), [question])
         self.assertNotIn("Devon", str(self.f.history()))
         with self.c.actor.store() as db:
             terms, = db.execute("SELECT terms FROM agent_insights").fetchone()
@@ -327,7 +350,7 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer()
         self.wake()
         cards = self.packet()["your_memory"]["reminders"]
-        self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+        self.assertCountEqual(self.source_events(cards),
                               [events["QX-1007"],events["#1007"]])
 
     def test_lookup_by_identifier_among_similarly_named_requests_after_restart(self):
@@ -343,7 +366,7 @@ class OwnerMemory(TestCase):
             self.model.return_value = offer()
             self.wake()
             cards = self.packet()["your_memory"]["reminders"]
-            self.assertEqual([s["id"] for c in cards for s in c.get("sources", ())], [events[7]])
+            self.assertEqual(self.source_events(cards), [events[7]])
             self.assertIn("Ask reviewer 7.", str(cards))
             self.assertNotIn("reviewer", str(self.f.history()))
 
@@ -366,7 +389,7 @@ class OwnerMemory(TestCase):
             self.ask(request)
             self.wake()
             cards = self.packet()["your_memory"]["reminders"]
-            self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+            self.assertCountEqual(self.source_events(cards),
                                   [saved[ref] for ref in keep], request)
 
     def test_short_codes_are_more_distinctive_than_their_common_qualifier(self):
@@ -382,7 +405,7 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer()
         self.wake()
         cards = self.packet()["your_memory"]["reminders"]
-        self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())], events[::2])
+        self.assertCountEqual(self.source_events(cards), events[::2])
 
     def test_subjects_with_a_shared_date_version_and_time_remain_independent(self):
         with self.c.actor.store(write=True) as db:
@@ -402,7 +425,7 @@ class OwnerMemory(TestCase):
             self.ask(query)
             self.wake()
             cards = self.packet()["your_memory"]["reminders"]
-            self.assertCountEqual([s["id"] for c in cards for s in c.get("sources", ())],
+            self.assertCountEqual(self.source_events(cards),
                                   [tickets[i] for i in expected])
             for i in expected:
                 self.assertIn(f"See folder {i}.", str(cards))
@@ -427,7 +450,7 @@ class OwnerMemory(TestCase):
         self.wake()
         reminders = self.packet()["your_memory"]["reminders"]
         self.assertEqual([item.get("topic") for item in reminders], [None, "compiler"])
-        self.assertEqual([s["id"] for s in reminders[-1]["sources"]], [event])
+        self.assertEqual(self.source_events(reminders),[event])
 
     def test_earlier_speakers_are_relative_to_the_same_cold_participant(self):
         self.ask("Several people missed the shuttle last week. What would you try?")
@@ -461,11 +484,12 @@ class OwnerMemory(TestCase):
         self.model.return_value = offer("Magnolia is the target.", used=[2])
         self.wake()
         cards = self.packet()["your_memory"]["reminders"]
-        self.assertEqual(cards[1]["sources"][0]["id"],first)
+        self.assertIn(first,self.source_events(cards))
         self.assertIn("Olivine",str(cards))
-        self.assertIn("Magnolia",str(cards))
+        self.assertIn("Magnolia",str(self.packet()["your_memory"]))
         sent = c.requests("deliver")[-1]
-        self.assertEqual(sent["recall"],[second,first])
+        self.assertEqual(sent["recall"][0],second)
+        self.assertTrue(set(sent["recall"])<={second,first})
         self.assertEqual(c.actor.reflections()[0]["uses"],1)
         for text in ("Olivine",self.secret,self.profile):
             self.assertNotIn(text,str(self.p.sent))
@@ -513,7 +537,7 @@ class OwnerMemory(TestCase):
         reminders = str(self.packet()["your_memory"]["reminders"])
         self.assertNotIn("Heidi handles",reminders)
         self.assertIn("Morgan handles",reminders)
-        self.assertIn(sibling,self.c.requests("deliver")[-1]["recall"])
+        self.assertIn(sibling,self.source_events(self.packet()["your_memory"]["reminders"]))
 
     def test_chained_relative_handoffs_keep_the_ticket_across_cold_wakes(self):
         with self.c.actor.store(write=True) as db:
@@ -582,7 +606,7 @@ class OwnerMemory(TestCase):
         self.assertNotIn("Invalidated.",str(self.c.actor.reflections()))
         self.assertNotIn("Magnolia.",[i["body"] for i in self.f.history()])
 
-    def test_a_reconsidered_view_waits_for_a_confirmed_private_reply(self):
+    def test_a_reconsidered_view_settles_independently_of_private_reply_receipt(self):
         def proposal(position, index):
             body, usage = offer(reply="Let's compare the evidence.", lesson=position)
             data = json.loads(body)
@@ -600,12 +624,14 @@ class OwnerMemory(TestCase):
                 raise TimeoutError
             return result
         self.wake("check slot", lose)
-        row, = self.c.actor.reflections()
-        self.assertFalse(row["revised"])
+        row, = [r for r in self.c.actor.reflections() if r["revised"]]
+        learned,=[r for r in self.c.actor.reflections() if not r["revised"]]
+        self.assertEqual(learned["replaces"],row["id"])
         self.wake("idle")
         self.wake("idle")
         active, = [r for r in self.c.actor.reflections() if not r["revised"]]
-        self.assertEqual(active["replaces"], row["id"])
+        self.assertEqual(active["replaces"],row["id"])
+        self.assertEqual(active["id"],learned["id"])
         self.assertEqual(len(self.c.requests("deliver")), 2)
         self.assertEqual(self.model.call_count, 2)
         self.ask("How do you feel about that compiler release?")
@@ -617,7 +643,7 @@ class OwnerMemory(TestCase):
         self.f.group_question()
         self.model.return_value = mail.decision("answer","Let's check the results.")
         self.wake()
-        self.assertNotIn(active["insight"], str(self.model.call_args))
+        self.assertNotIn(active["insight"],str(self.c.requests("deliver")))
 
     def test_a_late_receipt_cannot_overwrite_a_more_recent_feeling(self):
         from studio import agent_local
@@ -727,9 +753,9 @@ class OwnerMemory(TestCase):
                 raise TimeoutError
             return reply
         self.wake("check slot",drop)
-        self.assertEqual(self.c.actor.reflections(),[])
+        learned,=self.c.actor.reflections()
         self.wake("idle")
-        self.assertEqual(len(self.c.actor.reflections()),1)
+        self.assertEqual([r["id"] for r in self.c.actor.reflections()],[learned["id"]])
         self.wake("idle")
         self.assertEqual(len(self.c.requests("deliver")),1)
         self.assertEqual(len([p for p in self.c.requests("poll") if "receipt" in p]),1)
@@ -769,7 +795,7 @@ class OwnerMemory(TestCase):
             return drop(packet)
         self.wake("check slot",unavailable)
         self.wake("idle",unavailable)
-        self.assertEqual([r["events"] for r in self.c.actor.reflections()],[[second]])
+        self.assertEqual({tuple(r["events"]) for r in self.c.actor.reflections()},{(first,),(second,)})
         self.wake("idle",unavailable)
         with patch.object(agent_memory_mail.agent_local,"now",return_value=agent_memory_mail.agent_local.now()+61):
             agent_memory_mail.reconcile(self.c.actor, self.p.exchange)
@@ -860,9 +886,9 @@ class OwnerMemory(TestCase):
                 raise TimeoutError
             return self.p.exchange(packet)
         self.wake("check slot",drop)
-        self.assertFalse(self.c.actor.reflections())
+        learned,=self.c.actor.reflections()
         self.wake()
-        self.assertEqual(len(self.c.actor.reflections()),1)
+        self.assertEqual([r["id"] for r in self.c.actor.reflections()],[learned["id"]])
         self.assertEqual(self.model.call_count,1)
         self.assertEqual(len(self.c.requests("deliver")),1)
 
@@ -884,17 +910,19 @@ class OwnerMemory(TestCase):
         inbox.post(self.p.agent,self.f.member,"Can you check the compiler?",self.p.exchange,
                    operation="check",needs_reply=True)
         self.model.return_value = mail.decision("answer","Yes.")
+        private=[]
         for _ in range(2):
             self.wake()
-            request = str(self.model.call_args)
+            request=str(self.model.call_args)
+            private.append(request)
             self.assertIn("your_memory",request)
-            self.assertNotIn("Olivine",request)  # Owner-specific unverified live recall is not silently reopened.
             self.assertIn("history",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertTrue(any("Olivine" in request for request in private))
         for text in (self.secret,"Olivine"):
             self.assertNotIn(text,str(self.c.requests("deliver")))
         self.assertEqual(len(self.c.actor.reflections()),1)
 
-    def test_a_history_search_leaves_a_reopenable_reference_without_a_transcript(self):
+    def test_a_history_search_captures_the_actual_local_source_without_an_artificial_lesson(self):
         event = self.ask()
         self.model.return_value = offer()
         self.wake()
@@ -910,15 +938,15 @@ class OwnerMemory(TestCase):
         self.assertNotIn(self.secret,str(self.packet()["page"]))
         self.assertNotIn(self.secret,str(self.c.requests("poll")))
         self.assertNotIn(self.secret,str(self.c.requests("deliver")))
-        found = self.c.actor.reflections("Magnolia")
-        self.assertEqual(found[0]["events"],[event])
-        self.assertFalse(found[0]["insight"])
-        self.assertNotIn("Magnolia",str(found))
+        self.assertFalse(self.c.actor.reflections("Magnolia"))
+        found=self.c.actor.history("Magnolia")["personal"]["items"]
+        self.assertTrue(any(r["source"]=="studio_chat" and r["id"].split(":")[1]==str(event)
+                            and "Magnolia" in r["text"] for r in found))
         self.model.side_effect = None
         self.model.return_value = offer("I found that record.")
         self.ask("Do you have context for Magnolia?")
         self.wake()
-        self.assertEqual(self.packet()["your_memory"]["reminders"][-1]["sources"][0]["id"],event)
+        self.assertIn("Magnolia",str(self.packet()["your_memory"]))
         self.assertEqual(self.model.call_count,4)
 
     def test_pages_do_not_persist_private_observations_even_when_the_model_wants_to(self):

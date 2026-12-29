@@ -298,7 +298,7 @@ def mail_text(value, limit, *, optional=False):
 
 def reply_evidence(message):
     """A card is an optional effect offer, not a revision of the ordinary reply."""
-    return {k:v for k,v in message.items() if k!="reply_card"}
+    return {k:v for k,v in message.items() if k not in ("reply_card","observation")}
 
 
 def reply_current(message, messages):

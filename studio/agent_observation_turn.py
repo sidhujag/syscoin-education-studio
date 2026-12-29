@@ -81,6 +81,8 @@ def _body(original,source="studio_chat"):
     if source=="studio_chat" and original.get("superseded_sources"):
         from .agent_messages import corrected_sources
         body["superseded_sources"]=corrected_sources(original)
+    if original.get("event_subject"):
+        body["subject"]=original["event_subject"]
     if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items()
                                             if k not in ("id","coordination","attachment","card_data","card_actions","superseded_sources"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
@@ -293,6 +295,9 @@ def _item(source,scope,key,original,observed):
     # Quiet controls scheduling only; it never changes an observed source's
     # identity, reflection or ordinary private memory.
     content={k:v for k,v in original.items() if k!="quiet"} if "quiet" in original else original
+    if source=="studio_chat" and "at" in original and original.get("kind")!="coordination":
+        from .agent_messages import observed_chat
+        content=observed_chat(original)
     item=dict(id=ident,source=source,source_id=key,scope=list(scope),observed=observed,
               stamp=agent_store.digest(content),body_stamp=agent_store.digest(body),body=body)
     if original.get("quiet"):

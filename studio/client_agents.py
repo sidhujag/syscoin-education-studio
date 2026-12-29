@@ -115,16 +115,14 @@ def _root_inputs(items, roots):
     return requests,[(m,c.text) for m in requests for c in m.content if c.type=="input_text"]
 
 
-def _helper_ids(api, session, read_pages):
+def _helpers(api, session, read_pages):
     agents,complete=read_pages(api.subagents,session,order="desc")
     if not complete:
         return None
-    ids=[]
     for agent in agents:
         if agent.session_id!=session or not _ID.fullmatch(agent.id):
             raise ValueError("Unexpected helper identity.")
-        ids.append(agent.id)
-    return ids
+    return agents
 
 
 def terminal_execution(api, session, helpers, *, read_pages=pages):
@@ -136,12 +134,16 @@ def terminal_execution(api, session, helpers, *, read_pages=pages):
         return None
     children={}
     if helpers:
-        ids=_helper_ids(api,session,read_pages)
-        if ids is None:
+        listed=_helpers(api,session,read_pages)
+        if listed is None:
             return None
-        for ident in ids:
+        for helper in listed:
+            ident=helper.id
             extra,complete=read_pages(api.subagents.turns,ident,session_id=session,order="desc")
-            if not complete or not terminal(extra) or any(t.subagent_id!=ident for t in extra):
+            # A newly opened helper may not have a visible turn yet. A
+            # closed, never-used helper needs no turn to establish completion.
+            if (not complete or not terminal(extra) or any(t.subagent_id!=ident for t in extra)
+                    or (not extra and helper.status!="closed")):
                 return None
             children[ident]=extra
     return turns,children
@@ -216,9 +218,13 @@ def _result(api, remote, directions=0, helpers=0, *, expected=(), brief="", targ
     children={t.subagent_id for t in turns if t.subagent_id}
     if helpers:
         checked=execution[1] if execution is not None else None
-        ids=checked if checked is not None else _helper_ids(api,session,read_pages)
-        if ids is None:
-            return {"state":"failed"}
+        if checked is None:
+            listed=_helpers(api,session,read_pages)
+            if listed is None:
+                return {"state":"failed"}
+            ids=[helper.id for helper in listed]
+        else:
+            ids=checked
         for ident in ids:
             children.add(ident)
             if checked is None:

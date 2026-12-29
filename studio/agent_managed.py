@@ -401,7 +401,7 @@ def _step(agent, job, *, brief=None, current=None):
                     return client_agents.pages(resource,key,current=result_current,**kw)
 
                 execution=None
-                if helpers:
+                if helpers or (usage["spent"] is not None and usage["spent"]>job["cents"]):
                     # Parent idle can precede helper completion. These are
                     # exact receipt metadata even after pause/cancellation,
                     # not permission to retrieve report text or send input.
@@ -436,12 +436,6 @@ def _step(agent, job, *, brief=None, current=None):
 
                 expected = controls.expected(agent,job)
                 if usage["spent"] is not None and usage["spent"]>job["cents"]:
-                    if execution is None:
-                        execution=client_agents.terminal_execution(api,session,helpers,read_pages=read_pages)
-                    if execution is None:
-                        if interrupted:
-                            receipt["delay"]=0
-                        return
                     # Known terminal charge is independent of report text.
                     receipt["state"]="failed"
                     if expected:

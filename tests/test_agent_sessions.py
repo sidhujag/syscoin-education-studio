@@ -155,17 +155,21 @@ class Extended(TestCase):
     def test_paused_parent_idle_waits_for_helper_and_settles_exact_meter(self):
         self._idle_helper_terminal(paused=True)
 
-    def _idle_helper_terminal(self, *, paused):
+    def test_idle_parent_active_helper_without_turn_waits(self):
+        self._idle_helper_terminal(paused=False, empty=True)
+
+    def _idle_helper_terminal(self, *, paused, empty=False):
         self.grant("managed_helpers")
         self.assertEqual(self.s.use(helpers=1)["state"],"waiting")
         base=self.s.handle
-        state=["in_progress"]
+        state=["empty" if empty else "in_progress"]
         attempted=[]
         def execution(request):
             if request.url.path.endswith("/childA/turns"):
                 sid=self.s.records[0]["id"]
-                return fixture.httpx2.Response(200,json=dict(data=[dict(id="subturn",session_id=sid,
-                    status=state[0],subagent_id="childA")],has_more=False,object="list"))
+                rows=[] if state[0]=="empty" else [dict(id="subturn",session_id=sid,
+                    status=state[0],subagent_id="childA")]
+                return fixture.httpx2.Response(200,json=dict(data=rows,has_more=False,object="list"))
             if request.url.path.endswith("/items"):
                 attempted.append(request.url.path)
                 raise TimeoutError("Irrelevant result text unavailable")
@@ -183,6 +187,27 @@ class Extended(TestCase):
             self.assertNotIn("response",self.s.use(helpers=1))
         self.assertFalse(attempted)
         self.assertEqual(self.s.window(),(1,final*10000,0))
+        self.assertEqual(len(self.s.records),1)
+
+    def test_closed_never_used_helper_does_not_hold_terminal_meter(self):
+        self.grant("managed_helpers")
+        self.assertEqual(self.s.use(helpers=1)["state"],"waiting")
+        base=self.s.handle
+        def closed(request):
+            path=request.url.path
+            if path.endswith("/subagents"):
+                response=base(request)
+                data=response.json()
+                data["data"][0]["status"]="closed"
+                data["data"][0]["closed_at"]=self.s.now
+                return fixture.httpx2.Response(200,json=data)
+            if path.endswith("/childA/turns"):
+                return fixture.httpx2.Response(200,json=dict(data=[],has_more=False,object="list"))
+            return base(request)
+        with patch.object(self.s,"handle",side_effect=closed):
+            self.assertEqual(self.s.settle(9),"failed")
+            self.assertNotIn("response",self.s.use(helpers=1))
+        self.assertEqual(self.s.window(),(1,90000,0))
         self.assertEqual(len(self.s.records),1)
 
     def test_idle_helper_finishes_during_execution_read_refresh_original_meter(self):

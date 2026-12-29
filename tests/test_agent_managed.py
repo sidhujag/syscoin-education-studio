@@ -355,6 +355,28 @@ class Sessions(TestCase):
             row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
             self.assertEqual((row["text"],row["cost"]),("",90000))
 
+    def test_root_meter_is_refreshed_after_terminal_execution_read(self):
+        self.grant()
+        self.assertEqual(self.use()["state"],"waiting")
+        original=self.handle
+        attempted=[]
+        def execution(request):
+            if request.url.path.endswith("/turns"):
+                self.records[0]["spend_control"]["consumed"]=11
+            if request.url.path.endswith("/items"):
+                attempted.append(request.url.path)
+                raise TimeoutError("An overrun does not need a report")
+            return original(request)
+        with patch.object(self,"handle",side_effect=execution):
+            self.assertEqual(self.settle(9),"failed")
+            self.assertNotIn("response",self.use())
+        self.assertFalse(attempted)
+        self.assertEqual(self.window(),(1,110000,0))
+        self.assertEqual(len(self.records),1)
+        with self.agent.store() as db:
+            row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+            self.assertEqual((row["text"],row["cost"]),("",110000))
+
     def test_response_bound_to_original_session_metadata(self):
         self.grant()
         self.use()

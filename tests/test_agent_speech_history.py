@@ -265,6 +265,16 @@ class Speech(TestCase):
                 row, = self.history(query, speakers=["Amélie"], limit=1)["speech"]
                 self.assertEqual(row["text"], answer)
 
+    def test_literal_qualifier_still_counts_when_a_longer_phrase_is_shared(self):
+        expected = "The messages archive policy starts in July."
+        rival = "What did Dani say about the invoice archive policy?"
+        for line in (expected, rival):
+            self.say(("user", line), meeting=True, label="Dani")
+        for subject, answer in (("messages", expected), ("invoice", rival)):
+            query = f"What did Dani say about the {subject} archive policy?"
+            row, = self.history(query, speakers=["Dani"], limit=1)["speech"]
+            self.assertEqual(row["text"], answer)
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

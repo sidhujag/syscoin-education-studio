@@ -424,10 +424,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
 
     phrases = set()
     if speakers and topics:
-        # Prefer subject phrases to conversational framing. A literal
-        # qualifier still counts when it is the only one supplied.
         phrases = {pair for part in parts for pair in pairs(part) if topics.intersection(pair)}
-        phrases = {pair for pair in phrases if org_conversation._EXCHANGE.isdisjoint(pair)} or phrases
     ids=set()
     if topics or literal_query:
         sector = store.member(db, actor)["sector"]
@@ -480,8 +477,11 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             match = client_terms._match_score(row["text"], *literal_query) if literal_query else 0
             if (topics and topics.isdisjoint(body_topics)) or (not topics and literal_query and not match):
                 continue
-            hits = len(phrases.intersection(pairs(row["text"]))) if phrases else 0
-            ranked.append(((hits, match), row, body_topics))
+            # Count every subject phrase. Only break ties in favor of
+            # phrases without the archive's usual conversational framing.
+            hits = phrases.intersection(pairs(row["text"])) if phrases else ()
+            subject_hits = sum(org_conversation._EXCHANGE.isdisjoint(pair) for pair in hits)
+            ranked.append(((len(hits), subject_hits, match), row, body_topics))
             continue
         name_topics = org_episodes._topics(name)
         score = len(topics & (body_topics | name_topics))

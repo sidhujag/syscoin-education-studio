@@ -80,13 +80,15 @@ class Workspace:
                     raise RuntimeError("Studio requires a fresh native PostgreSQL workspace.")
                 # Publish references and add missing read indexes once under
                 # the workspace lock. Both preserve the native storage format.
-                from . import org_cases, org_guide_catalog, org_peer_compute, org_peers
+                from . import org_cases, org_grants, org_groups, org_guide_catalog, org_peer_compute, org_peers
                 db = pg_org.Database(pg, write=True)
                 try:
                     org_guide_catalog.upgrade(db)
                     org_cases.install_work_index(db)
+                    org_groups.install_archive_index(db)
                     org_peers.install_work_indexes(db)
                     org_peer_compute.install_report_index(db)
+                    org_grants.install_current_index(db)
                 finally:
                     db.close()
 

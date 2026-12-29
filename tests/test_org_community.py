@@ -189,11 +189,15 @@ class Community(TestCase):
         briefing=cloud_briefing.read(self.s.swarm,now=self.now)
         self.assertIn(q["ticket"],[r["id"] for r in briefing["items"] if r["category"]=="Case"])
         details=cloud_briefing.details(self.s.swarm,f"case:{q['ticket']}",now=self.now)
-        self.assertEqual(details["lead_id"],"community")
+        self.assertEqual(details["lead_id"],"coordinator")
         self.assertNotIn("violet",str((briefing,details)))
         with store.database(self.path) as db:
             context={}
-            who=store.member(db,"community")
+            for member_id in ("community","engineering","marketing","developers"):
+                unrelated={}
+                org_cases.attach(db,store.member(db,member_id),self.now,unrelated)
+                self.assertNotIn("daily_cases",unrelated)
+            who=store.member(db,"coordinator")
             org_cases.attach(db,who,self.now,context)
             case=context["daily_cases"][0]
             self.assertEqual(case["id"],q["ticket"])
@@ -351,14 +355,14 @@ class Community(TestCase):
         self.submit(self.b,"question",body="Old question")
         prepared={}
         with store.database(self.path) as db:
-            org_cases.attach(db,store.member(db,"community"),self.now,prepared)
+            org_cases.attach(db,store.member(db,"coordinator"),self.now,prepared)
             self.assertTrue(org_cases.current(db,prepared))
         self.submit(self.b,"withdraw")
         self.submit(self.c,"question",body="Different question")
         with store.database(self.path) as db:
             self.assertFalse(org_cases.current(db,prepared))
             fresh={}
-            org_cases.attach(db,store.member(db,"community"),self.now,fresh)
+            org_cases.attach(db,store.member(db,"coordinator"),self.now,fresh)
             self.assertTrue(org_cases.current(db,fresh))
             self.assertNotEqual(prepared["daily_cases"][0]["title"],fresh["daily_cases"][0]["title"])
 

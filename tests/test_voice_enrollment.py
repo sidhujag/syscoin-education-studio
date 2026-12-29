@@ -57,7 +57,7 @@ class Enrollment(TestCase):
             cloud_voice.reserve(self.service, actor, setup.PRIVATE)
             binding = cloud_voice.preflight(self.service, setup.PRIVATE)
             self.assertEqual((binding.route, binding.actor), (paired.WORKER, actor))
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
         self.assertFalse(self.f.consent(False, other)["enabled"])
         with self.t.db() as db:
             self.assertFalse(access.connected(db, setup.PRIVATE, self.deployment))
@@ -90,7 +90,7 @@ class Enrollment(TestCase):
         self.assertEqual(self.funding(), ("operator", ""))
         with self.t.db() as db:
             self.assertFalse(access.connected(db, visit.ticket, self.deployment))
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
 
     def test_distinct_scopes_revisions_and_no_implicit_change(self):
         self.pair()

@@ -6,8 +6,18 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from .agent_store import encode
+from .agent_store import _check, encode
 from .agent_store import StoreError
+
+
+def _typed_args(value):
+    from .client_json import number, unique
+    try:
+        return json.loads(value, object_pairs_hook=unique, parse_float=number, parse_constant=number)
+    except RecursionError:
+        raise argparse.ArgumentTypeError("JSON value is nested too deeply.") from None
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error) or "Use exact JSON numbers.") from None
 
 
 def _parser():
@@ -56,8 +66,8 @@ def _parser():
     anam.add_argument("--organization", required=True)
     anam.add_argument("--stdin", action="store_true", help="Read one renderer credential from a pipe")
     anam.add_argument("--replace", action="store_true", help="Explicitly replace this account binding")
-    anam.add_argument("--media", type=json.loads, help="Exact operator-approved existing public rendering profile")
-    anam.add_argument("--creation", type=json.loads, help="Exact local creation policy and allowed image hosts")
+    anam.add_argument("--media", type=_typed_args, help="Exact operator-approved existing public rendering profile")
+    anam.add_argument("--creation", type=_typed_args, help="Exact local creation policy and allowed image hosts")
     revoke = commands.add_parser("forget-connection", help="Remove a sealed connection and its model grants")
     revoke.add_argument("provider")
     revoke.add_argument("label")
@@ -103,9 +113,9 @@ def _parser():
     goal.add_argument("--context", choices=("private", "minimal"), default="private")
     goal.add_argument("--tool", default="", help="An active tool ID, name or auto")
     goal.add_argument("--examples", type=Path, help="Learn or reuse a private text tool from 2–5 JSON pairs")
-    goal.add_argument("--args", type=json.loads, help="Typed JSON input, defaults to model-selected text")
-    goal.add_argument("--selection", type=json.loads, help="A JSON source reference from studio.source_ref.locate")
-    goal.add_argument("--loop", type=json.loads,
+    goal.add_argument("--args", type=_typed_args, help="Typed JSON input, defaults to model-selected text")
+    goal.add_argument("--selection", type=_typed_args, help="A JSON source reference from studio.source_ref.locate")
+    goal.add_argument("--loop", type=_typed_args,
                       help='Opt-in result-driven local goal: {"route": "...", "effort": "", "steps": 5, "budget_micros": 0}')
     run = commands.add_parser("run", help="Continue a goal through the next checkpoint")
     run.add_argument("--goal", help="Goal ID; omit to use the oldest ready goal")
@@ -117,7 +127,7 @@ def _parser():
     run.add_argument("--steps", type=int, help="Optional per-run cap; standing goals choose within their allowance.")
     continuation = commands.add_parser("continuation", help="Review or approve bounded agent-chosen continuation once")
     terms = continuation.add_mutually_exclusive_group()
-    terms.add_argument("--approve", type=json.loads, metavar="JSON",
+    terms.add_argument("--approve", type=_typed_args, metavar="JSON",
                        help='{"route":"...","effort":"","steps":5,"budget_micros":0}')
     terms.add_argument("--disable", action="store_true")
     prefer = commands.add_parser("prefer", help="Change the preferred route")
@@ -144,7 +154,7 @@ def _parser():
     provide = commands.add_parser("provide", help="Supply evidence for an unanswered local question")
     provide.add_argument("goal")
     provide.add_argument("text")
-    provide.add_argument("--selection", type=json.loads, help="A reference to records or a passage in this text")
+    provide.add_argument("--selection", type=_typed_args, help="A reference to records or a passage in this text")
     retry = commands.add_parser("retry", help="Requeue a confirmed failed inference")
     retry.add_argument("goal")
     retry.add_argument("--local-only", action="store_true", help="Keep this and future steps on built-in models")
@@ -154,8 +164,8 @@ def _parser():
     replan = commands.add_parser("replan", help="Revise held work or a pending observation")
     replan.add_argument("goal")
     replan.add_argument("--tool", required=True)
-    replan.add_argument("--args", type=json.loads, help="Replace the tool input with this JSON value")
-    replan.add_argument("--selection", type=json.loads, help="Select a passage from the original or replacement input")
+    replan.add_argument("--args", type=_typed_args, help="Replace the tool input with this JSON value")
+    replan.add_argument("--selection", type=_typed_args, help="Select a passage from the original or replacement input")
     replan.add_argument("--observed", help="Tool usage reference to reconsider before answering")
     commands.add_parser("resume").add_argument("--recover", action="store_true",
         help="Take over an abandoned lease without erasing its receipt")
@@ -240,12 +250,9 @@ def _dispatch(factory, a):
         return agent.consume_observations(a.ids,retain=not a.discard)
     if command == "goal":
         text = _read(a.input) if a.input else a.text
-        examples = json.loads(_read(a.examples)) if a.examples else None
-        if a.examples is not None and examples is None:
-            raise ValueError("Provide two to five different text examples.")
         return {"goal": agent.goal(a.objective, text=text,
                                    tool=a.tool, args=a.args, memories=a.memory, context=a.context, selection=a.selection,
-                                   examples=examples, local_only=a.local_only, loop=a.loop)}
+                                   examples=a.examples, local_only=a.local_only, loop=a.loop)}
     if command == "reply-policy":
         return agent.reply_policy(a.goal, recover=a.policy == "once")
     if command == "run":
@@ -259,7 +266,7 @@ def _dispatch(factory, a):
     if command == "preferences":
         return agent.preferences(**{k: v for k, v in vars(a).items() if k in ("voice", "recall") and v is not None})
     if command == "synthesize":
-        return agent.synthesize(a.name, json.loads(_read(a.examples)), objective=a.objective,
+        return agent.synthesize(a.name, a.examples, objective=a.objective,
                                 request_id=a.request_id)
     if command == "author":
         from .client_json import unique
@@ -301,6 +308,16 @@ def main(factory, argv):
     try:
         if args.command == "run" and args.goal == "":
             raise ValueError("Choose a goal ID, or omit --goal to use the oldest ready goal.")
+        if args.command in ("goal", "replan") and args.args is not None:
+            # These values undergo the existing private-data check in the
+            # corresponding method. Refuse an unsafe recursive walk before
+            # selecting the personal store, without changing other choices.
+            _check(args.args)
+        if args.command in ("goal", "synthesize") and args.examples is not None:
+            args.examples = _typed_args(_read(args.examples))
+            _check(args.examples)
+            if args.command == "goal" and args.examples is None:
+                raise ValueError("Provide two to five different text examples.")
         if args.cloud is not None:
             from .agent_cloud import deployment
             with deployment() as fleet:
@@ -314,8 +331,9 @@ def main(factory, argv):
     except StoreError as exc:
         _write_json({"state": "error", "reason": str(exc)}, sys.stderr)
         return 2
-    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
-        reason = str(exc) if type(exc) is ValueError else "Check the file, arguments and current agent state."
+    except (ValueError, argparse.ArgumentTypeError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
+        reason = (str(exc) if type(exc) in (ValueError, argparse.ArgumentTypeError)
+                  else "Check the file, arguments and current agent state.")
         _write_json({"state": "error", "reason": reason}, sys.stderr)
         return 2
     _write_json(result, sys.stdout)

@@ -59,8 +59,8 @@ class Workers(TestCase):
             with self.team.reopen(index).store() as db:
                 personal.append(list(map(tuple, db.execute("SELECT * FROM agent_model_grants"))))
         with self.team.db() as db:
-            hosted = list(map(tuple, db.execute("SELECT * FROM org_improve_grant")))
-        return personal, hosted
+            self.assertFalse(db.table_exists("org_improve_grant"))
+        return personal
 
     def transport(self, packet):
         if packet["action"] == "presence":

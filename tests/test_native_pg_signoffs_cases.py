@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import (org_store, org_roster, org_work, org_projects, org_signoffs,
-                    org_growth, org_cases, org_engineering, org_coding,
+                    org_growth, org_cases,
                     org_improve, org_storyboard, org_voice_outcomes, pg_workspace)
 from tests.native_pg_fixture import native_workspace
 

@@ -154,6 +154,54 @@ class Worker(_Wire,TestCase):
         self.assertEqual(self.steer()["state"],"confirmed")
         self.assertNotIn(self.answer,str(self.use()))
 
+    def test_original_input_between_approved_directions_cannot_qualify_result(self):
+        job = self.use()["job"]
+        self.assertEqual(self.steer(job)["state"],"queued")
+        self.assertEqual(self.sweep(),"unknown")
+        self.assertEqual(self.steer(job,key="two",text="Then multiply.")["state"],"queued")
+        self.assertEqual(self.settle(2,"in_progress"),"unknown")
+        original=self.handle
+        def reordered(request):
+            response=original(request)
+            if request.url.path.endswith("/items"):
+                data=response.json()
+                items=data["data"]
+                # The actual initial input was submitted before both approved
+                # corrections, never between them in newest-first history.
+                initial=next(i for i in items if i["id"]=="owner2")
+                items.remove(initial)
+                items.insert(next(i for i,item in enumerate(items) if item["id"]=="owner1"),initial)
+                return base.httpx2.Response(200,json=data)
+            return response
+        with patch.object(self,"handle",side_effect=reordered):
+            self.assertEqual(self.settle(),"failed")
+        self.assertEqual(self.use()["state"],"failed")
+        self.assertEqual(self.window(),(1,30000,0))
+        self.assertEqual((len(self.records),len(self.posts)),(1,2))
+        self.assertNotIn(self.answer,str(self.use()))
+
+    def test_byte_identical_original_and_approved_direction_remain_distinct(self):
+        reference=control.digest([self.agent.identity,"adjust"])
+        brief=control._message(dict(reference=reference,body=UPDATE))
+        job=self.use(brief=brief)["job"]
+        self.assertEqual(self.steer(job)["state"],"queued")
+        self.assertEqual(self.sweep(),"unknown")
+        self.assertEqual(self.posts[0][1],self.records[0]["input"])
+        original=self.handle
+        def actual_original(request):
+            response=original(request)
+            if request.url.path.endswith("/items"):
+                data=response.json()
+                next(i for i in data["data"] if i["id"]=="owner1")["content"][0]["text"]=self.records[0]["input"]
+                return base.httpx2.Response(200,json=data)
+            return response
+        with patch.object(self,"handle",side_effect=actual_original):
+            self.assertEqual(self.settle(),"completed")
+        self.assertEqual(self.use(brief=brief)["response"],self.answer)
+        self.assertEqual(self.steer()["state"],"confirmed")
+        self.assertEqual(self.window(),(1,30000,0))
+        self.assertEqual((len(self.records),len(self.posts)),(1,1))
+
     def test_idle_never_starts_another_turn(self):
         self.steer(self.use()["job"])
         self.assertEqual(self.settle(),"completed")
@@ -175,6 +223,34 @@ class Worker(_Wire,TestCase):
         self.assertEqual(self.settle(),"completed")
         self.assertEqual([d["state"] for d in self.receipt()["updates"]],["confirmed"]*2)
         self.assertEqual(self.window(),(1,30000,0))
+
+    def test_terminal_meter_overrun_preserves_observed_submitted_direction(self):
+        job=self.use()["job"]
+        self.assertEqual(self.steer(job)["state"],"queued")
+        self.assertEqual(self.sweep(),"unknown")
+        self.assertEqual(self.steer()["state"],"accepted")
+        self.assertEqual(self.settle(9),"failed")
+        self.assertEqual(self.steer()["state"],"confirmed")
+        self.assertNotIn("response",self.use())
+        self.assertEqual(self.window(),(1,90000,0))
+        self.assertEqual((len(self.records),len(self.posts)),(1,1))
+
+    def test_terminal_meter_overrun_settles_without_direction_page(self):
+        job=self.use()["job"]
+        self.assertEqual(self.steer(job)["state"],"queued")
+        self.assertEqual(self.sweep(),"unknown")
+        self.assertEqual(self.steer()["state"],"accepted")
+        original=self.handle
+        def unavailable(request):
+            if request.url.path.endswith("/items"):
+                raise TimeoutError("Unrelated direction receipt text unavailable")
+            return original(request)
+        with patch.object(self,"handle",side_effect=unavailable):
+            self.assertEqual(self.settle(9),"failed")
+        self.assertEqual(self.steer()["state"],"unconfirmed")
+        self.assertNotIn("response",self.use())
+        self.assertEqual(self.window(),(1,90000,0))
+        self.assertEqual((len(self.records),len(self.posts)),(1,1))
 
     def test_cancel_wins_before_send_and_no_idle_revival(self):
         job = self.use()["job"]

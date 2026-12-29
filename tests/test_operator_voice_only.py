@@ -38,7 +38,7 @@ class OperatorOnly(TestCase):
         self.service=Box(swarm=Box(db_path=self.path,org_deployment="offline",org_shutdown=Event(),
                                    org_index=Box(query=lambda _:None)),config=Box(deployment="offline",model=""),
                          vault=Box(metadata=lambda:dict(configured=True,revision=1),
-                                   for_sector=Mock(side_effect=AssertionError("No provider secrets in Studio"))),
+                                   read=Mock(side_effect=AssertionError("No provider secrets in Studio"))),
                          pool=self.path.pool)
         self.agent=Agent.create(self.root/"personal","Tala")
         self.assertEqual(agent_arrival.join(self.agent,invitation,
@@ -46,7 +46,7 @@ class OperatorOnly(TestCase):
                  introduction="I can check shared work."),self.exchange)["member"],ACTOR)
         with self.db() as db:
             org_shared_work.change(db,self.now,"Check release candidates.",True)
-        self.addCleanup(self.service.vault.for_sector.assert_not_called)
+        self.addCleanup(self.service.vault.read.assert_not_called)
 
     def db(self):
         return store.database(self.path,write=True)

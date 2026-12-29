@@ -19,8 +19,8 @@ class FollowThrough(TestCase):
     offer = peers.Personal.offer
     manage = peers.Personal.manage
 
-    def start(self, step="volunteer", calls=4):
-        self.need()
+    def start(self, step="volunteer", calls=4, *, private=False):
+        self.need(private=private)
         if step=="accept":
             self.offer(1)
         self.grant()
@@ -161,6 +161,70 @@ class FollowThrough(TestCase):
         self.quiet(1)
         self.act("accept",client=self.b)
         self.quiet(1)
+
+    def _handoff_refusal(self, *, private, accept=False, consumed=False, calls=4, revoke=False, progress=False):
+        self.start("accept" if private else "volunteer",calls=calls,private=private)
+        if progress:
+            self.answer(peers.decision("update_continue","First profile checked."))
+            self.assertEqual(self.wake(),"ready")
+        initial=next(c for c in self.history()["task"]["commitments"] if c["member"]==self.w.members[0])
+        if consumed:
+            self.answer(base.SKIP)
+            self.assertEqual(self.wake(),"ready")
+        used=1+int(progress)+int(consumed)
+        self.act("transfer",member=self.w.members[1])
+        if calls==used:
+            self.assertEqual(self.wake(),"idle")
+        else:
+            self.quiet(used)
+        self.act("accept" if accept else "decline",client=self.b)
+        mine=next(c for c in self.history()["task"]["commitments"] if c["member"]==self.w.members[0])
+        if accept:
+            self.assertEqual(mine["state"],"transferred")
+            self.assertNotIn("start_id",mine)
+            self.quiet(used)
+        else:
+            self.assertEqual(mine["state"],"working")
+            marker="progress_id" if progress else "start_id"
+            self.assertEqual((mine["accepted_id"],mine[marker]),(initial["accepted_id"],initial[marker]))
+            if calls==used:
+                self.assertEqual(self.wake(),"idle")
+                self.assertEqual(self.local.request.call_count,used)
+            elif revoke:
+                agent=self.w.reopen(0)
+                with agent.store(write=True) as db:
+                    agent_inference.revoke(db,agent.actor,base.LOCAL)
+                self.assertEqual(self.wake(),"held")
+                self.assertEqual(self.local.request.call_count,used)
+            elif consumed:
+                self.quiet(used)
+            else:
+                self.answer(peers.decision("submit","I checked both profiles after the declined handoff."))
+                self.assertEqual(self.wake(),"ready")
+                self.assertIn("submit_1",self.wire()[1])
+                self.assertEqual(self.history()["events"][0]["step"],"submit")
+                self.quiet(used+1)
+
+    def test_declined_public_handoff_restores_unconsumed_continuation(self):
+        self._handoff_refusal(private=False)
+
+    def test_declined_team_handoff_restores_unconsumed_continuation(self):
+        self._handoff_refusal(private=True)
+
+    def test_declined_public_handoff_restores_explicit_progress_continuation(self):
+        self._handoff_refusal(private=False,progress=True)
+
+    def test_accepted_team_handoff_ends_continuation(self):
+        self._handoff_refusal(private=True,accept=True)
+
+    def test_declined_public_handoff_does_not_reopen_considered_continuation(self):
+        self._handoff_refusal(private=False,consumed=True)
+
+    def test_declined_public_handoff_does_not_extend_exhausted_allowance(self):
+        self._handoff_refusal(private=False,calls=1)
+
+    def test_declined_public_handoff_cannot_use_revoked_model(self):
+        self._handoff_refusal(private=False,revoke=True)
 
     def test_unavailable_then_reopened_opportunity_allows_only_one_decision(self):
         self.start()

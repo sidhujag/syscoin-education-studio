@@ -20,7 +20,7 @@ class History(TestCase):
 
     def note(self):
         with self.p.db() as db:
-            return org_knowledge.remember(db, now=self.p.now, sector="engineering", kind="note",
+            return org_knowledge.remember(db, now=self.p.now, sector="studio", kind="note",
                 title="Compiler", body="Compiler build 613 passed.", source="https://example.org/build", shared=True)
 
     def direct(self):
@@ -131,7 +131,7 @@ class History(TestCase):
             self.assertFalse(org_peer_dialogue._safe(text))
             self.f.owner(body=text)
             with self.p.db() as db:
-                org_knowledge.remember(db, now=self.p.now, sector="engineering", kind="note",
+                org_knowledge.remember(db, now=self.p.now, sector="studio", kind="note",
                     title="Explorer", body=text, source="Release notes", shared=True)
             page = c.actor.history("explorer",transport=self.p.exchange)["studio"]
             self.assertIn(text, [i["text"] for i in page["items"]], phrase)
@@ -140,7 +140,7 @@ class History(TestCase):
     def test_cold_worker_can_answer_from_an_ordinary_technical_reference(self):
         c = self.ctx
         with self.p.db() as db:
-            org_knowledge.remember(db, now=self.p.now, sector="engineering", kind="note", shared=True,
+            org_knowledge.remember(db, now=self.p.now, sector="studio", kind="note", shared=True,
                 title="Explorer", body="Syscoin token metadata passed asset verification.", source="Report")
         self.f.owner(body="Which explorer checks passed?")
         answer = "Asset verification passed for the Syscoin token metadata."

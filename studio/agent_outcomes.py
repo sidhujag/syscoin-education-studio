@@ -1,7 +1,9 @@
 """Personal worker checks and attempt accounting. Caller holds the agent transaction."""
+from base64 import urlsafe_b64encode
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
+import re
 
 from . import client_expenses
 
@@ -16,6 +18,55 @@ CONTEXT_WITHDRAWN = "Personal context was withdrawn."
 NO_ANSWER = "No final answer."
 APP_STATUS = '{"status_only":true}'
 DISCARDED = (GRANT_CHANGED, CONTEXT_WITHDRAWN)
+
+
+def mail_stamp(value):
+    return isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) is not None
+
+
+def _mail_part(digest):
+    return urlsafe_b64encode(bytes.fromhex(digest)).decode("ascii").rstrip("=")
+
+
+def mail_request(stamp, step):
+    return f"mail-memory:{_mail_part(stamp)}:{_mail_part(step)}"
+
+
+def mail_link(request, stamp):
+    # A portable child explicitly binds its canonical root even after all
+    # private proposal content has been compacted.
+    if not mail_stamp(stamp) or not isinstance(request,str):
+        return False
+    prefix=f"mail-memory:{_mail_part(stamp)}:"
+    return (request.startswith(prefix)
+            and re.fullmatch(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]",request[len(prefix):]) is not None)
+
+
+def mail_parent(db, actor, objective, route, effort, payer, stamp):
+    """Original completed private decision for a local-memory continuation."""
+    return bool(mail_stamp(stamp) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=?
+        AND request_id=? AND objective=? AND route=? AND effort=? AND payer=?
+        AND scope='private' AND kind='ordinary' AND check_id IS NULL
+        AND state='completed' AND mail_turn IS NULL
+        AND typeof(started)='integer' AND typeof(ended)='integer' AND ended>=started""",
+        (actor,"mail-choose:"+stamp,objective,route,effort,payer)).fetchone())
+
+
+# Indexed exact parent, independent of mutable proposals and delivery state.
+_MAIL_PARENT = """LEFT JOIN agent_model_runs parent ON parent.actor=r.actor
+        AND parent.request_id='mail-choose:'||r.mail_turn AND parent.rowid<r.rowid
+        AND length(r.mail_turn)=64 AND r.mail_turn NOT GLOB '*[^0-9a-f]*'
+        AND r.scope='private' AND r.kind='ordinary' AND r.check_id IS NULL
+        AND parent.objective=r.objective AND parent.route=r.route AND parent.effort=r.effort
+        AND parent.payer=r.payer AND parent.scope='private' AND parent.kind='ordinary'
+        AND parent.check_id IS NULL AND parent.state='completed' AND parent.mail_turn IS NULL
+        AND typeof(parent.started)='integer' AND typeof(parent.ended)='integer' AND parent.ended>=parent.started"""
+
+def mail_children(db, actor, stamp):
+    """Only continuations reserved for this signed receipt's original turn."""
+    return [row[0] for row in db.execute(f"""SELECT r.request_id FROM agent_model_runs r {_MAIL_PARENT}
+        WHERE r.actor=? AND r.mail_turn=? AND parent.request_id IS NOT NULL""",(actor,stamp))
+            if mail_link(row[0],stamp)]
 
 
 def installed(db):
@@ -312,18 +363,21 @@ def _mail_turns(rows):
             stamp = row["sample"].removeprefix("turn:")
             if turn := pending.get(stamp):
                 from . import agent_mail_archive
-                if ((row["memory_turn"] == stamp or request in agent_mail_archive.requests(stamp))
+                local = (row["mail_turn"]==stamp and mail_link(request,stamp)
+                         and turn[0]["state"]=="completed" and turn[0]["mail_turn"] is None
+                         and type(turn[0]["started"]) is int and type(turn[0]["ended"]) is int
+                         and turn[0]["ended"]>=turn[0]["started"])
+                if ((local or request in agent_mail_archive.requests(stamp))
                         and all(row[k] == turn[0][k] for k in ("route", "effort", "payer"))):
                     turn.append(row)
                     continue
         yield row, None
-    for stamp,turn in pending.items():
+    for turn in pending.values():
         # Only compact() after the exact signed receipt clears every draft.
         # It can retain an operation pointer on the resource step.
-        from .agent_store import encode
-        confirmed = encode(dict(mail_turn=stamp)) if any(r["memory_turn"] for r in turn) else None
-        delivered = all(r["state"] == "completed" and not r["text"]
-                        and (not r["memory_turn"] or r["proposed"]==confirmed) for r in turn)
+        local=any(r["mail_turn"] is not None for r in turn)
+        delivered = all(r["state"] == "completed" and not r["text"] and (not local or not r["proposed"])
+                        for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
         # A status-only reply is a delivery. The app couldn't provide a
         # usable result, so it gives no evidence for choosing between models.
@@ -356,40 +410,6 @@ def _mail_reports(db, actor, objective):
     return reports
 
 
-def _live_mail_memory(db, actor, objective=None):
-    """Original unarchived signed lookup chains with the same accounting scope."""
-    if db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
-        AND name IN ('arrival_reads','person')""").fetchone()[0] != 2:
-        return {}
-    from . import agent_mail_archive
-    links = {}
-    scope = "AND m.objective=?" if objective is not None else ""
-    args = (actor,objective) if objective is not None else (actor,)
-    linked = installed(db)
-    root_scope = "AND NOT EXISTS(SELECT 1 FROM agent_model_steps s WHERE s.actor=m.actor AND s.usage_ref=m.usage_ref)" if linked else ""
-    for stamp,evidence,*parent in db.execute(f"""SELECT r.stamp,r.evidence,m.objective,m.route,m.effort,m.payer
-        FROM arrival_reads r JOIN agent_model_runs m ON m.request_id='mail-choose:'||r.stamp
-        JOIN person p ON p.actor=m.actor
-        WHERE m.actor=? {scope} {root_scope} AND m.scope='private' AND m.kind='ordinary'
-          AND m.check_id IS NULL AND m.state='completed' AND m.ended IS NOT NULL
-          AND m.proposed IS NOT NULL AND m.text!=''
-          AND r.evidence GLOB 'local1|*'""", args):
-        try:
-            related = agent_mail_archive.memory_requests(db,actor,stamp,evidence)
-        except ValueError:
-            continue
-        for request in related:
-            if request.startswith("mail-memory:"):
-                links[request] = stamp,parent
-    if not links:
-        return {}
-    child_scope = "AND NOT EXISTS(SELECT 1 FROM agent_model_steps s WHERE s.actor=r.actor AND s.usage_ref=r.usage_ref)" if linked else ""
-    return {request:(seq,links[request][0]) for seq,request,*child in db.execute(f"""SELECT rowid,request_id,
-            objective,route,effort,payer FROM agent_model_runs r WHERE actor=? AND scope='private'
-            AND kind='ordinary' AND check_id IS NULL AND request_id IN (SELECT value FROM json_each(?))
-            {child_scope}""", (actor,json.dumps(list(links)))) if child==links[request][1]}
-
-
 def attempts(db, actor, objective, now=None):
     """Original attempts first. Continuations belong to their starting request."""
     from .agent_store import digest
@@ -400,8 +420,15 @@ def attempts(db, actor, objective, now=None):
     registration = "coalesce(t.check_id,r.check_id)" if linked else "r.check_id"
     primary = "AND (s.root IS NULL OR s.root=r.usage_ref)" if linked else ""
     reports = _mail_reports(db, actor, objective)
-    memory = {seq:stamp for seq,stamp in _live_mail_memory(db,actor,objective).values()}
-    fallback = """CASE WHEN r.scope='private' AND (r.request_id GLOB 'mail-choose:*'
+    # The explicit portable link was validated at reservation and restore.
+    # Group its sample before the limit, then match the actual root and scope
+    # in _mail_turns. No historical proposal or receipt search is needed.
+    fallback = """CASE WHEN r.mail_turn IS NOT NULL AND r.scope='private'
+        AND r.kind='ordinary' AND r.check_id IS NULL AND length(r.mail_turn)=64
+        AND r.mail_turn NOT GLOB '*[^0-9a-f]*' AND length(r.request_id)=99
+        AND r.request_id GLOB 'mail-memory:*:*'
+        THEN 'turn:'||r.mail_turn
+        WHEN r.scope='private' AND (r.request_id GLOB 'mail-choose:*'
         OR r.request_id GLOB 'mail-app-*:*' OR r.request_id GLOB 'mail-answer:*'
         OR r.request_id GLOB 'mail-tool:*') THEN 'turn:' || substr(r.request_id,-64)
         WHEN r.rowid>=? AND r.scope='private' AND r.request_id GLOB 'mail-result-*'
@@ -411,44 +438,17 @@ def attempts(db, actor, objective, now=None):
         fallback = f"coalesce(s.goal,{fallback})"
     # Select recent cases before loading attempts. A late retry brings its
     # entire original comparison back, even across a long gap in activity.
-    memory_scope = "AND s.goal IS NULL" if linked else ""
-    root_scope = "AND NOT EXISTS(SELECT 1 FROM agent_model_steps t WHERE t.actor=p.actor AND t.usage_ref=p.usage_ref)" if linked else ""
-    rows = db.execute(f"""WITH roots AS MATERIALIZED (
+    rows = db.execute(f"""WITH attempts AS (
         SELECT r.rowid AS seq,c.question,c.expected,c.withdrawn,{fields},
-            coalesce(c.question || c.expected,{fallback}) AS ordinary_sample,
-            CASE WHEN r.scope='private' AND r.kind='ordinary' AND r.check_id IS NULL
-                  AND r.request_id GLOB 'mail-memory:*' AND length(r.request_id)=76
-                  AND substr(r.request_id,13) NOT GLOB '*[^0-9a-f]*' {memory_scope}
-              THEN (SELECT substr(p.request_id,13) FROM agent_model_runs p
-                WHERE p.actor=r.actor AND p.request_id='mail-choose:'||coalesce(json_extract(?, '$.'||r.rowid),
-                  CASE WHEN json_valid(r.proposed) THEN CASE
-                    WHEN r.state='completed' AND r.ended IS NOT NULL AND r.text=''
-                      AND r.proposed=json_object('mail_turn',json_extract(r.proposed,'$.mail_turn'))
-                    THEN json_extract(r.proposed,'$.mail_turn')
-                    WHEN r.proposed=json_object('mail_pending',json_extract(r.proposed,'$.mail_pending'),
-                                                'original',json_extract(r.proposed,'$.original'))
-                      AND (json_type(r.proposed,'$.original')='null' OR
-                           CASE WHEN json_type(r.proposed,'$.original')='text'
-                                  AND json_valid(json_extract(r.proposed,'$.original'))
-                                THEN json_type(json_extract(r.proposed,'$.original'))='object' END)
-                    THEN json_extract(r.proposed,'$.mail_pending') END END)
-                  AND length(p.request_id)=76 AND substr(p.request_id,13) NOT GLOB '*[^0-9a-f]*'
-                  AND p.objective=r.objective AND p.scope='private' AND p.kind='ordinary' AND p.check_id IS NULL
-                  AND p.state='completed' AND p.ended IS NOT NULL {root_scope}
-                  AND (p.text='' OR json_extract(?, '$.'||r.rowid) IS NOT NULL
-                       OR CASE WHEN json_valid(r.proposed) THEN json_type(r.proposed,'$.mail_pending')='text' END)
-                  AND p.route IS r.route AND p.effort IS r.effort AND p.payer IS r.payer) END AS memory_turn
+               coalesce(c.question || c.expected,{fallback}) AS sample
         FROM agent_model_runs r {join}
         LEFT JOIN agent_model_checks c ON c.actor=r.actor AND c.check_id={registration}
           AND c.objective=r.objective
-        WHERE r.actor=? AND r.objective=? {primary}), attempts AS MATERIALIZED (
-        SELECT seq,question,expected,withdrawn,goal,task,memory_turn,
-            coalesce('turn:'||memory_turn,ordinary_sample) AS sample FROM roots)
-        SELECT r.*,a.question,a.expected,a.withdrawn,a.goal,a.task,a.sample,a.memory_turn
+        WHERE r.actor=? AND r.objective=? {primary})
+        SELECT r.*,a.question,a.expected,a.withdrawn,a.goal,a.task,a.sample
         FROM attempts a JOIN agent_model_runs r ON r.rowid=a.seq
         WHERE a.sample IN (SELECT sample FROM attempts GROUP BY sample ORDER BY max(seq) DESC LIMIT ?)
-        ORDER BY a.seq""", (min(reports, default=None), json.dumps(reports), json.dumps(memory), json.dumps(memory),
-                             actor, objective, _SAMPLE_LIMIT))
+        ORDER BY a.seq""", (min(reports, default=None), json.dumps(reports), actor, objective, _SAMPLE_LIMIT))
     for row, mail in _mail_turns(rows):
         task = row["task"]
         if mail:
@@ -461,17 +461,15 @@ def attempts(db, actor, objective, now=None):
                 task = "decision"
         elif row["kind"]=="asset":
             task,attempt="asset",Attempt([_cost(row)],row["state"]=="completed",False)
+        elif row["request_id"].startswith("mail-memory:"):
+            # A missing or mismatched explicit parent cannot be an independent
+            # delivery. Retain the original attempt and cost without ranking.
+            task,attempt="answer",Attempt([_cost(row)],False,False)
         else:
             task = "helper" if row["kind"] == "helper" else "answer"
             delivered = row["state"] == "completed" and not row["proposed"]
             active = row["reason"] not in DISCARDED and (not row["check_id"] or
                 row["question"] is not None and not row["withdrawn"] and row["state"] != "unknown")
-            if (row["scope"]=="private" and row["kind"]=="ordinary" and not row["check_id"]
-                    and row["request_id"].startswith("mail-memory:") and len(row["request_id"])==76
-                    and all(c in "0123456789abcdef" for c in row["request_id"][12:])):
-                # No validated parent: preserve its charge but never invent a
-                # standalone delivery or ranking sample for a private read.
-                delivered = active = False
             attempt = Attempt([_cost(row)], delivered, active)
             if row["question"] and attempt.eligible:
                 passed = delivered and digest(row["text"].strip()) == row["expected"]

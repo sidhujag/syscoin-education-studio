@@ -41,12 +41,13 @@ _SCHEMA = (
        effort TEXT,scope TEXT,tools TEXT,delegate INTEGER,factors TEXT,usage_ref TEXT UNIQUE,
        started INTEGER,ended INTEGER,state TEXT,reason TEXT,text TEXT DEFAULT '',proposed TEXT,
        elapsed_ms INTEGER,inputs INTEGER,outputs INTEGER,cost INTEGER,estimate INTEGER,
-       reserve INTEGER,check_id TEXT,reconciled TEXT,plan_digest TEXT,
+       reserve INTEGER,check_id TEXT,reconciled TEXT,plan_digest TEXT,mail_turn TEXT,
        dispatches INTEGER NOT NULL DEFAULT 1 CHECK(dispatches IN (1,2)),PRIMARY KEY(actor,request_id))""",
     "CREATE INDEX IF NOT EXISTS agent_model_spend ON agent_model_runs(payer,started)",
     _WINDOW_INDEX,
     agent_usage.INDEX,
     "CREATE INDEX IF NOT EXISTS agent_model_stats ON agent_model_runs(actor,objective,route)",
+    "CREATE INDEX IF NOT EXISTS agent_model_mail_turn ON agent_model_runs(actor,mail_turn) WHERE mail_turn IS NOT NULL",
     """CREATE UNIQUE INDEX IF NOT EXISTS agent_model_reconciled ON agent_model_runs(reconciled)
        WHERE reconciled IS NOT NULL""",
     """CREATE TABLE IF NOT EXISTS agent_model_checks(
@@ -583,16 +584,11 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
 
 
 def _receipt(row):
-    proposed = row["proposed"]
-    if row["request_id"].startswith("mail-memory:"):
-        from . import agent_mail_archive
-        if pending := agent_mail_archive.pending_link(proposed):
-            proposed = pending[1]
     return dict(state=row["state"], reason=row["reason"], text=row["text"], route=row["route"],
                 usage_ref=row["usage_ref"], charge_ref=row["usage_ref"], effort=row["effort"],
                 factors=row["factors"], context=row["scope"], tools=json.loads(row["tools"]),
                 plan_digest=row["plan_digest"] if "plan_digest" in row.keys() else None,
-                delegate=bool(row["delegate"]), proposal=json.loads(proposed or "null"),
+                delegate=bool(row["delegate"]), proposal=json.loads(row["proposed"] or "null"),
                 elapsed_ms=row["elapsed_ms"], cost_micros=row["cost"], estimate_micros=row["estimate"],
                 tokens=dict(input_tokens=row["inputs"], output_tokens=row["outputs"]),
                 dispatches=row["dispatches"] if "dispatches" in row.keys() else 1)
@@ -752,7 +748,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
 def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="", context="minimal",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
-          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False, source_only=False):
+          goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False, source_only=False, mail_turn=None):
     """Reserve once. Repeating a request, including after a crash, only returns the existing receipt."""
     if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
@@ -761,6 +757,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     _id(actor)
     _id(objective)
     _id(request_id)
+    if request_id.startswith("mail-memory:") != (mail_turn is not None):
+        raise ValueError("Choose the original private mail turn.")
+    if mail_turn is not None:
+        from .agent_mail_context import _Mail, _memory_request
+        if (not agent_outcomes.mail_stamp(mail_turn) or not isinstance(personal,_Mail)
+                or not personal.history_parent or request_id!=_memory_request(mail_turn,personal.history_parent)
+                or goal or check_id or kind!="ordinary" or context!="private" or not callable(before_send)):
+            raise ValueError("Choose the original private mail turn.")
     tools = _tools(tools)
     options = dict(objective=objective, route=route, effort=effort, context=context, tools=tools,
                    delegate=delegate, modality=modality)
@@ -807,7 +811,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         previous = db.execute("SELECT * FROM agent_model_runs WHERE actor=? AND request_id=?",
                               (actor, request_id)).fetchone()
         if previous:
-            if previous["digest"] != digest:
+            if previous["digest"] != digest or previous["mail_turn"]!=mail_turn:
                 raise ValueError("That request ID belongs to a different inference.")
             return _receipt(previous)
         task = "helper" if kind == "helper" else "answer"
@@ -960,6 +964,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
 
         if (sponsored is not None or before_send is not None or frame) and not authorized(db):
             return _hold(target, "Authorization changed before dispatch.")
+        if mail_turn is not None and not agent_outcomes.mail_parent(db,actor,objective,target,
+                decision["effort"],row["payer"],mail_turn):
+            return _hold(target,"The original private mail turn changed.")
         ref = "personal:" + _digest([actor, request_id])
         accounts = pools.separate(pin)
         if row["key_env"].startswith("~"):
@@ -977,10 +984,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if plan_digest and not any(c[1] == "plan_digest" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
             db.execute("ALTER TABLE agent_model_runs ADD COLUMN plan_digest TEXT")
         db.execute("""INSERT INTO agent_model_runs(actor,request_id,digest,objective,kind,payer,route,effort,
-            scope,tools,delegate,factors,usage_ref,started,state,reason,reserve,check_id)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unknown','Awaiting a confirmed receipt.',?,?)""",
+            scope,tools,delegate,factors,usage_ref,started,state,reason,reserve,check_id,mail_turn)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'unknown','Awaiting a confirmed receipt.',?,?,?)""",
             (actor, request_id, digest, objective, kind, row["payer"], target, decision["effort"], context,
-             _json(tools), delegate, decision["reason"], ref, now, reserve, check_id or None))
+             _json(tools), delegate, decision["reason"], ref, now, reserve, check_id or None,mail_turn))
         if plan_digest:
             db.execute("UPDATE agent_model_runs SET plan_digest=? WHERE actor=? AND request_id=?",
                        (plan_digest, actor, request_id))
@@ -1192,17 +1199,6 @@ def export_state(db, actor):
         if "id" in columns:
             for row in data[table]:
                 del row["id"]
-    # A portable backup lacks the placement's live arrival_reads evidence.
-    # Keep the exact validated linkage of unsettled continuations without
-    # changing the original local draft, selector, usage or delivery state.
-    if links := agent_outcomes._live_mail_memory(db,actor):
-        from . import agent_mail_archive
-        for row in data["agent_model_runs"]:
-            if link := links.get(row["request_id"]):
-                original = row["proposed"]
-                if pending := agent_mail_archive.pending_link(original):
-                    original = pending[1]
-                row["proposed"] = _json(dict(mail_pending=link[1],original=original))
     return data
 
 
@@ -1227,6 +1223,15 @@ def restore_state(db, actor, data):
                     raise ValueError("Invalid dispatch count.")
             if not isinstance(record, dict) or set(record) != set(columns) or record["actor"] != actor:
                 raise ValueError("Invalid model history.")
+            if table=="agent_model_runs" and isinstance(record["request_id"],str) and (
+                    record["request_id"].startswith("mail-memory:") != (record["mail_turn"] is not None)):
+                raise ValueError("Invalid private mail parent.")
+            if table=="agent_model_runs" and record["mail_turn"] is not None:
+                if (not agent_outcomes.mail_link(record["request_id"],record["mail_turn"])
+                        or record["kind"]!="ordinary" or record["scope"]!="private" or record["check_id"] is not None
+                        or not agent_outcomes.mail_parent(db,actor,record["objective"],record["route"],
+                            record["effort"],record["payer"],record["mail_turn"])):
+                    raise ValueError("Invalid private mail parent.")
             params = [record[k] for k in columns]
             db.execute(f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", params)
             if table == "agent_model_runs":

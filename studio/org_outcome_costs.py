@@ -141,7 +141,7 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
     # ownership, but no one consumes an objective accumulator from it.
     ledger=org_expenses.Ledger(db) if objectives is not None else None
     owners=ledger.portable_owners if ledger is not None else org_expenses._portable_owners(db)
-    refs=org_cost_sources.identities(db) if receipts is not None else org_expenses.identities(db)
+    refs=org_expenses.identities(db)
     def objective(ref):
         return refs[ref][0] if ref in refs else org_expenses.LEGACY
 

@@ -12,11 +12,6 @@ def _has(db, table):
     return db.table_exists(table)
 
 
-def identities(db):
-    """Only an original, transactionally pinned usage has an accounting identity."""
-    return org_expenses.identities(db)
-
-
 def measured(db, now, identities):
     """Only dispatches count. A queued job, cached alias or unused reservation does not."""
     def item(ref, default, actor, state, **measurements):
@@ -201,7 +196,7 @@ def confirm(db, now, data):
     if set(data)!={"action","usage_ref","cost_micros"}:
         raise ValueError("Choose one usage receipt.")
     ref=data["usage_ref"]
-    refs=identities(db)
+    refs=org_expenses.identities(db)
     if not (isinstance(ref,str) and ref in refs and _manual(ref) and
             any(r==ref and not v["pending"] and v["unknown"] for r,_,_,v in measured(db,now,refs))):
         raise store.Conflict("Refresh the list of unpriced usage.")

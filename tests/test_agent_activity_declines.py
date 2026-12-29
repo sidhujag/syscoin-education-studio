@@ -112,6 +112,22 @@ class LocalActivity(TestCase):
     def test_terminal_structured_decline_reports_idle(self):
         self.check("decline", "idle")
 
+    def test_new_help_after_providing_evidence_supersedes_the_decline(self):
+        from tests.activity_fixture import track_activity_reporters
+        goal = self.agent.goal("Choose a build method", tool="auto")
+        reply = json.dumps(dict(action="decline", text="No input available.", next="keep")), (9, 3)
+        reports = track_activity_reporters(self)
+        with patch.object(agent_models, "complete", return_value=reply) as model:
+            self.assertEqual(self.agent.run(goal=goal, decide=True)["action"], "decline")
+            self.assertEqual(self.fleet.tick(["worker"], peers={"worker": self.transport}), {"worker": "idle"})
+            reports.drain()
+            self.assertEqual(self.states, ["idle"])
+            self.agent.provide(goal, "Evidence without an installed matching method.")
+            self.assertEqual(self.fleet.tick(["worker"], peers={"worker": self.transport}), {"worker": "help"})
+            reports.drain()
+            model.assert_called_once()
+        self.assertEqual(self.states, ["idle", "waiting"])
+
     def test_terminal_standing_decline_reports_idle(self):
         self.check("decline", "idle", standing=True)
 

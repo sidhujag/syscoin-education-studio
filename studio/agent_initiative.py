@@ -1127,7 +1127,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     db.execute("UPDATE peer_initiative SET run=? WHERE operation=?",
                                (encode(dict(run,queued=True)),operation))
             return "waiting"
-        if decision in ("succeeded","failed") and (summary:=outcome.get("summary")):
+        if decision in ("succeeded","failed","withheld") and (summary:=outcome.get("summary")):
             if "reference" in outcome:
                 result_check = dict(reference=outcome["reference"],reference_digest=digest(summary))
             else:

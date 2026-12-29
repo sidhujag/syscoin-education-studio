@@ -21,6 +21,25 @@ def current(db, actor, event):
         WHERE l.event_id=%s AND c.person=%s AND c.joined_after<l.event_id""", (event, actor)).fetchone()
 
 
+def current_many(db, requests):
+    """Resolve exact current human stays for an already selected route page."""
+    # Keep each event's existence check together; joining its actor to every
+    # current room first can repeat the event lookup for unrelated stays.
+    if not requests or not org_people._installed(db):
+        return set()
+    keys=sorted(set(requests))
+    found=set()
+    for start in range(0,len(keys),256):
+        wanted=store.compact([dict(event=event,actor=actor) for event,actor in keys[start:start+256]])
+        found.update((row[0],row[1]) for row in db.execute("""SELECT p.event,p.actor
+            FROM jsonb_to_recordset(%s::jsonb) p(event bigint,actor text)
+            JOIN LATERAL (SELECT 1 FROM org_chat_log l
+                JOIN org_people_channels c ON l.thread='group:'||c.group_id
+                WHERE l.event_id=p.event AND c.person=p.actor
+                    AND c.joined_after<l.event_id LIMIT 1) stay ON TRUE""",(wanted,)))
+    return found
+
+
 def subject(db, actor):
     name = org_people.names(db, [actor]).get(actor)
     if not name:

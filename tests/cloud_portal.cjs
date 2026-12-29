@@ -41313,7 +41313,11 @@ test("Team Work · one snapshot per page turn supersedes an older poll",async t=
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.deepEqual(requests,[[null,null],["ready:3",null]]);
   assert.ok(await selected.evaluate(el=>el===document.activeElement));
+  // The board is still idle while the next workspace snapshot is pending.
+  // Wait for the actual board read before checking the polling count.
+  const poll=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
   await p.clock.fastForward(5200);
+  await (await poll).finished();
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.equal(requests.length,3);assert.ok(await selected.isVisible());
   assert.ok(posts.every(post=>post.op==="apps"));
@@ -41882,13 +41886,13 @@ for(const mode of ["wheel","wheel return","refocus"])test("Team Work · delayed 
 
 for(const [width,height] of [[320,568],[390,620],[501,300],[568,320],[819,410],[820,360]])
 test("Team Work · adjacent clocks keep title, contributors and department count readable at "+width+"×"+height,async t=>{
-  const {p,board,members,data,cards,ready}=await boardDesk(t,width);
+  const {p,board,members,data,cards,ready}=await boardDesk(t,width,{rasterScreenshot:true});
   members[3].name="Alex Chen";members[5].name="Jamie Reed";
   const lane=data.lanes.find(g=>g.id==="attention"),issue=cards[1];
   Object.assign(issue,{title:"Check build evidence",assignees:["dev-2","com1"],assignee_count:2,
     updated:now-3,reported_at:now-7200});
   lane.items.push({...issue,key:"peer:99",reported_at:null});lane.count++;
-  await p.setViewportSize({width,height});await ready();
+  await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await ready();
   const tasks=board.locator('[data-lane="attention"] .team-card');
   assert.deepEqual(await tasks.locator(".team-place").allTextContents(),["2 departments","2 departments"]);
   assert.deepEqual(await tasks.locator(".team-owner b").allTextContents(),["Alex Chen & Jamie Reed","Alex Chen & Jamie Reed"]);
@@ -41900,11 +41904,41 @@ test("Team Work · adjacent clocks keep title, contributors and department count
     });
     for(const dir of ["ltr","rtl"]){
       await board.evaluate((root,value)=>root.dir=value,dir);
-      const clipped=await tasks.evaluateAll(cards=>cards.flatMap(card=>
-        [...card.querySelectorAll(".team-objective,.team-owner b,.team-place,time,.avatar")]
-          .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)
-          .map(el=>el.textContent)));
+      const labels=".team-objective,.team-owner b,.team-place,time,.avatar";
+      const clipped=await tasks.evaluateAll((cards,labels)=>cards.flatMap(card=>
+        [...card.querySelectorAll(labels)]
+          .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1)
+          .map(el=>el.textContent)),labels);
       assert.deepEqual(clipped,[],JSON.stringify({scale,dir,clipped}));
+      // A font's logical descent can extend past its painted glyphs. Check
+      // every vertical overflow using the actual same-geometry raster.
+      const {rasterChange}=require("./support/static_raster.cjs");
+      for(const card of await tasks.all())for(const label of await card.locator(labels).all()){
+        if(!await label.evaluate(el=>el.scrollHeight>el.clientHeight+1))continue;
+        await label.scrollIntoViewIfNeeded();
+        const snap=()=>card.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+        const original=await snap();
+        const geometry=await label.evaluate(el=>{
+          const card=el.closest(".team-card"),box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
+          const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
+          const a=box(),before=lines(),base=card.getBoundingClientRect().toJSON(),old=el.style.cssText;
+          const hit=before.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+            el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+          Object.assign(el.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
+          return {a,b:box(),before,after:lines(),base,card:card.getBoundingClientRect().toJSON(),old,hit};
+        });
+        const reference=await snap();
+        await label.evaluate(el=>el.style.visibility="hidden");const bare=await snap();
+        await label.evaluate((el,old)=>el.style.cssText=old,geometry.old);
+        assert.deepEqual([geometry.b,geometry.after,geometry.card],[geometry.a,geometry.before,geometry.base]);
+        assert.ok(geometry.hit&&geometry.before.length>0,JSON.stringify(geometry));
+        const delta=await rasterChange(p,original,reference);
+        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,JSON.stringify(delta));
+        const {a,base}=geometry;
+        const ink=await rasterChange(p,bare,reference,{left:Math.floor(a.left-base.left),top:Math.floor(a.top-base.top),
+          right:Math.ceil(a.right-base.left),bottom:Math.ceil(a.bottom-base.top)});
+        assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
+      }
     }
   }
 });

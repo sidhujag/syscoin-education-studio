@@ -186,11 +186,6 @@ def _measure(manifest, cases, *, unavailable=False, defer_unavailable=False):
     batch = (dict(cases=[dict(error=wasm.UNAVAILABLE) for _ in cases],module_sha256="",elapsed_ns=0)
              if unavailable else wasm.run(manifest["source"], manifest["contract"], [c["input"] for c in cases],
                                           defer_unavailable=defer_unavailable))
-    return _assessment(batch, cases)
-
-
-def _assessment(batch, cases):
-    """Compare actual results with expected values outside the runner."""
     results = batch.pop("cases")
     failures = [r.get("error", "Unexpected result.") for r, c in zip(results, cases, strict=True)
                 if "error" in r or r["value"] != c["output"]]

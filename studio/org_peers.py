@@ -424,6 +424,8 @@ class Board:
         record = self.get(key,kind="contribution")
         result = dict(record=record)
         if record["format"]=="tool":
+            from .agent_release import typed_key
+            result["record"] = dict(record, release=typed_key("peer", key, record["version"]))
             result["validation"] = self._validations.get(key,"")
             result["artifact"] = methods.artifact(self,key)
         return result
@@ -759,9 +761,9 @@ def _write(scope, principal, data, *, signed=False):
     elif signed and data.get("action")=="review_tool":
         base = ("action","grant","operation","target","stamp","decision")
         value = data.get("decision")
-        _only(data,(*base,"cases" if value=="evaluate" else "reason"))
+        _only(data,(*base,"report" if value=="evaluate" else "reason"))
         result = methods.decide(_contribution_board(scope,data["target"]),_id(data["target"]),_hash(data["stamp"]),value,
-                                cases=data.get("cases"),reason=data.get("reason"))
+                                report=data.get("report"),reason=data.get("reason"))
     elif data.get("action")=="task":
         _only(data,("action","grant","operation","target","step","stamp","body"),
               ("member","progress") if signed else ("member",))
@@ -874,14 +876,25 @@ def exchange(db, now, row, request, state, *, signed=None):
                 raise store.Conflict("Check the current signed method request.")
         if data["grant"]!=scope.grant:
             raise store.Conflict("Check the current seat before reading.")
-        if "operation" in data:
-            # The optional request ID is for an exact public tool acquisition.
-            # Keep unrelated tasks and invitations off this read.
-            result = Board(scope, references=True, reference=data["target"]).fetch(data["target"])
+        target = data["target"]
+        if isinstance(target, str):
+            from .agent_release import release_parts
+            from . import org_agent_library
+            family, ident, _ = release_parts(target)
+            if not signed or signed.get("data") != request:
+                raise store.Conflict("Sign the exact release request.")
+            if family == "peer":
+                result = Board(scope, references=True, reference=ident).fetch(ident)
+                if result["record"].get("release") != target or result["record"]["audience"] != "studio":
+                    raise store.Conflict("Refresh the selected release.")
+            else:
+                result = org_agent_library.fetch(scope, target)
+        elif "operation" in data:
+            result = Board(scope, references=True, reference=target).fetch(target)
             if "artifact" not in result:
                 raise store.Conflict("Select a current public tool.")
         else:
-            result = _contribution_board(scope,data["target"]).fetch(data["target"])
+            result = _contribution_board(scope,target).fetch(target)
         if scope.direction and not row["sponsor"]:
             from . import org_peer_resources
             if not signed:

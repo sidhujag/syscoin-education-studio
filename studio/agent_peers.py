@@ -248,25 +248,14 @@ class Client(arrival.Connection):
                 raise ValueError("Invalid board page.")
             before = after
 
-    def fetch(self, target, *, grant, purpose="Check this contribution against my task."):
-        """A fresh, current-version check. Never execute on receipt."""
+    def fetch(self, target, *, grant, purpose="Check this contribution against my task.", version=None):
+        """Read an exact catalog key or a peer contribution ID. Never run a download."""
+        from .agent_release import release_parts, typed_key
+        if version is not None:
+            target = typed_key("peer", target, version)
+        if isinstance(target, str):
+            release_parts(target)
         return self._send(dict(action="fetch",grant=grant,target=target,purpose=purpose))
-
-    def skill_components(self, selected, *, grant):
-        """Reopen a fetched skill and its pinned tools under one current grant, without running them."""
-        from . import agent_skill
-        row = selected.get("record") if type(selected) is dict else None
-        if (type(row) is not dict or row.get("skill") is not True or row.get("historical") or row.get("oversight")
-                or any(type(row.get(k)) is not int for k in ("id", "version", "target"))):
-            raise ValueError("Choose a current approved Studio skill.")
-        current = self.fetch(row["id"], grant=grant, purpose="Check the selected skill before use.")
-        # Evidence counts and the reader's validation can change without changing the release.
-        release = ("id", "version", "actor", "target", "fingerprint", "kind", "format", "audience", "state", "skill")
-        if (any(row.get(k) != current["record"].get(k) for k in release)
-                or selected.get("artifact") != current.get("artifact")):
-            raise ValueError("The selected skill changed. Check its current version.")
-        return agent_skill.resolve(selected["artifact"], lambda target: self.fetch(
-            target, grant=grant, purpose="Check the current tool pinned by a skill."))
 
     def review_source(self, card, *, grant, purpose="Inspect a submission awaiting my decision."):
         """Read the exact pending tool or skill without running it."""
@@ -373,9 +362,19 @@ class Client(arrival.Connection):
     def publish_skill(self, target, artifact, *, source, grant, operation, lease=None, fork=None, replaces=None):
         """Submit a public skill for review on an existing Studio request."""
         from . import agent_skill
-        skill = agent_skill.validate(artifact)
-        item = dict(kind="contribution", format="tool", target=target, title=skill["name"],
-                    body=skill["purpose"], source=source, artifact=skill)
+        return self._submit(target, agent_skill.validate(artifact), source, grant, operation, lease, fork, replaces)
+
+    def publish_tool(self, target, artifact, *, source, grant, operation, lease=None, fork=None, replaces=None):
+        """Submit public source and its runtime description without executing it."""
+        from . import agent_peer_tools, agent_skill
+        tool = agent_peer_tools.validate(artifact)
+        if agent_skill.is_skill(tool):
+            raise ValueError("Use publish_skill for a procedure.")
+        return self._submit(target, tool, source, grant, operation, lease, fork, replaces)
+
+    def _submit(self, target, artifact, source, grant, operation, lease, fork, replaces):
+        item = dict(kind="contribution", format="tool", target=target, title=artifact["name"],
+                    body=artifact["purpose"], source=source, artifact=artifact)
         for key, value in (("lease", lease), ("fork", fork), ("replaces", replaces)):
             if value is not None:
                 item[key] = value

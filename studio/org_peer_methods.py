@@ -1,8 +1,10 @@
 """Admission of Studio-wide peer programs. Posting and reading never run code."""
+from contextlib import closing
 import json
 
 from . import agent_peer_tools, agent_skill, agent_tools, agent_wasm, org_expenses, org_peer_tasks, org_tool_review, org_store as store
 from .agent_store import digest
+from .agent_release import release_parts
 
 
 def key(entry):
@@ -98,46 +100,59 @@ def status(db, entry, author, data, state, *, review_path=None):
     return card
 
 
-def _primitive_board(scope, ids):
-    """Project only the named public tools and parents, never a graph of skills."""
+def _reference_board(scope, ids):
+    """Load just the referenced releases and their parents in publication order."""
     from . import org_peers
-    rows = scope.db.execute("""SELECT e.target,e.actor,p.actor AS parent FROM org_peer_entries e
-        JOIN org_peer_entries p ON p.id=e.target AND p.goal=e.goal AND p.kind='opportunity'
-        WHERE e.goal=%s AND e.id=ANY(%s::bigint[]) AND e.kind='contribution' AND e.state='active'
-        AND e.audience='studio' AND p.audience='studio' AND e.details::jsonb->>'format'='tool'
-        AND e.details::jsonb->>'skill' IS NULL""", (scope.goal,sorted(ids))).fetchall()
-    if len(rows) != len(ids):
-        raise store.Conflict("Select current approved Studio tools.")
+    entries, actors, parents = set(), set(), set()
+    while pending := ids - entries:
+        rows = scope.db.execute("""SELECT e.id,e.target,e.actor,p.actor AS parent,
+            e.details::jsonb->>'references' AS refs FROM org_peer_entries e
+            JOIN org_peer_entries p ON p.id=e.target AND p.goal=e.goal AND p.kind='opportunity'
+            WHERE e.goal=%s AND e.id=ANY(%s::bigint[]) AND e.kind='contribution' AND e.state='active'
+            AND e.audience='studio' AND p.audience='studio' AND e.details::jsonb->>'format'='tool'""",
+            (scope.goal, sorted(pending))).fetchall()
+        if len(rows) != len(pending):
+            raise store.Conflict("Choose current approved releases.")
+        for row in rows:
+            entries.add(row["id"])
+            parents.add(row["target"])
+            actors.update((row["actor"], row["parent"]))
+            for key in json.loads(row["refs"] or "[]"):
+                family, target, _ = release_parts(key)
+                if family == "peer":
+                    # A published version can only link earlier releases.
+                    if target >= row["id"]:
+                        raise store.Conflict("Check the referenced version.")
+                    ids.add(target)
     if scope.narrow:
-        # Private review notices start with just the submitting author's path.
         from . import org_peer_access, org_roster
-        actors = {r["actor"] for r in rows} | {r["parent"] for r in rows}
         members = org_roster.active_lineages(scope.db,actors | {scope.actor})
         scope = org_peer_access.Scope(scope.db,scope.now,scope.actor,owner=scope.owner,_lineage=members.values())
-    return org_peers.Board(scope,opportunities=[r["target"] for r in rows],descendants=ids,defer_tasks=True)
+    return org_peers.Board(scope,opportunities=parents,descendants=entries,defer_tasks=True)
 
 
-def primitives(scope, steps, board=None):
-    # All pins predate the skill. A complete read snapshot has already
-    # checked these rows; only a partial view needs another projection.
-    ids = {step["id"] for step in steps}
-    if board is None or not scope.db.repeatable_snapshot or not ids.issubset(board.records):
-        board = _primitive_board(scope,ids)
-    for step in steps:
-        row = board.get(step["id"],kind="contribution")
-        if (row["format"] != "tool" or row["audience"] != "studio" or row.get("skill")
-                or row["version"] != step["version"] or row["fingerprint"] != step["fingerprint"]):
-            raise store.Conflict("Refresh the skill's approved tools.")
-    return board
+def references(scope, keys, board=None):
+    """Check exact approved metadata. Never load or run referenced code."""
+    from . import org_portable_tools, org_skills
+    peers = {}
+    for key in keys:
+        family, ident, version = release_parts(key)
+        if family == "peer":
+            peers[ident] = version
+            continue
+        registry = org_skills if family == "skill" else org_portable_tools
+        with closing(registry.team_versions(scope.db, scope.now, selection=(ident, version), shared=True)) as rows:
+            if not any(row["key"] == key and row["state"] == "approved" for row in rows):
+                raise store.Conflict("Refresh the referenced release.")
+    if peers and (board is None or not peers.keys() <= board.records.keys()):
+        board = _reference_board(scope, set(peers))
+    for ident, version in peers.items():
+        row = board.get(ident,kind="contribution")
+        if row["format"] != "tool" or row["audience"] != "studio" or row["version"] != version:
+            raise store.Conflict("Refresh the referenced release.")
 
 
-def components(board, value):
-    if not agent_skill.is_skill(value) or not value["steps"]:
-        return ()
-    return agent_skill.resolve(value, primitives(board.scope,value["steps"],board).fetch)
-
-
-def _implementation(board, entry):
+def artifact(board, entry):
     row = board.scope.db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=%s", (entry,)).fetchone()
     if not row:
         raise store.Conflict("The submitted implementation is unavailable.")
@@ -146,11 +161,9 @@ def _implementation(board, entry):
     original = data.get("artifact_digest")
     if agent_skill.is_skill(value) != bool(data.get("skill")) or original and digest(value)!=original:
         raise store.Conflict("The submitted implementation changed.")
-    return value, components(board,value)
-
-
-def artifact(board, entry):
-    return _implementation(board,entry)[0]
+    if value.get("references", []) != data.get("references", []):
+        raise store.Conflict("The submitted references changed.")
+    return value
 
 
 def _review_scope(db, actor, now):
@@ -228,12 +241,11 @@ def _selection(board, entry, stamp):
     card = row.get("review")
     if not card or card["awaiting"]!=board.scope.actor or stamp!=digest(card):
         raise store.Conflict("Refresh the version waiting for your review.")
-    value, parts = _implementation(board,entry)
-    return dict(record=row,artifact=value), parts
+    return dict(record=row,artifact=artifact(board,entry))
 
 
 def inspect(board, entry, stamp):
-    return _selection(board,entry,stamp)[0]
+    return _selection(board,entry,stamp)
 
 
 def decide(board, entry, stamp, decision, *, cases=(), reason=""):

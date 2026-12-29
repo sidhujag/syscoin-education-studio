@@ -76,11 +76,13 @@ def invitations(events, owner, accounts, now, *, replies=None, following=None):
     if not accounts:
         return {}
     resolve=getattr(accounts,"match",str.casefold)
+    by_address=None
+    rows=tuple(occurrences(events))
     from . import org_attendance
     found={}
     ongoing={}
     eligible=[]
-    for event in occurrences(events):
+    for event in rows:
         ident=event["id"]
         organizer=event.get("organizer")
         if (event.get("status")!="confirmed" or event.get("attendeesOmitted")
@@ -103,7 +105,19 @@ def invitations(events, owner, accounts, now, *, replies=None, following=None):
         listed = guests(attendees, resolve)
         room=sha256((owner.casefold()+"\n"+ident).encode()).hexdigest()
         aliases=tags.recipients(event,owner,accounts) if start<=now else ()
-        for actor,email in accounts.items():
+        # Small pages or dense guest lists are cheaper to scan directly.
+        # Index only sparse selections from a larger occurrence snapshot.
+        candidates=accounts.items()
+        if len(rows)>4 and len(listed)+len(aliases)<len(accounts)//8:
+            if by_address is None:
+                by_address={}
+                for order,(actor,email) in enumerate(accounts.items()):
+                    by_address.setdefault(email.casefold(),[]).append((order,actor,email))
+            matched={key for key,guest in listed.items() if guest}
+            matched.update(alias.casefold() for alias in aliases)
+            candidates=((actor,email) for _,actor,email in
+                        sorted(row for key in matched for row in by_address.get(key,())))
+        for actor,email in candidates:
             guest = listed.get(email.casefold())
             if email in aliases or guest:
                 label=organizer.get("displayName")

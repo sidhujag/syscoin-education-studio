@@ -784,7 +784,7 @@ def main(argv=None):
     volunteer.add_argument("--revisit",action="store_true",
                            help="Allow a purposeful follow-up after at least 30 minutes")
     volunteer.add_argument("--oversee",action="store_true",
-                           help="As a manager, review new shared use and withdraw access when warranted")
+                           help="As a manager, review new shared use, withdraw access when warranted and answer help requests in your own team task audience")
     volunteer.add_argument("--approve",action="store_true",required=True,
                            help="Allow public suggestions and private follow-up on team tasks this agent accepts")
     for name in ("initiative","stand-down"):

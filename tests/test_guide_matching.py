@@ -1,0 +1,59 @@
+"""Plain explicit Find and hosted ambient hints have different selection goals."""
+from unittest import TestCase
+
+from studio import org_guides as guides
+
+
+class GuideMatching(TestCase):
+    def match(self, query, *, hosted=False, limit=6, cards=None):
+        cards = list(guides._official(1_800_000_000)) if cards is None else cards
+        return guides._matches(cards, query.casefold(), "reader", limit, hosted=hosted)
+
+    def test_explicit_find_searches_public_details_without_prefix(self):
+        expected = "OpenAI GPT Live 1.2 voice and video"
+        for query in ("WebRTC", "@guides:WebRTC"):
+            self.assertIn(expected, [card["title"] for card in self.match(query)])
+        novel = dict(kind="official link", title="Connection diagnostics",
+                     summary="IT handles the current connection.", example="Inspect QuetzalMesh and ñandú.",
+                     url="https://example.org/transport-method", version="1", checked="unknown")
+        for query in ("IT", "QuetzalMesh", "ñandú", "transport-method"):
+            with self.subTest(query=query):
+                self.assertEqual(self.match(query, cards=[novel]), [novel])
+        self.assertEqual(self.match("UnrelatedZebra", cards=[novel]), [])
+
+    def test_explicit_ranking_and_ambient_selection_are_separate(self):
+        expected = (("Antigravity", "Antigravity"), ("/swarm", "/swarm"),
+                    ("Gemini search", "Gemini search"), ("Claude Code", "Claude Code"),
+                    ("llama.cpp", "llama.cpp"), ("OpenAI SDK", "OpenAI SDK"),
+                    ("previous_interaction_id", "Gemini Interactions"), ("video_read", "Astra"),
+                    ("function_call_output", "Function calling"), ("set_outcome", "Outcome evaluation"))
+        for term, title in expected:
+            with self.subTest(term=term):
+                card, = self.match(f"How can I use {term} for this task?", limit=1)
+                self.assertIn(title, card["title"])
+        for query in ("WebRTC", "message", "Please delegate a task to two agents.", "Check both results.",
+                      "What did our swarm do today?", "Show me the tool results.", "/s"):
+            with self.subTest(ambient=query):
+                self.assertEqual(self.match(query, hosted=True), [])
+        self.assertEqual(self.match("/s"), [])
+        self.assertEqual(self.match("UnrelatedZebra"), [])
+
+    def test_explicit_queries_and_fields_share_inflections_without_broadening_symbols(self):
+        for single,plural in (("garden","gardens"),("orchid","orchids"),("map","maps"),
+                              ("comet","comets"),("test","tests"),("note","notes")):
+            for written,query in ((single,plural),(plural,single)):
+                card=dict(kind="official link",title=written+" planning",summary="Reference",example="",url="")
+                for text in (query,"@guides:"+query,"Please show me "+query):
+                    with self.subTest(written=written,text=text):
+                        self.assertEqual(self.match(text,cards=[card]),[card])
+        literal=dict(kind="official link",title="Data export",summary="Run /crops",example="",url="")
+        other=dict(literal,title="Crop reports",summary="Handling crops")
+        for prefix in ("","@guides:"):
+            self.assertEqual(self.match(prefix+"/crops",cards=[other,literal]),[literal])
+            self.assertEqual(self.match(prefix+"/crop",cards=[other,literal]),[])
+
+    def test_named_chapter_navigation_is_unchanged(self):
+        for topic, prefix in (("startup", "Startup"), ("memory", "AiDA memory")):
+            wanted = [f"{prefix} {i}" for i in range(1, 6)]
+            for query in (topic, "@guides:" + topic):
+                self.assertEqual([card["title"].split(".")[0] for card in self.match(query)], wanted)

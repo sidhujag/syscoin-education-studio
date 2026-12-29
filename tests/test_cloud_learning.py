@@ -244,8 +244,12 @@ class Studies(Fixture):
             with store.database(self.path) as db:
                 with patch.object(org_outcome_costs,"snapshot",side_effect=without_page):
                     expected=desk.view(db,self.now)
-                with patch.object(org_learning,"_report",wraps=org_learning._report) as report:
+                with patch.object(org_learning,"_report",wraps=org_learning._report) as report, \
+                     patch.object(db,"execute",wraps=db.execute) as reads:
                     actual=desk.view(db,self.now)
+                coordinator_reads=sum("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'" in call.args[0]
+                                      for call in reads.call_args_list)
+                self.assertLessEqual(coordinator_reads,1)
                 self.assertEqual(actual,expected)
                 self.assertEqual(len(actual["studies"]),min(count,100))
                 self.assertEqual(report.call_count,count)

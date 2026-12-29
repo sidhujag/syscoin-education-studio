@@ -278,7 +278,7 @@ def _summary(view, row, active, *, detail=False):
     return item
 
 
-def _current_overview(db, view, members):
+def _current_overview(db, view, members, *, maximum=None):
     """Latest current use per authorized category, not a page of history."""
     if not seats.installed(db, "org_peer_use"):
         return dict(events=[], before=0)
@@ -320,21 +320,22 @@ def _current_overview(db, view, members):
                 actors=[pair[0] for pair in batch],resources=[pair[1] for pair in batch],
                 bindings=[pair[2] for pair in batch])
     active={(actor,resource):(binding,limit) for actor,resource,binding,limit in batch}
-    rows=[]
-    for row in db.execute(f"""WITH pairs(actor,resource,binding) AS (
+    candidates=db.execute(f"""WITH pairs(actor,resource,binding) AS (
         SELECT * FROM unnest(%(actors)s::text[],%(resources)s::text[],%(bindings)s::text[]))
         SELECT r.id,r.actor,r.name,r.resource,r.purpose,r.summary,r.at,r.reference,r.binding,r.supervisors
-        FROM pairs p CROSS JOIN LATERAL ({head}) newest JOIN org_peer_use r ON r.id={selected}""",args):
-        if _can_review(db,view,row,members=view._members):
-            rows.append(_summary(view,row,active))
+        FROM pairs p CROSS JOIN LATERAL ({head}) newest JOIN org_peer_use r ON r.id={selected}""",args)
+    # Current pairs already bind exactly one eligible category, its current
+    # grant and the time window. Authorize and order before opening service
+    # receipts; a supervisor's three-card prompt never needs older details.
+    rows=sorted((r for r in candidates if _can_review(db,view,r,members=view._members)),
+                key=lambda r:r["id"],reverse=True)
+    return dict(events=[_summary(view,r,active) for r in rows[:maximum]],before=0)
 
-    return dict(events=sorted(rows,key=lambda r:r["id"],reverse=True),before=0)
 
-
-def overview(db, actor, now, *, before=0, current=None, scope=None):
+def overview(db, actor, now, *, before=0, current=None, scope=None, current_limit=None):
     if current is not None:
         view, members = current
-        return _current_overview(db, view, members)
+        return _current_overview(db, view, members, maximum=current_limit)
     before=store.integer(before,0,2**53-1,"page")
     if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor,scope=scope)):
         return dict(events=[],before=0)

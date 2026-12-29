@@ -124,7 +124,8 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
  #work-archive :is(summary,button){min-height:44px;align-content:center}
- #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#peer-uses>summary{min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
+ #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
  #work-tools>details[data-work-tool]:not([open]){padding-block:0}
  #work-tools>details[data-work-tool]:not([open])>summary{padding-block:13px}
@@ -2738,7 +2739,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
-@media(any-pointer:coarse){#chat-history #history-close,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}

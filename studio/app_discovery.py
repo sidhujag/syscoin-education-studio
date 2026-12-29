@@ -169,8 +169,12 @@ def _scores(items, query, semantic, inputs):
         ident, name, title = item.get("id") or "", item.get("name") or "", item.get("title") or ""
         # Unified Find also uses the app name as its display title. Share
         # the same label tokens with the directory in either representation.
-        fields = (ident, name, "" if title == name else title, item.get("provider") or "",
-                  item.get("description") or item.get("summary") or "")
+        description = item.get("description") or item.get("summary") or ""
+        # Extra current visible labels are lexical evidence, not the displayed
+        # description or the identity of its optional semantic score.
+        if extra := item.get("_search_terms"):
+            description = " ".join((description, extra))
+        fields = (ident, name, "" if title == name else title, item.get("provider") or "", description)
         operations = item.get("_operations", ())
         # Keep all partial and secondary hits, including later pages. Accent
         # folding and synonyms still take the full path through the ranker.

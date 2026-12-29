@@ -35,6 +35,9 @@ _SCHEMA = (
        operation TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, version INTEGER NOT NULL,
        digest TEXT NOT NULL, workspace TEXT NOT NULL, revision INTEGER NOT NULL,
        state TEXT NOT NULL, reason TEXT NOT NULL, created INTEGER NOT NULL)""",
+    # A point lookup must not scan the sharing history for every private source.
+    """CREATE INDEX selected_withdrawals ON selected(kind,ref,version)
+       WHERE state IN ('withdrawing','withdrawn')""",
     # The device's association, permission to call an external route and
     # any return-to-Studio receipt are intentionally absent from the archive.
     """CREATE TABLE device (

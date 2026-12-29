@@ -12,7 +12,7 @@ from threading import Barrier
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_cloud, agent_mailbox
+from studio import agent_cloud, agent_mailbox, agent_memory
 from studio.agent import Agent
 from studio.agent_store import Slot, StoreError
 from tests.agent_fixture import operator_directory
@@ -147,6 +147,23 @@ os._exit(76)
         with restarted.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name='interrupted'").fetchone())
             self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_reopening_a_note_checks_withdrawals_without_scanning_other_transfers(self):
+        agent = Agent.create(self.slot, "Robin")
+        key = agent.remember("Look at the earlier design")
+        with agent.store(write=True) as db:
+            db.executemany("INSERT INTO selected VALUES(?,?,?,0,'','',1,?,'',1)",
+                           ((f"op-{i}", "memory", f"ref-{i}", "withdrawn") for i in range(3000)))
+            db.execute("INSERT INTO selected VALUES('own','memory',?,0,'','',1,'sent','',1)", (key,))
+            for state in ("sent", "withdrawing", "withdrawn"):
+                db.execute("UPDATE selected SET state=? WHERE operation='own'", (state,))
+                # Bound the real query while allowing full freedom in the query plan.
+                db.set_progress_handler(lambda: 1, 1000)
+                try:
+                    actual = agent_memory._seed(db, key)
+                finally:
+                    db.set_progress_handler(None, 0)
+                self.assertEqual(actual, "Look at the earlier design" if state == "sent" else None)
 
     def test_recover_consistent_backup_without_running_a_second_worker(self):
         source = Agent.create(self.slot, "Robin")

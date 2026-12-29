@@ -27024,8 +27024,8 @@ test("Work opening · failed reads replace progress with a retry, returning to c
 });
 
 // Read-only Work architecture triage. No decision, agent, link, or message activation.
-async function passiveCurrentBriefing(t,width){
-  const f=await portal(t,{width}),{p,open,user,handlers}=f;
+async function passiveCurrentBriefing(t,width,{wheel=false}={}){
+  const f=await portal(t,{width,wheel}),{p,open,user,handlers}=f;
   Object.assign(user,{briefing:true,conversations:false});
   const first={category:"Project",id:17,title:"Documentation",lead_id:"eng",status:"active",updated_at:now-59};
   const second={...first,category:"Case",id:18,title:"Previous support",updated_at:now-3599};
@@ -27124,7 +27124,7 @@ test("Work passive · initiative action does not choose between duplicate curren
   assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
 });
 for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel across reports","wheel then refocus","clipped"])test("Work passive · initiative action respects "+mode+" at "+width,async t=>{
-  const {p,items,clock,project,support,posts,reads}=await passiveCurrentBriefing(t,width);await p.setViewportSize({width,height});
+  const {p,items,clock,project,support,posts,reads}=await passiveCurrentBriefing(t,width,{wheel:mode.startsWith("wheel")});await p.setViewportSize({width,height});
   const button=project.locator(":scope > .buttons button").first();
   // Keep another current card below the focused one to avoid a page-end
   // clamp masquerading as an automatic reveal.
@@ -27135,8 +27135,8 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel acr
   if(mode==="clipped")await button.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
   else{
     await p.evaluate(()=>{window.workWheel=false;document.addEventListener("wheel",e=>window.workWheel=e.isTrusted,{once:true,capture:true,passive:true});});
-    const box=await button.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,70);
-    await p.waitForFunction(y=>scrollY>y+40,before.y);await p.waitForTimeout(250);assert.equal(await p.evaluate(()=>workWheel),true);
+    const box=await button.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await boardWheel(p,70);
+    assert.equal(await p.evaluate(()=>workWheel),true);
   }
   const chosen=await initiativeActionGeometry(button);
   assert.ok(chosen.focus&&(mode==="clipped"?chosen.top<0&&chosen.bottom>0:chosen.full&&chosen.hit&&chosen.y>before.y+40),JSON.stringify({before,chosen}));

@@ -341,7 +341,7 @@ def decide(board, entry, stamp, decision, *, report=None, reason=""):
                   kind="opportunity",states=("open","claimed","closed"))
         if "replaces" in data:
             board.supersede(data,selected["record"]["actor"],selected["record"]["target"])
-        org_peer_tasks.release(db,entry,now)
+        org_peer_tasks.publication_event(db,entry,now,"release")
     _log(db,card,actor,now,decision,reason,evidence=proof)
     db.execute("UPDATE org_peer_entries SET state=%s,reason=%s,changed=%s WHERE id=%s",
                (state,reason if state=="rejected" else "",now,entry))

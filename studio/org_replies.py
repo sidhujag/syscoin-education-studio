@@ -286,16 +286,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
 
 
 
-def coaching_read(db, event, *, at=None):
-    """Preserve prior explicitly linked replies. New ones require a positive delivery receipt."""
-    if not db.table_exists("org_coaching_replies"):
-        return True
-    if at is not None:
-        db.execute("UPDATE org_coaching_replies SET read_at=%s WHERE event_id=%s AND read_at IS NULL",(at,event))
-    return not db.execute("SELECT 1 FROM org_coaching_replies WHERE event_id=%s AND read_at IS NULL",
-                          (event,)).fetchone()
-
-
 def acknowledge(db,event,member):
     """Close an ordinary group invitation without a public answer or a parent report."""
     return db.execute("""UPDATE org_chat_routes SET answer=event WHERE event=%s AND member=%s

@@ -50184,3 +50184,72 @@ for(const mode of ["wheel during resize","newer focus"])test("Agent2 Task pager 
   }else assert.ok(await close.evaluate(el=>el===document.activeElement),"A deliberate newer control owns focus after rotation");
   assert.deepEqual(queries.slice(count),[{item:"peer:31",outputs:"60",links:null,events:null}]);assert.deepEqual(posts,[]);await f.kept();
 });
+
+for(const width of [320,1180])for(const mode of ["unrelated","lost reply","same member revision","completion","changed stop"])
+test("Agent2 Community Spanish outcome draft · "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+  const person={id:9,revision:7,state:"active",credit:"Luna",attempted:now-1,first_action:now-1,
+    posts:[{id:31,ticket:11,state:"pending",kind:"question",body:"Una pregunta."}]};
+  if(mode==="completion")person.stopped="network";
+  const peer={id:10,revision:2,state:"active",posts:[{id:32,ticket:12,state:"pending",kind:"question",body:"Otra pregunta."}]};
+  const project=(id,member)=>({id,label:"Tutorial "+id,kind:"es-zksys",brief:"Usa un bloque público.",
+    start:now-100,initial_end:now+604800,end:now+1209600,members:[member]});
+  const projects=[project("primary",person),project("other",peer)];
+  handlers.community=()=>({owner:false,can_invite:false,now,projects});
+  let lost=mode==="lost reply";
+  const choice=mode==="completion"?"completed":"explorer";
+  handlers.contribute=body=>{
+    assert.equal(body.action,"outcome");assert.equal(body.member,person.id);
+    assert.equal(body.revision,person.revision);assert.equal(body.step,choice);
+    if(lost){lost=false;return "drop";}
+    if(body.step==="completed")person.completed=now;else person.stopped=body.step;
+    person.revision++;return handlers.community();
+  };
+  await open("/#activity");await p.click("#community > summary");
+  const panel=p.locator("#community-panel"),own=panel.locator('[data-project="primary"]');
+  await own.locator(":scope > summary").click();
+  const select=own.locator("[name=step]"),note=own.locator("textarea[name=body]"),submit=own.getByRole("button",{name:"Registrar resultado",exact:true});
+  await select.waitFor();await note.fill("Mi otra pregunta.");
+  await select.selectOption(choice);await select.focus();
+  const sample=()=>select.evaluate(el=>({value:el.value,focused:el===document.activeElement}));
+  assert.deepEqual(await sample(),{value:choice,focused:true});
+  await pauseAfterSetup(p);
+  const readCount=reads.filter(op=>op==="community").length;
+  await passiveCommunityPulse(p);assert.deepEqual(await sample(),{value:choice,focused:true});
+  assert.equal(reads.filter(op=>op==="community").length,readCount+1);assert.deepEqual(posts,[]);
+  if(mode==="lost reply"){
+    await submit.click();await panel.getByText("Could not confirm the update. Try again or refresh.",{exact:true}).waitFor();
+    assert.equal(posts.length,1);assert.equal(await select.inputValue(),choice);await select.focus();
+  }
+  const original=await select.elementHandle(),beforeWrites=posts.length;
+  if(mode==="same member revision"){
+    person.posts[0].state="replied";person.posts[0].reply="Respuesta actual";person.revision++;
+  }else if(mode==="changed stop"){
+    person.stopped="network";person.revision++;
+  }else{
+    peer.posts[0].state="replied";peer.posts[0].reply="Respuesta no relacionada";peer.revision++;
+  }
+  await passiveCommunityPulse(p);
+  const marker=mode==="same member revision"?"Respuesta actual":mode==="changed stop"?"Primer obstáculo · Identificar la red de prueba":"Respuesta no relacionada";
+  await panel.getByText(marker,{exact:true}).waitFor({state:"attached"});
+  assert.equal(await original.evaluate(el=>el.isConnected),false,"The passive read really rebuilt the form");
+  assert.equal(posts.length,beforeWrites,"Passive read must not submit a draft");
+  assert.equal(await note.inputValue(),"Mi otra pregunta.");
+  const after=await sample();
+  console.log("AGENT2_COMMUNITY_OUTCOME",JSON.stringify({width,mode,after,revision:person.revision,posts:posts.map(x=>x.body)}));
+  if(mode==="changed stop"){
+    assert.equal(after.value,"");assert.deepEqual(await select.locator("option").evaluateAll(rows=>rows.map(o=>o.value)),["","completed"]);
+    assert.deepEqual(posts,[]);return;
+  }
+  assert.deepEqual(after,{value:choice,focused:true});
+  await submit.click();
+  if(mode==="completion")await own.getByText("Prueba completada según tu informe.",{exact:true}).waitFor();
+  else await own.getByText("Primer obstáculo · Consultar el explorador",{exact:true}).waitFor();
+  assert.equal(posts.length,beforeWrites+1);
+  const sent=posts.at(-1).body;assert.equal(sent.member,9);assert.equal(sent.step,choice);
+  assert.equal(sent.revision,mode==="same member revision"?8:7);
+  if(mode==="lost reply")assert.deepEqual(posts[0].body,sent);
+  if(mode==="completion")assert.equal(await select.count(),0);
+  else assert.equal(await select.inputValue(),"","The completion form is a new choice");
+  assert.equal(await note.inputValue(),"Mi otra pregunta.");
+});

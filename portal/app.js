@@ -241,7 +241,7 @@ const picker=groups({api,state:()=>state,allowed:()=>owner()&&!busy&&!retired,re
   session:()=>session,updated:()=>refresh(),opened:row=>{parkPlain();showConversation(row,true);},
   confirmPeople(id){
     if(!owner()||busy||retired||selected!=="group:"+id||pendingPost||!canLeaveChat(false))return;
-    if((learning.hasDraft()||community.hasDraft()||hosting.hasDraft())&&
+    if(hasWorkspaceDraft()&&
       !confirm("Discard other unsaved edits to confirm your account?"))return;
     location.assign("/signin.html?confirm=1#channel="+encodeURIComponent(id));
   }
@@ -493,6 +493,12 @@ const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings"
   fresh:()=>!!session&&Date.now()<expires()&&$("reauth").hidden,
   freshUntil:()=>Math.min(expires(),session?.expires_at*1000),
   settings:()=>config&&!busy&&!$("alert").dataset.offline?config:null});
+function hasWorkspaceDraft({changingSection=false}={}){
+  // A pending Learning request survives a section change, but leaving the
+  // workspace also clears its only local retry.
+  return (changingSection?learning.editing():learning.hasDraft())||
+    community.hasDraft()||participant?.hasDraft()||hosting.hasDraft();
+}
 const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
   expires,owner,visible:()=>view==="engineering",
@@ -3016,8 +3022,7 @@ $("detail").oncancel=e=>{e.preventDefault();if(!rail.back()&&!tools.collapse(tru
 $("activity").addEventListener("click",event=>{
   if(!event.target.closest('a[href="/signin.html?confirm=1#activity"]'))return;
   if(!owner()||retired||busy||view!=="activity"){event.preventDefault();return;}
-  if((chat.hasDraft()||tools.hasDraft()||pendingPost||
-      learning.hasDraft()||community.hasDraft()||hosting.hasDraft())&&
+  if((chat.hasDraft()||tools.hasDraft()||pendingPost||hasWorkspaceDraft())&&
     !confirm("Discard unsaved edits and drafts to confirm your account?"))event.preventDefault();
 });
 $("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
@@ -3627,7 +3632,7 @@ function navigate(verified){
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
      !(["settings","engineering"].includes(target)&&owner()))target="team";
-  if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
+  if(target!==view&&!retired&&hasWorkspaceDraft({changingSection:true})&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     workIntent=false;workReturning=false;
     history.replaceState(null,"","#"+view);
@@ -3890,7 +3895,9 @@ $("send").onsubmit=e=>{
   },!draft.fields.media);
 };
 $("logout").onclick=async()=>{
-  if(tools.busy()||((tools.hasDraft()||chat.hasDraft()||plainDrafts.size||participant?.hasDraft()||hosting.hasDraft())&&!confirm("Discard your draft and sign out?")))return;
+  if(tools.busy())return;
+  if((tools.hasDraft()||chat.hasDraft()||plainDrafts.size||hasWorkspaceDraft())&&
+     !confirm("Discard your draft and sign out?"))return;
   clean();
   const retry=$("logout"),panel=$("alert");
   if(!signOutReader){

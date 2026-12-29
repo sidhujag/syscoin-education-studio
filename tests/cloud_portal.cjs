@@ -10504,6 +10504,56 @@ async function storyboardPage(t,width,existing){
   return {...page,media};
 }
 
+for(const width of [320,1180])for(const source of ["experiments","community"])
+test("Work sign out protects an unsaved draft in "+source+" at "+width,async t=>{
+  const study=source==="experiments";
+  const page=study?await learningPage(t,width,"activity"):await communityRefreshFixture(t,width);
+  const {p,posts,handlers}=page;
+  if(study){
+    await page.inspect("Faster first transfer");await page.inspect("Add observation");
+  }else await p.getByText("Start an opt-in project").click();
+  const draft=p.locator(study?"#experiments [name=source_ref]":"#community-panel [name=label]");
+  await draft.fill("Unsent project draft");
+  const signOut=p.locator("#logout"),warnings=[],logout=handlers.logout;
+  handlers.logout=()=>"drop";
+  p.on("dialog",d=>{
+    warnings.push(d.message());
+    return warnings.length===1?d.dismiss():d.accept();
+  });
+  await signOut.press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/draft.*sign out/i);
+  assert.equal(await draft.inputValue(),"Unsent project draft");
+  assert.deepEqual(posts,[]);
+  await signOut.press("Enter");
+  await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+  assert.equal(await draft.count(),0);assert.ok(await p.isHidden("#workspace"));
+  assert.deepEqual(posts.map(r=>r.op),["logout"]);
+  handlers.logout=logout;
+  await signOut.press("Enter");await p.waitForSelector("#google button");
+  assert.equal(p.url(),origin+"/signin.html");
+  assert.deepEqual(warnings,[warnings[0],warnings[0]]);
+  assert.deepEqual(posts.map(r=>r.op),["logout","logout","nonce"]);
+});
+
+test("Work sign out warns before losing a pending request retained across sections",async t=>{
+  const {p,inspect,handlers,posts,click}=await learningPage(t,320,"activity");
+  await inspect("Faster first transfer");await inspect("Add observation");
+  await p.fill("#experiments [name=numerator]","2");await p.fill("#experiments [name=denominator]","10");
+  await p.fill("#experiments [name=source_ref]","trial-09");
+  handlers.learning_action=()=>"drop";
+  p.once("dialog",d=>d.accept());await click('#experiments button:text-is("Record observation")');
+  await p.waitForSelector('#experiments button:text-is("Retry same request")');
+  const warnings=[];
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await p.locator("#work-back").press("Enter");await p.waitForSelector("#team");
+  assert.deepEqual(warnings,[]);
+  await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/draft.*sign out/i);
+  await p.locator("#workspace-work").press("Enter");await click("#experiments > summary");
+  await p.waitForSelector('#experiments button:enabled:text-is("Retry same request")');
+  assert.deepEqual(posts.map(r=>r.op),["learning_action"]);
+});
+
 for(const source of ["experiments","community"])test("Work renewal warns before discarding edits in "+source,async t=>{
   const page=await learningPage(t,390,"activity");
   const {p,handlers,user,posts}=await storyboardPage(t,390,page);

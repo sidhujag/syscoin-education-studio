@@ -6,7 +6,7 @@ from pathlib import Path
 import sqlite3
 import sys
 
-from .agent_store import encode
+from .agent_store import _check, encode
 from .agent_postgres import StoreError
 
 
@@ -312,10 +312,10 @@ def main(factory, argv):
             # These values undergo the existing private-data check in the
             # corresponding method. Refuse an unsafe recursive walk before
             # selecting the personal store, without changing other choices.
-            from .agent_store import _check
             _check(args.args)
         if args.command in ("goal", "synthesize") and args.examples is not None:
             args.examples = _typed_args(_read(args.examples))
+            _check(args.examples)
             if args.command == "goal" and args.examples is None:
                 raise ValueError("Provide two to five different text examples.")
         if args.cloud is not None:

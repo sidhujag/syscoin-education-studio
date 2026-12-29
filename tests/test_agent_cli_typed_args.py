@@ -179,6 +179,19 @@ class TypedArguments(TestCase):
                     factory.assert_not_called()
                     deploy.assert_not_called()
                     self.assertEqual(self.snapshot(),before)
+                    # Some decoders (including CPython 3.14) accept this
+                    # depth. Qualify the decoded-value path independently.
+                    nested = 0
+                    for _ in range(depth):
+                        nested = [nested]
+                    with patch.object(agent_cli,"_typed_args",return_value=nested), \
+                         patch.object(agent_cloud,"deployment",side_effect=AssertionError("Opened cloud")) as deploy:
+                        code,out,err=self.command(*command,"--examples",str(path),factory=factory,backend=backend)
+                    self.assertEqual((code,out),(2,""))
+                    self.assertEqual(json.loads(err),dict(state="error",reason="JSON value is nested too deeply."))
+                    factory.assert_not_called()
+                    deploy.assert_not_called()
+                    self.assertEqual(self.snapshot(),before)
 
     def test_exact_ordinary_values_and_existing_cli_syntax_error(self):
         valid = '{"count":9007199254740993,"ratio":0.125,"items":[true,null,"résumé"]}'

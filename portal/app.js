@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -1137,8 +1137,16 @@ function departmentControls(){
   if($("find").placeholder!==hint)$("find").placeholder=hint;
   const filters=$("filters");
   filters.hidden=teamEnabled&&groups.length===1;
+  const baseLabel=group=>aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone");
+  const vacancy=group=>group&&!occupied.has(group)?" · Vacant":"";
+  const labelOf=(group,mark)=>baseLabel(group)+(mark?" · "+mark:"");
+  const markers=identitySuffixes(groups.filter(group=>group&&group!=="studio").map(id=>({id})),
+    item=>baseLabel(item.id),item=>item.id,{
+      reserved:groups.filter(group=>!group||group==="studio").map(group=>[group,baseLabel(group)+vacancy(group)]),
+      labels:(item,mark)=>[labelOf(item.id,mark)+vacancy(item.id)]
+    });
   const controls=groups.map(group=>{
-    const label=aliases.has(group)?"Department · "+group:departmentName(group)||(menu?"All departments":"Everyone");
+    const label=labelOf(group,markers.get(group));
     const vacant=group&&!occupied.has(group);
     if(menu){
       const option=node("option","",label+(vacant?" · Vacant":""));option.value=group;return option;
@@ -2749,7 +2757,12 @@ $("chat-back").onclick=()=>changePage(Math.max(1,chatPage-1));
 $("chat-more").onclick=()=>{
   if(!briefing)return;
   if($("chat-more").dataset.older==="true"){changePage(chatPage+1);return;}
+  const previous=maxChats,focused=document.activeElement===$("chat-more");
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
+  if(focused){
+    const first=$("conversations").children[previous];
+    first?.focus({preventScroll:true});first?.scrollIntoView({block:"nearest"});
+  }
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect(coordinatorId());$("draft").focus();};
 let calendarCopyReader;

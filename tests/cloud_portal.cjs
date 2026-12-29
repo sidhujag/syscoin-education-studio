@@ -3557,6 +3557,37 @@ for(const width of [320,1180])test("Departments · filters and profiles use the 
 
 
 
+for(const width of [320,1180])for(const role of ["viewer","owner"])
+test("Departments · exact reserved and cascading authored labels remain distinct for "+role+" at "+width,async t=>{
+  const f=role==="owner"?await boardDesk(t,width):await portal(t,{role,width});
+  const {p,handlers,reads,posts}=f;
+  const labels=["Everyone","Department · Everyone","Department · Everyone · Everyone",
+    "Coordination","Department · Coordination","Department · Coordination · Coordination",
+    "All departments","Department · All departments","Department · All departments · All departments",
+    "Research · Vacant","research"];
+  const snapshot=handlers.snapshot();
+  labels.forEach((sector,i)=>snapshot.members.push({id:"exact-dept-"+i,sector,name:"Exact steward "+i,
+    role:"Research partner",manager_id:"coordinator"}));
+  handlers.snapshot=()=>({...snapshot,departments:[{name:"Research",purpose:"A planned department."}]});
+  await pauseBeforeOpen(p,2);
+  if(role==="owner"){await f.ready();await p.locator("#team-people").press("Enter");}else await f.open();
+  const select=role==="owner",controls=p.locator(select?"#filters option":"#filters button");
+  const values=await controls.evaluateAll(nodes=>nodes.map(el=>({id:el.tagName==="OPTION"?el.value:el.dataset.group,label:el.textContent})));
+  assert.equal(new Set(values.map(v=>v.label.normalize("NFC").toLowerCase())).size,values.length,JSON.stringify(values));
+  assert.equal(values.find(v=>v.id==="").label,select?"All departments":"Everyone");
+  assert.equal(values.find(v=>v.id==="studio").label,"Coordination");
+  const before=reads.length,writes=posts.length;
+  for(const [i,id] of labels.entries()){
+    const item=values.find(v=>v.id===id);assert.ok(item?.label.includes(id),JSON.stringify(item));
+    if(select)await p.getByRole("combobox",{name:"Department",exact:true}).selectOption({label:item.label});
+    else await p.getByRole("button",{name:item.label,exact:true}).press("Enter");
+    assert.deepEqual(await p.locator("#people strong").allTextContents(),["Exact steward "+i]);
+    assert.equal(select?await p.locator("#filters select").inputValue():
+      await p.locator('#filters button[aria-pressed="true"]').getAttribute("data-group"),id);
+  }
+  assert.equal(posts.length,writes);assert.equal(reads.length,before);
+});
+
 for(const width of [320,1180])test("Pass23 diagnostic · unchanged viewer department filters preserve selected label at "+width,async t=>{
  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
  const members=handlers.snapshot().members;
@@ -49971,7 +50002,7 @@ for(const width of [320,1180])test("Owner Team directory · visible member retir
   for(let i=0;i<48;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"engineering",name:"Directory QA "+i,role:"Contributor"});
   await open();await p.click("#team-people");const search=p.locator("#find"),row=p.locator('#people [data-member="person-40"]');
   await search.fill("Directory QA");await row.focus();await pauseAfterSetup(p);
-  const before=await p.evaluate(()=>scrollY);await p.mouse.move(width/2,500);await p.mouse.wheel(0,46);
+  const before=await p.evaluate(()=>scrollY);await p.mouse.move(width/2,500);await boardWheel(p,46);
   await p.clock.runFor(150);await p.waitForFunction(y=>scrollY>y,before);
   const chosen=await p.evaluate(()=>scrollY);assert.ok(await row.evaluate(e=>e===document.activeElement&&e.getBoundingClientRect().top>=0&&e.getBoundingClientRect().bottom<=innerHeight));
   members.find(m=>m.id==="person-40").name="No matching name";
@@ -49979,4 +50010,28 @@ for(const width of [320,1180])test("Owner Team directory · visible member retir
   const after=await search.evaluate(e=>({focused:e===document.activeElement,bottom:e.getBoundingClientRect().bottom,scroll:scrollY}));
   console.log('OWNER_DIRECTORY_WHEEL '+JSON.stringify({width,before,chosen,after,posts}));
   assert.ok(after.focused&&after.bottom<0&&Math.abs(after.scroll-chosen)<=1,JSON.stringify(after));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const count of [10,30])test("History modal · keyboard local Show more reveals first new conversation at "+width+" rows="+count,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);
+  handlers.briefing=()=>({items:[],retired:[],more_threads:false,threads:Array.from({length:count},(_,i)=>({thread:'group:'+(i+1),title:'Release notes '+(i+1),preview:'Synthetic read-only update',created_at:now-i}))});
+  await open('/#settings');await enterHistory(p);
+  const rows=p.locator('#conversations [data-thread]'),pager=p.locator('#chat-more');
+  await rows.first().waitFor();await pauseAfterSetup(p);
+  assert.equal(await rows.count(),6);await rows.last().focus();await p.keyboard.press('Tab');
+  assert.ok(await pager.evaluate(e=>e===document.activeElement));assert.equal(await pager.innerText(),'Show more');
+  const before=reads.length;
+  await p.keyboard.press('Enter');assert.equal(await rows.count(),Math.min(18,count));
+  const state=await rows.nth(6).evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest('dialog').getBoundingClientRect();return {focused:e===document.activeElement,active:document.activeElement?.dataset.thread||document.activeElement?.id||document.activeElement?.tagName,inside:r.top>=Math.max(0,d.top)-1&&r.bottom<=Math.min(innerHeight,d.bottom)+1,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log('LOCAL_HISTORY '+JSON.stringify({width,count,...state,pagerHidden:await pager.isHidden(),readDelta:reads.length-before,posts}));
+  assert.ok(state.focused&&state.inside&&state.hit,JSON.stringify(state));
+  await p.keyboard.press('Tab');assert.ok(await rows.nth(7).evaluate(e=>e===document.activeElement));
+  assert.equal(await pager.isHidden(),count<=18);
+  if(count>18){
+    await rows.last().focus();await p.keyboard.press('Tab');assert.ok(await pager.evaluate(e=>e===document.activeElement));
+    await p.keyboard.press('Enter');assert.equal(await rows.count(),count);assert.ok(await pager.isHidden());
+    assert.ok(await rows.nth(18).evaluate(e=>e===document.activeElement));
+    await p.keyboard.press('Tab');assert.ok(await rows.nth(19).evaluate(e=>e===document.activeElement));
+  }
+  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
 });

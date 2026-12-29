@@ -19,6 +19,7 @@ from . import agent_model_pool as pools, agent_models as models, model, client_e
 from . import agent_outcomes, agent_usage
 from .agent_outcomes import deliveries, evaluate, tool_costs
 
+PROMPT_BYTES = 64000
 _MODEL_TIME = "max(started,coalesce(ended,started))"
 _MODEL_UNKNOWN = "(CASE WHEN state='unknown' THEN 1 ELSE 0 END)"
 _WINDOW_INDEX = f"""CREATE INDEX IF NOT EXISTS agent_model_window
@@ -756,7 +757,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     A signed personal source verifier must confirm current evidence after
     provider connection, separately from the local transaction admission.
     """
-    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > 64000 or _unsafe(prompt)
+    if (not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode()) > PROMPT_BYTES or _unsafe(prompt)
             or kind not in ("ordinary", "helper") or type(now) is not int or now < 0
             or type(output_limit) is not int or not 16 <= output_limit <= 8192):
         raise ValueError("Check the prompt, usage type and limits.")
@@ -889,7 +890,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                         goal_allowance = route, remaining
             prompt, instructions = _forecast(db, actor, prompt, instructions, schema, personal,
                                                objective, now, output_limit, goal_allowance=goal_allowance)
-            if len(prompt.encode()) > 64000:
+            if len(prompt.encode()) > PROMPT_BYTES:
                 return _hold(route, "Shorten the decision brief or run this goal directly.")
             if replan:
                 # Re-read the policy under the dispatch lock. Its evidence

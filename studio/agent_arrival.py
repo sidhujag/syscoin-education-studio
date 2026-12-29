@@ -185,7 +185,7 @@ def host_probe(action, data):
             and data["action"] == "host_idle" and bool(_hex(data["host"], 64)))
 
 
-def _request(agent, action, data, invitation, origin="", *, observe=False, introduction=None):
+def _request(agent, action, data, invitation, origin=None, *, observe=False, introduction=None):
     if (not isinstance(action, str) or not re.fullmatch("[a-z][a-z_-]{0,31}", action)
             or not isinstance(data, dict) or action in ("status", "leave") and data
             or observe and (action not in ("status", "presence") or invitation)):
@@ -210,13 +210,15 @@ def _request(agent, action, data, invitation, origin="", *, observe=False, intro
                 if row["state"] in ("submitted", "placed"):
                     raise ValueError("Leave the current application before joining another.")
                 db.execute("UPDATE arrival_link SET workspace=?,reference=?,origin=?,id=NULL,state='',member=''",
-                           (workspace, reference, origin))
+                           (workspace, reference, origin if origin is not None else ""))
         row = _link(db)
         if not row or not row["reference"]:
             raise ValueError("Apply to a Studio first.")
         if action == "presence" and (not observe or row["state"] != "placed"):
             raise ValueError("Check the current Studio placement.")
-        if origin and origin != row["origin"]:
+        # A missing explicit transport origin is only valid for an originally
+        # cohosted application. None is reserved for local packet construction.
+        if origin is not None and (type(origin) is not str or origin != row["origin"]):
             raise ValueError("Use the original Studio HTTPS origin.")
         key = _signer(db, row)
         # Status, host readiness and separately ordered presence reports
@@ -319,7 +321,8 @@ def welcome(agent, invitation, transport, query=""):
     with agent.store() as db:
         row = _link(db)
         if (workspace, reference) == (row["workspace"], row["reference"]):
-            if isinstance(origin, str) and origin and origin != row["origin"]:
+            origin = origin if isinstance(origin, str) else ""
+            if type(origin) is not str or origin != row["origin"]:
                 raise ValueError("Use the original Studio HTTPS origin.")
         elif row["state"] in ("submitted", "placed"):
             raise ValueError("Leave the current application before joining another.")

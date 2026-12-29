@@ -215,7 +215,7 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
             for card, group, raw, rank_fields in published:
                 if author and card.get("author") != author:
                     continue
-                if group:
+                if group and card["kind"] in refs:
                     receipts[card["id"]] = group, raw
                 entry = dict(card, key=card["id"], body=raw.get("body", ""), example=raw.get("example", ""), timestamp=0,
                              _search={("byline" if k=="name" else k):v for k,v in rank_fields.items()})
@@ -246,13 +246,24 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
                     if card["author"] == query:
                         matched = exact_author(entry)
                     if matched:
-                        evidence.setdefault(card["author"], []).append((matched, card))
+                        # Only the strongest three contributions can become
+                        # this person's evidence. Keep source receipts with
+                        # those candidates, not every match in retained history.
+                        matches = evidence.setdefault(card["author"], [])
+                        quality = (card["uses"], card["checks"], matched)
+                        if len(matches) < 3 or quality > matches[-1][0]:
+                            matches.append((quality, card, group, raw))
+                            matches.sort(key=lambda entry:entry[0], reverse=True)
+                            del matches[3:]
     for member, matches in evidence.items():
         # Publication already disclosed author ID and name. A peer outside
         # the directory may be discoverable by this evidence, not given a
         # role/private details or the right to DM, invoke, or manage anyone.
-        matches.sort(key=lambda pair:(pair[1]["uses"], pair[1]["checks"], pair[0]), reverse=True)
-        best = [card for _, card in matches[:3]]
+        best = []
+        for _, card, group, raw in matches:
+            best.append(card)
+            if group:
+                receipts[card["id"]] = group, raw
         row = people.get(member)
         if row is None:
             row = dict(kind="person", id=member, title=best[0]["byline"], description="Published contributor")

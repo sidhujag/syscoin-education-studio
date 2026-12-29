@@ -107,20 +107,16 @@ def run(service, *, interval=5, heartbeat=30):
                 swarm.org_index = None
 
 
-def _wait(stop, interval, workspace, revision):
-    """Let an enabled, idle worker notice a new message before the next maintenance cycle."""
-    deadline=time.monotonic()+interval
-    while not stop.wait(min(1,interval) if revision is not None else interval):
-        interval=deadline-time.monotonic()
-        if interval<=0 or revision is None:
+def _wait(stop, interval, maintenance, heartbeat, retry):
+    """Catch up overdue work immediately. Only a failed pass needs a retry delay."""
+    now = time.monotonic()
+    delay = interval
+    for deadline in (maintenance, heartbeat):
+        if deadline > now:
+            delay = min(delay, deadline - now)
+        elif not retry:
             return
-        try:
-            if workspace.revision()!=revision:
-                return
-        except Exception:
-            # Leave the normal scheduler responsible for reconnection and admission.
-            stop.wait(max(0,deadline-time.monotonic()))
-            return
+    stop.wait(delay)
 
 
 def _external(db,swarm,now):
@@ -155,7 +151,7 @@ def _schedule(service, interval, heartbeat):
     with (ThreadPoolExecutor(max_workers=8,thread_name_prefix="server-batch") as batches,
           ThreadPoolExecutor(max_workers=8,thread_name_prefix="studio-services") as workers):
         while not stop.is_set():
-            revision=None
+            retry = False
             try:
                 pulse=time.monotonic()>=due
                 if pulse:
@@ -170,11 +166,6 @@ def _schedule(service, interval, heartbeat):
                             scheduled.append(cloud_servers.tick)
                         if reader is not None:
                             scheduled.append(reader.tick)
-                    if interval>1 and hasattr(swarm.db_path,"revision"):
-                        try:
-                            revision=swarm.db_path.revision()
-                        except Exception:
-                            pass
                     with org_store.database(swarm.db_path) as db:
                         now=int(time.time())
                         scheduled.extend(_external(db,swarm,now))
@@ -195,13 +186,9 @@ def _schedule(service, interval, heartbeat):
                         dispatchers[task]=(workers.submit(task,service,batches)
                             if task is cloud_servers.tick else workers.submit(task,service))
             except Exception:
+                retry = True
                 LOG.error("Studio could not advance pending services. Rechecking saved state.")
-            delay=interval
-            now=time.monotonic()
-            for next_at in (maintenance,due):
-                if next_at>now:
-                    delay=min(delay,next_at-now)
-            _wait(stop,delay,swarm.db_path,revision)
+            _wait(stop, interval, maintenance, due, retry)
 
 
 def main():

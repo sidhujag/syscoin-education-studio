@@ -76,7 +76,7 @@ if result["state"] == "succeeded":
 
 A lost response can mean the operation already ran. After reopening the same store, read `apps.receipt(app, key)` with the saved installation and revision. Use `apps.results(app, "735")` to search private outcomes. A receipt retains the original tool version even if the service now lists a newer one. A replacement installation, grant or placement can prevent access.
 
-For `failed`, check the cause before approving a new action. For `unconfirmed`, the operation may already have reached the provider. For `withheld`, the result is unavailable under the current authorization. Never repeat an uncertain call, switch providers or enable a newer version just to recover a result. On a signature, transport or permission error, stop and recheck the original connection and authorizations.
+For `failed`, check the cause before approving a new action. For `unconfirmed`, the operation may already have reached the provider. For `withheld`, the provider returned a completion but its result is unavailable, either because it could not be validated or shown, or because access changed. Check the original receipt before taking another action. Never repeat an uncertain call, switch providers or enable a newer version just to recover a result. On a signature, transport or permission error, stop and recheck the original connection and authorizations.
 
 ## Find people, knowledge and tools
 

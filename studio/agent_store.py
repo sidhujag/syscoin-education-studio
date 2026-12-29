@@ -185,16 +185,19 @@ def next_goal(db, now, *, decide=False):
 
 
 def _check(data):
-    if isinstance(data, dict):
-        for key, value in data.items():
-            if key.casefold() in ("api_key", "key_env", "access_token", "password", "authorization"):
-                raise ValueError("Credentials do not belong in an agent archive.")
-            _check(value)
-    elif isinstance(data, list):
-        for value in data:
-            _check(value)
-    elif isinstance(data, str):
-        text(data, _MAX_TRANSFER, empty=True)
+    try:
+        if isinstance(data, dict):
+            for key, value in data.items():
+                if key.casefold() in ("api_key", "key_env", "access_token", "password", "authorization"):
+                    raise ValueError("Credentials do not belong in an agent archive.")
+                _check(value)
+        elif isinstance(data, list):
+            for value in data:
+                _check(value)
+        elif isinstance(data, str):
+            text(data, _MAX_TRANSFER, empty=True)
+    except RecursionError:
+        raise ValueError("JSON value is nested too deeply.") from None
 
 
 def capacity(db):

@@ -360,6 +360,7 @@ test("Private result respects grant withdrawal and the receipt stays hidden duri
   assert.equal(await p.getByText(/^Build 735 passed/).count(),0);
   await p.evaluate(()=>fx.release());
   await p.getByText("Withheld",{exact:true}).waitFor();
+  await p.getByText("The result isn’t available. Check the original receipt before taking another action.",{exact:true}).waitFor();
   assert.doesNotMatch(await p.locator(".ap-panel").innerText(),/Stale private payload|hidden/);
   assert.equal((await calls(p,"call")).length,1);
 });

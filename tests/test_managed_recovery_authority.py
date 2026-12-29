@@ -237,7 +237,12 @@ class Recovery:
         self.assertEqual([path.rsplit("/sessions",1)[1] for path in reads],
                          ["/sess_1","/sess_1/turns","/sess_1"])
         if unavailable:
-            self.assertEqual(s.window(),(1,max(80000,first*10000),1))
+            # Until settlement the payer holds the original reservation.
+            # The job tracks the observed peak in cents, even above that cap.
+            self.assertEqual(s.window(),(1,80000,1))
+            with self.agent.store() as db:
+                row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+                self.assertEqual((row["peak"],row["cost"],row["text"]),(first,None,""))
             self.assertEqual(s.settle(final),"failed")
         self.assertEqual(s.use(),{"state":"held"})
         self.assertEqual(s.window(),(1,final*10000,0))
@@ -269,6 +274,9 @@ class Recovery:
 
     def test_paused_terminal_unavailable_final_meter_recovers_later(self):
         self._operator_stopped_meter("pause",7,9,unavailable=True)
+
+    def test_paused_over_cap_terminal_unavailable_final_meter_recovers_later(self):
+        self._operator_stopped_meter("pause",9,11,unavailable=True)
 
     def _expiry_boundary(self, after, *, paginate=False, near=False, lost=False, invalid=None):
         s=self.s

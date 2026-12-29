@@ -148,9 +148,10 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 ident=row["id"]
                 if not (pin:=agent_recall.record_pin(db,ident)):
                     continue
+                internal=row["source"] in ("reflection","note","transferred note","practice","work")
                 view=dict(kind="history",source_kind=row["source"],source_id=ident,
-                          origin="internal" if row["source"] in ("reflection","note","transferred note","practice","work") else "external",
-                          who=row.get("who",row.get("name",row.get("role","self" if row["source"] in ("reflection","note","work") else "correspondent"))),
+                          origin="internal" if internal else "external",
+                          who=row.get("who",row.get("name",row.get("role","self" if internal else "correspondent"))),
                           at=row["at"],audience=row.get("audience","agent_private"),record=row,
                           **{k:row[k] for k in ("direction","speech","timing") if k in row})
                 if row.get("direction")=="outgoing":

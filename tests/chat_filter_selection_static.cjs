@@ -23,19 +23,34 @@ test("History selected filter · "+width+" text="+scale+" "+forcedColors+" "+col
   const shot=()=>b.screenshot({animations:"disabled",scale:"css"});
   assert.equal(await b.getAttribute("aria-pressed"),"true");
   const selected=await sample(),a=await shot();
-  // Compare the same authored button with changed static semantic state,
-  // not two differently sized labels or a focus-ring comparison.
-  await b.evaluate(e=>e.setAttribute("aria-pressed","false"));
-  const unselected=await sample(),z=await shot(),change=await rasterChange(p,a,z);
-  assert.deepEqual(selected.rect,unselected.rect);
-  assert.ok(!selected.focused&&!unselected.focused&&change.sameSize&&!change.alphaChanged&&change.changed>5&&change.maxRGB>=(forcedColors==="active"?128:20),JSON.stringify({selected,unselected,change}));
+  assert.ok(!selected.focused);
   if(forcedColors==="active"){
-    assert.equal(selected.line,"underline");assert.equal(unselected.line,"none");
-    assert.equal(selected.bg,unselected.bg);assert.equal(selected.fg,unselected.fg);
+    assert.equal(selected.line,"underline");
+    // Isolate the marker in the same selected semantic state. Native
+    // engines may use opaque versus transparent computed backgrounds for
+    // different pressed states even when their visible paint is identical.
+    await b.evaluate(e=>e.style.setProperty("text-decoration-line","none","important"));
+    const suppressed=await sample(),change=await rasterChange(p,a,await shot());
+    assert.equal(await b.getAttribute("aria-pressed"),"true");
+    assert.equal(suppressed.line,"none");
+    assert.equal(suppressed.fg,selected.fg);
+    assert.deepEqual(suppressed.rect,selected.rect);
+    assert.ok(!suppressed.focused&&change.sameSize&&!change.alphaChanged&&change.changed>5&&change.maxRGB>=128,JSON.stringify({selected,suppressed,change}));
+    await b.evaluate(e=>e.style.removeProperty("text-decoration-line"));
+    restoredRaster(await rasterChange(p,a,await shot()));
   }else{
-    assert.equal(selected.line,"none");assert.equal(unselected.line,"none");
-    // Ordinary palette difference is verified by the actual raster above;
-    // computed colors can still be transitioning at the attribute change.
+    assert.equal(selected.line,"none");
+  }
+  // The real unselected static state must not display the marker. Ordinary
+  // colors still distinguish selection using the actual painted difference.
+  await b.evaluate(e=>e.setAttribute("aria-pressed","false"));
+  const unselected=await sample(),z=await shot();
+  assert.equal(unselected.line,"none");
+  assert.deepEqual(selected.rect,unselected.rect);
+  assert.ok(!unselected.focused);
+  if(forcedColors==="none"){
+    const change=await rasterChange(p,a,z);
+    assert.ok(change.sameSize&&!change.alphaChanged&&change.changed>5&&change.maxRGB>=20,JSON.stringify(change));
   }
   await b.evaluate(e=>e.setAttribute("aria-pressed","true"));
   restoredRaster(await rasterChange(p,a,await shot()));

@@ -489,7 +489,10 @@ class Grant:
     def local_recall(self,arguments):
         from . import agent_call_memory,agent_context,agent_observation_turn as attention,agent_recall
         from .agent_studio_turn import read_current
-        if not self.current() or not read_current(self.observer_current,self.current) or not self.local_recall_allowed():
+        if not self.current() or not read_current(self.observer_current,self.current):
+            # No provider continuation after a known denied visit.
+            return None
+        if not self.local_recall_allowed():
             return {"result":"Local memory is not available under the current grant."}
         with self._agent.store() as db:
             authority=agent_call_memory.natural_authority(db,self._agent,self._cfg.live_route)

@@ -257,18 +257,57 @@ class RemoteConsent(TestCase):
         def after(call,pins):
             plan=original(call,pins)
             self.assertTrue(plan[0])
-            def lost(packet):
-                reply=send(packet)
-                if packet["action"]=="voice" and packet["data"].get("enabled") is False:
-                    raise OSError("Synthetic lost acknowledgement")
-                return reply
-            lost.studio_origin=send.studio_origin
-            with self.assertRaises(OSError):
-                agent_arrival.voice(f.agent,lost,enabled=False)
-            # The original worker has no acknowledged local withdrawal.
-            self.assertTrue(grant.current())
+            self.withdraw_voice(grant,send)
             return plan
         return grant,send,after
+
+    def withdraw_voice(self,grant,send):
+        def lost(packet):
+            reply=send(packet)
+            if packet["action"]=="voice" and packet["data"].get("enabled") is False:
+                raise OSError("Synthetic lost acknowledgement")
+            return reply
+        lost.studio_origin=send.studio_origin
+        with self.assertRaises(OSError):
+            agent_arrival.voice(grant._agent,lost,enabled=False)
+        # The original worker has no acknowledged local withdrawal.
+        self.assertTrue(grant.current())
+
+    def initial_recall(self,channel,*,visit_current):
+        grant,send,_=self.fixture(channel)
+        args=json.dumps(dict(query="Group source",cursor="",open=[]))
+        with patch.object(agent_arrival,"https",return_value=send):
+            self.assertTrue(grant.observer_current())
+            if visit_current:
+                grant._agent.memory(enabled=False)
+                self.assertFalse(grant.local_recall_allowed())
+            else:
+                self.withdraw_voice(grant,send)
+                self.assertTrue(grant.local_recall_allowed())
+            self.assertTrue(grant.current())
+            self.assertEqual(grant.observer_current(),visit_current)
+            self.requests.clear()
+            output=recall_stream(self,grant,args)
+        # A denied visit is not the same as a disabled local memory tool.
+        # Both have exactly the original initial signed observer check.
+        self.assertEqual([p["data"] for p in self.requests],[dict(ticket=grant.ticket,observer=True)])
+        self.assertNotIn("Group source with remote voice authority.",str(output))
+        expected=[dict(type="response.item.create",item=dict(type="function_call_output",
+                  call_id="ask",output="Local memory is not available under the current grant.")),
+                  dict(type="response.create")] if visit_current else []
+        self.assertEqual(output,expected)
+
+    def test_initial_private_recall_memory_disabled_on_current_visit(self):
+        self.initial_recall("Studio call",visit_current=True)
+
+    def test_initial_private_recall_denied_visit_does_not_continue_provider(self):
+        self.initial_recall("Studio call",visit_current=False)
+
+    def test_initial_meet_recall_memory_disabled_on_current_visit(self):
+        self.initial_recall("Meet",visit_current=True)
+
+    def test_initial_meet_recall_denied_visit_does_not_continue_provider(self):
+        self.initial_recall("Meet",visit_current=False)
 
     def test_lost_remote_voice_withdrawal_after_shared_read_stops_actual_tool_output(self):
         grant,send,after=self.fixture()

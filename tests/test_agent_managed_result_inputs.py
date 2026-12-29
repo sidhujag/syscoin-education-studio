@@ -17,8 +17,8 @@ PAYER="fixture"
 ARGS=dict(brief=BRIEF,cents=8)
 
 class Provider:
-    def __init__(self, extra, *, initial=True, modification=None):
-        self.extra=extra;self.writes=0;self.reads=[];self.remote=None;self.initial=initial;self.modification=modification;self.directions=[]
+    def __init__(self, extra, *, initial=True, modification=None, brief=BRIEF):
+        self.extra=extra;self.brief=brief;self.writes=0;self.reads=[];self.remote=None;self.initial=initial;self.modification=modification;self.directions=[]
         self.turns=N(list=self.list_turns);self.items=N(list=self.list_items);self.events=N(create=self.event)
         self.api=N(create=self.create,retrieve=self.retrieve,turns=self.turns,items=self.items,events=self.events)
     def event(self,session,*,events,idempotency_key):
@@ -31,7 +31,7 @@ class Provider:
         return N()
     def create(self,**data):
         self.writes+=1
-        assert data["input"]==BRIEF and data["spend_control"]=={"limit":8}
+        assert data["input"]==self.brief and data["spend_control"]=={"limit":8}
         self.remote=N(id="original-session",metadata=data["metadata"],status="in_progress",
                             required_actions=[],vault_ids=[],environment=N(type="openai_hosted",network=N(access="disabled")),
                             agent=N(model=ROUTE.split(":")[1],tools=[],id="root-agent"),spend_control=N(limit=8,consumed=None))
@@ -53,8 +53,10 @@ class Provider:
                                         phase="final_answer",output_text=ANSWER),*self.extra,
                                 *(input_item([N(type="input_text",text=text)],ident=f"accepted-{i}") for i,text in enumerate(directions))]
         if self.initial:
-            original=input_item([N(type="input_text",text=BRIEF)],ident="original-input")
+            original=input_item([N(type="input_text",text=self.brief)],ident="original-input")
             if self.modification=="initial-newer":root.insert(0,original)
+            elif self.modification=="initial-before-updates":root.insert(1,original)
+            elif self.modification=="initial-between-updates":root.insert(2,original)
             else:root.append(original)
         if self.modification=="direction-newer":
             index=next(i for i,item in enumerate(root) if item.id=="accepted-0")
@@ -78,25 +80,35 @@ def input_item(content,*,ident="foreign-input"):
     return N(id=ident,type="message",turn_id="root",role="user",status="completed",content=content)
 
 class ResultInputs(TestCase):
-    def exercise(self, extra, expected, *, updates=0, initial=True, modification=None):
+    def exercise(self, extra, expected, *, updates=0, initial=True, modification=None, identical_brief=False):
         with TemporaryDirectory() as tmp,patch.dict(os.environ,MANAGED_FIXTURE_KEY=KEY,OPENAI_CUSTOM_HEADERS=""):
             agent=Agent.create(Path(tmp)/"worker","Fixture worker")
             with agent.store(write=True) as db:
                 ai.grant(db,agent.actor,route=ROUTE,payer=PAYER,key_env="MANAGED_FIXTURE_KEY",private=True,calls=3,
                                                     budget_micros=300000,input_rate=1000,output_rate=1000,efforts=["low"],tools=[managed.TOOL])
-            peer=Provider(extra,initial=initial,modification=modification);now=[1800000000]
+            args=ARGS
+            if identical_brief:
+                # The initial approved brief may be byte-identical to a later
+                # submitted update, including its actual operation wrapper.
+                # Derive the reference exactly as controls.steer does, then
+                # still submit the real update through that production path.
+                reference=controls.digest([agent.identity,"direction-0"])
+                args=dict(ARGS,brief=controls._message(dict(reference=reference,body="Also check case 0.")))
+            peer=Provider(extra,initial=initial,modification=modification,brief=args["brief"]);now=[1800000000]
             with patch.object(managed,"find_spec",return_value=True),patch.object(client_agents,"client_for",side_effect=peer.client),patch.object(agent_local,"now",side_effect=lambda:now[0]),patch("socket.socket.connect",side_effect=AssertionError("Offline only")),patch("socket.getaddrinfo",side_effect=AssertionError("Offline only")):
                 entry,=managed.menu(agent)
-                assert managed.use(agent,entry,"Review isolated check",ARGS,"exact-managed",current=lambda db:True)["state"]=="waiting"
+                assert managed.use(agent,entry,"Review isolated check",args,"exact-managed",current=lambda db:True)["state"]=="waiting"
                 for i in range(updates):
                     assert controls.steer(agent,"exact-managed",f"Also check case {i}.",request_id=f"direction-{i}")["state"]=="queued"
                     peer.remote.spend_control.consumed=1;now[0]+=61
                     assert managed.reconcile(Agent(agent.path))=="unknown"
                 assert len(peer.directions)==updates
+                if identical_brief:
+                    self.assertEqual(peer.directions[0],args["brief"])
                 peer.remote.status="idle";peer.remote.spend_control.consumed=3;peer.remote.usage=N(input_tokens=100,output_tokens=20)
                 now[0]+=61
                 result=managed.reconcile(Agent(agent.path))
-                view=managed.use(Agent(agent.path),entry,"Review isolated check",ARGS,"exact-managed",current=lambda db:True)
+                view=managed.use(Agent(agent.path),entry,"Review isolated check",args,"exact-managed",current=lambda db:True)
                 op=managed._request("exact-managed")
                 with agent.store() as db:
                     row=dict(db.execute(managed._QUERY,(agent.actor,op)).fetchone())
@@ -130,6 +142,11 @@ class ResultInputs(TestCase):
             ("approved direction newer than terminal answer",[],False,{"updates":1,"modification":"direction-newer"}),
             ("newer system data not a user input", [N(id="system",type="message",turn_id="root",role="system",status="completed",content=[])],True,{"modification":"system-newer"}),
             ("new root answers the approved correction after the earlier root",[],True,{"updates":1,"modification":"two-roots"}),
+            ("original between two submitted directions",[],False,{"updates":2,"modification":"initial-between-updates"}),
+            ("original newer than submitted directions but older than final",[],False,{"updates":2,"modification":"initial-before-updates"}),
+            ("byte-identical original and actual submitted direction",[],True,{"updates":1,"identical_brief":True}),
+            ("byte-identical direction with omitted original",[],True,{"updates":1,"initial":False,"identical_brief":True}),
+            ("byte-identical earliest direction among two actual submitted directions",[],True,{"updates":2,"identical_brief":True}),
         ]
         for label, extra, expected, options in cases:
             with self.subTest(label=label):

@@ -174,6 +174,65 @@ class Personal(TestCase):
         self.assertEqual(self.status()["calls"],4)
         self.assertEqual(self.local.request.call_count,4)
 
+    def test_isolated_team_task_reuses_older_retained_and_pending_private_sources(self):
+        from studio import agent_messages, agent_observation_turn as attention, organization
+        self.invite(private=True)
+        self.grant()
+        agent=self.w.reopen(0)
+        agent.memory(enabled=True)
+        self.approve(calls=3)
+        retained="Indigo print run calibration uses the first sample."
+        pending="Indigo print run calibration needs a second sample."
+        def message(body,index):
+            self.w.now+=1
+            with self.w.db() as db:
+                version=org_store.settings(db)["version"]
+            return organization.act(self.w.service.swarm,dict(action="message",version=version,
+                request_id=f"task-memory-{index}",member_id=self.w.members[0],body=body),
+                now=self.w.now)["event_id"]
+        first,second=message(retained,0),message(pending,1)
+        for i in range(22):
+            message(f"Unrelated lavender ledger row {i}.",i+2)
+        self.assertEqual(agent_messages.catch_up(agent,self.w.transport),"caught_up")
+        with agent.store() as db:
+            rows={item["source_id"]:item["id"] for item in attention.observations(
+                db,agent,["studio_chat"],limit=128)}
+        ids=[rows[first],rows[second]]
+        agent.consume_observations(ids[:1],retain=True)
+        selected=agent.open_observations(ids)["items"]
+        self.assertEqual([item["pending"] for item in selected],[False,True])
+        # Private invitations do not disclose the task title/body. Inheritance
+        # must not invent a query or offer another action for that blind card.
+        self.answer(decision("accept","I can check the print run."))
+        self.assertEqual(self.wake(),"ready")
+        invite,actions=self.wire()
+        self.assertEqual(set(actions),{"accept_1","decline_1","skip"})
+        self.assertTrue(invite["team_only"])
+        self.assertNotIn("Ultraviolet launch",str(invite))
+        self.assertNotIn(retained,str(invite))
+        self.assertNotIn(pending,str(invite))
+        # Once the signed assignment supplies the actual brief, its ordinary
+        # private decision gets the same old source-labelled knowledge as
+        # other private reasoning, without consuming or sharing either source.
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        prompt,actions=self.wire()
+        self.assertTrue(prompt["team_only"])
+        self.assertEqual(set(actions),{"submit_1","update_1","update_continue_1","decline_1","skip"})
+        self.assertEqual(prompt["records"][0]["title"],"Ultraviolet launch")
+        self.assertNotIn("onboarding_context",prompt)
+        self.assertNotIn("services",prompt)
+        cards={card.get("source_id"):card for card in prompt["your_memory"]["reminders"]}
+        for ident,body,is_pending in zip(ids,[retained,pending],[False,True]):
+            self.assertEqual((cards[ident]["source_kind"],cards[ident]["direction"],cards[ident]["pending"]),
+                             ("studio_chat","incoming",is_pending))
+            self.assertIn(body,cards[ident]["thought"])
+        self.assertEqual([item["pending"] for item in agent.open_observations(ids)["items"]],[False,True])
+        self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertNotIn(retained,str(self.history()))
+        self.assertNotIn(pending,str(self.history()))
+
     def _revision_survives_progress(self, private):
         self.invite(private=private)
         worker=self.w.reopen(0)

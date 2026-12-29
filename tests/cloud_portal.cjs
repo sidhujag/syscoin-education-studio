@@ -194,6 +194,9 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(op==="conversation"&&url.searchParams.has("root")){
         expected.push("root");assert.match(url.searchParams.get("root"),/^[1-9][0-9]{0,17}$/);
       }
+      if(op==="learning"&&url.searchParams.has("study_before")){
+        expected.push("study_before");assert.match(url.searchParams.get("study_before"),/^[01]:[0-9]{1,16}:[1-9][0-9]{0,15}$/);
+      }
       if(op==="cleanup"&&url.searchParams.has("page"))expected.push("page");
       if(op==="briefing"){
         if(url.searchParams.has("item"))expected.push("item");
@@ -50979,4 +50982,52 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
   }else assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
   assert.equal(reads.filter(op=>op==="briefing").length,count+1);
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const failure of [false,true])test("Learning · older experiment page keeps exact withdrawal and totals "+width+" failure="+failure,async t=>{
+  const cursor="1:1800000000:11";let old,failRead=failure;
+  const {p,handlers,posts,data}=await learningPage(t,width,"activity",board=>{
+    old={...board.studies[3],decision:"adopt",verified:true};
+    board.studies=Array.from({length:100},(_,i)=>({...board.studies[0],id:110-i,status:"proposed",title:"Comparison "+(110-i)}));
+    board.older_studies=cursor;
+  });
+  const box=p.locator("#experiments"),latest=box.getByRole("button",{name:"Back to latest experiments",exact:true}),
+    older=box.getByRole("button",{name:"Older experiments",exact:true}),card=box.locator('details[data-study-id="10"]');
+  const requests=[];handlers.learning=(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    assert.ok(!before||before===cursor);
+    if(before&&failRead){failRead=false;return {status:503,error:"Unavailable"};}
+    return before?{...data,studies:[old],older_studies:""}:data;
+  };
+  assert.equal(await box.locator("details[data-study-id]").count(),100);
+  await older.press("Enter");
+  if(failure){
+    await box.getByText("Could not refresh. Check your connection and try again.",{exact:true}).waitFor();
+    assert.equal(await box.locator("details[data-study-id]").count(),100);
+    assert.ok(await older.evaluate(el=>el===document.activeElement&&!el.disabled));
+    await older.press("Enter");
+  }
+  await card.waitFor();await ownedResizeTarget(p,'#experiments details[data-study-id="10"] > summary');
+  assert.equal(await older.isVisible(),false);assert.equal(await box.locator("details[data-study-id]").count(),1);
+  assert.ok(await box.getByText("First cohort",{exact:true}).isVisible());
+  await latest.press("Enter");await box.locator('details[data-study-id="110"]').waitFor();
+  assert.equal(await box.locator("details[data-study-id]").count(),100);
+  await older.press("Enter");await card.waitFor();await card.locator(":scope > summary").press("Enter");
+  await card.locator("summary").filter({hasText:"Withdraw result"}).click();
+  const reason="The source counted one person twice.",field=card.getByLabel("Reason for withdrawal");await field.fill(reason);
+  p.once("dialog",d=>d.dismiss());await latest.press("Enter");assert.equal(await field.inputValue(),reason);assert.deepEqual(posts,[]);
+  handlers.learning_action=b=>{
+    old={...old,status:"withdrawn",decision:"withdrawn",revision:b.revision+1,reason:b.reason,lesson:"",reviewers:[],verified:false};
+    data.outcomes=[];failRead=failure;return {...data,request_id:b.request_id,result:{id:old.id,revision:old.revision}};
+  };
+  p.once("dialog",d=>d.accept());await card.getByRole("button",{name:"Withdraw result"}).press("Enter");
+  if(failure){
+    await box.getByText("Receipt #10 · revision 3. This experiment is outside the current list. Latest experiments shown.",{exact:true}).waitFor();
+    assert.equal(await box.locator("details[data-study-id]").count(),100);
+    await older.press("Enter");await card.waitFor();
+    assert.match(await card.locator(":scope > summary").innerText(),/withdrawn/);
+  }else await box.getByText("Result withdrawn · #10 · revision 3.",{exact:true}).waitFor();
+  assert.equal(posts.length,1);assert.deepEqual(posts[0].body,{action:"stop_study",id:10,revision:2,reason,request_id:posts[0].body.request_id});
+  assert.equal(requests.at(-1),cursor);assert.equal(await card.count(),1);assert.equal(await latest.isVisible(),true);
+  assert.deepEqual(requests,failure?[cursor,cursor,"",cursor,cursor,cursor]:[cursor,"",cursor,cursor]);
 });

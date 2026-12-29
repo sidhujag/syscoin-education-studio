@@ -394,6 +394,58 @@ class OwnerRoute(Fixture):
         self.assertEqual(reply.headers["cache-control"],"private, no-store")
         return reply.json()
 
+    def test_older_studies_remain_reachable_with_full_desk_totals(self):
+        from tests.test_org_learning import LEARN, with_control
+        from urllib.parse import quote
+        with self.write() as db:
+            design=with_control(db,NOW,dict(DESIGN,subject="Old comparison",end=NOW+10))
+            old=org_learning.act(db,NOW,"rpc",dict(design,action="propose"))
+            old=org_learning.act(db,NOW,"rpc",dict(action="start",id=old["id"],revision=old["revision"]))
+            org_learning.act(db,NOW,"owner",dict(SAMPLE,action="observe",id=old["id"],revision=old["revision"]))
+            org_learning.tick(db,NOW+10)
+            old=org_learning.get(db,NOW+10,old["id"])
+            old=org_learning.act(db,NOW+10,"developers",dict(action="review",id=old["id"],revision=old["revision"],
+                decision="verify",receipt=old["receipt"],reason="Checked both cohorts.",evidence_ref="review-old"))
+            old=org_learning.act(db,NOW+10,"rpc",dict(action="decide",id=old["id"],revision=old["revision"],**LEARN))
+            self.assertTrue(old["verified"] and old["shared"])
+            for i in range(101):
+                row=org_learning.act(db,NOW+20,"rpc",dict(DESIGN,action="propose",subject=f"Later comparison {i}"))
+                if i%20==0:
+                    row=org_learning.act(db,NOW+20,"rpc",dict(action="start",id=row["id"],revision=row["revision"]))
+                    org_learning.act(db,NOW+20,"owner",dict(SAMPLE,action="observe",id=row["id"],revision=row["revision"],
+                        source_ref=f"Later report {i}",cost_micros=None if i%40 else 0))
+        self.now=NOW+21;revision=self.path.revision()
+        first=self.http();self.assertEqual(len(first["studies"]),100)
+        cursor=first["older_studies"];self.assertTrue(cursor)
+        second=self.http(op="learning&study_before="+quote(cursor,safe=""))
+        self.assertFalse(second["older_studies"])
+        ids=[r["id"] for page in (first,second) for r in page["studies"]]
+        with store.database(self.path) as db:
+            expected=[r[0] for r in db.execute("""SELECT id FROM org_studies
+                ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC""")]
+            with patch.object(org_learning,"_report",wraps=org_learning._report) as reports:
+                self.assertEqual(desk.view(db,self.now,study_before=cursor),second)
+            # Control lineage is a separate evidence read, not a page lookahead.
+            normal=[call.args[2]["id"] for call in reports.call_args_list if call.kwargs.get("ancestors",True)]
+            self.assertCountEqual(normal,expected)
+            controls=[call.args[2]["id"] for call in reports.call_args_list if not call.kwargs.get("ancestors",True)]
+            self.assertEqual(controls,[int(design["baseline_ref"].split(":")[1])])
+        self.assertEqual(ids,expected);self.assertEqual(len(ids),len(set(ids)))
+        self.assertEqual(self.path.revision(),revision)
+        def totals(page):return {k:v for k,v in page.items() if k not in ("studies","older_studies")}
+        self.assertEqual(totals(first),totals(second))
+        found=next(row for row in second["studies"] if row["id"]==old["id"])
+        self.assertTrue(found["verified"]);self.assertEqual(found["revision"],old["revision"])
+        request=dict(action="stop_study",id=old["id"],revision=old["revision"],request_id="withdraw-older-study",reason="The source counted one person twice.")
+        receipt=self.http(request);self.assertEqual(receipt["result"],dict(id=old["id"],revision=old["revision"]+1))
+        self.assertEqual(self.http(request),receipt)
+        after=self.http(op="learning&study_before="+quote(cursor,safe=""))
+        withdrawn=next(row for row in after["studies"] if row["id"]==old["id"])
+        self.assertEqual((withdrawn["status"],withdrawn["revision"]),("withdrawn",old["revision"]+1))
+        self.assertEqual([r["id"] for r in first["studies"]],[r["id"] for r in receipt["studies"]])
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_receipts WHERE request_id=%s",(request["request_id"],)).fetchone()[0],1)
+
     def test_owner_read_only_and_fresh_write_gate_without_dispatch(self):
         decision=self.registered()
         for method in (None,decision):

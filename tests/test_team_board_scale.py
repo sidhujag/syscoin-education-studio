@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from scripts import bench_team_board as bench
-from studio import org_store, org_team_board
+from studio import org_peers, org_store, org_team_board
 from tests.borrowed_fixture import setup_fixture
 
 
@@ -24,10 +24,69 @@ class TeamBoardScale(TestCase):
                 self.assertIsInstance(error.exception.__context__, ValueError)
 
     def test_dense_owner_http_keeps_all_reports_on_exact_task(self):
-        result = bench.run_dense(1000, samples=0)
+        reads = []
+        select = org_team_board._card_events
+
+        def measured(board, roots):
+            rows = select(board, roots)
+            reads.append((len(roots), rows.rowcount))
+            return rows
+
+        with patch.object(org_team_board, "_card_events", measured):
+            result = bench.run_dense(1000, samples=0)
         self.assertEqual(result["worklog_commitments"], 1000)
         self.assertLess(result["overview"]["body_bytes"], 32 * 1024)
         self.assertLess(result["continuation"]["body_bytes"], 32 * 1024)
+        self.assertEqual([size for size, _ in reads], [27, 24])
+        for size, rows in reads:
+            self.assertLessEqual(rows, 3 * size)
+
+    def test_projection_matches_full_receipts_across_progress_and_seat_changes(self):
+        team = setup_fixture(self, bench.Placement())
+        day = (team.now // bench.DAY + 2) * bench.DAY
+        members = bench.roster(team, 12, departments=True)
+        tasks = bench.dense_tasks(team, members, day)
+        target = int(tasks["attention"][-1].split(":")[1])
+
+        def full(view, start, end, lane, add_tool=None):
+            # Same owner, goal and completion day. The exact Work reader
+            # always merges the whole timeline, regardless of page size.
+            board = org_peers.Board(view._scope, task_order=True)
+            if add_tool:
+                for item in org_team_board._peer_tools(board, board.records, with_evidence=True):
+                    add_tool(item)
+            for entry in board.records.values():
+                if entry["kind"] == "opportunity" and (item := org_team_board._peer(view, board, entry)):
+                    yield item
+
+        def compare():
+            with org_store.database(team.path) as db:
+                first = bench.read(db, day)
+                cursor = next(row["before"] for row in first["lanes"] if row["id"] == "attention")
+                options = [{}, dict(lane="attention", before=cursor), dict(expanded=dict(attention=cursor))]
+                for args in options:
+                    actual = bench.read(db, day, **args)
+                    with patch.object(org_team_board, "_peers", full):
+                        self.assertEqual(actual, bench.read(db, day, **args))
+
+        compare()
+        with team.db() as db:
+            def add(member, at, step, progress=None):
+                row = db.execute("""SELECT actor,seat,name FROM org_peer_task_events
+                    WHERE target=%s AND actor=%s LIMIT 1""", (target, member)).fetchone()
+                db.execute(bench._INSERT, (target, *row, at, step, "Same-second change", progress))
+
+            # Plain updates inherit a blocker. A new commitment does not.
+            add(members[1], day+5, "update")
+            add(members[2], day+5, "decline")
+            add(members[2], day+5, "volunteer")
+            add(members[3], day+5, "update", bench.progress(False))
+            add(members[4], day+5, "submit")
+            add(members[5], day+5, "decline")
+        compare()
+        with team.db() as db:
+            db.execute("UPDATE org_members SET role='Release reviewer' WHERE id=%s", (members[-2],))
+        compare()
 
     def test_tied_pages_and_competing_progress(self):
         team = setup_fixture(self, bench.Placement())

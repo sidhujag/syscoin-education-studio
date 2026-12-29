@@ -86,7 +86,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const search=$("knowledge-search"),filters=$("knowledge-filters"),list=$("knowledge-list");
   const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
-  let kind="",key="",before="",session,read,pick,timer,target,returnFocus;
+  let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus;
   const first=button("First results",()=>load(),"quiet");
   first.hidden=true;scroll.prepend(first);
   let cursors=[];
@@ -217,7 +217,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     top.setAttribute("aria-expanded","false");
     launch.classList.remove("current");
     if(focus&&returnFocus?.isConnected&&returnFocus.getClientRects().length)returnFocus.focus({preventScroll:true});
-    session=returnFocus=null;
+    else if(focus)restoreFocus?.();
+    session=returnFocus=restoreFocus=null;
   }
   function undock(){
     if(!isDocked())return;
@@ -647,9 +648,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     kind=value;
     for(const b of filters.children)b.setAttribute("aria-pressed",String(b.dataset.kind===kind));
   }
-  function show({kind:type="",term="",key:id="",offset=0,path=[],anchor}={}){
+  function show({kind:type="",term="",key:id="",offset=0,path=[],anchor,restore}={}){
     if(!allowed())return;
-    session=thread();if(!box.open)returnFocus=document.activeElement;
+    session=thread();
+    if(!box.open){returnFocus=document.activeElement;restoreFocus=restore;}
     filter(type);search.value=term;
     if(!box.open){
       if(dock(()=>{if(isDocked())close(false,true);})){
@@ -723,7 +725,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     e.preventDefault();find();
   });
   return {
-    find,reference:key=>show({key,term:key}),
+    find,reference:(key,restore)=>show({key,term:key,restore}),
     watchContacts:()=>authorContact?.watch(),updateContact:reader=>authorContact?.refresh(reader),
     clear(){close(false);open.hidden=top.hidden=true;},
     chatChanged(){

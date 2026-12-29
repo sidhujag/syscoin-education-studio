@@ -356,11 +356,13 @@ class Board:
         elif checks:
             record["reason"] = "Checked. No fresh use reported yet."
 
-    def page(self, before=0, limit=16, *, _all=False, attention=False):
+    def page(self, before=0, limit=16, *, _all=False, attention=False, omit=None):
         scope = self.scope
         before = store.integer(before,0,2**63-1,"page")
         limit = len(self.records) if _all else store.integer(limit,1,32,"page size")
-        records = list(reversed(self.records.values()))
+        # The owner Work reader omits current catalog entries only after
+        # projecting their feedback, but before counts, filters and paging.
+        records = [r for r in reversed(self.records.values()) if not omit or not omit(self, r)]
         flagged = {r["id"] for r in records if (r["state"]=="held" and r["kind"]!="evidence")
                    or r.get("contested", False) or r.get("expired_reservation")}
         eligible = [r for r in records if (not before or r["id"]<before)
@@ -602,9 +604,9 @@ def summary(db, actor, now, *, limit=12):
         return None
 
 
-def owner(db, now, *, before=0, limit=16, attention=False):
+def owner(db, now, *, before=0, limit=16, attention=False, omit=None):
     if access.active(db):
-        return Board(access.Scope(db,int(now),"owner",owner=True,read_only=True)).page(before,limit,attention=attention)
+        return Board(access.Scope(db,int(now),"owner",owner=True,read_only=True)).page(before,limit,attention=attention,omit=omit)
 
 
 def _receipt(db, principal, operation, checksum):

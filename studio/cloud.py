@@ -205,14 +205,15 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 return response(org_library_view.page(db,int(time.time()),**data))
         if op=="peers":
-            from . import org_peers
+            from . import org_peers, org_team_board
             with org_store.database(self.swarm.db_path) as db:
                 before=organization._cursor(data,"before") or 0
                 now=int(time.time())
                 if data.get("resource")=="uses":
                     from . import app_resources
                     return response(app_resources.owner_uses(db,now,before=before))
-                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention")
+                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention",
+                                     omit=org_team_board.listed_peer_tool)
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public

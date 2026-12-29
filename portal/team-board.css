@@ -94,6 +94,50 @@
 html:has(#team-board:focus-within){overflow-anchor:none}
 #board-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 0 16px}
 #board-status p,.board-retry{color:#ffcb7e}
+/* One compact catalog on Team. Review and adoption use the same row. */
+#board-tools:empty{display:none}
+#board-tools{flex-basis:100%;min-width:0;container:catalog / inline-size}
+.team-tools{margin-bottom:10px;border-bottom:1px solid var(--hair)}
+.tools-summary{display:flex;align-items:center;gap:0 8px;flex-wrap:wrap}
+.tools-summary h2,.tool-main h3{font:600 14px/1.4 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.015em}
+.tools-summary h2{margin:0 8px 0 0}
+#board-tools .quiet{min-height:44px;min-width:44px;max-width:100%;padding:6px 8px;font-size:13px;color:var(--mint)}
+#board-tools .tool-toggle{display:flex;align-items:center;gap:4px;border:0;background:none}
+#board-tools .tool-toggle:is(:hover,[aria-expanded=true]),#board-tools .tool-open:hover{background:var(--surface)}
+#board-tools .tool-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
+#board-tools .tool-toggle svg{width:14px;height:14px}
+.tool-preview{margin-inline-start:auto;min-width:0;max-width:50%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tool-preview,.tool-author,.tool-main h3 span,.tool-facts,.tools-note{font-size:13px;line-height:1.45;color:var(--muted)}
+.tool-list .lane-items{display:block}
+.board-tool{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 9em;align-items:center;gap:6px 20px;
+  border-top:1px solid var(--hair);padding:12px 0;overflow-wrap:anywhere;
+}
+.tool-main,.tool-facts{min-width:0;display:grid;gap:3px}
+.tool-main h3{margin:0}
+.tool-main h3 span{font-weight:400;letter-spacing:0;margin-inline-start:.5em;white-space:nowrap}
+.tool-author .avatar{display:inline-flex;vertical-align:middle;align-items:center;justify-content:center;--face:22px;width:1.65em;height:1.65em;margin-inline-end:6px}
+.tool-facts strong{font-weight:500;font-size:14px;color:var(--fg)}
+.tool-disputed{color:#ffcb7e}
+#board-tools .tool-open{justify-self:end}
+.tools-note{max-width:90ch;margin:4px 0 14px}
+@container catalog (max-width:48em){
+  .tool-preview{display:none}
+  .board-tool{grid-template-columns:minmax(0,1fr) auto;column-gap:12px}
+  .tool-facts{grid-column:1}
+  #board-tools .tool-open{grid-area:1/2/3/3}
+}
+@container catalog (max-width:28em){
+  .tools-summary{gap:0 4px;justify-content:space-between}
+  .tools-summary h2{font-size:13px;margin:0}
+  #board-tools .tool-toggle{padding-inline:2px;gap:1px}
+  .board-tool{grid-template-columns:minmax(0,1fr);padding-bottom:6px}
+  #board-tools .tool-open{grid-area:auto;justify-self:start;padding-inline:0}
+}
+@media(forced-colors:active){
+  #board-tools .tool-toggle[aria-expanded=true]{outline:1px solid ButtonText;outline-offset:-3px}
+}
+
 #board-status .board-retry{border-color:var(--hair)}
 .empty-board{grid-column:1/-1;padding:24px 0;max-width:55ch}
 .empty-board p{margin-top:4px}

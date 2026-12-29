@@ -964,6 +964,11 @@ const plannedDepartments=()=>owner()?state.departments||[]:[];
 let rosterMode="hierarchy",teamEnabled=false,onlyWorking=false;
 const board=teamBoard({api,now:()=>state.now,person:id=>roster.get(id),contact:rosterContact,avatar,elapsed,
   visible:()=>operatingRoster()&&view==="team"&&rosterMode==="work"&&!$("team-board").hidden&&!$("detail").open&&!historyOpen(),
+  evidence:(key,restore)=>rail.reference(key,restore),
+  profile(id,restore){
+    const problem=openMemberContact(id,true,restore);
+    if(problem)notice(problem);
+  },
   task:openTeamTask,decision:(item,returnFocus)=>{
     if(operatingRoster()&&view==="team")decisions.open(item,state.inbox,null,returnFocus);
   }

@@ -51101,3 +51101,38 @@ test("Learning pagination · "+direction+" retains a later reader choice at "+wi
   assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
   assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])for(const mode of ["removed","changed"])
+test("Learning pagination · later visible report anchor survives first report "+mode+" "+direction+" "+width,async t=>{
+  const cursor="1:1789191000:101",requests=[],latest=direction==="Back to latest experiments";let historical;
+  const row={attempts:2,outcomes:1,failed:0,unknown:0,reported_micros:750000,per_outcome_micros:750000};
+  const costs={studies:{...row,members:[{...row,member:"eng"}]}},changedRow={...row,reported_micros:1250000,per_outcome_micros:1250000},changed=mode==="changed"?{studies:{...changedRow,members:[{...changedRow,member:"eng"}]}}:undefined;
+  const page=(sample,start,status)=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status,title:"Comparison "+(start-i)}));
+  const {p,data,handlers,posts}=await learningPage(t,width,"activity",board=>{
+    historical=board.studies.find(study=>study.status==="kept");board.studies=page(board.studies[0],200,"proposed");board.older_studies=cursor;board.costs=latest?changed:costs;
+  });
+  const height=width===320?350:670;await p.setViewportSize({width,height});
+  const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
+  const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+  handlers.learning=async(_m,_b,_j,q)=>{
+    const before=q.get("study_before")||"";requests.push(before);
+    if(Boolean(before)!==latest){started.resolve();await held.promise;}
+    return before?{...data,studies:page(historical,100,"kept"),older_studies:"",costs:latest?costs:changed}:data;
+  };
+  if(latest){await older.press("Enter");await box.locator('[data-study-id="100"]').waitFor();}
+  await box.getByRole("button",{name:direction,exact:true}).press("Enter");await started.promise;
+  const outcomes=box.getByRole("heading",{name:"Outcomes",exact:true});
+  const cost=box.locator("summary").filter({hasText:"Cost per outcome"}).first();
+  await outcomes.evaluate(e=>scrollBy({top:e.getBoundingClientRect().top-180,behavior:"instant"}));
+  if(width<500)await outcomes.tap();else await outcomes.click();
+  await cost.evaluate(e=>{window.agent2PriorPagerCost=e;});
+  const position=()=>outcomes.evaluate(e=>{
+    const r=e.getBoundingClientRect(),prior=window.agent2PriorPagerCost,c=prior.getBoundingClientRect();
+    return {top:r.top,y:scrollY,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),focus:document.activeElement.tagName,priorConnected:prior.isConnected,costTop:c.top,costBottom:c.bottom,costHit:prior.contains(document.elementFromPoint(c.left+c.width/2,c.top+c.height/2))};
+  });
+  const before=await position();assert.ok(before.hit&&before.costHit&&before.costTop>=0&&before.costBottom<height&&before.costBottom<before.top,JSON.stringify(before));
+  held.resolve();await box.locator('[data-study-id="'+(latest?200:100)+'"]').waitFor();
+  const after=await position();console.log("AGENT2_REPORT_SURVIVOR",JSON.stringify({width,direction,mode,before,after,requests}));
+  assert.equal(after.priorConnected,false);assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+  assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
+});

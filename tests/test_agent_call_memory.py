@@ -802,7 +802,7 @@ class CallMemory(IsolatedAsyncioTestCase):
         self.assertNotIn("actual speech",str(self.f.f.sent))
         self.assertNotIn("direct colleague text",str(self.f.f.sent))
 
-    async def test_failed_meet_text_send_and_private_source_are_not_retained(self):
+    async def test_failed_send_keeps_received_room_text_and_rejects_a_private_source(self):
         grant=self.f.reserve("Meet")
         grant.dispatch()
         grant.settle({"session_id":"meet"},final=False)
@@ -815,7 +815,8 @@ class CallMemory(IsolatedAsyncioTestCase):
                         content="Unsent meeting text")
         with self.assertRaises(OSError):
             await relay.incoming(incoming)
-        self.assertTrue(relay.captions.empty())
+        relay.captions.put_nowait(None)
+        await relay._remember()
         grant.settle({"seconds":1},final=True)
         private=self.open()
         private.dispatch()
@@ -825,9 +826,11 @@ class CallMemory(IsolatedAsyncioTestCase):
                 event_id="foreign",start_ms=0,end_ms=0,delta="Not a phone caption")])
         private.settle({"seconds":1},final=True)
         with self.agent.store() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone())
+            rows=db.execute("SELECT ticket,event,role,body FROM agent_private_captions").fetchall()
+            self.assertEqual([tuple(row) for row in rows],
+                             [(grant.ticket,"text:not-sent","context","Unsent meeting text")])
 
-    async def test_meet_renderer_closing_noop_is_not_a_sent_observation(self):
+    async def test_meet_renderer_closing_keeps_only_received_context(self):
         from studio.agent_anam import Conversation
         grant=self.open(channel="Meet")
         grant.dispatch()
@@ -852,12 +855,15 @@ class CallMemory(IsolatedAsyncioTestCase):
                                 content="Text too late for this meeting"))
         pending.put_nowait(dict(type="session.close"))
         await relay.incoming(pending.get)
-        self.assertTrue(relay.captions.empty())
+        relay.captions.put_nowait(None)
+        await relay._remember()
         self.assertEqual(live.history,[])
         self.assertEqual((await live.recv()).type,"session.closed")
         grant.settle({"seconds":1},final=True)
         with self.agent.store() as db:
-            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone())
+            rows=db.execute("SELECT ticket,event,role,body,start,end FROM agent_private_captions").fetchall()
+            self.assertEqual([tuple(row) for row in rows],
+                             [(grant.ticket,"text:late","context","Text too late for this meeting",0,0)])
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],1)
 
     async def test_local_attention_sources_separate_exact_call_and_meet_receipts(self):

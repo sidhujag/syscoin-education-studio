@@ -366,8 +366,13 @@ def _step(agent, job, *, brief=None, current=None):
 
             def receipt_current():
                 with agent.store() as db:
-                    active = current_lease(db)
-                    return bool(active and active["session"]==session)
+                    active = original(db)
+                    if not active or active["session"]!=session:
+                        return False
+                    if active["due"]<=agent_local.now():
+                        receipt["delay"]=0  # A fresh lease can still collect this receipt.
+                        return False
+                    return True
 
             def cooling_now():
                 with agent.store() as db:
@@ -377,9 +382,6 @@ def _step(agent, job, *, brief=None, current=None):
                 receipt["state"] = "failed"
             elif remote.status=="idle":
                 helpers=settings["helpers"]
-                if not helpers and (stop or not matched):
-                    receipt["state"] = "failed"
-                    return
                 if cooling or not matched:
                     return
                 interrupted = False
@@ -410,12 +412,11 @@ def _step(agent, job, *, brief=None, current=None):
                     return False
 
                 # The initial idle meter can change while turns finish, even
-                # without helpers. Only helper receipt recovery can survey
-                # execution after pause or cancellation.
-                survey_current=receipt_current if helpers else report_allowed
+                # without helpers. Accounting survives pause or cancellation;
+                # only optional report text needs still-live report permission.
                 execution=client_agents.terminal_execution(api,session,helpers,
-                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=survey_current,**kw))
-                if execution is None or not survey_current():
+                    read_pages=lambda resource,key,**kw: client_agents.pages(resource,key,current=receipt_current,**kw))
+                if execution is None or not receipt_current():
                     return
                 remote=api.retrieve(session)
                 if client_agents._identity(remote,job)!=session:

@@ -87,7 +87,8 @@ class Recovery:
 
         s.api.side_effect = pause_then_client
         self.assertEqual(s.settle(), "failed")
-        self.assertEqual([v for v, _, _ in s.wire], ["POST", "GET"])
+        self.assertEqual([(verb,path) for verb,path,_ in s.wire],
+                         [("POST",""),("GET","/sess_1"),("GET","/sess_1/turns"),("GET","/sess_1")])
         self.assertEqual(s.window(), (1, 30000, 0))
         self.assertEqual(s.use(), {"state": "held"})
 
@@ -102,7 +103,8 @@ class Recovery:
 
         s.api.side_effect = cancel_then_client
         self.assertEqual(s.settle(), "failed")
-        self.assertEqual([v for v, _, _ in s.wire], ["POST", "GET"])
+        self.assertEqual([(verb,path) for verb,path,_ in s.wire],
+                         [("POST",""),("GET","/sess_1"),("GET","/sess_1/turns"),("GET","/sess_1")])
         self.assertEqual(s.window(), (1, 30000, 0))
         self.assertEqual(s.use(), {"state": "held"})
 
@@ -119,7 +121,8 @@ class Recovery:
 
         s.api.side_effect=change_then_client
         self.assertEqual(s.settle(),"failed")
-        self.assertEqual([(verb,path) for verb,path,_ in s.wire],[("POST",""),("GET","")])
+        self.assertEqual([(verb,path) for verb,path,_ in s.wire],
+                         [("POST",""),("GET",""),("GET","/sess_1/turns"),("GET","/sess_1")])
         self.assertEqual(s.window(),(1,30000,0))
         self.assertEqual(s.use(),{"state":"held"})
         self.assertEqual(len(s.records),1)
@@ -166,8 +169,10 @@ class Recovery:
         with patch.object(s,"handle",side_effect=after_page):
             state=s.settle()
         self.assertEqual(len(changed),1)
-        self.assertEqual([(verb,path) for verb,path,_ in s.wire],
-                         [("POST",""),("GET","/sess_1"),("GET","/sess_1/turns")])
+        expected=[("POST",""),("GET","/sess_1"),("GET","/sess_1/turns")]
+        if kind in ("pause","cancel"):
+            expected.append(("GET","/sess_1"))  # Final meter only; never result items.
+        self.assertEqual([(verb,path) for verb,path,_ in s.wire],expected)
         if kind=="lease":
             self.assertEqual(state,"unknown")
             self.assertEqual(s.window(),(1,80000,1))
@@ -175,13 +180,21 @@ class Recovery:
             managed._step(self.agent,changed[0])
             self.assertEqual(managed.status(self.agent,"sample")["state"],"completed")
             self.assertEqual(s.use()["response"],s.answer)
+        elif kind=="revoke":
+            # The previous idle meter is not authoritative after a turn survey.
+            self.assertEqual(state,"unknown")
+            self.assertEqual(s.window(),(1,80000,1))
+            self.assertEqual(s.use(),{"state":"held"})
+            self.assertEqual(s.settle(),"unknown")
+            self.assertEqual([(verb,path) for verb,path,_ in s.wire],expected)
         else:
             self.assertEqual(state,"failed")
             self.assertEqual(s.use(),{"state":"held"})
             with self.agent.store() as db:
                 row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
                 self.assertEqual(row["text"],"")
-        self.assertEqual(s.window(),(1,30000,0))
+        if kind!="revoke":
+            self.assertEqual(s.window(),(1,30000,0))
         self.assertEqual(sum(verb=="POST" for verb,_,_ in s.wire),1)
 
     def test_revoked_key_between_result_collections_stops_next_read(self):
@@ -199,6 +212,57 @@ class Recovery:
     def test_cancelled_result_reader_keeps_terminal_cost_without_more_data(self):
         self._result_boundary("cancel")
 
+
+    def _operator_stopped_meter(self, kind, first, final, *, before=False, unavailable=False):
+        s=self.s
+        self.assertEqual(s.use()["state"],"waiting")
+        if before:
+            self._change(kind)
+        receive=s.handle
+        reads=[]
+        def during_terminal(request):
+            path=request.url.path
+            reads.append(path)
+            if path.endswith("/items"):
+                self.fail("Receipt-only recovery must not read report text")
+            if path.endswith("/turns"):
+                if not before:
+                    self._change(kind)
+                s.records[0]["spend_control"]["consumed"]=final
+            if unavailable and path.endswith("/sess_1") and reads.count(path)==2:
+                raise TimeoutError("Final meter not yet available")
+            return receive(request)
+        with patch.object(s,"handle",side_effect=during_terminal):
+            self.assertEqual(s.settle(first),"unknown" if unavailable else "failed")
+        self.assertEqual([path.rsplit("/sessions",1)[1] for path in reads],
+                         ["/sess_1","/sess_1/turns","/sess_1"])
+        if unavailable:
+            self.assertEqual(s.window(),(1,max(80000,first*10000),1))
+            self.assertEqual(s.settle(final),"failed")
+        self.assertEqual(s.use(),{"state":"held"})
+        self.assertEqual(s.window(),(1,final*10000,0))
+        self.assertIsNone(managed.reconcile(Agent(self.agent.path)))
+        self.assertEqual(len(s.records),1)
+        self.assertEqual(sum(v=="POST" and not path for v,path,_ in s.wire),1)
+        self.assertFalse(any(path.endswith("/items") for _,path,_ in s.wire))
+        with self.agent.store() as db:
+            row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+            self.assertEqual((row["text"],row["cost"]),("",final*10000))
+
+    def test_paused_before_idle_rechecks_original_terminal_meter(self):
+        self._operator_stopped_meter("pause",7,9,before=True)
+
+    def test_paused_during_terminal_turns_rechecks_original_meter(self):
+        self._operator_stopped_meter("pause",7,9)
+
+    def test_cancelled_during_terminal_turns_rechecks_original_meter(self):
+        self._operator_stopped_meter("cancel",9,11)
+
+    def test_paused_terminal_still_withholds_eligible_report(self):
+        self._operator_stopped_meter("pause",7,8)
+
+    def test_paused_terminal_unavailable_final_meter_recovers_later(self):
+        self._operator_stopped_meter("pause",7,9,unavailable=True)
 
     def _expiry_boundary(self, after, *, paginate=False, near=False, lost=False, invalid=None):
         s=self.s
@@ -235,18 +299,23 @@ class Recovery:
             if after.endswith("/turns"):
                 expected.append(("GET","/sess_1/turns"))
             self.assertEqual([(verb,path) for verb,path,_ in s.wire],expected)
-            if invalid:
-                self.assertEqual(state,"failed")
+            self.assertEqual(state,"unknown")
+            self.assertEqual(s.window(),(1,80000,1))
+            if invalid=="revoke":
                 self.assertEqual(s.use(),{"state":"held"})
+                self.assertEqual(s.settle(),"unknown")
+                self.assertEqual([(verb,path) for verb,path,_ in s.wire],expected)
             else:
-                self.assertEqual(state,"unknown")
-                self.assertEqual(s.window(),(1,80000,1))
                 successor=managed._claim(self.agent)
                 self.assertIsNotNone(successor)
                 managed._step(self.agent,successor)
-                self.assertEqual(managed.status(self.agent,"sample")["state"],"completed")
-                self.assertEqual(s.use()["response"],s.answer)
-        self.assertEqual(s.window(),(1,30000,0))
+                self.assertEqual(managed.status(self.agent,"sample")["state"],"failed" if invalid else "completed")
+                if invalid:
+                    self.assertEqual(s.use(),{"state":"held"})
+                else:
+                    self.assertEqual(s.use()["response"],s.answer)
+        if invalid!="revoke":
+            self.assertEqual(s.window(),(1,30000,0))
         self.assertEqual(sum(verb=="POST" for verb,_,_ in s.wire),1)
 
     def test_lease_expiry_after_retrieve_keeps_original_unknown_recoverable(self):
@@ -264,7 +333,7 @@ class Recovery:
     def test_paused_at_lease_expiry_still_settles_original_terminal_cost(self):
         self._expiry_boundary("/sess_1",invalid="pause")
 
-    def test_revoked_at_lease_expiry_still_settles_original_terminal_cost(self):
+    def test_revoked_at_lease_expiry_preserves_unsettled_original_cost(self):
         self._expiry_boundary("/sess_1",invalid="revoke")
 
     def _stop_boundary(self, kind):

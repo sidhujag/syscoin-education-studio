@@ -1029,7 +1029,7 @@ function teamLayout(enabled){
     if(work.firstChild.textContent!=="History")work.firstChild.textContent="History";
     if(work.getAttribute("aria-label")!=="All work & history")work.setAttribute("aria-label","All work & history");
   }else{
-    work.removeAttribute("aria-label");
+    if(work.getAttribute("aria-label")==="All work & history")work.removeAttribute("aria-label");
     if(goal.parentNode!==$("workspace"))$("team").before(goal);
     if($("directory").contains(work)){
       $("work-back").after(work);

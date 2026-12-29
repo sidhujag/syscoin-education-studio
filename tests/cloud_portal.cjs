@@ -49798,3 +49798,32 @@ for(const [width,height] of [[320,640],[1180,820]])test("Team Work · full histo
   assert.equal(reads.filter(op=>op==="worklog").length,before+1);
   assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])test("Team Work · history keeps current open-decision accessible name outside Team at "+width,async t=>{
+  const {p,data,ready,question,posts}=await boardDesk(t,width);
+  await ready();await p.waitForSelector('#work-count:has-text("1")',{state:"attached"});
+  const work=p.locator("#workspace-work"),team=p.locator("#team-work"),count=p.locator("#work-count");
+  const sample=()=>work.evaluate(el=>({label:el.getAttribute("aria-label"),title:el.getAttribute("title"),visible:el.innerText,count:document.querySelector("#work-count").textContent,hidden:document.querySelector("#work-count").hidden}));
+  assert.equal(await work.getAttribute("aria-label"),"All work & history");
+  assert.equal(await team.getAttribute("aria-label"),"Work, 1 open decision");
+  assert.equal(await count.getAttribute("aria-hidden"),"true");
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  const initial=await sample(),initialNamed=await work.and(p.getByRole("button",{name:"Work, 1 open decision",exact:true})).count();
+  await pauseAfterSetup(p);
+  data.decisions.items.push({...question,id:41,revision:19});data.decisions.count=2;
+  await p.clock.fastForward(5200);await p.waitForSelector('#work-count:has-text("2")');
+  const updated=await sample(),updatedNamed=await work.and(p.getByRole("button",{name:"Work, 2 open decisions",exact:true})).count();
+  data.decisions.items.splice(0);data.decisions.count=0;
+  await p.clock.fastForward(5200);await count.waitFor({state:"hidden"});
+  const cleared=await sample();
+  await p.locator('[data-view="team"]').press("Enter");await p.waitForSelector("#team-board .team-card");
+  assert.equal(await work.getAttribute("aria-label"),"All work & history");
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  const empty=await sample();
+  console.log("WORK_ARIA_DESK",JSON.stringify({width,initial,initialNamed,updated,updatedNamed,cleared,empty}));
+  assert.equal(initial.label,"Work, 1 open decision");assert.equal(updated.label,"Work, 2 open decisions");
+  assert.equal(initialNamed,1);assert.equal(updatedNamed,1);
+  assert.equal(cleared.label,null);assert.equal(empty.label,null);
+  assert.equal(await work.and(p.getByRole("button",{name:"Work",exact:true})).count(),1);
+  assert.ok(posts.every(post=>post.op==="apps"));
+});

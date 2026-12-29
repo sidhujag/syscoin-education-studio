@@ -9,7 +9,7 @@ import json
 import os
 import re
 
-from . import client_peer_numeric as numeric, cloud_tensor, org_benchmark, org_rpc_benchmark, org_store as store
+from . import client_peer_numeric as numeric, cloud_tensor, org_benchmark, org_store as store
 
 
 def installed(db):
@@ -17,7 +17,7 @@ def installed(db):
 
 
 RENTED=("gpu","gpu-large","cpu-large")
-_FIXTURES={org_benchmark.NAME:org_benchmark, org_rpc_benchmark.NAME:org_rpc_benchmark}
+_FIXTURES={org_benchmark.NAME:org_benchmark}
 
 MEASUREMENTS={name:(fixture.METRIC,fixture.UNIT) for name,fixture in _FIXTURES.items()}
 
@@ -104,8 +104,6 @@ def _receipt(db,row):
         receipt["same_worker"]=bool(previous and previous[0]==origin["worker"])
     if benchmark==org_benchmark.NAME:
         receipt.update(metric=org_benchmark.METRIC,unit=org_benchmark.UNIT,target=inputs[0])
-    elif benchmark==org_rpc_benchmark.NAME:
-        receipt.update(org_rpc_benchmark.describe(inputs[0]))
     if row["output"]:
         # Validated, finite vectors are already bounded by exchange. Keep the
         # canonical string so browser number parsing cannot round large ints.
@@ -235,8 +233,6 @@ def attach(db,who,now,context,schema):
            "CPU seed=0..2147483647 sets SEED and seeds Python random. Pass up to 64 public numbers as INPUTS. "
            "For an indexed lookup vs scan benchmark choose cpu, program='lookup-v1', a seed and "
            "inputs=[target speedup from 1 to 10000]. Five paired timings count as one trial. "
-           "For an offline zkSYS Genesis reader check choose cpu, program='zksys-rpc-v1', a seed and "
-           "inputs=[57057] or [5700] for the wrong-chain control. All 16 synthetic RPC cases must match. "
            "One run is one sample. Never report these cases as live readings or developer activity. " if cpu else "")
         + ("Rental requests spend from an enabled account. Studio checks prepaid funds, spare rental "
            "capacity and price before buying up to one hour. Use gpu for 8+ GB VRAM or gpu-large for 24+ GB. "
@@ -253,13 +249,7 @@ def _finish(db,job,now,state,output):
         setting=json.loads(job["inputs"])[0]
         measured=_FIXTURES[job["benchmark"]].measure(json.loads(output),job["seed"],setting)
         title+=f" · {measured['outcome']}"
-        if job["benchmark"]==org_rpc_benchmark.NAME:
-            score=(f"offline chain setting {setting}, {measured['value']}/{measured['target']} "
-                   "synthetic RPC cases matched")
-            if measured["failed_cases"]:
-                score+=", missed "+", ".join(measured["failed_cases"])
-        else:
-            score=f"measured {measured['value']}× against {measured['target']}× target"
+        score=f"measured {measured['value']}× against {measured['target']}× target"
         body=f"{job['benchmark']} seed {job['seed']}, {score}. "+body
     db.execute("UPDATE org_compute SET state=%s,finished=%s,output=%s WHERE id=%s",(state,now,output,job["id"]))
     store.event(db, now, job["actor"], "compute", title, body)
@@ -323,12 +313,9 @@ def _experiment(db,pool,choice):
         if len(inputs)!=1:
             raise ValueError()
         benchmark=source
-        if benchmark==org_benchmark.NAME:
-            if not 1<=inputs[0]<=10000:
-                raise ValueError()
-            source=org_benchmark.source(seed)
-        else:
-            source=org_rpc_benchmark.source(seed,inputs[0])
+        if not 1<=inputs[0]<=10000:
+            raise ValueError()
+        source=org_benchmark.source(seed)
         # Only the built-in fixtures come from the Studio checkout. Never
         # attribute an arbitrary member's program to the deployment commit.
         revision=os.getenv("VERCEL_GIT_COMMIT_SHA","")

@@ -140,11 +140,10 @@ class OwnerEvidence(TestCase):
 
     def test_current_project_title_and_withheld_source(self):
         from tests import test_storyboard
-        from studio import org_briefs
         b=test_storyboard.Board()
         self.addCleanup(b.doCleanups)
         b.setUp()
-        b.save(links=org_briefs.marketing(None,test_storyboard.NOW)["sources"])
+        b.save(links=[test_storyboard.SOURCE])
         b.attach()
         b.manager()
         now=test_storyboard.NOW+20

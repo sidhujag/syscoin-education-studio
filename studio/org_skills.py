@@ -207,8 +207,7 @@ def _show(db,row, *, shared=False):
     # Only the closed vocabulary travels. Even search terms must exclude author text.
     if ops.validate(row["field"],steps)!=row["digest"]:
         raise ValueError("This version changed.")
-    what = {"source_words":"public source word counts", "source_overlap":"public source token overlap",
-            "lookup_pass":"lookup pass fraction", "lookup_speedup":"lookup speedup",
+    what = {"lookup_pass":"lookup pass fraction", "lookup_speedup":"lookup speedup",
             "lookup_scan":"lookup scan time", "lookup_index":"lookup index time"}[row["field"]]
     rule = "largest absolute adjacent gap" if steps==["delta","absolute","max"] else " then ".join(steps)
     return dict(card,name=f"studio_{row['id']}_{row['field']}",intent=f"{what}, {rule}",scope="studio")
@@ -257,9 +256,7 @@ def _example(action,field):
     if not isinstance(xs,list) or not 2 <= len(xs) <= ops.MAX_INPUTS:
         raise ValueError("Provide two to eight synthetic numbers.")
     values = [ops.number(v) for v in xs]
-    if (field=="source_words" and any(not v.is_integer() or not 0<=v<=16000 for v in values)
-            or field=="source_overlap" and any(not 0<=v<=100 for v in values)
-            or field=="lookup_pass" and any(v not in (0,1) for v in values)
+    if (field=="lookup_pass" and any(v not in (0,1) for v in values)
             or field.startswith("lookup_") and field!="lookup_pass" and min(values)<=0):
         raise ValueError("Use example measurements in the chosen field's units.")
     if len(set(values)) < 2:
@@ -429,10 +426,10 @@ def _executable(db, actor, id, revision, *, replay=False):
     return row
 
 
-def call(db, actor, now, id, revision, refs, *, catalog=None, turn=0, call_id=""):
+def call(db, actor, now, id, revision, refs, *, turn=0, call_id=""):
     """Run a currently approved tool. A repeated delivery returns the same result once."""
     row = _executable(db,actor,id,revision,replay=True)
-    values, source = ops.resolve(db,actor,row["field"],refs,catalog)
+    values, source = ops.resolve(db,actor,row["field"],refs)
     binding = _binding(db,actor,row,refs,source)
     request = ops.digest([actor,turn,call_id]) if turn and call_id else None
     saved = request and db.execute("SELECT * FROM org_skill_trials WHERE request=%s",(request,)).fetchone()
@@ -447,10 +444,10 @@ def call(db, actor, now, id, revision, refs, *, catalog=None, turn=0, call_id=""
                 refs=refs,artifact_sha256=artifact)
 
 
-def current(db, actor, output, catalog=None):
+def current(db, actor, output):
     try:
         row = _executable(db,actor,output["skill_id"],output["revision"])
-        _,source = ops.resolve(db,actor,row["field"],output["refs"],catalog)
+        _,source = ops.resolve(db,actor,row["field"],output["refs"])
         return output["artifact_sha256"] == ops.digest(
             [row["digest"],_binding(db,actor,row,output["refs"],source),None,output["value"],output["ok"]])
     except (ValueError,KeyError,TypeError):

@@ -35,7 +35,7 @@ class Vectors(TestCase):
             if getattr(self,"site",None) is not None:
                 from tests.native_pg_fixture import reopen_workspace
                 return reopen_workspace(self,self.site)
-            return pg_workspace.Workspace(self.pool, None)
+            return pg_workspace.Workspace(self.pool)
 
     def new_index(self):
         index = semantic.Index(Encoder())

@@ -6,7 +6,6 @@ credential, callback or another skill. All input and intermediate sizes are boun
 from hashlib import sha256
 import json
 from math import fsum, isfinite
-from pathlib import Path
 import re
 from statistics import median
 from time import perf_counter_ns
@@ -14,7 +13,7 @@ from time import perf_counter_ns
 from . import org_store as store
 
 ENGINE = "bounded-series-1"
-FIELDS = {"source_words":"words", "source_overlap":"percent", "lookup_speedup":"x",
+FIELDS = {"lookup_speedup":"x",
           "lookup_pass":"fraction", "lookup_scan":"ms", "lookup_index":"ms"}
 TRANSFORMS = ("sort", "delta", "absolute", "change_percent")
 REDUCERS = ("min", "max", "mean", "sum", "median", "spread")
@@ -81,24 +80,6 @@ def refs(values):
     return values
 
 
-def _sources(field, keys, catalog):
-    if catalog is None:
-        from .catalog import _load_catalog
-        catalog = _load_catalog(Path(__file__).resolve().parents[1] / "sources")
-    texts = [catalog.get(k, {}).get("excerpt") for k in keys]
-    if not all(isinstance(t, str) and t and len(t) <= 16000 for t in texts):
-        raise ValueError("Use IDs of bundled public sources.")
-    words = [re.findall(r"[^\W_]+", t.casefold()) for t in texts]
-    if field == "source_words":
-        return [len(w) for w in words], digest(texts)
-    if len(words) < 2 or not all(words):
-        raise ValueError("Compare at least two nonempty public excerpts.")
-    # The first document is the reference. Compare each remaining document
-    # to it. Token overlap is descriptive, never a test of factual agreement.
-    first = set(words[0])
-    return [100 * len(first.intersection(w))/len(first.union(w)) for w in words[1:]], digest(texts)
-
-
 def _benchmarks(db, actor, field, keys):
     from . import org_compute
     evidence = getattr(org_compute, "evidence", None)
@@ -131,10 +112,10 @@ def _benchmarks(db, actor, field, keys):
     return values, digest([artifacts, provenance.pop()])
 
 
-def resolve(db, actor, field, keys, catalog=None):
+def resolve(db, actor, field, keys):
     refs(keys)
-    if field.startswith("source_"):
-        return _sources(field, keys, catalog)
+    if field not in FIELDS:
+        raise ValueError("Choose a supported numeric source.")
     return _benchmarks(db, actor, field, keys)
 
 

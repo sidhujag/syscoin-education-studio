@@ -9,10 +9,10 @@ import subprocess
 import sys
 from tempfile import TemporaryFile
 
-PROFILES = {"core-cpp":"src/test/studio_regression.cpp",
-            "sysgeth-go":"studio_regression_test.go",
-            "zksys-rust":"tests/studio_regression.rs",
-            "pali-ts":"tests/studio_regression.test.ts"}
+PROFILES = {"cpp":"src/test/studio_regression.cpp",
+            "go":"studio_regression_test.go",
+            "rust":"tests/studio_regression.rs",
+            "typescript":"tests/studio_regression.test.ts"}
 
 
 def regression(profile):
@@ -23,7 +23,7 @@ def commands(profile, phase):
     """Every phase has a fresh filesystem. Compile again before any native test."""
     target = profile["profile"]
     path = PROFILES[target]
-    if target == "core-cpp":
+    if target == "cpp":
         # Use a clean sibling of the entire source tree for every module depth.
         scratch = Path.cwd() / "tmp"
         exe = str(scratch/"studio-regression")
@@ -37,16 +37,16 @@ def commands(profile, phase):
                      ["cmake","--build",objects,"--parallel","2"]]
             full = [["ctest","--test-dir",objects,"--output-on-failure","--no-tests=error"]]
         focused = compile_test+[[exe]]
-    elif target == "sysgeth-go":
+    elif target == "go":
         build = [["go","build","-mod=readonly","."]]
         focused = [["go","test","-mod=readonly","-json","-count=1","-run","^TestStudioRegression$","."]]
         full = [["go","test","-mod=readonly","-count=1","./..."]]
-    elif target == "zksys-rust":
+    elif target == "rust":
         build = [["cargo","build","--locked","--offline"]]
         test = ["cargo","test","--locked","--offline"]
         focused = [test+["--test","studio_regression","--","--exact","studio_regression"]]
         full = [test]
-    elif target == "pali-ts":
+    elif target == "typescript":
         build = [["node","/opt/studio/node_modules/typescript/bin/tsc","--noEmit","-p","tsconfig.json"]]
         run = ["node","/opt/studio/node_modules/vitest/vitest.mjs","run"]
         focused = [run+[path,"--reporter=json"]]
@@ -69,10 +69,10 @@ def verdict(target, code, text):
 
 def _verdict(target, code, text):
     passed = code == 0
-    if target == "core-cpp":
+    if target == "cpp":
         return passed or (code == -signal.SIGABRT and re.search(
             r"studio_regression\.cpp:\d+:.*Assertion .* failed\.", text) is not None)
-    if target == "sysgeth-go":
+    if target == "go":
         if code not in (0,1):
             return False
         rows = [json.loads(line) for line in text.splitlines() if line.strip()]
@@ -82,12 +82,12 @@ def _verdict(target, code, text):
                 and any(r.get("Action")=="run" for r in checks)
                 and not any("panic:" in str(r.get("Output","")) for r in rows)
                 and (passed or any(re.search(r"studio_regression_test\.go:\d+:",r.get("Output","")) for r in checks)))
-    if target == "zksys-rust":
+    if target == "rust":
         return (code==0 and "test studio_regression ... ok" in text or
                 code==101 and "test studio_regression ... FAILED" in text
                 and re.search(r"tests/studio_regression\.rs:\d+",text) is not None
                 and re.search(r"assertion.*failed",text) is not None)
-    if target == "pali-ts":
+    if target == "typescript":
         if code not in (0,1):
             return False
         doc = json.loads(text)
@@ -127,7 +127,7 @@ def main():
              LC_ALL="C", LANG="C", CI="true", GOPROXY="off", GOSUMDB="off", GOTOOLCHAIN="local",
              GOMODCACHE="/opt/studio/go/pkg/mod", GOCACHE=tmp+"/go", CARGO_HOME="/opt/studio/cargo",
              CARGO_NET_OFFLINE="true", NPM_CONFIG_OFFLINE="true")
-    if target=="pali-ts":
+    if target=="typescript":
         (root/"node_modules").symlink_to("/opt/studio/node_modules",target_is_directory=True)
     primary, following = commands(profile,phase)
     for argv in primary[:-1]:

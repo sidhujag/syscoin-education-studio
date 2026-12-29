@@ -706,7 +706,7 @@ function clean(){
   nativeChannels.clear();
   closeTeamTask(false);
   plainDrafts.clear();window.removeEventListener("beforeunload",draftWarning);
-  workReturning=false;reviewContext=null;returnHistory=focusHistory=null;closeHistory(false);
+  workReturning=false;workOrigin="team";reviewContext=null;returnHistory=focusHistory=null;closeHistory(false);
   chatPage=1;chatKind="";maxChats=6;filterRemote=revealChats=false;
   portraits.close();
   clearTimeout(sessionTimer);
@@ -2402,7 +2402,10 @@ function adoptRoster(next){
   }
 }
 let returningWork,workIntent=false;
-let workReturning=false,returnHistory=null,focusHistory=null;
+let workReturning=false,workOrigin="team",returnHistory=null,focusHistory=null;
+// Only this page's exact Work visit has an origin. A fresh link or reload
+// starts at Team; browser Back/Forward restores the original route label.
+const workDocument=crypto.randomUUID();
 const historyAllowed=()=>owner()&&!retired&&session?.briefing===true&&state&&!state.founder_pending&&Date.now()<session.expires_at*1000;
 function historyOpen(){return $("chat-history").open&&historyAllowed();}
 function closeHistory(refocus=true){
@@ -2468,8 +2471,12 @@ $("chat-history").addEventListener("focusin",e=>{
 $("work-history").onclick=openHistory;
 $("history-close").onclick=()=>closeHistory();
 $("chat-history").oncancel=e=>{e.preventDefault();closeHistory();};
+function workReturnTarget(){
+  return owner()&&["settings","engineering"].includes(workOrigin)?workOrigin:"team";
+}
+function workEntry(){return {workDocument,workOrigin:workReturnTarget()};}
 $("work-back").onclick=()=>{
-  workReturning=true;moveToView("team",$("work-back"));
+  workReturning=true;moveToView(workReturnTarget(),$("work-back"));
 };
 let routeFocus,reviewContext;
 function moveToView(target,launcher){
@@ -3638,15 +3645,21 @@ function navigate(verified){
   if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     workIntent=false;workReturning=false;
-    history.replaceState(null,"","#"+view);
+    history.replaceState(view==="activity"?workEntry():
+      view==="engineering"&&reviewContext?{workDocument,reviewFromWork:true}:null,"","#"+view);
     if(document.activeElement===document.body&&trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     return;
   }
   const prior=trigger||document.activeElement;
   const returningReview=target==="activity"&&view==="engineering"?reviewContext:null;
   if(target==="engineering"&&view!=="engineering"){
-    reviewContext=view==="activity"?{tasks:$("task-directory").open,archive:$("work-archive").open,
+    // The direct Review source and a nested Review reached from Work are
+    // different history entries, even though both display the same route.
+    const nested=view==="activity"&&!workReturning&&(route||workOrigin!=="engineering"||
+      history.state?.workDocument===workDocument&&history.state.reviewFromWork);
+    reviewContext=nested?{tasks:$("task-directory").open,archive:$("work-archive").open,
       launcher:route?.launcher===$("engineering-tab"),reveal:route?.full}:null;
+    if(reviewContext)history.replaceState({workDocument,reviewFromWork:true},"");
   }else if(view==="engineering"&&target!==view)reviewContext=null;
   const outgoingFocus=target!==view&&$(view).contains(prior);
   if(target!=="activity")workIntent=false;
@@ -3659,7 +3672,15 @@ function navigate(verified){
     issues.leave();
   }
   const enteringWork=target==="activity"&&target!==view;
-  const traversingWork=!trigger&&target!==view&&[target,view].every(v=>v==="team"||v==="activity");
+  if(enteringWork){
+    if(history.state?.workDocument===workDocument&&history.state.workOrigin)
+      workOrigin=history.state.workOrigin;
+    else if(!returningReview)
+      workOrigin=route?.launcher===$("workspace-work")?view:"team";
+    history.replaceState(workEntry(),"");
+  }
+  const traversingWork=!trigger&&target!==view&&([target,view].every(v=>v==="team"||v==="activity")||
+    enteringWork&&view===workReturnTarget()||view==="activity"&&target===workReturnTarget());
   const returningFromWork=workReturning;
   workReturning=false;
   if(target!==view)closeHistory(false);
@@ -3672,6 +3693,7 @@ function navigate(verified){
   $("workspace-work").hidden=view==="activity";
   $("workspace-work").firstChild.textContent=view==="engineering"&&reviewContext?"Back to Work":"Work";
   $("work-back").hidden=view!=="activity";
+  text("work-back","Back to "+({team:"Team",settings:"Settings",engineering:"Review"})[workReturnTarget()]);
   document.title=(view==="team"?"Team":heading)+" · Syscoin Studio";
   for(const b of document.querySelectorAll("[data-view]")){
     $(b.dataset.view).hidden=b.dataset.view!==view;
@@ -3698,7 +3720,7 @@ function navigate(verified){
       const launcher=$(returningFromWork?"workspace-work":"work-back");
       launcher.focus({preventScroll:true});
       // A fully visible button can still have its focus outline offscreen.
-      if(teamEnabled)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(document.activeElement===launcher)launcher.scrollIntoView({block:"nearest",behavior:"instant"});
     }
     else if(trigger?.getClientRects().length)trigger.focus({preventScroll:true});
     else if(traversingWork&&document.activeElement===document.body&&state){

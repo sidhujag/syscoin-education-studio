@@ -4,14 +4,12 @@ This fixture never opens a hosted model route. It is intentionally unable to
 execute a model turn, schedule work, authorize a provider or create a new host.
 Use a real independently signed fixture to test current agent actions.
 """
-from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock
 
 from studio import organization, org_store as store
-from studio.catalog import _load_catalog
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 
@@ -69,7 +67,6 @@ class History(TestCase):
         if cold:
             self.path = reopen_workspace(self,self.path)
         self.swarm = SimpleNamespace(db_path=self.path,
-            catalog=_load_catalog(Path(__file__).resolve().parents[1] / "sources"),
             org_api_model="historical-fixture", org_shutdown=Event())
 
     def update(self, sql, *values):

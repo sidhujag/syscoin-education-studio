@@ -136,6 +136,14 @@ creation/coalescing/keyword behavior tests are retired. Current owner history,
 attachment visibility and source withdrawal, signed shared task/brief reads,
 reader provenance and archived decision/brief receipts remain covered.
 
+The uncalled central model-input media projection (`cloud_media.window`,
+`_addressed` and `previews`) and its hosted-only test
+`test_agent_channel_media.Channel.test_hosted_unread_context_requires_tag_even_without_explicit_db`
+are retired. Current signed worker preview requests continue through
+`org_arrival_media.Previews`; participant preview admission, owner uploads,
+exact attachment removal, storage limits and native media fences remain
+unchanged. No persisted media or schema is removed.
+
 The hosted placement planning turn (`org_assembly_review.py`) and its only
 remaining caller, the uncalled central invitation proposal generator
 (`cloud_email_invites.offer/propose`), are removed. Signed independent founder

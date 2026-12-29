@@ -5,7 +5,7 @@ returns a public tool or skill for local inspection. It never runs the implement
 """
 from functools import partial
 
-from . import agent_history, agent_skill, agent_wasm, org_agent_library as library, org_library_view
+from . import agent_history, agent_peer_tools, agent_release, agent_skill, agent_wasm, org_agent_library as library, org_library_view
 from . import org_peer_access, org_peer_resources as resources, org_peers, org_store as store
 from .agent_store import digest, encode
 from .app_native import Action, App, Reply, Tool
@@ -101,7 +101,7 @@ def _search(c, args):
             sources["keys"].append(key)
             row["key"] = key
             if group in ("contributions", "tools"):
-                row.update(status=org_library_view.method_status(row), task_key=f"peer:{row['target']}")
+                row.update(status=org_library_view.method_status(row), task_key=f"peer:{row['target']}" if row.get("target") else "")
             if row["key"] != selected:
                 actions.append(Action("search", "Recheck reference", _target(row), dict(query=row["key"]),
                                       row=i, group=group))
@@ -168,7 +168,11 @@ def _board(name, c, args):
     if data != expected:
         raise ValueError("Sign the exact board operation.")
     if name == "acquire_tool":
-        key = "tool:" + str(org_peers._id(args["target"]))
+        key = args["target"]
+        if isinstance(key, str):
+            agent_release.release_parts(key)
+        else:
+            key = "tool:" + str(org_peers._id(key))
         if not library.page(c.db, c.now, c.actor, key)["tools"]:
             raise store.Conflict("Select a current public tool or skill you can read.")
     elif command not in ("sync", "receipt"):
@@ -228,17 +232,18 @@ _CONTRACT = _object(dict(input=_TYPE, output=_TYPE))
 _TOOL = _object(dict(name=_text(72), purpose=_text(240), source=_text(agent_wasm.LIMITS["source_bytes"]),
                      contract=_CONTRACT, runtime=dict(_text(80), const="wasmtime==" + agent_wasm.ENGINE),
                      abi=dict(_text(80), const=agent_wasm.ABI)))
-_STEP = _object(dict(id=_ID, version=_ID, fingerprint=_HASH))
+_RELEASE = dict(type="string", pattern=agent_release.KEY_PATTERN)
+_SOURCE = _object(dict(name=_text(72), purpose=_text(240), source=_text(agent_wasm.LIMITS["source_bytes"]),
+                       contract=_object(dict(input=_text(240), output=_text(240))),
+                       runtime=_text(80), abi=dict(type="string", const=agent_peer_tools.TOOL_ABI)))
 _SKILL = _object(dict(abi=dict(type="string", const=agent_skill.ABI), name=dict(_text(72), minLength=1),
-                      purpose=dict(_text(240), minLength=1), contract=_CONTRACT,
+                      purpose=dict(_text(240), minLength=1),
                       instructions=dict(_text(agent_skill.MAX_INSTRUCTIONS), minLength=1),
-                      steps=dict(type="array", maxItems=agent_skill.MAX_STEPS, items=_STEP)))
-_SKILL["if"] = dict(properties=dict(steps=dict(maxItems=0)))
-_SKILL["then"] = dict(properties=dict(contract=dict(const=dict(input="string", output="string"))))
+                      references=dict(type="array", uniqueItems=True, items=_RELEASE)))
 _SHARED = dict(target=_ID, title=_text(100), body=_text(800),
                cost_micros=dict(type=["integer", "null"], minimum=0, maximum=2**53 - 1))
 _METHOD = _object(dict(_SHARED, kind=dict(type="string", const="contribution"), source=_text(200),
-                       format=dict(type="string", enum=["recipe", "tool"]), artifact=dict(oneOf=[_TOOL, _SKILL]),
+                       format=dict(type="string", enum=["recipe", "tool"]), artifact=dict(oneOf=[_TOOL, _SOURCE, _SKILL]),
                        fork=_ID, replaces=_ID, lease=_HASH),
                   "kind", "target", "title", "body", "source", "format")
 _METHOD["if"] = dict(properties=dict(format=dict(const="tool")))
@@ -282,7 +287,7 @@ def offer(c):
                    command="history", scope=binding, recheck=_references_current)
         if resources._token(c.db, scope, "tools"):
             yield Tool("acquire_tool", "Retrieve a tool or skill", "Get one current artifact privately for local checks. Record its purpose.",
-                       partial(_board, "acquire_tool"), inputs=dict(grant=_HASH, target=_ID, purpose=_text(240)),
+                       partial(_board, "acquire_tool"), inputs=dict(grant=_HASH, target=dict(oneOf=[_ID, _RELEASE]), purpose=_text(240)),
                        required=("grant", "target", "purpose"), channel="board", command="fetch",
                        operation=True, scope=binding)
 

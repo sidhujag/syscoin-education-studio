@@ -358,14 +358,22 @@ def _view(db, now, user, owner, viewers):
     result = dict(owner=owner,can_invite=owner and bool(viewers),now=now,projects=[])
     for p in db.execute("SELECT * FROM org_community_projects ORDER BY started DESC,id"):
         people = []
-        for row in db.execute("""SELECT * FROM org_community_members WHERE project=%s AND (%s OR identity=%s)
-                               ORDER BY id""", (p["id"],owner,_hash(p["id"],user.email))):
-            if not owner and row["state"] not in ("active","invited"):
-                continue
+        members = [row for row in db.execute("""SELECT * FROM org_community_members WHERE project=%s AND (%s OR identity=%s)
+                               ORDER BY id""", (p["id"],owner,_hash(p["id"],user.email)))
+                   if owner or row["state"] in ("active","invited")]
+        posts = {}
+        if members:
+            # Each already visible invitation has its own bounded post list.
+            # Read these together, without reopening another project's authors.
+            for row in db.execute("""SELECT author,id,kind,body,source,state,reply,ticket,created
+                    FROM org_community_posts WHERE author = ANY(%s::bigint[])
+                    ORDER BY author,id DESC""",([member["id"] for member in members],)):
+                post=dict(row)
+                posts.setdefault(post.pop("author"),[]).append(post)
+        for row in members:
             item = {k:row[k] for k in ("id","revision","state","credit","attempted","stopped",
                                         "completed","first_action","returned")}
-            item["posts"] = [dict(r) for r in db.execute("""SELECT id,kind,body,source,state,reply,ticket,created
-                                  FROM org_community_posts WHERE author=%s ORDER BY id DESC""",(row["id"],))]
+            item["posts"] = posts.get(row["id"],[])
             if not owner and p["kind"]==developers.KIND and row["state"]=="active":
                 item["developer"]=developers.card(db,row,now)
             if not owner and p["kind"]=="es-zksys" and row["state"]=="active" and now<p["started"]+WEEK:

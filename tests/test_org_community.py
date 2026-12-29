@@ -94,6 +94,53 @@ class Community(TestCase):
             self.act(self.b,"join",entry,consent=True)
         self.assertEqual(self.read(self.a)[0]["members"][0]["state"],"declined")
 
+    def test_project_posts_are_grouped_only_for_authorized_invitations(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+        project=self.invite(self.b,kind="general")
+        for person in self.viewers[1:6]:
+            self.invite(person,project)
+        for i,person in enumerate(self.viewers[:5]):
+            self.submit(person,"join",consent=True)
+            self.submit(person,"proposal",body=f"Private first suggestion {i}")
+            self.submit(person,"proposal",body=f"Private newest suggestion {i}")
+        self.submit(self.viewers[4],"withdraw")
+        self.now+=1
+        other=self.invite(self.viewers[6],kind="general")
+        self.submit(self.viewers[6],"join",consent=True)
+        self.submit(self.viewers[6],"proposal",body="Separate invitation only.")
+        def read(user,count):
+            with trace_statements() as statements:
+                result=self.read(user)
+            assert_read_only(statements)
+            posts=[q for q in statements if "FROM org_community_posts WHERE author" in q]
+            self.assertEqual(len(posts),count)
+            return result
+        report={p["id"]:p for p in read(self.a,2)}
+        self.assertEqual(set(report),{project,other})
+        members=report[project]["members"]
+        self.assertEqual(len(members),6)
+        self.assertEqual([len(m["posts"]) for m in members],[2,2,2,2,0,0])
+        self.assertEqual([m["state"] for m in members[-2:]],["withdrawn","invited"])
+        # Independent, one-author lookup is the exact original projection,
+        # including empty, withdrawn, ordered and complete post rows.
+        with store.database(self.path) as db:
+            for p in report.values():
+                self.assertEqual([m["id"] for m in p["members"]],sorted(m["id"] for m in p["members"]))
+                for member in p["members"]:
+                    expected=[dict(r) for r in db.execute("""SELECT id,kind,body,source,state,reply,ticket,created
+                        FROM org_community_posts WHERE author=%s ORDER BY id DESC""",(member["id"],))]
+                    self.assertEqual(member["posts"],expected)
+        viewer=read(self.b,1)
+        self.assertEqual(viewer[0]["members"],[members[0]])
+        self.assertNotIn("evidence",viewer[0])
+        self.assertNotIn("Separate invitation only",str(viewer))
+        self.assertNotIn("suggestion 1",str(viewer))
+        self.assertEqual(read(self.viewers[4],0),[])
+        invited=read(self.viewers[5],1)
+        self.assertEqual(invited[0]["members"],[members[-1]])
+        self.assertEqual(read(self.viewers[7],0),[])
+
     def test_general_project_accepts_exact_external_github_source(self):
         project=self.invite(self.b,kind="general")
         self.invite(self.c,project)

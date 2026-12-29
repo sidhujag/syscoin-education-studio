@@ -657,7 +657,7 @@ def recheck(agent,records,*,current):
                 raise ValueError("The original service result changed or is no longer available.")
         elif kind=="card":
             reply=agent_chat.Client(agent,wire,before_dispatch=current).card(plan["event"])
-            if reply["stamp"]!=record["value"]["stamp"]:
+            if _compact(plan,reply)!=record["value"]:
                 raise ValueError("The original card changed.")
         elif kind=="contacts":
             reply=agent_chat.Client(agent,wire,before_dispatch=current).contacts(

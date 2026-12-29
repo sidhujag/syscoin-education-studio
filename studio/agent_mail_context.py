@@ -380,7 +380,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
     def page(query):
         reply = agent_arrival.call(agent,"poll",query,transport)
         data = reply["result"]
-        if (reply["state"]!="placed" or not isinstance(data,dict) or set(data)!={"page","check"}
+        if (reply["state"]!="placed" or reply["member"]!=seat or not isinstance(data,dict) or set(data)!={"page","check"}
                 or not isinstance(data["page"],dict) or len(encode(data["page"]).encode())>54000
                 or data["check"]!=digest([source,query["lookup"],data["page"]])):
             raise ValueError("Check the private Studio page.")
@@ -472,6 +472,16 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
         def selected(db, target=None):
             return (not pushed or pushed.current(db)) and current(db, target)
 
+        def verify_source():
+            if check and not local_check:
+                # The shared-page read also verifies the exact question and
+                # all its current media descriptors in one Studio transaction.
+                if page(query)["check"] != check:
+                    raise ValueError("Check the current shared source.")
+            elif attachments:
+                agent_mail_media.recheck(agent,transport,msg,seat)
+            return True
+
         with agent.store() as db:
             local_memory=bool(memory.settings(db)) and (not check or local_check)
         offer = _Mail(methods,{},{},0,0,digest([key,check]),media="media" in msg,channel=channel,
@@ -484,7 +494,9 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
                                request_id=request,now=agent_local.now(),route=choice["route"],
                                effort=choice["effort"],context="private",personal=offer,
                                before_send=selected,memory=frame,
-                               owner_control="resources" in methods or "apps" in methods,**attachments)
+                               owner_control="resources" in methods or "apps" in methods,
+                               verify_source=verify_source if attachments or check and not local_check else None,
+                               **attachments)
         if receipt["state"]!="completed":
             return result(receipt["state"],block=receipt["state"]=="failed")
     # A read can inform *whether* to act. The service proposal is generated

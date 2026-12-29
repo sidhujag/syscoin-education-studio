@@ -1046,6 +1046,7 @@ class Iterative(agent_local.Personal):
                 public=None
             elif state!="ready":
                 raise _Wait("held","Check the exact original public canonical visual.")
+        verify_source=None
         if studio_records:
             def studio_current(db):
                 try:
@@ -1053,8 +1054,11 @@ class Iterative(agent_local.Personal):
                     return _studio_records(db,row,config,state["route"])==studio_records
                 except (_Wait,KeyError,ValueError,TypeError):
                     return False
-            try:
+            def verify_source():
                 studio_turn.recheck(self.agent,studio_records,current=studio_current)
+                return True
+            try:
+                verify_source()
             except (OSError,ValueError,KeyError,TypeError):
                 raise _Wait("held","Check current Studio access before using the original result.") from None
         with self.agent.store(write=True) as db:
@@ -1075,7 +1079,8 @@ class Iterative(agent_local.Personal):
             with database(self.agent.path, detached=True) as db:
                 receipt = ai.infer(db, self.agent.actor, prompt, objective=self.objective, request_id=step.key,
                     route=route, effort=effort, now=agent_local.now(), context="private",
-                    personal=choices, goal=self.goal, before_send=authorized, public_visuals=visuals)
+                    personal=choices, goal=self.goal, before_send=authorized, public_visuals=visuals,
+                    verify_source=verify_source)
         if receipt["state"]=="held" and receipt.get("usage_ref") is None and page and row["step"]==0:
             with self.agent.store() as db:
                 self._check_wake(db,config,page)

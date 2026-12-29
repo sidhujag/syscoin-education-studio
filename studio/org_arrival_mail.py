@@ -4,6 +4,9 @@ The exchange owns authentication and the write transaction. Mail is never a
 decision, a task result or a request for the workspace to pay for inference.
 """
 
+from contextlib import nullcontext
+from itertools import chain
+
 from . import org_roster
 from . import org_chat, org_chat_sources, org_delivery, org_replies, org_review_links
 from . import org_store as store
@@ -455,7 +458,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
                 ({wants} OR NOT({explicit})) AND {_mode_sql(peer_identity,'%s')}='blocked'"""
             preference_args+=(applicant["identity"],)
         args=(*preference_args,*args)
-    rows = db.execute(f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
+    statement = f"""SELECT e.id, e.member_id AS sender, e.title AS subject, e.body,
                e.kind, e.reply_to, l.thread, {requested} AS requested, {posted} AS posted,
                {quiet} AS quiet, {blocked} AS blocked
           FROM org_events e JOIN org_chat_log l ON l.event_id=e.id
@@ -469,38 +472,44 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
           AND NOT EXISTS(SELECT 1 FROM org_chat_answers a WHERE a.message=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_events a WHERE a.reply_to=e.id
               AND a.kind='handoff' AND a.member_id=e.peer_id AND a.peer_id=e.member_id)
-          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}""", args)
+          {extra} ORDER BY {"e.id" if replay_after is not None else "e.member_id!='owner',quiet,blocked,requested DESC,e.id"}"""
     direct = []
     private = False
-    for row in rows:
-        item = dict(row)
-        owner = row["sender"] == "owner"
-        if item.pop("thread") != ("dm:"+actor if owner else org_chat.pair(actor, row["sender"])):
-            continue
-        if row["sender"] == actor:
-            continue
-        if not _current(db, now, row["id"], row["reply_to"]):
-            continue
-        try:
-            _text(item["body"], 1200)
-            _text(item["subject"], 125, optional=True)
-        except ValueError:
-            continue
-        if replay_after is not None and owner and not media:
-            from . import org_arrival_media
-            if org_arrival_media._marked(db,[item["id"]]):
+    exact = event is not None or candidates is not None
+    # Exact replies already have a bounded candidate set. Broad polling and
+    # replay use the same ordered query, but fetch only the next visible-page
+    # batch instead of buffering the whole unread backlog's message bodies.
+    with (nullcontext(db.execute(statement, args)) if exact else db.stream(statement, args)) as cursor:
+        rows = cursor if exact else chain.from_iterable(iter(lambda: cursor.fetchmany(limit or _PAGE), []))
+        for row in rows:
+            item = dict(row)
+            owner = row["sender"] == "owner"
+            if item.pop("thread") != ("dm:"+actor if owner else org_chat.pair(actor, row["sender"])):
                 continue
-        private |= owner
-        # A signed FYI explicitly declines a reply. A hosted handoff without
-        # a request route (e.g. onboarding) can still be answered by hand.
-        needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
-        blocked = item.pop("blocked")
-        item["can_reply"] = owner or bool(not blocked and not row["reply_to"] and (needs_reply or not signed))
-        if not owner and item["can_reply"] and (not needs_reply or quiet):
-            item["manual_only"] = True
-        direct.append(item)
-        if len(direct) == limit:
-            break
+            if row["sender"] == actor:
+                continue
+            if not _current(db, now, row["id"], row["reply_to"]):
+                continue
+            try:
+                _text(item["body"], 1200)
+                _text(item["subject"], 125, optional=True)
+            except ValueError:
+                continue
+            if replay_after is not None and owner and not media:
+                from . import org_arrival_media
+                if org_arrival_media._marked(db,[item["id"]]):
+                    continue
+            private |= owner
+            # A signed FYI explicitly declines a reply. A hosted handoff without
+            # a request route (e.g. onboarding) can still be answered by hand.
+            needs_reply, signed,quiet = item.pop("requested"), item.pop("posted"),item.pop("quiet")
+            blocked = item.pop("blocked")
+            item["can_reply"] = owner or bool(not blocked and not row["reply_to"] and (needs_reply or not signed))
+            if not owner and item["can_reply"] and (not needs_reply or quiet):
+                item["manual_only"] = True
+            direct.append(item)
+            if len(direct) == limit:
+                break
     if private:
         if media:
             media.bind(db, applicant, direct)

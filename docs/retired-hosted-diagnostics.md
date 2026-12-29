@@ -22,7 +22,7 @@ helpers and hosted brief re-wake scheduler are removed. The portable relay
 send/read/acknowledgment, shared explicit routes, and old receipt/source
 checks are unchanged.
 
-A few mixed modules retain the current assertions but remove only calls to the old clean-start/hosted executor, e.g. `test_studio_apps`, `test_app_native`, `test_org_people`, `test_org_portraits`, `test_agent_postgres`, and `test_peer_participation`. The replacement signed founder, SDK, app receipt, owner scope, payment, history, and local storage tests must pass in the current implementation. The original checks remain exactly in the earlier revision.
+A few mixed modules retain the current assertions but remove only calls to the old clean-start/hosted executor, e.g. `test_studio_apps`, `test_app_native`, `test_org_people`, `test_org_portraits`, the former `test_agent_postgres` and `test_peer_participation`. The replacement signed founder, SDK, app receipt, owner scope, payment, history, and local storage tests must pass in the current implementation. The original checks remain exactly in the earlier revision.
 
 
 `test_org_readers.ReaderTests`: archived old centrally scheduled simulated reader turn, continuation and recall tests: `test_blind_reading_is_one_task_and_retains_its_label`, `test_every_member_has_ordinary_context_and_can_request_tools`, `test_invited_reader_can_inspect_story_update_or_return_responsibility`, `test_passing_on_a_split_review_stops_continuation_until_new_owner_mail`, `test_runtime_recall_acknowledgement_and_disengagement_through_restart`. Pure reaction claims, fictional labeling, historical reader result summaries, project and attachment ACL checks remain.
@@ -39,7 +39,7 @@ The following former hosted-response cases have been archived; current shared ch
 
 - `test_agent_tool_regressions.HostedReplacement`: scripted central demonstration retired, actual local Wasm replacement/evaluation, source contracts, limits, signed review and restart tests remain in `Replacement`.
 - `test_adaptive_developer_pilot.py`, `test_developer_fortnight.py`, `test_developer_outcomes.Cohorts.test_aster_adopts_then_rejects_a_failed_independent_repeat`: removed preset centrally scheduled curriculum/demonstration. The actual local signed sample artifact, consent, receipt verification, denominator, withdrawal and study approval tests remain in `test_developer_outcomes`.
-- `test_team_pilot.py`, `test_team_measurement.py`, `test_team_postgres.py`: removed old fixed demonstration scripts. The actual agent-owned mission/cost, signed cooperation, durable receipt, no retry on ambiguity, and encrypted personal store remain tested in `test_agent_mission`, `test_agent_cooperation`, `test_agent_cooperation_delivery`, and `test_agent_postgres`.
+- `test_team_pilot.py`, `test_team_measurement.py`, `test_team_postgres.py`: removed old fixed demonstration scripts. Current checks cover agent-owned costs, signed cooperation and ambiguous receipts in `test_agent_mission`, `test_agent_cooperation` and `test_agent_cooperation_delivery`. See `test_agent_slots` for personal SQLite recovery.
 
 - `test_org_pods`: explicitly archived central hosted-only method(s): `test_worker_reuses_the_executor_without_reusing_another_members_context`. Pure current/old receipt readers and signed placement tests remain.
 

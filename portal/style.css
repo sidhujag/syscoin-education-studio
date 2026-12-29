@@ -550,13 +550,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #inspection-report p{margin:0 0 9px}
 #inspection-report .inspection-note{color:#eccb85}
 #inspection-report strong{color:var(--fg);font-size:14px}
-#profile-standing .repair-link{display:block;min-height:44px;width:100%;margin-top:8px;text-align:left;color:var(--mint)}
-.repair-result{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;padding-block:12px;border-bottom:1px solid var(--hair)}
-.repair-result :is(strong,.derived){grid-column:1/-1}
-.repair-result code{overflow-wrap:anywhere;font-size:13px}
-.repair-cases{display:grid;gap:10px}
-.repair-cases .learn-fields{align-items:end}
-@media(max-width:450px){.repair-cases .learn-fields{grid-template-columns:1fr}}
 .preference-fields{display:grid;grid-template-columns:1.35fr 1fr;gap:7px}
 .preference-fields select{display:block;margin-top:4px;padding:8px 3px;min-height:40px}
 #recall-hint{display:block;margin:7px 0}
@@ -1306,7 +1299,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .review-editor .review-body{padding:var(--inset);min-height:min(120px,40dvh);overflow:auto;overscroll-behavior:auto;scroll-padding:8px}
 .review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
 .review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
-.repair-review .learn-message:focus-visible{outline-offset:-2px}
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}
 .review-body>p,.review-body>small{display:block;margin:8px 0}

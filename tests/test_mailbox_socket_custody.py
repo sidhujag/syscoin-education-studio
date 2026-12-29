@@ -13,8 +13,8 @@ from tests.test_agent_hiring import PARENT
 
 
 class SocketCustody(TestCase):
-    def exercise(self, change, postgres=False):
-        f = fixtures.PostgresSent() if postgres else fixtures.Mailbox()
+    def exercise(self, change, reopened=False):
+        f = fixtures.ReopenedSent() if reopened else fixtures.Mailbox()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.configure()
@@ -105,19 +105,19 @@ class SocketCustody(TestCase):
     def test_old_active_socket_cannot_retire_replacement(self): self.exercise("active_reissue")
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_stopped_mailbox_does_not_reconnect_postgres(self): self.exercise("stop",True)
+    def test_stopped_mailbox_does_not_reconnect_reopened(self): self.exercise("stop",True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_reissued_same_key_requires_new_snapshot_postgres(self): self.exercise("reissue",True)
+    def test_reissued_same_key_requires_new_snapshot_reopened(self): self.exercise("reissue",True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_current_mailbox_reconnects_on_fresh_sync_postgres(self): self.exercise(None,True)
+    def test_current_mailbox_reconnects_on_fresh_sync_reopened(self): self.exercise(None,True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_old_active_socket_cannot_retire_replacement_postgres(self): self.exercise("active_reissue",True)
+    def test_old_active_socket_cannot_retire_replacement_reopened(self): self.exercise("active_reissue",True)
 
-    def queued(self, change, postgres=False):
-        f = fixtures.PostgresSent() if postgres else fixtures.Mailbox()
+    def queued(self, change, reopened=False):
+        f = fixtures.ReopenedSent() if reopened else fixtures.Mailbox()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.configure()
@@ -194,24 +194,24 @@ class SocketCustody(TestCase):
     def test_first_queued_current(self): self.queued(None)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_first_queued_stop_postgres(self): self.queued("stop",True)
+    def test_first_queued_stop_reopened(self): self.queued("stop",True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_first_queued_same_key_reissue_postgres(self): self.queued("reissue",True)
+    def test_first_queued_same_key_reissue_reopened(self): self.queued("reissue",True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_first_queued_cancel_postgres(self): self.queued("cancel",True)
+    def test_first_queued_cancel_reopened(self): self.queued("cancel",True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_first_queued_current_postgres(self): self.queued(None,True)
+    def test_first_queued_current_reopened(self): self.queued(None,True)
 
     def test_first_queued_timeout(self): self.queued("timeout")
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_first_queued_timeout_postgres(self): self.queued("timeout",True)
+    def test_first_queued_timeout_reopened(self): self.queued("timeout",True)
 
-    def no_async_gap(self,postgres=False,reissue=False):
-        f = fixtures.PostgresSent() if postgres else fixtures.Mailbox()
+    def no_async_gap(self,reopened=False,reissue=False):
+        f = fixtures.ReopenedSent() if reopened else fixtures.Mailbox()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.configure()
@@ -254,16 +254,16 @@ class SocketCustody(TestCase):
     def test_no_async_result_delivery_gap(self): self.no_async_gap()
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_no_async_result_delivery_gap_postgres(self): self.no_async_gap(True)
+    def test_no_async_result_delivery_gap_reopened(self): self.no_async_gap(True)
 
     def test_no_async_result_delivery_gap_reissue(self): self.no_async_gap(reissue=True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-    def test_no_async_result_delivery_gap_reissue_postgres(self): self.no_async_gap(True,True)
+    def test_no_async_result_delivery_gap_reissue_reopened(self): self.no_async_gap(True,True)
 
     @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
     def test_locked_slot_rejects_admission_without_blocking_signed_io_or_shutdown(self):
-        f=fixtures.PostgresSent()
+        f=fixtures.ReopenedSent()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.configure()

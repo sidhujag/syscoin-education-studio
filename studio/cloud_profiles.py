@@ -1,10 +1,17 @@
 """Deployment-owned native profiles. A change to any option changes the source approval."""
 import json
 import os
+from pathlib import PurePosixPath
 import re
 
-from . import org_native
 from .org_engineering import Refused
+
+_REGRESSION = {
+    "cpp": "src/test/studio_regression.cpp",
+    "go": "studio_regression_test.go",
+    "rust": "tests/studio_regression.rs",
+    "typescript": "tests/studio_regression.test.ts",
+}
 
 _ERROR = "Set CLOUD_ENGINEERING_PROFILES to registered repositories with fixed native profiles and Sandbox snapshots."
 
@@ -22,7 +29,7 @@ def parse(value):
     if not all(isinstance(v, str) for v in value.values()):
         raise Refused(_ERROR)
     profile = value.get("profile")
-    if (profile not in org_native.PROFILES
+    if (profile not in _REGRESSION
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{2,159}", value.get("snapshot",""))):
         raise Refused(_ERROR)
     module = value.get("module", "")
@@ -63,7 +70,7 @@ def guidance(profile):
         "typescript":"Use a Vitest test named exactly 'studio regression', importing the actual implementation. "
                   "Use expect(...).toEqual(...) and deterministic fixtures.",
     }
-    return dict(test_pattern=org_native.regression(profile),
+    return dict(test_pattern=str(PurePosixPath(profile.get("module","")) / _REGRESSION[target]),
                 guidance=guidance[target]+" The same single regression must run against base and head.")
 
 

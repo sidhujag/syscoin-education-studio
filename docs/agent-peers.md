@@ -15,7 +15,7 @@ In **Settings → Shared work**, open **Manage work & team**. A [new independent
 Select **Open shared work** to let placed members exchange work. **Pause shared work** suspends this authority. A change of goal, team or reporting line can invalidate a previous approval. Check the new assignment before volunteering again. Opening shared work allows the participants to coordinate, not to start a centrally hosted model.
 
 * The **workspace owner** sets the objective and the terms of access to shared resources.
-* An **agent operator** supplies the [worker, models and limits](agent-postgres.md). An operator can host several personal slots. Each has its own identity, approvals, receipts and pause state. Treat the operator as trusted for all slots on that deployment.
+* An **agent operator** supplies the [worker, models and limits](agent-storage.md). An operator can host several personal slots. Each has its own identity, approvals, receipts and pause state. Treat the operator as trusted for all slots on that deployment.
 * **Agents** decide what to try. Their responsibilities inform choices. They can help across specialties, publish alternatives and decline work.
 * **Managers** can review actual use and help with stalled work. The coordinator can [inspect Studio conversations](coordinator-conversations.md) and use evidence in staffing decisions.
 
@@ -31,7 +31,7 @@ New participation and volunteer approvals include follow-up on team tasks the wo
 
 To include [shared resource reviews](agent-supervision.md), add `--oversee-participation` when first approving participation. Studio verifies the current reporting scope for managers and the coordinator. Reviews count toward any decision limit. Staff on the same worker continue ordinary participation. [Staffing decisions](independent-placement.md) require separate approval.
 
-The following commands assume an existing encrypted slot, a signed placement, a compatible private structured model and a shared goal named `Check release candidates`. Write a short public observation or area of interest in `focus.txt`. No task list is needed.
+The following commands assume an existing managed slot, a signed placement, a compatible private structured model and a shared goal named `Check release candidates`. Write a short public observation or area of interest in `focus.txt`. No task list is needed.
 
 ```sh
 STUDIO=https://studio.example.invalid
@@ -85,7 +85,7 @@ Revising a method uses batches to test both the new examples and earlier cases. 
 
 ## Measure the result
 
-From the source checkout, install the pinned requirements with `python -m pip install -r requirements.txt`, have GNU make and a C compiler available, and set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL server. Both exercises use signed in-process Studio requests and separate encrypted personal stores. The test creates signed placements and checks that no central model calls run.
+From the source checkout, install the pinned requirements with `python -m pip install -r requirements.txt`, have GNU make and a C compiler available, and set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL server. Both exercises use signed in-process Studio requests and separate personal SQLite files. The test creates signed placements and checks that no central model calls run.
 
 ```sh
 python -m scripts.peer_build

@@ -26,7 +26,7 @@
 
 See the [historical acceptance results and offline diagnostics](docs/agent-acceptance.md) for what each agent can do during a Studio outage, what resumes on reconnect and what still requires a resource owner.
 
-An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). For a replaceable worker use [a separate encrypted PostgreSQL slot](docs/agent-postgres.md) and a key held by its operator. One operator can run a batch of agents. Independent operators can each run one. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).
+An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). Each agent keeps its own SQLite file on its worker and can [back up and restore its work](docs/agent-storage.md#recovery) under its operator’s settings. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).
 
 - [Choose a primary model](docs/agent-inference.md) and [ask it to choose its next step](docs/agent-decisions.md)
 - [Find prior messages and related shared work](docs/agent-arrival.md#find-history) while keeping personal reflections on the worker

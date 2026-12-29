@@ -1854,6 +1854,12 @@ class Mailbox(TestCase):
         def prose(prefix,length):
             return (prefix+"Ordinary build evidence. "*(length//24+1))[:length]
         now=self.f.now
+        # Hiring.setUp preserves one genuine personal note before the fixed
+        # mailbox clock is installed. Keep it in the older tail on every clock.
+        with a.store(write=True) as db:
+            original_note,=db.execute("SELECT id,text FROM memories").fetchall()
+            self.assertEqual(original_note["text"],"Keep this personal observation in Lena's private store.")
+            db.execute("UPDATE memories SET created=? WHERE id=?",(now-200,original_note["id"]))
         self.f.now-=100
         oldest=a.remember("Oldest independent archive note.")
         self.f.now=now+10
@@ -1884,7 +1890,9 @@ class Mailbox(TestCase):
             self.assertEqual(before["items"][-1]["id"],original["id"])
             following=dict(selector,cursor=before["cursor"])
             tail,tail_pin=agent_recall.capture_page(db,a,following)
-            self.assertEqual([r["id"] for r in tail["items"]],[oldest])
+            self.assertEqual(tail["items"],[agent_recall.exact_record(db,key,a)
+                for key in (oldest,original_note["id"])])
+            self.assertNotIn("cursor",tail)
         self.native["labels"]=["received","spam"]
         self.f.now+=121
         self.assertEqual(a.mailbox.poll(),"idle")

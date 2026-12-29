@@ -2,9 +2,8 @@
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
-import os
 import sqlite3
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cloud, agent_local, agent_models, agent_worker
@@ -13,7 +12,7 @@ from tests.test_agent_cli_person import PersonChecks
 
 
 class Local(TestCase):
-    postgres = False
+    hosted = False
 
     def setUp(self):
         PersonChecks.setUp(self)
@@ -42,7 +41,7 @@ class Local(TestCase):
         self.assertTrue(all(tuple(row) == ("local:extractive", "completed", 1, 0) for row in rows))
 
     def run_batch(self, names):
-        if self.postgres:
+        if self.hosted:
             return list(self.fleet.tick(names, steps=1).values())
         out, err = StringIO(), StringIO()
         with patch.object(agent_cloud, "deployment", return_value=nullcontext(self.fleet)), \
@@ -133,13 +132,12 @@ class Local(TestCase):
         self.assertEqual(self.run_batch(order), ["idle", "check slot", "completed", "idle", "idle"])
         for name, count in (("first", 2), ("hold", 2), ("paused", 1), ("last", 1)):
             self.check_receipts(name, count)
-        if self.postgres:
+        if self.hosted:
             with self.assertRaises(FileNotFoundError):
                 Agent(self.fleet.slot("missing"))
         else:
             self.assertFalse(self.fleet.slot("missing").exists())
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL")
-class Postgres(Local):
-    postgres = True
+class Hosted(Local):
+    hosted = True

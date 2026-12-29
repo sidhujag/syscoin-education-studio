@@ -16,15 +16,19 @@ const icon=name=>pathIcon(icons[name]);
 // a shortcut. The caller still opens the exact current, permitted record.
 export function linkReferences(body,open){
   // The title bound counts codepoints, just like the source title.
-  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)(?: · Revision [1-9]\d{0,9})?$/gmu;
+  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/gmu;
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;
     let offset=0;
     for(const match of value.matchAll(pattern)){
+      // Published notes and field reports have no revision suffix. Any
+      // such ending belongs to their authored title, not citation metadata.
+      const title=match[2]+(/^(?:knowledge|report):/.test(match[1])?(match[3]||""):"");
+      if([...title].length>240)continue;
       const b=button("",()=>open(match[1]),"kb-link");
       b.title=match[0];b.ariaLabel="Open knowledge · "+match[0];
-      b.append(icon("book"),node("span","",match[2]));
+      b.append(icon("book"),node("span","",title));
       content.push(value.slice(offset,match.index),b);
       offset=match.index+match[0].length;
     }
@@ -386,8 +390,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(!valid()||request!==pick||request.signal.aborted)return;
       const lost=[403,404,409].includes(e.status);
       if(lost){present(from,null);target=null;}
-      detail.replaceChildren(node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),
-        button(lost?"Refresh results":"Try again",()=>lost?load():inspect(id,from)));
+      const retry=button(lost?"Refresh results":"Try again",()=>lost?load(false,null,retry):inspect(id,from));
+      detail.replaceChildren(node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),retry);
     }
   }
   function card(item,page){
@@ -471,7 +475,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const initial=append?before:saved?.path?.[0];
     if(initial)params.before=initial;
     const oldKey=key;
-    more.hidden=true;showProgress(status,"Searching…","Still searching…");
+    more.hidden=true;showProgress(status,"Searching…","Still searching…",{updateSlow:update=>{
+      // Record pending reader motion before the delayed label changes.
+      // WebKit may synchronously move its anchor when the label reflows.
+      observe();update();
+      if(paging&&ownsFocus()&&request===read&&valid())prior=sample();
+    }});
     // Paging or an explicit Retry removes its launcher while loading. Park
     // only that focus so a deliberate move elsewhere supersedes the handoff.
     if(pagingFocus){
@@ -509,7 +518,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     let transferring=false;
     const settled=()=>{transferring=false;};
     const observe=()=>{
-      if(!paging||!ownsFocus()||request!==read||!valid())return;
+      if(!(paging||firstRetry&&transferring)||!ownsFocus()||request!==read||!valid())return;
       const next=sample();
       if(next.layout!==prior.layout)transferring=false;
       else if(next.browser!==prior.browser||next.results!==prior.results){
@@ -526,15 +535,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }
       prior=next;
     };
-    if(paging){box.addEventListener("scroll",observe,true);window.addEventListener("resize",observe);}
+    if(firstRetry||paging){box.addEventListener("scroll",observe,true);window.addEventListener("resize",observe);}
     const preserveViewport=()=>{
       observe();
       const motion=reader?.snapshot()===status;
-      return paging?ownsFocus()&&(!wasVisible||motion||moved):motion;
+      return paging?ownsFocus()&&(!wasVisible||motion||moved):motion||firstRetry&&moved&&ownsFocus();
     };
     // Native dialog close clears scroll and briefly blurs this same status
-    // before it is reopened as a modal. Transfer only an owned pending page.
-    const transfer=paging?setup=>{
+    // before it is reopened as a modal. Transfer only an owned pending page
+    // or first-page recovery, retaining any real motion witnessed before it.
+    const transfer=firstRetry||paging?setup=>{
       if(request!==read||!valid()||!ownsFocus())return setup();
       const keep=preserveViewport(),position=sample();relocating=true;
       try{return setup();}
@@ -636,7 +646,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       reader?.close();status.removeEventListener("blur",releasePaging);
       if(readerTransfer?.move===transfer)readerTransfer=null;
       scroll.removeEventListener("scrollend",settled);
-      if(paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
+      if(firstRetry||paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
   }
   function filter(value){

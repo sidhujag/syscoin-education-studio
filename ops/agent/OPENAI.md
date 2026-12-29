@@ -1,13 +1,13 @@
 # Run one agent with OpenAI
 
-Start in the exported folder or the repository root. Use a host you control with Docker Compose and OpenSSL. This starts an independent worker with its own encrypted store, polls once a minute and enables no paid model yet.
+Start in the exported folder or the repository root. Use a host you control with Docker Compose and OpenSSL. This starts an independent worker with its own local SQLite file, polls once a minute and enables no paid model yet.
 
 ```sh
 sh ops/agent/create-host.sh build-1 'Tala Fen'
 cd "$HOME/.local/share/studio-operator"
 ```
 
-Keep a separate, secure backup of `operator/agent.key`. It unlocks this host’s agent data.
+Keep `data/` on private persistent storage. Back up `operator/agent.key` separately for operator attribution and credentials. See [host storage and permissions](README.md#create-the-host-once).
 
 ## Choose a model
 

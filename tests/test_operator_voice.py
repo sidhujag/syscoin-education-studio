@@ -27,8 +27,8 @@ class OperatorVoice(TestCase):
         self.service=f.service
         f.configured=False
         self.service.config.model=""
-        self.service.vault.for_sector.side_effect=AssertionError("Never use the vault route")
-        self.addCleanup(self.service.vault.for_sector.assert_not_called)
+        self.service.vault.read.side_effect=AssertionError("Never use the vault route")
+        self.addCleanup(self.service.vault.read.assert_not_called)
         hosted=self.enterContext(patch.object(voice.client_live,"sdk",side_effect=AssertionError("Never call hosted SDK")))
         self.addCleanup(hosted.assert_not_called)
         self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="synthetic"))

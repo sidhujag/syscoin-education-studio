@@ -1,11 +1,11 @@
 """Built-in offline ranking matches canonical text without rewriting evidence."""
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_inference, agent_local, agent_models, agent_store, source_ref
 from studio.agent import Agent
 
@@ -13,13 +13,12 @@ from studio.agent import Agent
 class CanonicalRanking:
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        if self.postgres:
+        if self.hosted:
             from secrets import token_bytes
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
+            from studio.agent_store import Slot
+            directory = operator_directory(self)
             key = token_bytes(32)
-            self.path = lambda name: Postgres(pool, name, key)
+            self.path = lambda name: Slot(directory, name, key)
         else:
             self.path = lambda name: self.root / name
         self.agent = Agent.create(self.path("worker"), "Builder")
@@ -164,9 +163,8 @@ class CanonicalRanking:
 
 
 class Local(CanonicalRanking, TestCase):
-    postgres = False
+    hosted = False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-class Postgres(CanonicalRanking, TestCase):
-    postgres = True
+class Hosted(CanonicalRanking, TestCase):
+    hosted = True

@@ -1,8 +1,9 @@
-"""Local assigned mailbox: real sealed-slot fixture, synthetic provider transport."""
+"""Local assigned mailbox: real operator directory, synthetic provider transport."""
 import os
 from unittest import TestCase, skipUnless
 from unittest.mock import MagicMock, patch
 
+from studio.agent_store import Slot
 from studio import agent_mailbox as local, agent_cloud, client_agentmail as org_mail, client_mail, agent_local
 from tests.activity_fixture import register_activity_drains, track_activity_reporters
 from tests.borrowed_fixture import setup_fixture
@@ -35,9 +36,9 @@ class Mailbox(TestCase):
         self.native=None
         self.enterContext(patch.object(org_mail,"_request",side_effect=self.provider))
         self.enterContext(patch.object(agent_local,"now",side_effect=lambda:self.f.now))
-        # The cold-pool suite replaces the personal store before its first tick.
+        # Follow activity through a cold reopen of the same operator directory.
         track_activity_reporters(self,owns=lambda agent:
-            getattr(agent.path,"_pool",None) is self.f.f.personal)
+            isinstance(agent.path,Slot) and agent.path.file.parent==self.f.f.personal)
 
     def provider(self,host,key,path,*,params=None,body=None,before_send=None,before_read=None):
         self.assertEqual(host,org_mail.HOST)
@@ -333,7 +334,7 @@ class Mailbox(TestCase):
                 return rows,pins,pending,retained,len(ticks)
         with self.agent.store(write=True) as db:
             self.assertTrue(installed(db))
-            db.execute("DROP INDEX "+name)  # Existing indexless encrypted store.
+            db.execute("DROP INDEX "+name)  # Existing indexless private store.
             policy=local._policy(db)
             mailbox,generation=local._mailbox(policy),policy["permission"]
             def row(i,mailbox=mailbox,generation=generation,*,withdrawn=False):
@@ -1773,29 +1774,17 @@ class Mailbox(TestCase):
 
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL")
-class PostgresSent(TestCase):
+class ReopenedSent(TestCase):
     def setUp(self):
         from studio.agent import Agent
-        from studio.pg_store import Pool
         from tests.test_agent_hiring import PARENT
         Mailbox.setUp(self)
-        # The common fixture now already uses a real sealed PostgreSQL slot.
-        # This second suite exercises a cold pool on the same encrypted
-        # schema and original operator key, not a fake Pool shim.
         hiring=self.f.f
-        previous=hiring.personal
-        with previous.connection() as pg:
-            schema,=pg.execute("SELECT current_schema()").fetchone()
-        fresh=Pool(previous.fixture_dsn,schema=schema)
-        fresh.fixture_dsn=previous.fixture_dsn
-        self.addCleanup(fresh.close)
         register_activity_drains(self)
         identity=self.agent.identity
-        hiring.personal=fresh
-        hiring.fleet=agent_cloud.Fleet(fresh,hiring.key)
+        hiring.fleet=agent_cloud.Fleet(hiring.personal,hiring.key)
         self.agent=self.f.agent=hiring.agent=Agent(hiring.fleet.slot(PARENT))
         self.assertEqual(self.agent.identity,identity)
-        previous.close()
 
     provider=Mailbox.provider
     configure=Mailbox.configure

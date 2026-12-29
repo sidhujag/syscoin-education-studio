@@ -242,10 +242,13 @@ class AssemblyCount(TestCase):
         indexed=cpu_previews(True)
         with w.db(write=True) as db:
             db.execute("DROP INDEX org_peer_cpu_actor")
+            db.execute("DROP INDEX org_peer_cpu_actor_binding")
         self.assertEqual(cpu_previews(False),indexed)
         with w.db(write=True) as db:
             self.assertFalse(index_exists(db,"org_peer_cpu_actor"))
+            self.assertFalse(index_exists(db,"org_peer_cpu_actor_binding"))
             db.execute("CREATE INDEX org_peer_cpu_actor ON org_peer_cpu_grants(actor,id)")
+            db.execute("CREATE INDEX org_peer_cpu_actor_binding ON org_peer_cpu_grants(actor,binding,id)")
 
 
         # Older restored snapshots can have an active reader classification.

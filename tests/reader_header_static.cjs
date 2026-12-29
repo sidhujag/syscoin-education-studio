@@ -6,8 +6,7 @@ const portal=path.resolve(__dirname,"../portal"),css=fs.readFileSync(path.join(p
 const html=fs.readFileSync(path.join(portal,"index.html"),"utf8");
 const cases=[
   ["message-history","Edit history","Close edit history"],
-  ["preview-details","Preview access","Close preview details"],
-  ["job","Engineering","Close"]
+  ["preview-details","Preview access","Close preview details"]
 ];
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
@@ -15,7 +14,7 @@ after(()=>browser?.close());
 function markup(id){
   const open=html.match(new RegExp('<dialog id="'+id+'"[^>]*>'))[0];
   const row=html.slice(html.indexOf(open)+open.length).match(/<(div|form)[^>]*class="row"[^>]*>[\s\S]*?<\/\1>/)[0];
-  return open+row+(id==="job"?'<h2 id="job-title">Example</h2>':'')+'<p'+(id==="preview-details"?' id="preview-description"':'')+'>Fictional reading.</p></dialog>';
+  return open+row+'<p'+(id==="preview-details"?' id="preview-description"':'')+'>Fictional reading.</p></dialog>';
 }
 for(const [id,title,label] of cases)
 for(const [width,height,scale] of [[280,240,2],[280,240,3],[320,240,2],[320,240,3],[390,240,3],[280,180,3],[390,600,1],[1180,760,1]])

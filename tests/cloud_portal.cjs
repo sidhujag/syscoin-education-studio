@@ -41756,14 +41756,46 @@ test("Team masthead · enlarged identity, navigation and activity at "+width+"×
     for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
   });
   assert.equal(await p.textContent("#account"),user.email+" · "+user.role);
+  // A DOM Range includes font ascent/descent beyond the painted glyphs.
+  // Compare the actual account ink with the same text at the same geometry
+  // without ancestor clipping or overlapping controls, not with its font box.
+  const account=p.locator("#account"),snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  const geometry=await account.evaluate(el=>{
+    const box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
+    const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
+    const originalBox=box(),originalLines=lines(),originals=[];
+    const hit=originalLines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    for(let node=el;node&&node!==document.body;node=node.parentElement){
+      originals.push(node.style.cssText);
+      Object.assign(node.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
+    }
+    Object.assign(el.style,{position:"relative",zIndex:"2147483647"});
+    return {box:originalBox,lines:originalLines,hit,originals,referenceBox:box(),referenceLines:lines()};
+  });
+  const reference=await snap();
+  await account.evaluate(el=>el.style.visibility="hidden");
+  const bare=await snap();
+  await account.evaluate((el,originals)=>{
+    for(let node=el;node&&node!==document.body;node=node.parentElement)node.style.cssText=originals.shift();
+  },geometry.originals);
+  assert.deepEqual([geometry.referenceBox,geometry.referenceLines],[geometry.box,geometry.lines]);
+  assert.ok(geometry.hit&&geometry.lines.length>0);
+  const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+  restoredRaster(await rasterChange(p,painted,reference));
+  const {left,top,right,bottom}=geometry.box;
+  const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
+  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
   const m=await p.evaluate(()=>{
     const one=s=>document.querySelector(s),box=e=>e.getBoundingClientRect();
     const lines=e=>{const r=new Range();r.selectNodeContents(e);return [...r.getClientRects()];};
     const inside=(a,b)=>a.left>=b.left-1&&a.right<=b.right+1&&a.top>=b.top-1&&a.bottom<=b.bottom+1;
     const words=[...one(".brand").childNodes].filter(n=>n.textContent.trim());
     const account=one("#account"),activity=box(one("#team-working .team-activity"));
-    return {overflow:document.documentElement.scrollWidth-innerWidth,wordLines:words.map(n=>lines(n).length),
-      full:lines(account).every(r=>inside(r,box(account))),context:box(one("#workspace-goal")).top<innerHeight,
+    return {overflow:document.documentElement.scrollWidth-innerWidth,
+      full:lines(account).every(r=>r.left>=box(account).left-1&&r.right<=box(account).right+1),wordLines:words.map(n=>lines(n).length),
+      context:box(one("#workspace-goal")).top<innerHeight,
       portraits:[...document.querySelectorAll("#team-working .avatar")].every(e=>{
         const rects=lines(e);
         return rects.length===1&&inside(rects[0],box(e))&&(rects[0].right<=activity.left||rects[0].bottom<=activity.top);

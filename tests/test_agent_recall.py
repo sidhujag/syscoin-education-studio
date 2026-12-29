@@ -10,7 +10,7 @@ from unittest.mock import patch
 from studio import agent_arrival_mail, agent_local, agent_recall, agent_store, agent_tools, source_ref
 from studio.agent import Agent
 from tests.agent_fixture import operator_directory
-from tests import test_agent_connector, test_agent_decisions, test_arrival_mail
+from tests import test_agent_decisions
 
 
 NOW = 1_800_000_000
@@ -381,6 +381,7 @@ class Recall(TestCase):
         self.assertNotIn(("goals","arguments"), reads)
 
     def test_signed_mail_and_coordinator_work_do_not_create_shadow_history(self):
+        from tests import test_arrival_mail
         mailbox = test_arrival_mail.Mail()
         self.addCleanup(mailbox.doCleanups)
         mailbox.setUp()
@@ -423,6 +424,7 @@ class Recall(TestCase):
         fixture.llama.request.assert_called_once()
 
     def test_connected_personal_work_survives_but_peer_scoped_work_does_not(self):
+        from tests import test_agent_connector
         f = test_agent_connector.Connector()
         self.addCleanup(f.doCleanups)
         f.setUp()
@@ -447,6 +449,7 @@ class Recall(TestCase):
         self.assertNotIn("input", str(items))
 
     def test_studio_selection_revocation_and_its_derived_answer_disappear(self):
+        from tests import test_agent_connector
         f = test_agent_connector.Connector()
         self.addCleanup(f.doCleanups)
         f.setUp()

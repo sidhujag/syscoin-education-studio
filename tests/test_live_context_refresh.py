@@ -74,7 +74,7 @@ class ContextRefresh(IsolatedAsyncioTestCase):
             source_snapshot=snapshot,
             _cfg=SimpleNamespace(live_route="private",origin="fixture"),_record={},api_key="fixture-key",
             _agent=SimpleNamespace(store=lambda:nullcontext(object())),
-            context_fresh=lambda pins:None if frames and phase=="opening" else True)
+            context_fresh=lambda pins:None if len(frames)>=2 and phase=="opening" else True)
         grant.live_context=MethodType(agent_live.Grant.live_context,grant)
         grant.context_access=MethodType(agent_live.Grant.context_access,grant)
         relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=send),None,set(),"session",worker=object())
@@ -85,7 +85,9 @@ class ContextRefresh(IsolatedAsyncioTestCase):
               patch.object(wire,"https",return_value=object()),
               patch.object(agent_live,"_source",return_value=(None,[grant.api_key]))):
             await relay.refresh_context()
-            self.assertEqual(len(frames),1)
+            # Interrupt the first actual record after the header-only frame.
+            self.assertEqual(len(frames),2)
+            self.assertIn(items()[0]["id"],"".join(frames))
             phase="resume"
             if newer:
                 rows.append(update)
@@ -93,9 +95,9 @@ class ContextRefresh(IsolatedAsyncioTestCase):
             if obstacle=="observer":
                 self.assertEqual(observers,2)
             if obstacle and not (newer and obstacle=="sweep"):
-                self.assertEqual(len(frames),1)
+                self.assertEqual(len(frames),2)
             else:
-                self.assertGreater(len(frames),1)
+                self.assertGreater(len(frames),2)
             phase="healthy"
             if not newer:
                 rows.append(update)

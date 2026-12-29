@@ -203,6 +203,7 @@ class SlowShared(TestCase):
         def held(sources,pins=None):
             allowed=access(sources,pins=pins)
             if pins:
+                source_pins.update(pins)
                 checks.append(allowed)
                 if stop!="local" and emitted==1 and not entered.is_set():
                     pause()
@@ -238,7 +239,7 @@ class SlowShared(TestCase):
                 await asyncio.wait_for(prime,2)
                 self.assertEqual(len(frames()),1)
                 self.assertNotIn(source,frames()[0]["content"])
-                self.assertTrue(relay.context_seen)
+                self.assertFalse(relay.context_seen)  # Only the header was attempted.
                 opening=relay._opening_context
                 self.assertFalse(opening.done())
                 async def observed_refresh():
@@ -278,6 +279,9 @@ class SlowShared(TestCase):
                         await finished.wait()
                     text="".join(f["content"] for f in frames())
                     self.assertEqual(text.count(source),0 if stop in ("revoked","withdrawn","local") else 1)
+                    if not stop:
+                        self.assertTrue(source_pins)
+                        self.assertEqual(relay.context_seen,source_pins)
                     self.assertEqual(len({f["event_id"] for f in frames()}),len(frames()))
                     self.assertFalse(wake.is_set())
                 self.assertIsNone(relay._opening_context)

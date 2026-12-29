@@ -1679,7 +1679,8 @@ class _Relay:
         if not reused:
             seen=agent_call_memory.ContextPins(self.context_seen)
             seen.presented=frozenset(self._chat_inputs)
-            seen.resuming=not renderer and tail is not None
+            if not renderer and tail is not None:
+                seen.resuming=tail[1]
             self._context_read=(asyncio.create_task(self._signed(
                 self.grant.live_context,"",seen)),seen)
         task,seen=self._context_read
@@ -1716,24 +1717,25 @@ class _Relay:
         sources={ident.partition(":")[0] for ident in seen}
         resume=None
         if context:
-            raw=context.encode()
+            parts=tuple(seen.native_parts(context))
             pins={ident:stamp for ident,stamp in seen.items()
                   if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
         else:
             self._context_read=None
             if tail is None or seen.incomplete:
                 return
-            raw,pins,original=tail
-            if not original<=sources or not pins.items()<=seen.items():
+            parts,pins,original=tail
+            pending={key for _,updates in parts for key in updates}
+            sources.update(key.partition(":")[0] for key in pending)
+            if not original<=sources or any(seen.get(k)!=stamp for k,stamp in pins.items() if k not in pending):
                 return
             resume=agent_call_memory.ContextPins(pins)
             resume.recent=seen.recent
         shared={ident:stamp for ident,stamp in pins.items()
                 if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
-        attempted=not context
         def current():
             return self._current() and (resume is None or self.grant.context_access(sources,pins=resume))
-        while raw:
+        for index,(part,updates) in enumerate(parts):
             if not self._can_deliver() or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
                 self._context_read=None
                 return
@@ -1745,13 +1747,12 @@ class _Relay:
                 if not fresh or not self._can_deliver():
                     self._context_read=None
                     # One chance to obtain a missing proof, never to repeat a send.
-                    if (fresh is None and attempted and context and self._can_deliver()
+                    if (fresh is None and index and context and self._can_deliver()
                             and await asyncio.to_thread(self._current)
                             and await asyncio.to_thread(self.grant.context_access,sources,pins=pins)
                             and self._can_deliver()):
-                        self._context_tail=raw,pins,sources
+                        self._context_tail=parts[index:],pins,sources
                     return
-            part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
             # An executor result can wait behind a withdrawal. Reopen only
             # local evidence at dispatch, without holding a read over send.
             if (not self._can_deliver() or not await asyncio.to_thread(current)
@@ -1760,18 +1761,19 @@ class _Relay:
                     or not self._can_deliver()):
                 self._context_read=None
                 return
-            if not attempted:
-                if (self._chat_inputs-seen.presented).intersection(pins):
-                    self._context_read=None
-                    return
-                # Commit only at the first actual attempt (even if a later
-                # fragment is withheld). Never replay an ambiguous append.
-                self._context_read=None
-                self.context_seen.update(seen)
-                attempted=True
-            await self.live.send(dict(type="session.thinking.append",delegation_id=None,
-                event_id="hint-"+secrets.token_hex(16),content=part))
-            raw=raw[len(part.encode()):]
+            self._context_read=None
+            if self._chat_inputs.intersection(pins):
+                return
+            # Ambiguous sends cannot replay an attempted record. A later
+            # body that never reached a frame stays eligible on the next read.
+            previous={key:self.context_seen[key] for key in updates if key in self.context_seen}
+            self.context_seen.update(updates)
+            if await self.live.send(dict(type="session.thinking.append",delegation_id=None,
+                    event_id="hint-"+secrets.token_hex(16),content=part)) is False:
+                for key in updates:
+                    self.context_seen.pop(key,None)
+                self.context_seen.update(previous)
+                return
 
     async def pump(self,receive):
         # The room transports audio. Only the worker's own reasoning

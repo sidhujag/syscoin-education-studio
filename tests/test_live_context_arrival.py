@@ -44,7 +44,7 @@ class ContextArrival(IsolatedAsyncioTestCase):
                 remote[3]=replacement
             return dict(events=events,more=phase=="resume" and arrival=="more")
         def fresh(pins):
-            if phase=="start" and frames:
+            if phase=="start" and len(frames)>=2:
                 return None
             if phase=="resume" and arrival=="proof":
                 remote[3]=local[3]=replacement
@@ -68,14 +68,16 @@ class ContextArrival(IsolatedAsyncioTestCase):
               patch.object(wire,"https",return_value=object()),
               patch.object(agent_live,"_source",return_value=(None,[grant.api_key]))):
             await relay.refresh_context()
-            self.assertEqual(len(frames),1)
+            # The header alone cannot establish a partially delivered record.
+            self.assertEqual(len(frames),2)
+            self.assertIn(items()[0]["id"],"".join(frames))
             phase="resume"
             await relay.refresh_context()
             self.assertEqual(reads,["resume"])  # Only the interrupted tail needs lookahead.
             if arrival=="between":
-                self.assertEqual(len(frames),2)
+                self.assertEqual(len(frames),3)
             elif arrival in ("page","stored","proof","more"):
-                self.assertEqual(len(frames),1)
+                self.assertEqual(len(frames),2)
             phase="next"
             await relay.refresh_context()
             await relay.refresh_context()

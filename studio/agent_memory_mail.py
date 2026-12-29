@@ -35,6 +35,21 @@ def _page(agent, transport, msg, ids, snapshot):
     return items, page["check"]
 
 
+def _media_sources(db, plan):
+    """Only linked private attachments already observed in this placement."""
+    from . import agent_messages
+    scope = agent_messages._scope(db)
+    ids = {item["source_id"] for card in plan.cards
+           for page in card["origins"].get("observations", {}).values() for item in page["items"]
+           if item["source"] == "studio_chat" and tuple(item["scope"]) == scope and item["source_id"] < plan.event}
+    if not ids:
+        return {}
+    return dict(db.execute("""SELECT event,json_extract(payload,'$.media_revision') FROM arrival_observations
+        WHERE workspace=? AND reference=? AND member=? AND event IN (SELECT value FROM json_each(?))
+        AND json_type(payload,'$.media_check')='text' ORDER BY event DESC LIMIT ?""",
+        (*scope, encode(sorted(ids)), agent_history.MAX_REFERENCES-len(plan.recall))))
+
+
 def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
     from dataclasses import replace
     if msg.get("conversation_only"):
@@ -43,14 +58,24 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
         plan = memory.owner_plan(db, msg, agent_local.now())
         if plan:
             member = wire._link(db)["member"]
+            media = _media_sources(db, plan)
     if not plan:
         return
-    items, check = _read(agent, transport, msg, plan.recall, snapshot=snapshot)
+    items, check = _read(agent, transport, msg, (*plan.recall, *media), snapshot=snapshot)
     source = next((item for item in items if item["id"] == plan.event), {})
     from . import agent_messages,agent_recall
     with agent.store(write=True) as db:
         if memory.owner(db)!=plan.scope:
             raise ValueError("Review the changed personal context.")
+        if media:
+            # Only a signed removal changes the historical observation.
+            # Neither the old lines nor their checks are current reply evidence.
+            updates = [item for item in items if item["id"] in media and item.get("media_revision")
+                       and item["media_revision"] != media[item["id"]]]
+            if updates:
+                agent_messages.capture_history(agent, db, updates)
+            items = [source] if source else []
+            check = digest([msg["source"], list(plan.recall), items])
         pages=agent_messages.capture_history(agent,db,items)
         # Current inbox delivery was already signed and captured. An empty
         # optional history projection cannot erase that actual observation.

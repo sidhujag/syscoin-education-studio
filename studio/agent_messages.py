@@ -528,7 +528,7 @@ def _own_authored_replay(scope,item):
 # Corrections and authored attachments remain part of the actual experience.
 _OBSERVED_CHAT_REQUIRED=("id","at","kind","thread","sender","name","title","text")
 _OBSERVED_CHAT_OPTIONAL=("event_subject","reply_to","supersedes","superseded_by",
-                         "superseded","superseded_sources","attachment","card_content","media_check")
+                         "superseded","superseded_sources","attachment","card_content","media_check","media_revision")
 
 
 def observed_chat(item):

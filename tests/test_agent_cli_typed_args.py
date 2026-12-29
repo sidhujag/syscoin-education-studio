@@ -1,4 +1,4 @@
-"""Explicit local goal/replan JSON must not silently replace typed values."""
+"""Explicit CLI JSON must not silently replace typed values."""
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_cli, agent_models
+from studio import agent_cli, agent_models, source_ref
 from studio.agent import Agent
 
 
@@ -91,6 +91,48 @@ class TypedArguments(TestCase):
             for raw in ("NaN", '{"count":Infinity}', "[-Infinity]"):
                 with self.subTest(command=command, raw=raw):
                     self.refused(command, raw, "Use exact JSON numbers.")
+
+    def test_explicit_choices_are_checked_before_opening_state(self):
+        renderer = ["grant-anam", "--label", "local", "--organization", "Studio"]
+        commands = [
+            ["goal", "Read.", "--selection"], ["provide", "item", "text", "--selection"],
+            ["replan", "item", "--tool", "auto", "--selection"],
+            ["goal", "Read.", "--loop"], ["continuation", "--approve"],
+            [*renderer, "--media"], [*renderer, "--creation"],
+        ]
+        for command in commands:
+            for raw in ('{"nested":[{"limit":1,"limit":2}]}', '{"x":0.1234567890123456789}', '[NaN]'):
+                with self.subTest(command=command, raw=raw):
+                    factory = Mock(side_effect=AssertionError("Opened state"))
+                    code, out, err = self.command(*command, raw, factory=factory)
+                    self.assertEqual((code, out), (2, ""))
+                    self.assertIn(f"argument {command[-1]}:", err)
+                    factory.assert_not_called()
+
+    def test_conflicting_source_starts_do_not_choose_a_different_passage(self):
+        text = "orchard dates"
+        choice = json.dumps(source_ref.locate(text, "dates"))
+        args = ["goal", "Read.", "--tool", "auto", "--text", text, "--selection"]
+        before = self.snapshot()
+        self.assertEqual(self.command(*args, '{"start":0,' + choice[1:])[0], 2)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.command(*args, choice)[0], 0)
+
+    def test_both_examples_files_are_checked_before_opening_state(self):
+        path = self.path.parent / "pairs.json"
+        for command in (["goal", "Read."], ["synthesize", "reader", "--objective", "Read."]):
+            args = [*command, "--examples", str(path)]
+            for raw in ('[{"input":"ax","output":"a","output":"x"},{"input":"by","output":"y"}]',
+                        '[{"input":"ax","output":Infinity}]'):
+                with self.subTest(command=command, raw=raw):
+                    path.write_text(raw, encoding="utf-8")
+                    factory = Mock(side_effect=AssertionError("Opened state"))
+                    code, out, err = self.command(*args, factory=factory)
+                    self.assertEqual((code, out, json.loads(err)["state"]), (2, "", "error"))
+                    factory.assert_not_called()
+            path.write_text(json.dumps([dict(input="pkg[zip]", output="zip"),
+                                        dict(input="pkg[test]", output="test")]), encoding="utf-8")
+            self.assertEqual(self.command(*args)[0], 0)
 
     def test_exact_ordinary_values_and_existing_cli_syntax_error(self):
         valid = '{"count":9007199254740993,"ratio":0.125,"items":[true,null,"résumé"]}'

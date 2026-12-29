@@ -2786,6 +2786,29 @@ test("Participant mentions · apostrophe variants keep the selected identity and
   assert.deepEqual(await posts(),[["kai"]]);
 });
 
+for(const [width,name,spelling,lost] of [[320,"Dára","Da\u0301ra",true],[1180,"Da\u0301ra","Dára",false]])
+test("Participant mentions · completing an accented name preserves the following text at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning");
+  await p.evaluate(async({name,lost})=>{
+    fixture.info.members[0].name="Dara";fixture.info.members[1].name=name;
+    fixture.lost=lost;fixture.info.channels[0].revision++;await home.refresh();
+  },{name,lost});
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill(spelling.slice(1)+", please review.");await draft.press(lineStartKey);
+  await p.keyboard.type("@D");await draft.press("ArrowDown");await draft.press("Tab");
+  const body="@"+name+", please review.";
+  assert.equal(await draft.inputValue(),body);
+  assert.equal(await draft.evaluate(el=>el.selectionStart),1+name.length);
+  assert.deepEqual(await posts(),[]);
+  await button(p,"Send message").click();
+  if(lost)await button(p,"Retry same message").click();
+  await p.waitForFunction(()=>!home.hasDraft());
+  const [sent]=await posts();
+  assert.equal(sent.body,body);assert.deepEqual(sent.mentions,["kai"]);
+  assert.deepEqual(await posts(),lost?[sent,sent]:[sent]);
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
 test("Participant mentions · an authored name cannot occupy another recipient’s suffix",async t=>{
   const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
   await p.evaluate(async()=>{

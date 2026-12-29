@@ -478,6 +478,22 @@ export function messageSize(value){
 }
 const mentionName=value=>memberSearchText(value).replace(/\s+/gu," ");
 const continuesName=text=>/^[\p{L}\p{M}\p{N}_'‘’‛ʼʻ-]/u.test(text);
+// Equivalent spellings can occupy different numbers of code units. Measure
+// the span in the draft and replace only a complete matching name.
+function mentionSuffix(typed,rest,name){
+  if(!typed)return 0;
+  const full=mentionName(name);
+  let end=0;
+  for(const ch of rest){
+    if(ch==="\n")break;
+    end+=ch.length;
+    if(/\s/u.test(ch)||continuesName(rest.slice(end)))continue;
+    const candidate=mentionName(typed+rest.slice(0,end));
+    if(candidate===full)return end;
+    if(!full.startsWith(candidate))break;
+  }
+  return 0;
+}
 // The display token is ordinary text; only an explicitly selected span
 // carries an identity. Do not infer identities from edits or pasted text.
 export function mentionDraft(input,members,author){
@@ -535,9 +551,7 @@ export function mentionDraft(input,members,author){
        !members().includes(id)||author(id)!==name)return false;
     const {start,end,typed}=current,rest=input.value.slice(end);
     const prefix=start===end&&end&&!/\s/.test(input.value[end-1])?" ":"";
-    const remaining=name.length-(typed?.length||0);
-    const suffix=typed&&remaining>0&&mentionName(typed+rest.slice(0,remaining))===mentionName(name)&&
-      !continuesName(rest.slice(remaining))?remaining:0;
+    const suffix=mentionSuffix(typed,rest,name);
     const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
     replace(prefix+"@"+name+space,start,end+suffix);
     const offset=start+prefix.length;

@@ -79,7 +79,7 @@ def source_filter(db):
     extra = """ AND NOT EXISTS (SELECT 1 FROM org_chat_answers a WHERE a.message=e.id
                   AND (SELECT kind FROM org_events WHERE id=a.report) IN ('personal_account','private_note'))"""
     if org_peer_access.installed(db, "org_portable_relay"):
-        extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+        extra += " AND NOT EXISTS (SELECT 1 FROM org_portable_relay rly WHERE rly.event=e.id)"
     return extra
 
 

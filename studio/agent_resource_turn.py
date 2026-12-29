@@ -166,7 +166,7 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     # outcomes must never trigger a replacement session or a fresh request.
     if outcome["state"]=="unknown" and "job" not in outcome:
         return dict(state="unknown")
-    if outcome["state"] == "held":
+    if outcome["state"] == "held" and "owner_report" not in outcome:
         # A missing or changed grant can hide a completed effect. Never
         # infer an outcome from the original request in place of a receipt.
         outcome = dict(outcome, owner_report="I couldn't confirm the outcome. Check with the operator before retrying.")

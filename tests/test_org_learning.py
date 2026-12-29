@@ -76,6 +76,61 @@ class Learning(TestCase):
                     receipt=row["receipt"],evidence_ref="replay-"+actor)
         return self.call(row,"review",actor,**dict(fields,**extra))
 
+    def test_read_snapshot_reuses_direct_control_ancestors_without_hiding_withdrawal(self):
+        from unittest.mock import patch
+        ids=[]
+        for i in range(12):
+            options=dict(minimum=20,end=self.now+10)
+            if ids:
+                options.update(baseline_ref=f"study:{ids[-1]}",
+                    baseline=dict(numerator=6,denominator=10,cost_micros=1_200_000))
+            running=self.call(self.propose(**options),"start")
+            self.now+=1
+            self.observe(running,source_ref=f"retained owner sample {i}")
+            self.now=running["end"]
+            studies.tick(self.db,self.now)
+            item=self.read(running)
+            self.assertEqual(item["status"],"inconclusive")
+            self.assertFalse(item["withdrawn"])
+            ids.append(item["id"])
+        self.finish_write()
+
+        def read(withdrawn):
+            with store.database(self.path) as db:
+                self.assertTrue(db.repeatable_snapshot)
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                original=studies._report
+                calls=[]
+                def counted(*args,**kwargs):
+                    if kwargs.get("ancestors",True) is False:
+                        calls.append(args[2]["id"])
+                    return original(*args,**kwargs)
+                # Exact independent single-study reads do not share lineage
+                # facts. They serve as the full projection oracle.
+                expected={key:studies.get(db,self.now,key) for key in ids}
+                with patch.object(studies,"_report",counted):
+                    rows=studies.view(db,self.now)
+                self.assertEqual({r["id"]:r for r in rows},expected)
+                self.assertEqual(len(calls),len(set(calls)))
+                self.assertLessEqual(len(calls),len(ids)-1)
+                if not withdrawn:
+                    self.assertEqual(set(calls),set(ids[:-1]))
+                self.assertTrue(all(r["withdrawn"]==withdrawn for r in rows))
+                calls.clear()
+                reports=[]
+                with patch.object(studies,"_report",counted):
+                    summary=studies.summary(db,self.now,on_started=reports.append)
+                self.assertEqual(len(calls),len(set(calls)))
+                self.assertLessEqual(len(calls),len(ids)-1)
+                self.assertEqual({r["id"]:r for r in reports},expected)
+                self.assertEqual(summary,studies.summary(db,self.now,owner_page=expected.values()))
+        read(False)
+        self.start_write()
+        first=studies.get(self.db,self.now,ids[0])
+        self.call(first,"stop_study","owner",reason="The initial owner control is withdrawn.")
+        self.finish_write()
+        read(True)
+
     def test_empty_get_and_replay_never_write_or_award(self):
         self.assertEqual(studies.view(self.db,NOW),[])
         self.assertTrue(studies.installed(self.db))

@@ -27,10 +27,14 @@ def install(db):
 
 
 def _record(db, actor, now, request, phase, inputs, result):
-    """Publish the reviewer's signed claim. No hosted tool execution occurred."""
-    ref, signature, _ = request
-    response = dict(result, usage_ref=ref,inputs_sha256=agent_wasm.digest(inputs),
-                    calls=0,executions=0,fuel=0,elapsed_ns=0)
+    ref, signature, goal = request
+    response = dict(result, usage_ref=ref)
+    if phase=="peer_review":
+        # The reviewer ran the checks privately. No hosted execution occurred.
+        response.update(inputs_sha256=agent_wasm.digest(inputs),calls=0,executions=0,fuel=0,elapsed_ns=0)
+    elif result.get("assessment") != "examples":
+        org_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
+                            state="completed" if result.get("fresh_ok", result["ok"]) else "failed")
     db.execute("INSERT INTO agent_tool_runs VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                (ref, actor, result["id"], result["version"], phase, signature,
                 agent_wasm.canonical(inputs), agent_wasm.canonical(response), agent_wasm.digest(response), now))

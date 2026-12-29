@@ -768,14 +768,15 @@ export function createApps(host){
     b.title=b.ariaLabel=expanded?"Return to panel":"Expand app";
     b.replaceChildren(icon(expanded?"restore":"expand"));
   }
-  function launch(view,launcher){
+  function launch(view,launcher,previous=null){
     origin=host.origin(launcher);
     if(!valid(origin))return;
     finishCheck(true);
     stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
     document.addEventListener("visibilitychange",visibility);
-    push(view);
+    if(previous){stack.push(...previous,view);paint(true);}
+    else push(view);
   }
   function remember(){
     const v=current();
@@ -1635,6 +1636,22 @@ export function createApps(host){
   // still have published evidence after leaving the Team. The same current
   // roster and exact identity check serve search, profiles and source authors.
   const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
+  // A contact is a read-only navigation from Find. Save typed route
+  // identities, never the loaded author, source content or a provider form.
+  function contactReturn(direct,position){
+    if(!stack.every(v=>v.kind==="directory"||v.kind==="match"&&!v.openNative))return;
+    remember();
+    current().focus=direct.dataset.returnKey;
+    Object.assign(current(),position);
+    const pages=stack.map(({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref})=>
+      ({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref}));
+    const closed=serial+1;
+    return launcher=>{
+      // Closing the old panel advances its generation once. A newer
+      // deliberate opening or account change must not resurrect this route.
+      if(serial===closed&&!current())launch(pages.at(-1),launcher,pages.slice(0,-1));
+    };
+  }
   function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title,labelNode}={}){
     const member=contactMember(id);
     if(!member||labelNode&&labelNode.textContent!==member.name)return [];
@@ -1648,11 +1665,12 @@ export function createApps(host){
       // WebKit can leave focus on the dialog after a tap or click. Let the
       // pending status track that action until focus moves elsewhere.
       const focused=document.activeElement===direct||document.activeElement===host.root;
-      const reveal=focused&&elementPlacement(direct)?.full;
+      const initial={scroll:body.scrollTop,focusVisible:!!elementPlacement(direct)?.full};
+      const reveal=focused&&initial.focusVisible;
       const pane=direct.closest(".ap-scroll,.ap-bar");
       progressInStatus(info,"Opening…","Still opening…");
       if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus(pane);}
-      const scroll=pane?.scrollTop;
+      const scroll=pane?.scrollTop,statusScroll=body.scrollTop;
       let owned=focused&&document.activeElement===info;
       const abandon=()=>{owned=false;};
       if(owned)info.addEventListener("blur",abandon,{once:true});
@@ -1670,7 +1688,9 @@ export function createApps(host){
         if(current()){
           const now=contactMember(id);
           if(!now||now.name!==member.name||hit.title!==member.name)throw changedMatch();
-          info.textContent=follows()?host.openPerson(id,profile)||"":"";
+          const position=body.scrollTop===statusScroll?initial:
+            {scroll:body.scrollTop,focusVisible:!!elementPlacement(direct)?.full};
+          info.textContent=follows()?host.openPerson(id,profile,contactReturn(direct,position))||"":"";
         }
       }catch(e){
         if(current()){

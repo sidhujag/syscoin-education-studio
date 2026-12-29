@@ -131,9 +131,9 @@ function syncApps(){
         if(!hasRail())return "Knowledge isn’t available in this view.";
         apps.leave();rail.reference(key);
       },
-      openPerson(id,profile=true){
+      openPerson(id,profile=true,restore){
         if(!allowed())return "This person is no longer available.";
-        return openMemberContact(id,profile);
+        return openMemberContact(id,profile,restore,restore?()=>apps.leave():undefined);
       },
       changed(card){
         if(channelsOnly())participant?.appChanged(card);

@@ -585,6 +585,8 @@ test("A late owner profile check cannot interrupt typing; an explicit revisit pr
   await p.locator("#person:has-text('Aster')").waitFor();
   assert.equal(await draft.inputValue(),"");
   await p.locator("#close").click();
+  await button("Open profile").waitFor();
+  await button("Close Apps").click();
   await p.locator('#branches [data-member="sam"]').click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Limit to 1500.");
   assert.equal(await p.locator("#person").innerText(),"Sam Ray");
@@ -901,7 +903,10 @@ for(const width of [320,1180])test("Find · author contact preserves another exa
   person.title=oldName;
   await contact.press("Enter");await p.locator("#person:has-text('Sam Ray')").waitFor();
   assert.equal(await draft.inputValue(),"");
-  await p.locator("#close").click();await p.locator('#root [data-member="coordinator"]').click();
+  await p.locator("#close").click();
+  await panel.getByText("Current text for tool:1").waitFor();
+  await button("Close Apps").click();
+  await p.locator('#root [data-member="coordinator"]').click();
   await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep this private coordinator draft.");
   assert.doesNotMatch(JSON.stringify(calls),/private coordinator draft/);
   assert.ok(!calls.some(c=>["call","share","vote","respond","describe","resolve"].includes(c.action)));
@@ -1684,4 +1689,59 @@ for(const width of [320,1180])for(const mode of ["id suffix","role suffix","head
  const direct=button(selected.action);await direct.focus();await p.keyboard.press("Enter");await p.waitForSelector("#messages article");
  assert.equal(await p.textContent("#person"),third.name);assert.equal(await p.textContent("#chat-member-key"),third.id);
  assert.deepEqual(calls.filter(d=>d.action==="discover"&&d.query===third.id).at(-1),{action:"discover",query:third.id,kinds:["person"],cursor:0});
+});
+
+for(const [width,height] of [[320,640],[568,320],[1180,800],[320,240],[568,240]])for(const mode of ["direct","source"])test("Independent Find contact returns exact route "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls}=await mount(t,width,height);
+ await directory();await find();const query=panel.getByLabel("Find in Studio");
+ await pick("Release helper").waitFor();
+ if(mode==="source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ const contact=button("Message Sam Ray");await contact.waitFor();await contact.focus();
+ const before=await contact.evaluate(e=>({focus:e===document.activeElement,top:e.getBoundingClientRect().top,scroll:e.closest(".ap-scroll").scrollTop}));
+ const routed=p.waitForResponse(r=>{const u=new URL(r.url());return u.searchParams.get("op")==="messages"&&u.searchParams.get("member")==="sam";});
+ await p.keyboard.press("Enter");await routed;await p.waitForSelector("#messages article");assert.equal(await p.textContent("#person"),"Sam Ray");
+ assert.ok(await p.locator("#draft").evaluate(e=>e===document.activeElement));await p.fill("#draft","Check your release helper.");
+ const start=calls.length;
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ await panel.waitFor();await contact.waitFor();
+ const after=await contact.evaluate(e=>({focus:e===document.activeElement,top:e.getBoundingClientRect().top,scroll:e.closest(".ap-scroll").scrollTop,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))}));
+ console.log("FIND_RETURN",JSON.stringify({width,height,mode,before,after,calls:calls.slice(start)}));
+ assert.ok(after.focus&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ if(mode==="source"){await panel.getByText("Current text for tool:1").waitFor();assert.ok(calls.slice(start).some(c=>c.action==="knowledge"&&c.key==="tool:1"));await button("Back").press("Enter");}
+ assert.equal(await query.inputValue(),"release");await pick("Release helper").waitFor();
+ if(mode==="source")await p.waitForFunction(el=>el===document.activeElement,await pick("Release helper").elementHandle());
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const width of [320,1180])for(const mode of ["withdrawn source","withdrawn peer","newer opening"])test("Independent Find restored contact respects current authority and newer view "+width+" "+mode,async t=>{
+ const {p,panel,directory,find,pick,button,calls,state,rows}=await mount(t,width,640,false,true);
+ await directory();await find();await pick("Release helper").waitFor();
+ if(mode==="withdrawn source"){await pick("Release helper").press("Enter");await panel.getByText("Current text for tool:1").waitFor();}
+ const direct=button("Message Sam Ray");
+ await direct.press("Enter");await p.waitForSelector("#messages article");
+ if(mode==="withdrawn source")rows.splice(rows.findIndex(r=>r.id==="tool:1"),1);
+ if(mode==="withdrawn peer"){
+   rows.splice(rows.findIndex(r=>r.id==="sam"),1);state.members.splice(state.members.findIndex(m=>m.id==="sam"),1);
+   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+   await p.clock.fastForward(16000);await(await response).finished();await p.clock.fastForward(100);
+ }
+ if(mode==="newer opening"){
+   await p.locator("#send .apps-add").click();await p.locator(".apps-browse").click();
+   await find("sam");await pick("Sam Ray").waitFor();
+   await button("Close Apps").press("Enter");await panel.waitFor({state:"hidden"});
+ }
+ const start=calls.length;
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail:not([open])",{state:"attached"});
+ if(mode==="newer opening"){assert.ok(await panel.isHidden());assert.deepEqual(calls.slice(start),[]);return;}
+ await panel.waitFor();
+ if(mode==="withdrawn source"){
+   await panel.getByText("This result changed or is no longer available.",{exact:true}).waitFor();
+   assert.equal(await panel.getByText("Current text for tool:1").count(),0);assert.equal(await direct.count(),0);
+   assert.ok(calls.slice(start).some(c=>c.action==="knowledge"&&c.key==="tool:1"));
+ }else{
+   await pick("Release helper").waitFor();assert.equal(await direct.count(),0);
+   assert.equal(await panel.getByLabel("Find in Studio").inputValue(),"release");
+   assert.ok(calls.slice(start).some(c=>c.action==="discover"&&c.query==="release"));
+ }
+ assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });

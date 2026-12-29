@@ -880,7 +880,7 @@ export function messageAction(article,item,icon,first=false){
   if(first)menu.prepend(item);else menu.append(item);
 }
 
-export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps,canRemoveFile}){
+export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,focusMessage,apps,canRemoveFile}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   guardChatActions($("detail"),
     "#profile-work,#group-status button,[data-side=profile] #side-close,.discussion-restore,#discussion-send,#post,#audience");
@@ -1417,8 +1417,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const origin=messageAt(container,item.reply.id);
         if(!origin&&list.root)return openDiscussion(list.root.id,item.reply.id,list.root.discussion);
         if(!origin){hint("This message is on another page. Use Earlier messages or Back to latest.");return;}
-        origin.scrollIntoView({block:"center"});
-        origin.animate([{backgroundColor:"#386c53"},{backgroundColor:"transparent"}],900);
+        focusMessage(origin,Math.max(0,(container.clientHeight-origin.offsetHeight)/2));
       };
       bubble.append(back);
     }

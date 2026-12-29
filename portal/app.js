@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -229,7 +229,7 @@ const chat=chatPanel({api,edits,name:memberName,apps:()=>apps,busy:()=>busy,refr
   portrait:id=>id==="owner"?state?.owner_portrait:roster.get(id)?.portrait,
   references:body=>{if(hasRail())linkReferences(body,rail.reference);},
   sharedVoice:()=>memberDetails?.sharedVoice,sharedMeet:meetAllowed,
-  openDiscussion:(root,id,info)=>tools.discussion(root,id,info),openQuote,
+  openDiscussion:(root,id,info)=>tools.discussion(root,id,info),openQuote,focusMessage,
   ready:()=>!waitingRoster,meetReference:liveVisit,removed:(event,id)=>tools.removed(event,id),
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
@@ -483,7 +483,11 @@ const learning=learningPanel({api,expires,members:()=>roster,owner:()=>owner()&&
   reviewSharing:()=>hosting.reviewGoal(),sharingState:()=>hosting.goalState(),
   ask:openDraftContact
 });
-let openSharing=false;
+let openSharing=null;
+function clearSharing(){
+  const pending=openSharing;openSharing=null;
+  return typeof pending==="function"&&pending();
+}
 const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings",
   goalChanged:state=>learning.sharingChanged(state),
   coordinator:()=>roster.get(coordinatorId())?.name,
@@ -696,7 +700,7 @@ function portalStream(){
 }
 const stream=portalStream();
 function clean(){
-  clearTimeout(meetTimer);
+  clearSharing();clearTimeout(meetTimer);
   clearMeetActions();
   edits.reset();
   channelChanges.clear();
@@ -1568,8 +1572,7 @@ function drawSettings(next){
   config=next;
   $("settings").dataset.ready="true";
   $("hosting").hidden=false;
-  if(openSharing){
-    openSharing=false;
+  if(openSharing&&clearSharing()){
     $("hosting").open=true;
     $("sharing-title").focus({preventScroll:true});
     $("sharing-title").scrollIntoView({block:"start"});
@@ -2736,7 +2739,12 @@ $("show-more").onclick=()=>{
   if(!briefing)return;
   const count=projectPage===1?briefing.items.length:briefing.items.filter(i=>i.category==="Project").length;
   if(maxWork>=count&&briefing.more_projects){changeProjectPage(projectPage+1);return;}
+  const previous=maxWork,focused=document.activeElement===$("show-more");
   maxWork+=10;const next=briefing;briefing=null;drawBriefing(next);
+  if(focused){
+    const first=$("initiatives").children[previous]?.querySelector(":scope > strong");
+    if(first){first.tabIndex=-1;focusWorkRead(first,true);}
+  }
 };
 function changePage(next){
   chatPage=next;maxChats=12;version++;revealChats=true;
@@ -3666,6 +3674,7 @@ function navigate(verified){
   if(target!==view&&!retired&&(learning.editing()||community.hasDraft()||participant?.hasDraft()||hosting.hasDraft())&&
      !confirm("Discard unsaved edits and drafts to leave this section?")){
     workIntent=false;workReturning=false;
+    if(target==="settings")clearSharing();
     history.replaceState(view==="activity"?workEntry():
       view==="engineering"&&reviewContext?workEntry(reviewContext):null,"","#"+view);
     if(document.activeElement===document.body&&trigger?.getClientRects().length)trigger.focus({preventScroll:true});
@@ -3690,7 +3699,8 @@ function navigate(verified){
   if(target!==view){portraits.close();closeTeamTask(false);}
   if(channelsOnly()&&target!==view)closeChannels();
   version++;
-  if(view==="settings"&&target!==view){openSharing=false;pool.reset();hosting.reset();}
+  if(target!=="settings")clearSharing();
+  if(view==="settings"&&target!==view){pool.reset();hosting.reset();}
   if(target==="settings")waitForSettings();
   if(view==="engineering"||target==="engineering"){
     issues.leave();
@@ -3758,6 +3768,7 @@ function navigate(verified){
       $("heading").focus();
     }
   }
+  if(view==="settings"&&openSharing===true)openSharing=followFocus(document.activeElement,true);
   readView(verified);
 
 }

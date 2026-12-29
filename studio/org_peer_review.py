@@ -62,7 +62,7 @@ def _view(db, actor, now, *, standing=False, deployment=None):
     if not external:
         return empty
     from . import org_peer_compute, org_peer_resources
-    events = org_peer_resources.overview(db,actor,now,current=(scope,external))["events"]
+    events = org_peer_resources.overview(db,actor,now,current=(scope,external),current_limit=3)["events"]
     grants = ()
     if (deployment is None or deployment) and org_peer_compute.installed(db):
         compute = org_peer_compute.overview(db,actor,now,deployment=_build(db,deployment))

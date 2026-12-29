@@ -200,15 +200,17 @@ def _approved(row,methods,bases):
 
 
 def adopters(db,now):
-    """Distinct voluntary, measured use only. Never a spendable award."""
+    """Distinct voluntary users of each author's current, verified guides."""
+    people={}
     if not _installed(db,"org_guides"):
-        return
+        return people
     methods=_methods(db,now,adopters=True)
     if methods:
         bases=_bases(db)
         for row in db.execute("SELECT * FROM org_guides WHERE withdrawn=0"):
             if current:=_approved(row,methods,bases):
-                yield current["author"],methods[_artifact(current)][1]
+                people.setdefault(current["author"],set()).update(methods[_artifact(current)][1])
+    return people
 
 
 def apply(db,who,context,result,now):

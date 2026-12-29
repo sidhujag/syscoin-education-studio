@@ -420,12 +420,22 @@ class LocalHistoryAccounting(TestCase):
         request=child["request_id"]
         prefix,root,step=request.split(":")
         b64=lambda x:urlsafe_b64encode(bytes.fromhex(x)).decode().rstrip("=")
-        self.assertEqual((len(request),prefix,root),(99,"mail-memory",b64(second)))
-        alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-        alias=lambda part:part[:-1]+alphabet[alphabet.index(part[-1])+1]
-        variants=((child,"mail_turn",first),(child,"request_id",f"{prefix}:{b64(first)}:{step}"),
-                  (child,"request_id",f"{prefix}:{alias(root)}:{step}"),
-                  (child,"request_id",f"{prefix}:{root}:{alias(step)}"),
+        alphabet="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        def decode(part):
+            value=0
+            for digit in part:
+                value=value*62+alphabet.index(digit)
+            return f"{value:064x}"
+        self.assertEqual((len(request),prefix,decode(root)),(99,"mail-memory",second))
+        parent=json.loads(child["proposed"])["history_parent"]
+        self.assertEqual(decode(step),agent_store.digest([second,parent]))
+        variants=((child,"mail_turn",first),
+                  (child,"request_id",agent_outcomes.mail_request(first,decode(step))),
+                  (child,"request_id",f"{prefix}:{'z'*43}:{step}"),
+                  (child,"request_id",f"{prefix}:{root}:{'z'*43}"),
+                  (child,"request_id",f"{prefix}:{root}:{step[:-1]}"),
+                  (child,"request_id",f"{prefix}:{root}:{step[:-1]}-"),
+                  (child,"request_id",f"{prefix}:{b64(second)}:{b64(decode(step))}"),
                   (child,"request_id",prefix+":"+second),
                   (roots[1],"ended",None),(roots[1],"ended","invalid"),
                   (roots[1],"ended",roots[1]["started"]-1))
@@ -521,3 +531,79 @@ class LocalHistoryAccounting(TestCase):
             self.assertEqual([dict(r) for r in db.execute("SELECT * FROM agent_model_steps")],worker)
         self.assertEqual(self.stats(restored),self.stats())
         self.assertEqual((len(self.calls),len(self.delivered)),(2,1))
+
+    def test_real_signed_digest_never_matches_generic_secret_screen(self):
+        from base64 import urlsafe_b64encode
+        from studio import agent_mail_context as ctx
+        # All fixture-only values are deterministic. The ordinary production
+        # digest of event 23696 once encoded into a credential-shaped token.
+        self.signer=wire.Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+        self.workspace=wire._public(self.signer)
+        generation="b"*32
+        with self.a.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET workspace=?",(self.workspace,))
+            db.execute("UPDATE agent_model_grants SET generation=? WHERE actor=? AND route=?",
+                       (generation,self.a.actor,ROUTES[0]))
+        self.ask(steps=2)
+        self.ready(1)
+        self.assertEqual(self.wake(),"delivered")
+        self.ask(steps=2)
+        event=23696
+        raw={k:v for k,v in self.queue[0].items() if k!="source"}
+        raw["id"]=event
+        msg=dict(raw,source=agent_store.digest([self.reference,self.member,1,raw]))
+        with self.a.store() as db:
+            link=dict(wire._link(db))
+            epoch=db.execute("SELECT epoch FROM person").fetchone()[0]
+            effort=db.execute("SELECT effort FROM agent_model_runs LIMIT 1").fetchone()[0]
+        root=ctx._stamp(link,msg,epoch,dict(route=ROUTES[0],effort=effort),generation)
+        b64=lambda x:urlsafe_b64encode(bytes.fromhex(x)).decode().rstrip("=")
+        self.assertTrue(ai._unsafe(f"mail-memory:{b64(root)}:{b64('0'*64)}"))
+        self.queue[0]=msg
+        self.event=event
+        self.ready(1)
+        with self.a.store() as db:
+            self.assertEqual(db.execute("SELECT stamp FROM arrival_reads WHERE event=?",(event,)).fetchone()[0],root)
+        self.assertEqual(self.wake(),"delivered")
+        self.assertEqual(self.stats(),{ROUTES[0]:(2,2,4,40,2,2)})
+        backup=self.root/"digest-backup"
+        self.a.export(backup)
+        restored=Agent.restore(self.root/"digest-restored",backup)
+        with restored.store(write=True) as db:
+            self.grant(db,restored.actor,ROUTES[0])
+        self.assertEqual(self.stats(restored),self.stats())
+        second=self.root/"digest-restored-backup"
+        restored.export(second)
+        self.assertEqual(json.loads(backup.read_text())["data"]["inference"],
+                         json.loads(second.read_text())["data"]["inference"])
+        self.assertEqual((len(self.calls),len(self.delivered)),(4,2))
+
+    def test_fixed_width_mail_identity_is_canonical_full_digest(self):
+        alphabet="0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+        def decode(part):
+            value=0
+            for digit in part:
+                value=value*62+alphabet.index(digit)
+            return f"{value:064x}"
+        stamps=["0"*64,"f"*64]+[agent_store.digest(["fixed-root",i]) for i in range(512)]
+        seen=set()
+        for i,root in enumerate(stamps):
+            step=stamps[-(i+1)]
+            request=agent_outcomes.mail_request(root,step)
+            prefix,r,s=request.split(":")
+            self.assertEqual((len(request),len(r),len(s),prefix),(99,43,43,"mail-memory"))
+            self.assertEqual((decode(r),decode(s)),(root,step))
+            self.assertTrue(agent_outcomes.mail_link(request,root))
+            self.assertFalse(ai._unsafe(request))
+            self.assertEqual(ai._id(request),request)
+            self.assertEqual(agent_store.text(request,100),request)
+            agent_store._check(dict(request_id=request,marker="local1|"+request+"|synthetic"))
+            self.assertNotIn(request,seen)
+            seen.add(request)
+        self.assertEqual(len(seen),514)
+        # Above the 256-bit maximum, punctuation, omitted leading digits and
+        # the old opaque single digest can never be accepted as a child.
+        root="0"*64
+        prefix="mail-memory:"+("0"*43)+":"
+        for bad in ("z"*43,"0"*42,"0"*44,"_"+"0"*42,"0"*42+"-", "0"*43+"="):
+            self.assertFalse(agent_outcomes.mail_link(prefix+bad,root))

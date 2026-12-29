@@ -19,6 +19,23 @@ _REQUEST_HTTP=org_mail._request
 _CLIENT_HTTP=client_mail._request
 
 
+def sent_message(f):
+    """The provider stores the submitted message independently of the worker."""
+    posted,=f.sent
+    subject=posted["subject"] if "subject" in posted else f.native["subject"]
+    return dict(inbox_id=INBOX,message_id="sent-1",thread_id="thread-1",labels=["sent"],
+                to=posted["to"],subject=subject,text=posted["text"],timestamp=f.f.now,**{"from":INBOX})
+
+
+def assert_original(f,ident,direction,text):
+    original=f.agent.mailbox.open(ident,purpose=PURPOSE,offset=0)
+    label="recipient" if direction=="outgoing" else "claimed_sender"
+    f.assertEqual((original["id"],original["source"],original["direction"],original[label]),
+                  (ident,"personal_mail",direction,CONTACT))
+    f.assertEqual((original["text"],original["offset"],original["next_offset"]),(text,0,None))
+    f.assertTrue({"locator","content","origin","reply_allowed","reply_purpose"}.isdisjoint(original))
+
+
 class Mailbox(TestCase):
     def setUp(self):
         self.f=setup_fixture(self,fixture.Live())
@@ -189,7 +206,7 @@ class Mailbox(TestCase):
             model.assert_not_called()
             with child.store() as db:
                 (_,item),=local.pending(db,child)
-                self.assertEqual(item["text"],"Child personal observation.")
+                self.assertEqual(item["preview"],"Child personal observation.")
             # An ordinary repeat notification within the read cooldown is
             # free and cannot duplicate the captured observation or infer.
             count=len(self.requests)
@@ -251,7 +268,7 @@ class Mailbox(TestCase):
         self.assertEqual(model.call_count,2)
         with agent.store() as db:
             (_,item),=local.pending(db,agent)
-            self.assertEqual(item["text"],"New personal experience.")
+            self.assertEqual(item["preview"],"New personal experience.")
             self.assertIn(event,[r[0] for r in db.execute(
                 "SELECT event FROM arrival_observations WHERE payload IS NOT NULL")])
         self.assertEqual([m["action"] for m in self.f.f.sent if m["action"]!="presence"],["events"])
@@ -380,10 +397,12 @@ class Mailbox(TestCase):
         new=read()
         with self.agent.store() as db:
             self.assertTrue(installed(db))
-            self.assertEqual(new[0][0]["body"]["text"],"Current signed source.")
+            self.assertEqual(new[0][0]["body"]["title"],"Newest café")
+            self.assertNotIn("Current signed source.",str(new[0]))
             self.assertEqual(new[0][1:],old[0][:-1])
             self.assertEqual({key:value for key,value in new[1].items() if key in old[1]},
                              {key:old[1][key] for key in new[1] if key in old[1]})
+        assert_original(self,new[0][0]["id"],"incoming","Current signed source.")
         self.assertEqual(new[2][:-1],old[2])
         self.assertEqual(new[2][-1],new[0][0]["source_id"])
         self.assertEqual(new[3],old[3])
@@ -432,31 +451,45 @@ class Mailbox(TestCase):
         from studio import agent_recall
         self.configure()
         text="A synthetic outgoing report about cedar."
-        self.assertEqual(self.send(text=text)["state"],"accepted")
+        self.assertEqual(self.send(text=text,subject="Cedar build")["state"],"accepted")
         self.assertEqual(self.agent.observations()["items"],[])
         record,=[row for row in self.agent.history("cedar")["personal"]["items"] if row["source"]=="personal_mail"]
         self.assertEqual((record["direction"],record["audience"]),("outgoing","mailbox"))
         ident=record["id"]
         body,=self.agent.open_observations([ident])["items"]
-        self.assertEqual((body["text"],body["recipient"]),(text,CONTACT))
+        self.assertEqual(body["recipient"],CONTACT)
+        self.assertNotIn(text,str((record,body)))
+        self.assertFalse(self.agent.history("synthetic outgoing report")["personal"]["items"])
         self.assertNotIn("reply_allowed",body)
         self.assertNotIn("reply_purpose",body)
-        # A cold actor still sees its own accepted local observation, never
-        # through a provider, portable archive or Studio exchange.
+        # A cold worker retains only a local reference. Explicitly reopen
+        # the provider's original using this worker's current authority.
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from studio.agent import Agent
+        self.candidate=sent_message(self)
         self.agent=Agent(self.agent.path)
+        assert_original(self,ident,"outgoing",text)
         with TemporaryDirectory() as directory:
             archive=Path(directory)/"transfer"
             self.agent.export(archive)
             self.assertNotIn(text,archive.read_text())
+            self.assertNotIn(ident,archive.read_text())
+            restored=Agent.restore(Path(directory)/"restored",archive)
+            self.assertEqual(restored.open_observations([ident]),{"items":[]})
+            with self.assertRaises(ValueError):
+                restored.mailbox.open(ident,purpose=PURPOSE)
         with self.agent.store() as db:
             self.assertTrue(agent_recall.record_pin(db,ident,self.agent))
+            self.assertNotIn(text,db.execute("SELECT payload FROM personal_mail_observations").fetchone()[0])
         self.agent.consume_observations([ident],retain=False)
-        self.assertEqual(self.send(text=text)["state"],"accepted")
+        self.assertEqual(self.send(text=text,subject="Cedar build")["state"],"accepted")
         self.assertEqual(len(self.sent),1)
         self.assertEqual(self.agent.open_observations([ident]),{"items":[]})
+        requests=len(self.requests)
+        with self.assertRaises(ValueError):
+            self.agent.mailbox.open(ident,purpose=PURPOSE)
+        self.assertEqual(len(self.requests),requests)
         with self.agent.store() as db:
             self.assertIsNone(agent_recall.record_pin(db,ident,self.agent))
             self.assertEqual(db.execute("SELECT count(*) FROM personal_mail_observations WHERE payload IS NULL").fetchone()[0],1)
@@ -467,24 +500,27 @@ class Mailbox(TestCase):
         self.configure()
         outgoing="A synthetic report about cedar calibration."
         incoming="A synthetic answer about indigo calibration."
-        self.assertEqual(self.send(text=outgoing)["state"],"accepted")
+        self.assertEqual(self.send(text=outgoing,subject="Cedar calibration")["state"],"accepted")
+        self.candidate=sent_message(self)
         self.f.now+=121
         self.native=dict(inbox_id=INBOX,message_id="native",thread_id="thread-1",timestamp=self.f.now,
-            labels=["received"],to=[INBOX],subject="Independent response",text=incoming,
+            labels=["received"],to=[INBOX],subject="Indigo calibration",text=incoming,
             authentication_results={"dmarc":"pass","dmarc_domain":"example.org"},**{"from":CONTACT})
         self.assertEqual(self.agent.mailbox.poll(),"observed")
         self.agent.memory(enabled=True)
-        # Exact original observations exist, and neither original text
-        # contains the address used for the next ordinary search.
+        # Subject and correspondent are local search terms. The original
+        # message is read from the provider only on an explicit open.
         found={}
         for topic,direction,body in (("cedar","outgoing",outgoing),("indigo","incoming",incoming)):
             row,=[item for item in self.agent.history(topic)["personal"]["items"]
                   if item["source"]=="personal_mail"]
             found[direction]=row["id"]
             exact,=self.agent.open_observations([row["id"]])["items"]
-            self.assertEqual(exact["text"],body)
+            self.assertNotIn(body,str((row,exact)))
+            assert_original(self,row["id"],direction,body)
             self.assertNotIn(CONTACT,body)
             self.assertEqual(exact["recipient" if direction=="outgoing" else "claimed_sender"],CONTACT)
+        self.agent.consume_observations([found["incoming"]],retain=True)
         requests=len(self.requests)
         selector=dict(query=CONTACT,cursor="",open=[])
         with self.agent.store() as db:
@@ -496,7 +532,7 @@ class Mailbox(TestCase):
                 row=by_direction[direction]
                 self.assertEqual((row["id"],row["source"],row["audience"],row[label]),
                                  (found[direction],"personal_mail","mailbox",CONTACT))
-                self.assertIn(body,row["text"])
+                self.assertNotIn(body,str(row))
                 self.assertNotIn(CONTACT,row["text"])  # Attribution remains a separate label.
                 self.assertNotIn("recipient" if direction=="incoming" else "claimed_sender",row)
                 exact=agent_recall.model_page(db,self.agent,dict(query="",cursor="",open=[row["id"]]))
@@ -511,7 +547,12 @@ class Mailbox(TestCase):
             self.assertEqual((sent["who"],sent["direction"],sent["recipient"]),("self","outgoing",CONTACT))
             self.assertEqual((received["who"],received["direction"]),("claimed sender: "+CONTACT,"incoming"))
             self.assertNotIn("recipient",received)
+            for row in db.execute("SELECT payload FROM personal_mail_observations"):
+                self.assertNotIn(incoming,row[0])
+                self.assertNotIn(outgoing,row[0])
         self.assertEqual(len(self.requests),requests)  # Local history only.
+        assert_original(self,found["incoming"],"incoming",incoming)
+        assert_original(self,found["outgoing"],"outgoing",outgoing)
         self.assertEqual(len(self.sent),1)
         self.assertNotIn(outgoing,str(self.f.f.sent))
         self.assertNotIn(incoming,str(self.f.f.sent))
@@ -519,7 +560,7 @@ class Mailbox(TestCase):
     def test_saved_outgoing_excerpt_restores_original_recipient_presentation(self):
         from studio import agent_recall as recall
         self.configure()
-        self.assertEqual(self.send(text="A short cedar report.")["state"],"accepted")
+        self.assertEqual(self.send(text="A short cedar report.",subject="Cedar update")["state"],"accepted")
         selector=dict(query="cedar",cursor="",open=[])
         sources=recall._sources
         def earlier(*args,**kwargs):
@@ -553,8 +594,10 @@ class Mailbox(TestCase):
         for _ in range(2):
             self.assertEqual(self.agent.mailbox.recover("first",**fields)["state"],"accepted")
         self.assertEqual(self.send(text=text)["state"],"accepted")
-        record,=[row for row in self.agent.history("fir")["personal"]["items"] if row["source"]=="personal_mail"]
+        record,=[row for row in self.agent.history("Build")["personal"]["items"] if row["source"]=="personal_mail"]
         self.assertEqual(record["direction"],"outgoing")
+        self.assertNotIn(text,str(record))
+        assert_original(self,record["id"],"outgoing",text)
         self.assertEqual(self.agent.observations()["items"],[])
         self.assertEqual(len(self.sent),1)
         with self.agent.store() as db:
@@ -565,10 +608,13 @@ class Mailbox(TestCase):
         text=self._commit_worker_reply()
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
-        record,=[row for row in self.agent.history(text)["personal"]["items"]
+        self.candidate=sent_message(self)
+        record,=[row for row in self.agent.history(CONTACT)["personal"]["items"]
                  if row["source"]=="personal_mail" and row.get("direction")=="outgoing"]
         body,=self.agent.open_observations([record["id"]])["items"]
-        self.assertEqual((body["text"],body["recipient"]),(text,CONTACT))
+        self.assertEqual(body["recipient"],CONTACT)
+        self.assertNotIn(text,str((body,record)))
+        assert_original(self,record["id"],"outgoing",text)
         self.assertNotIn("reply_allowed",body)
         self.assertEqual(len(self.sent),1)
         with self.agent.store() as db:

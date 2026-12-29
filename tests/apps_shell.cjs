@@ -5475,11 +5475,13 @@ test("Agent2 Apps pin · immediate RTL resize uses native reading position witho
     return stable===8;
   }),"Native resized viewport settles");
   const after=await sample(),explicit=await p.evaluate(()=>pinRevealWrites);
-  console.log("AGENT2_APPS_PIN_NATIVE_EDGE",JSON.stringify({before,boundary,after,explicit}));
+  console.log("AGENT2_APPS_PIN_NATIVE_EDGE",JSON.stringify({before,boundary,after,explicit,
+    requestDelta:requests.length-count,nonCatalog:requests.filter(r=>r.action!=="catalog").length,writes:writes.length}));
   assert.deepEqual(explicit,[],"No application reveal or scroll write may move a deliberately scrolled-away pin");
   assert.ok(after.focus&&after.keyboard&&!after.hit&&!after.full&&await old.evaluate(el=>el.isConnected&&el===document.activeElement),JSON.stringify(after));
-  // A native in-flight RTL reflow can keep the exact raw edge or the old
-  // normalized coordinate. Neither can reveal the scrolled-away pin.
-  assert.ok(after.raw===0||after.raw+after.limit===boundary.limit,JSON.stringify({boundary,after}));
   assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+  // A native in-flight RTL reflow can keep the exact raw edge or the old
+  // normalized coordinate (within one CSS pixel of rounded native widths).
+  // Neither can reveal the scrolled-away pin. Settled wheel tests stay exact.
+  assert.ok(after.raw===0||Math.abs(after.raw+after.limit-boundary.limit)<=1,JSON.stringify({boundary,after}));
 });

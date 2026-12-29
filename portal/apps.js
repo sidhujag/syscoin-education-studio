@@ -730,8 +730,12 @@ export function createApps(host){
     if(document.activeElement===document.body&&control?.isConnected&&!document.hidden)
       control.focus({preventScroll:true});
   }
+  const responseDirty=answer=>!!(answer?.draft?.size&&!answer.sending);
+  function retireResponse(answer){
+    if(answer){answer.draft?.clear();delete answer.draft;}
+  }
   function dropResponse(view){
-    view?.responseDraft?.draft.clear();
+    retireResponse(view?.responseDraft);
     if(view)delete view.responseDraft;
   }
   function stopMatchFocus(){matchFocus?.finish();}
@@ -2222,7 +2226,7 @@ export function createApps(host){
   function hasDraft(scope){
     if(!scope&&[...drafts.values()].some(({key,id,fields,edited})=>
       (edited||calls.get(key)?.formId===id)&&filled(fields)))return true;
-    if((!scope||scope.contains(host.root))&&stack.some(v=>v.responseDraft?.draft.size))return true;
+    if((!scope||scope.contains(host.root))&&stack.some(v=>responseDirty(v.responseDraft)))return true;
     for(const [slot,render] of cards)
       if(render?.hasDraft?.()&&(!scope||scope.contains(slot)))return true;
     return false;
@@ -2232,15 +2236,20 @@ export function createApps(host){
   // Recheck permission on the newly mounted row before showing any answer.
   function rememberResponses(scope){
     const held=new Map(),entry=session;
-    for(const [slot,render] of cards)
-      if(scope.contains(slot)&&render?.hasDraft?.())held.set(slot.dataset.appEvent,render.answer());
-    if(held.size)return ()=>{
+    for(const [slot,render] of cards){
+      const answer=scope.contains(slot)&&render?.answer?.();
+      if(answer)held.set(slot.dataset.appEvent,answer);
+    }
+    if(!held.size)return;
+    const restore=()=>{
       if(entry===session)for(const [slot,render] of cards){
         const answer=held.get(slot.dataset.appEvent);
         if(answer&&slot.isConnected&&scope.contains(slot))render?.restoreAnswer?.(answer);
       }
       held.clear();
     };
+    restore.hasDraft=()=>entry===session&&[...held.values()].some(responseDirty);
+    return restore;
   }
   // Only explicit navigation can ask. Session and access changes still
   // retire the editor immediately.
@@ -3240,7 +3249,7 @@ export function createApps(host){
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     const readerPort=()=>notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed");
     const receiptOwner=Symbol();
-    let sent=c.sent===true,editing=null,submitted=null;
+    let sent=c.sent===true,editing=null,answer=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full){
       const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
@@ -3262,12 +3271,10 @@ export function createApps(host){
     render.confirmed=questions.get(c.event);
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
     if(!full){
-      render.hasDraft=()=>editing?.fields.form.isConnected&&editing.draft.size>0;
+      render.hasDraft=()=>editing?.fields.form.isConnected&&responseDirty(answer);
       render.discardDraft=clearEditor;
-      render.answer=()=>({action:editing.action,draft:editing.draft,revision:bound.revision,projection});
-      render.restoreAnswer=answer=>{
-        if(!editing&&answer.revision===bound.revision&&answer.projection===projection)restoreAnswer(answer);
-      };
+      render.answer=()=>(answer?.sending||render.hasDraft())?answer:null;
+      render.restoreAnswer=restored=>{if(!answer)restoreAnswer(restored);};
     }
     render.refresh=next=>{
       if(!mounted()||projection!==responseProjection(next))return false;
@@ -3288,12 +3295,18 @@ export function createApps(host){
     render();
     if(view?.responseDraft)restoreAnswer(view.responseDraft);
     function restoreAnswer(restored){
-      const index=c.actions?.findIndex(action=>action.id===restored.action);
-      // A submitted draft leaves the view before dispatch. An exact
-      // reauthorization may still restore an independent, unsent one.
-      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond)
-        choose(c.actions[index],buttons[index],restored.draft);
-      else dropResponse(view);
+      const index=choices.findIndex(action=>action.id===restored.action),context=host.origin(slot);
+      // A passive repaint can replace the row while its send is in flight.
+      // The exact reader keeps the answer but displays no submitted fields.
+      if(!restored.draft||index<0||!mounted()||bound.readOnly||context.readOnly||!c.can_respond||
+         restored.revision!==context.revision||restored.revision!==bound.revision||restored.projection!==projection){
+        if(answer===restored)answer=null;
+        dropResponse(view);return;
+      }
+      if(restored.sending){
+        if(votes.get(c.event)?.response===restored)answer=restored;
+        else dropResponse(view);
+      }else choose(c.actions[index],buttons[index],restored);
     }
     function focus(control,reveal=true){
       if(mounted()&&control?.getClientRects().length){
@@ -3301,14 +3314,14 @@ export function createApps(host){
         if(reveal)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }
     }
-    function choose(action,trigger,restoredDraft){
+    function choose(action,trigger,restored){
       const job=votes.get(c.event),context=host.origin(slot);
-      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restoredDraft)return;
-      if(editing?.action===action.id&&editing.fields.form.isConnected){
+      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restored)return;
+      if(editing&&answer.action===action.id&&editing.fields.form.isConnected){
         focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
         return;
       }
-      if(editing?.draft.size&&editing.fields.form.isConnected){
+      if(editing?.fields.form.isConnected&&responseDirty(answer)){
         notice.textContent="Finish or cancel this response before choosing another.";
         // Reveal the warning and its action together. If both cannot fit,
         // keep Cancel in reach. A tap need not focus the choice in WebKit.
@@ -3316,11 +3329,13 @@ export function createApps(host){
         focus(editing.cancel);
         return;
       }
-      if(job?.done&&!restoredDraft)votes.delete(c.event);
+      if(job?.done&&!restored)votes.delete(c.event);
       notice.style.minHeight="";notice.textContent="";
-      if(!restoredDraft)dropResponse(view);
-      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        draft,(values,run)=>{
+      if(!restored)dropResponse(view);
+      answer=restored||{action:action.id,draft:new Map(),revision:bound.revision,projection};
+      if(view)view.responseDraft=answer;
+      const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+        answer.draft,(values,run)=>{
           if(!fields.form.isConnected||!mounted()||run.disabled)return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
@@ -3333,32 +3348,27 @@ export function createApps(host){
         if(editing?.cancel!==cancel||!cancel.isConnected)return;
         const owned=editor.contains(document.activeElement);clearEditor();if(owned)focus(trigger);
       },"ap-link");
-      editing={action:action.id,draft,fields,cancel};
-      showEditor();
-      if(restoredDraft&&job)render();
-      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
-    }
-    function clearEditor(){
-      editing.draft.clear();dropResponse(view);editing=null;editor.replaceChildren();render();
-    }
-    function showEditor(){
-      const {action,draft,fields,cancel}=editing;
-      if(view)view.responseDraft={action,draft};
+      editing={fields,cancel};
       editor.replaceChildren(fields.form);
       if(fields.run)editor.append(fields.run);
       editor.append(cancel);
+      if(restored&&job)render();
+      if(!restored&&document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
+    }
+    function clearEditor(){
+      retireResponse(answer);answer=editing=null;dropResponse(view);editor.replaceChildren();render();
     }
     function render(attempt,item,error){
       const job=votes.get(c.event),prior=document.activeElement;
       // A retry can come from either copy of the card. Only the original
       // editor may recover a rejected answer, and only for this request.
-      if(submitted&&submitted.body===attempt?.body&&(!job||job.done)){
-        if(attempt.correctable&&mounted()&&c.can_respond&&!host.origin(slot).readOnly&&c.stamp===attempt.body.stamp)
-          editing=submitted.editor;
-        submitted=null;
-      }
+      const own=answer&&attempt?.response===answer;
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
+        if(own&&(!job||job.done)){
+          if(answer.draft)restoreAnswer(answer);
+          else{answer=null;dropResponse(view);}
+        }
         const blocked=!!job&&!job.done;
         buttons.forEach(b=>{
           setButtonDestination(b,blocked);
@@ -3371,10 +3381,9 @@ export function createApps(host){
         if(!job){
           // Reattach a refused answer before handing off focus to its
           // notice so the reader sees the final layout.
-          const other=editing&&attempt&&editing.fields.form.isConnected;
-          if(editing&&!other)showEditor();
+          const other=editing&&attempt&&!own;
           notice.textContent=other?"Your draft is unsent. The other response was declined.":
-            error|| (sent?"You already sent a response.":"");
+            error||(own&&editing?"Check your answer and try again.":sent?"You already sent a response.":"");
           return notice;
         }
         if(!editing)editor.replaceChildren();
@@ -3443,27 +3452,27 @@ export function createApps(host){
       const focused=document.activeElement;
       if(focused===notice||focused===readerPort()||focused===control.closest("dialog"))
         control.focus({preventScroll:true});
-      // Keep the detached editor local until the original request settles.
-      // A replacement panel cannot hydrate fields from an unresolved send.
-      if(!retry&&editing){
-        submitted={body,editor:editing};
-        if(view)delete view.responseDraft;
-        editing=null;
-      }
-      const job={pending:true,body,owner:receiptOwner,question:projection};
+      // A retry can be launched elsewhere. It still belongs to the original
+      // answer, never to an independent edit of the same question.
+      if(!retry){answer.sending=true;editing=null;}
+      const job={pending:true,body,owner:receiptOwner,question:projection,response:retry?retry.response:answer};
       votes.set(c.event,job);updateVotes(job);
       try{
         const result=await host.api(body);
         if(votes.get(c.event)!==job||entry!==session)return;
         if(result.event!==c.event||result.submitted!==true)throw Error("Check the original receipt.");
         // Receipt contains no answer. Do not leave submitted values in DOM.
+        retireResponse(job.response);
         votes.set(c.event,{body:{event:c.event},done:true});
         updateVotes(job);
       }catch(e){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
-        if(definite(e))votes.delete(c.event);
-        job.correctable=[400,422].includes(e?.status);
+        if(definite(e)){
+          votes.delete(c.event);
+          if([400,422].includes(e.status))job.response.sending=false;
+          else retireResponse(job.response);
+        }
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }

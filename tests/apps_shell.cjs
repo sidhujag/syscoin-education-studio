@@ -3189,6 +3189,50 @@ test("Private response · cleared default · thread retry and undo",async t=>{
   assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
 });
 
+for(const [width,mode] of [[390,"while offline"],[1180,"after reload"],[390,"retry from chat"]])
+test("Private response · thread delayed refusal · "+mode,async t=>{
+  const {p,log,source,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,width,"Monday");
+  const root=log.locator('[data-message="39"]'),other=source.getByLabel("Build",{exact:true});
+  const attempts=[],started=Promise.withResolvers(),release=Promise.withResolvers(),retry=mode==="retry from chat";
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);
+    if(attempts.length===1){started.resolve();await release.promise;}
+    if(attempts.length===(retry?3:2))return route.fulfill({json:{event:data.event,submitted:true}});
+    const status=retry&&attempts.length===1?503:mode==="while offline"?400:422;
+    return route.fulfill({status,json:{error:"Check this answer."}});
+  });
+  await button(source,"Choose build").click();await other.fill("Independent answer");
+  await choice.click();await field.fill("");
+  await button(root,"Send privately").press("Enter");await started.promise;
+  state.fail=true;await p.clock.fastForward(9000);
+  const reload=button(log,"Reload thread");await reload.waitFor();assert.equal(await root.count(),0);
+  if(mode!=="while offline"){
+    await reload.press("Enter");await root.getByText("Sending privately…",{exact:true}).waitFor();
+    assert.equal(await field.count(),0);
+  }
+  release.resolve();
+  if(retry){
+    await button(source,"Retry same response").press("Enter");
+    assert.deepEqual(attempts[1],attempts[0]);
+  }
+  if(mode==="while offline"){
+    await source.getByText(/other response was declined/).waitFor();
+    await reload.press("Enter");
+  }
+  await field.waitFor();assert.equal(await field.inputValue(),"");
+  assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(warnings,[]);
+  await button(log,"Earlier replies").press("Enter");assert.equal(warnings.length,1);
+  await field.fill("Tuesday");await button(root,"Send privately").press("Enter");
+  await root.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(attempts.length,retry?3:2);assert.deepEqual(attempts[0].values,{build:""});
+  assert.deepEqual(attempts.at(-1).values,{build:"Tuesday"});
+  assert.notEqual(attempts[0].request_id,attempts.at(-1).request_id);
+  assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+});
+
 for(const [width,fail] of [[1180,false],[390,true]])test("Private response · thread page discard and recovery at "+width,async t=>{
   const {p,log,state,field,choice,reply,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,width);
   const earlier=button(log,"Earlier replies"),latest=button(log,"Back to latest");

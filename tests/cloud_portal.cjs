@@ -104,7 +104,7 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,rasterScreenshot=false}={}){
   // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
   const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
   const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
@@ -150,8 +150,16 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
-        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
-          headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
+        const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
+        if(rasterScreenshot&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
+          // Playwright WebKit screenshots inject the no-op stylesheet "body {}".
+          // Permit only its hash in explicitly opted-in synthetic raster cases.
+          const csp=responseHeaders["Content-Security-Policy"];
+          assert.ok(csp.includes("style-src 'self';"));
+          responseHeaders["Content-Security-Policy"]=csp.replace("style-src 'self';",
+            "style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA=';");
+        }
+        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
       const read=["team-board","knowledge","worklog","thread_files","meet-host","inbox","community","session","snapshot","messages","conversation","conversations","briefing","settings","engineering","resources","learning","peers","member-inspection","member-standing"].includes(op)
@@ -41744,7 +41752,7 @@ test("Team masthead · the Apps label stays readable on focus and return at "+wi
 
 for(const [width,height] of [[320,340],[501,300],[568,300],[761,410],[820,360]])
 test("Team masthead · enlarged identity, navigation and activity at "+width+"×"+height,async t=>{
-  const {p,user,members,ready}=await boardDesk(t,width);
+  const {p,user,members,ready}=await boardDesk(t,width,{rasterScreenshot:true});
   user.email="testing-a-very-long-name-to-cover-the-account-layout@example.invalid";
   members[2].name="李明";members[2].portrait="";
   await p.setViewportSize({width,height});

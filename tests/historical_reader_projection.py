@@ -87,7 +87,7 @@ def _prototypes(work, actor, attached, invitations):
     own = item.get("member_id") == actor
     shared = any((item.get("id"), source) in attached for source in (item.get("member_id"), "owner", "project"))
     if item.get("kind") in _VISIBLE_WORK and (own or (shared and item["kind"]!="funding")):
-        fields = ["id", "title", "kind", "body", "output", "ok", "version"]
+        fields = ["id", "title", "kind", "body", "ok", "version"]
         if own:
             fields.append("code")
         copy = {key: item[key] for key in fields if key in item}

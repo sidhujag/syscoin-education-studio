@@ -114,28 +114,22 @@ class OwnerEvidence(TestCase):
         self.assertNotIn("deliverable",after)
         self.assertNotIn("method",after)
 
-    def test_calculation_and_method_are_scoped_and_screened(self):
-        from studio import org_work
+    def test_project_and_method_are_scoped_and_screened(self):
+        from tests.test_org_study_evidence import approve, brief
         t=trials.Learning()
         self.addCleanup(t.doCleanups)
         t.setUp()
-        def calculation(title,prior=0):
-            from tests.historical_calculation_fixture import snapshot
-            prepared=snapshot("return sum(data['numbers'])",'{"numbers":[3,4]}',7,
-                              title=title,body="Do not copy this data.",revision_of=prior)
-            return org_work.save(t.db,t.now,store.member(t.db,"rpc"),prepared,[])
-        first=calculation("Count independent results")
-        active=t.propose(artifact=f"work:{first}/v:1")
+        first=brief(t,"Count independent results")
+        active=t.propose(artifact=f"project:{approve(t,first)}/work:{first}/v:1")
         card=cloud_learning._study(active,t.db)
-        self.assertEqual(card["deliverable"],dict(kind="Checked calculation",title="Count independent results",version=1))
+        self.assertEqual(card["deliverable"],dict(kind="Accepted project",title="Count independent results",version=1))
         self.assertEqual(card["method"],trials.DESIGN["method"])
-        self.assertNotIn("Do not copy",str(card))
-        self.assertNotIn("numbers",str(card))
-        other=calculation("Private address user@example.invalid",first)
+        self.assertNotIn("Internal fixture",str(card))
+        other=brief(t,"Private address user@example.invalid",first)
         self.assertNotIn("deliverable",cloud_learning._study(t.read(active),t.db))
-        redacted=t.propose(artifact=f"work:{other}/v:2",method="Private contacts user@example.invalid")
+        redacted=t.propose(artifact=f"project:{approve(t,other)}/work:{other}/v:2",method="Private contacts user@example.invalid")
         card=cloud_learning._study(redacted,t.db)
-        self.assertEqual(card["deliverable"],dict(kind="Checked calculation",version=2))
+        self.assertEqual(card["deliverable"],dict(kind="Accepted project",version=2))
         self.assertNotIn("method",card)
         self.assertNotIn("example.invalid",str(card))
 

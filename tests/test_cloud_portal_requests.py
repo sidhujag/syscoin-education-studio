@@ -57,6 +57,30 @@ class PortalRequests(TestCase):
             ctl=org_store.settings(db)
             return (ctl["version"],ctl["enabled"],db.execute("SELECT count(*) FROM org_turns").fetchone()[0])
 
+    def test_member_standing_is_owner_only_and_has_no_calculation_actions(self):
+        from studio import organization
+        route=API+"member-standing&member=rpc"
+        starting=self.state()
+        response=self.client.get(route)
+        self.assertEqual(response.status_code,200,response.text)
+        self.assertIn("work",response.json())
+        self.assertFalse({"calculation_repairs","repair_before"} & response.json().keys())
+        self.assertEqual(self.client.get(route+"&before=1").status_code,400)
+        payload=dict(request_id="verify",version=starting[0],revision="1",work=2,failed_work=1,
+                     expected="null",controls='[{"input":[1,3,5],"expected":3},{"input":[2,4,6],"expected":4}]')
+        for user in (self.owner,SimpleNamespace(role="viewer")):
+            self.service.identity.validate.return_value=user
+            self.post("calculation-check",payload,404)
+            self.post("calculation-check",dict(payload,passed=True),404)
+        self.assertEqual(self.client.get(route).status_code,403)
+        self.service.identity.validate.return_value=self.owner
+        with self.assertRaisesRegex(ValueError,"Unknown owner action"):
+            organization.act(self.service.swarm,dict(payload,action="calculation_check"))
+        with org_store.database(self.service.swarm.db_path) as db:
+            self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id=%s",("verify",)).fetchone())
+        self.assertEqual(self.client.get(route).json(),response.json())
+        self.assertEqual(self.state(),starting)
+
     def test_retired_hosted_operations_cannot_create_work_or_authorize_provider(self):
         before=self.state()
         for role in ("owner","viewer"):

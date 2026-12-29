@@ -564,7 +564,7 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 if op=="member-standing":
                     from . import org_standing
-                    details=org_standing.view(db,member,int(time.time()),before=organization._cursor(data,"before"))
+                    details=org_standing.view(db,member,int(time.time()))
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
@@ -756,12 +756,12 @@ def routes(service=None):
                    {"op","start","end","lane","before","ready","working","attention","review","done","decisions"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
-                   {"op","member","before"} if op in ("messages","member-standing") else
+                   {"op","member","before"} if op=="messages" else
                    {"op","search","kind","before","item"} if op=="knowledge" else
                    {"op","before","resource"} if op=="peers" else
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
-                   {"op","member"} if op=="member-inspection" else
+                   {"op","member"} if op in ("member-inspection","member-standing") else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})

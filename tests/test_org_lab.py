@@ -3,7 +3,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_work
+from studio import cloud_profiles, org_work
 
 
 class CalculationBoundary(TestCase):
@@ -18,12 +18,16 @@ class CalculationBoundary(TestCase):
     def test_service_receipts_remain_plain_briefs(self):
         spec=org_work.prepare(dict(kind="brief", title="Service receipt", body="Verified result",
                                    revision_of=0, code=""),None)
-        self.assertEqual((spec["kind"],spec["output"],spec["input_data"],spec["ok"]),("brief","","",None))
+        self.assertEqual((spec["kind"],spec["body"],spec["ok"]),("brief","Verified result",None))
+        self.assertFalse({"input_data","output","chart"} & spec.keys())
 
-    def test_sourced_chart_points_remain_data(self):
-        labels=["Team A","Team B"]
-        self.assertEqual(org_work.chart(dict(labels=labels,values=[1,2])),
-                         dict(type="bars",labels=labels,values=[1,2],unit=""))
-        for invalid in ([1],[True,2],["return 1",2],[float("nan"),2]):
-            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                org_work.chart(dict(labels=labels,values=invalid))
+    def test_native_profiles_describe_the_exact_regression_without_dispatch(self):
+        paths={"cpp":"src/test/studio_regression.cpp","go":"studio_regression_test.go",
+               "rust":"tests/studio_regression.rs","typescript":"tests/studio_regression.test.ts"}
+        with patch("subprocess.Popen",side_effect=AssertionError("started a process")):
+            for target,path in paths.items():
+                for module in ("","client/core"):
+                    profile=cloud_profiles.parse(dict(profile=target,module=module,snapshot="profile_v3"))
+                    result=cloud_profiles.guidance(profile)
+                    self.assertEqual(result["test_pattern"],f"{module}/{path}" if module else path)
+                    self.assertIn("base and head",result["guidance"])

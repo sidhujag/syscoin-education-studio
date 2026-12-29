@@ -2,9 +2,27 @@
 from unittest import TestCase
 
 from studio import org_experiments as experiments, org_learning as studies
-from studio import org_store as store, org_work, org_study_evidence as pins
+from studio import org_projects, org_store as store, org_work, org_study_evidence as pins
 from tests import test_org_learning as fixtures, test_storyboard
 from tests.native_pg_fixture import reopen_workspace, restart_community
+
+
+def brief(f,title,previous=0):
+    spec=org_work.prepare(dict(kind="brief",title=title,body="Internal fixture",code="",
+                               revision_of=previous,fixture=""),None)
+    return org_work.save(f.db,f.now,store.member(f.db,"rpc"),spec,[])
+
+
+def approve(f,work):
+    manager=store.member(f.db,"engineering-team")
+    lead=store.member(f.db,"rpc")
+    project=org_projects.apply(f.db,manager,f.now,dict(action="create",id=0,title=f"Study report {work}",
+        body="Review the sample counts.",status="active",lead_id=lead["id"]))
+    update=dict(action="update",id=project,title="",lead_id="",status="active",body="For review.")
+    org_projects.apply(f.db,lead,f.now,update,work)
+    org_projects.apply(f.db,manager,f.now,dict(update,status="done",body="Accepted the report."))
+    return project
+
 
 def repeat_design(origin,subject,**changes):
     """A fresh exact community repeat uses current explicit design fields."""
@@ -104,16 +122,14 @@ class Controls(TestCase):
             f.propose(**repeat,threshold=1)
         self.assertEqual(f.propose(**repeat)["reused_from"],retained["id"])
 
-    def test_checked_program_without_project_then_private_revision(self):
+    def test_accepted_submission_then_private_revision(self):
         f=self.f
-        def calculate(previous=0):
-            from tests.historical_calculation_fixture import snapshot
-            data=snapshot("return sum(data['counts'])",'{"counts":[2,3]}',5,
-                          title="Compare sample sizes",body="Internal fixture",revision_of=previous)
-            return org_work.save(self.db,f.now,store.member(self.db,"rpc"),data,[])
-        ident=calculate()
-        ref=f"work:{ident}/v:1"
-        for artifact,author in ((ref,"marketing"),(f"work:{ident}/v:2","rpc"),("work:999/v:1","rpc")):
+        ident=brief(f,"Compare sample sizes")
+        bare=f"work:{ident}/v:1"
+        project=approve(f,ident)
+        ref=f"project:{project}/{bare}"
+        for artifact,author in ((bare,"rpc"),(ref,"marketing"),(f"project:{project}/work:{ident}/v:2","rpc"),
+                                (f"project:{project}/work:999/v:1","rpc")):
             with self.assertRaises(store.Conflict):
                 f.propose(author,artifact=artifact)
         retained=f.call(f.verify(f.due(artifact=ref)),"decide",**fixtures.LEARN)
@@ -121,7 +137,7 @@ class Controls(TestCase):
         current=studies.lessons(self.db,f.now,actor="community")
         self.assertIn(retained["id"],[r["id"] for r in current])
         self.assertNotIn("Internal fixture",str(current))
-        calculate(ident)
+        brief(f,"Updated counts",ident)
         self.assertFalse(studies.lessons(self.db,f.now,actor="community"))
         self.assertEqual(f.read(retained)["status"],"withdrawn")
         self.assertFalse(studies.lessons(self.db,f.now))

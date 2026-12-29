@@ -50,6 +50,23 @@ class DirectTransfer(IsolatedAsyncioTestCase):
             await self.direct(self.parts)
         self.assertEqual(self.issued(),self.parts[:1])
 
+    async def pause_pair(self):
+        second=self.message("Changed route "+("Été "*91)+" via the east gate.")
+        healthy=self.message("Bring water.")
+        self.catch_up()
+        proof=self.grant.context_fresh
+        checks={}
+        def unavailable(pins):
+            self.assertTrue(proof(pins))
+            ident,=pins
+            checks[ident]=checks.get(ident,0)+1
+            return None if checks[ident]==2 else True
+        with patch.object(self.grant,"context_fresh",side_effect=unavailable):
+            await self.direct(self.parts+second+healthy)
+        prefix=self.parts[:1]+second[:1]+healthy
+        self.assertEqual(self.issued(),prefix)
+        return prefix,second
+
     async def handoff(self):
         original=asyncio.to_thread
         async def boundary(*args,**kwargs):
@@ -84,6 +101,64 @@ class DirectTransfer(IsolatedAsyncioTestCase):
         await self.direct(self.parts)
         await self.relay.refresh_context()
         self.assertEqual(self.issued(),self.parts[:1]+siblings+self.parts[1:])
+
+    async def finish_on_visit(self,second):
+        complete=asyncio.Event()
+        def sent(part):
+            if part==second[-1]:
+                complete.set()
+        self.live.send.side_effect=sent
+        with patch.object(self.grant,"live_context") as history:
+            watcher=asyncio.create_task(self.relay.authorized())
+            try:
+                await asyncio.wait_for(complete.wait(),4)
+                await self.direct(self.parts+second)
+                self.assertFalse(watcher.done())
+            finally:
+                watcher.cancel()
+                await asyncio.gather(watcher,return_exceptions=True)
+            history.assert_not_called()
+
+    async def test_active_visit_finishes_each_direct_input_without_opening_history(self):
+        self.agent.memory(enabled=False)
+        self.assertFalse(agent_live.Grant.local_recall_allowed(self.grant))
+        prefix,second=await self.pause_pair()
+        await self.finish_on_visit(second)
+        self.assertEqual(self.issued(),prefix+self.parts[1:]+second[1:])
+
+    async def test_correction_stops_only_the_superseded_direct_input(self):
+        self.agent.memory(enabled=False)
+        prefix,second=await self.pause_pair()
+        first=int(self.parts[0]["event_id"].split("-")[1])
+        self.f.act("message",member_id=self.f.actor,body="Moved to Friday.",supersedes=first)
+        self.catch_up()
+        await self.finish_on_visit(second)
+        self.assertEqual(self.issued(),prefix+second[1:])
+
+    async def test_ambiguous_resume_does_not_consume_another_unattempted_input(self):
+        prefix,second=await self.pause_pair()
+        self.live.send.side_effect=OSError("Provider send outcome unknown")
+        with self.assertRaises(OSError):
+            await self.relay.refresh_context()
+        self.live.send.side_effect=None
+        await self.relay.refresh_context()
+        self.assertEqual(self.issued(),prefix+self.parts[1:2]+second[1:])
+
+    async def test_local_withdrawal_still_stops_a_waiting_direct_proof(self):
+        await self.pause()
+        waiting=asyncio.Event()
+        original=asyncio.to_thread
+        async def stalled(fn,*args,**kwargs):
+            if fn==self.relay._probe:
+                waiting.set()
+                await asyncio.Future()
+            return await original(fn,*args,**kwargs)
+        self.grant.current=lambda db=None:not waiting.is_set()
+        with patch.object(asyncio,"to_thread",side_effect=stalled):
+            await asyncio.wait_for(self.relay.authorized(),4)
+        self.assertTrue(waiting.is_set())
+        self.assertFalse(self.relay._can_deliver())
+        self.assertEqual(self.issued(),self.parts[:1])
 
     async def test_lost_provider_response_never_replays_the_attempt_or_remainder(self):
         await self.pause()

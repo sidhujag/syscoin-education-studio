@@ -20,6 +20,8 @@ from . import agent_arrival, agent_context, agent_model_pool, agent_store, clien
 
 MAX_PACKET = 2**20
 _CONTEXT_INTERVAL = 5
+# Reserve one maximum-size input per paused source within one relay frame.
+_DIRECT_LIMIT = client_live.MAX_FRAME // client_live.MAX_BACKGROUND
 _CLIENT = ["response.item.create","response.create","session.close","session.input_audio.mute",
            "session.thinking.append"]
 _RESULTS = ("response.completed","response.incomplete","response.failed")
@@ -1345,10 +1347,13 @@ class _Relay:
                 fresh,stamp=await self._direct_current(event,ident,stamp)
                 if not fresh:
                     # Unstarted messages remain eligible in signed history.
-                    # Keep one unattempted suffix until the next normal wake.
+                    # Only an admitted input can have an unattempted suffix.
+                    # Keep each once, in arrival order, for the next wake.
                     if (fresh is None and index and resume is None
-                            and self._direct_tail is None and self._can_deliver()):
-                        self._direct_tail=event,ident,parts[index:],stamp
+                            and self._can_deliver() and len(self._direct_tail or ())<_DIRECT_LIMIT):
+                        if self._direct_tail is None:
+                            self._direct_tail={}
+                        self._direct_tail[ident]=event,parts[index:],stamp
                     return
             elif index:
                 _require(await asyncio.to_thread(self.grant.current))
@@ -1616,11 +1621,13 @@ class _Relay:
                 return False
         return True
 
-    async def _local_authority(self,deadline):
+    async def _local_authority(self,deadline,refresh=None):
         while asyncio.get_running_loop().time()<deadline:
             await asyncio.sleep(1)
             if not await self._local_current():
                 return
+            if refresh is not None and self._direct_tail:
+                refresh.set()
 
     def _current(self,check=None,*args):
         # Tools, captions and renderer callbacks can detect a withdrawal
@@ -1662,14 +1669,18 @@ class _Relay:
         deadline=asyncio.get_running_loop().time()+client_live.LENGTH
         if not await self._local_current():
             return
-        if self.grant.context!="private" and "local_recall" not in self.names:
-            return await self._local_authority(deadline)
-        # A stalled remote observer must not postpone checking a locally
-        # acknowledged pause, revocation, or provider withdrawal.
+        # A stalled source proof or observer must not delay local withdrawal.
         refresh=asyncio.Event()
-        watchdogs=[asyncio.create_task(self._watch(self._local_authority,deadline)),
-                   asyncio.create_task(self._watch(self._remote_authority,deadline,refresh))]
-        tasks=[*watchdogs,asyncio.create_task(self._context_updates(refresh))]
+        if self.grant.context!="private" and "local_recall" not in self.names:
+            # The ordinary visit check can finish a direct input without
+            # polling for history or opening the optional memory channel.
+            watchdogs=[asyncio.create_task(self._watch(self._local_authority,deadline,refresh))]
+            updates=self._context_updates(refresh,self._resume_direct)
+        else:
+            watchdogs=[asyncio.create_task(self._watch(self._local_authority,deadline)),
+                       asyncio.create_task(self._watch(self._remote_authority,deadline,refresh))]
+            updates=self._context_updates(refresh)
+        tasks=[*watchdogs,asyncio.create_task(updates)]
         try:
             # Optional context may finish normally during terminal drain.
             # Only the local/remote authority watchdogs can stop the call.
@@ -1695,7 +1706,7 @@ class _Relay:
             async with asyncio.timeout(.8):
                 await asyncio.shield(self._opening_context)
 
-    async def _context_updates(self,wake):
+    async def _context_updates(self,wake,update=None):
         # Join the optional opening append before consuming another wake.
         # The normal authority watchdog can still cancel this task.
         if task:=self._opening_context:
@@ -1716,7 +1727,7 @@ class _Relay:
             if self.renderer_context and self.renderer_context[0] and asyncio.get_running_loop().time()<until:
                 continue
             with contextlib.suppress(Exception):
-                await self.refresh_context()
+                await (update or self.refresh_context)()
 
     async def _remote_authority(self,deadline,refresh):
         next_check=0
@@ -1747,10 +1758,21 @@ class _Relay:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(wake.wait(),1)
 
+    async def _resume_direct(self):
+        pending=self._direct_tail
+        # Remove before dispatch. An ambiguous send must never be retried,
+        # and must not consume another source's unattempted input.
+        for ident in tuple(pending or ()):
+            if not self._can_deliver():
+                self._direct_tail=None
+                return
+            event,parts,stamp=pending.pop(ident)
+            if not pending:
+                self._direct_tail=None
+            await self._send_direct(event,ident,parts,stamp)
+
     async def refresh_context(self):
-        direct,self._direct_tail=self._direct_tail,None
-        if direct and self._can_deliver():
-            await self._send_direct(*direct)
+        await self._resume_direct()
         tail,self._context_tail=self._context_tail,None
         if not self._can_deliver() or not hasattr(self.grant,"live_context"):
             return

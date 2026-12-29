@@ -70,6 +70,14 @@ class ReplyAudience(TypedDict):
     reference: str
 
 
+class InboxObservation(TypedDict):
+    """Signed time and labels for the original message."""
+    at: int
+    title: str
+    name: NotRequired[str]
+    event_subject: NotRequired[str]
+
+
 class Message(TypedDict):
     id: int
     source: str
@@ -78,6 +86,7 @@ class Message(TypedDict):
     subject: str
     body: str
     can_reply: bool
+    observation: NotRequired[InboxObservation]
     reply_audience: NotRequired[ReplyAudience]
     reply_card: NotRequired[str]
     reply_to: NotRequired[int | None]
@@ -156,6 +165,7 @@ class Event(TypedDict):
     name: str
     title: str
     text: str
+    event_subject: NotRequired[str]
     subject: NotRequired[str]
     topic: NotRequired[str]
     coordination: NotRequired[CoordinationEvent]

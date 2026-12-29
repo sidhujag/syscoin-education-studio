@@ -22,11 +22,18 @@ async function edgeChanges(page,a,b){
     };
     const x=await decode(a),y=await decode(b);
     if(x.w!==y.w||x.h!==y.h)return {sameSize:false};
-    let changed=0;
+    let changed=0,contrasting=0;
+    // Decode sRGB to relative luminance; comparing the same edge pixel
+    // prevents an almost imperceptible color change from passing as a ring.
+    const linear=v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4;};
+    const luminance=(data,i)=>.2126*linear(data[i])+.7152*linear(data[i+1])+.0722*linear(data[i+2]);
     // Top edge excludes the caret and other native controls below it.
-    for(let i=0;i<x.w*4*4;i+=4)
+    for(let i=0;i<x.w*4*4;i+=4){
       if(Math.max(...[0,1,2].map(j=>Math.abs(x.data[i+j]-y.data[i+j])))>2)changed++;
-    return {sameSize:true,changed};
+      const a=luminance(x.data,i),b=luminance(y.data,i);
+      if((Math.max(a,b)+.05)/(Math.min(a,b)+.05)>=3)contrasting++;
+    }
+    return {sameSize:true,changed,contrasting};
   },[[...a],[...b]]);
 }
 for(const width of [320,1180])for(const kind of ["owner","participant"])
@@ -55,7 +62,7 @@ for(const forcedColors of ["none","active"])for(const colorScheme of ["light","d
     }else{
       assert.equal(focused.outline,"none");assert.notEqual(focused.border,initial.border);
     }
-    const edge=await edgeChanges(page,beforeImage,focusImage);assert.ok(edge.sameSize&&edge.changed>width/4,JSON.stringify(edge));
+    const edge=await edgeChanges(page,beforeImage,focusImage);assert.ok(edge.sameSize&&edge.changed>width/4&&edge.contrasting>width/4,JSON.stringify(edge));
     await page.keyboard.press("Tab");assert.ok(await neighbor.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")&&getComputedStyle(e).outlineStyle!=="none"));
     const other=await measure();assert.equal(other.outline,"none");assert.deepEqual(other.box,initial.box);
     await page.keyboard.press("Shift+Tab");assert.deepEqual(await measure(),focused);

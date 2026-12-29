@@ -506,25 +506,27 @@ def live_context(grant,query="",seen=None):
                 continue
             eligible.append((item,agent_context.payload(item)))
         selected,reduced=agent_context.pack(eligible,limit=8)
+        started=resuming and any(seen.get(k)==stamp for k,stamp in seen.resuming.items())
         if reduced:
             omitted=True
-            complete=False
+            if not started:
+                complete=False
         withdrawn=list(dict.fromkeys(withdrawn))
         if isinstance(seen,dict):
             # Ordering is maintenance only, not a provider acknowledgement.
             # Move precisely rechecked IDs after the unvisited prior IDs.
             for key in prior:
                 seen[key]=seen.pop(key)
+        if resuming and complete:
+            # Only a wholly untouched record yields to unrelated arrivals.
+            # An admitted record rechecks its exact pin and current authority.
+            if through and not (selected or withdrawn):
+                page=agent_messages.events(agent,transport,after=through[-1],limit=1)
+                if page["more"] or (not started and any(event["id"]>through[-1] and
+                        agent_messages.event_source(event) in approved for event in page["events"])):
+                    return ""
+            seen.recent=allowed,None if started else exclude
         if not (selected or withdrawn):
-            if resuming and complete:
-                # An exact snapshot cannot tell us about later arrivals.
-                # Only a paused append needs a look past the replay cursor.
-                if through:
-                    page=agent_messages.events(agent,transport,after=through[-1],limit=1)
-                    if page["more"] or any(event["id"]>through[-1] and
-                            agent_messages.event_source(event) in approved for event in page["events"]):
-                        return ""
-                seen.recent=allowed,exclude
             if isinstance(seen,ContextPins):
                 seen.incomplete=not complete
             return ""
@@ -562,6 +564,7 @@ def live_context(grant,query="",seen=None):
                     "Consider them as fallible experience. " + client_dialogue.MEMORY_DISCRETION + " " + hint)
             if isinstance(seen,ContextPins):
                 seen.header,seen.bodies=header,tuple(bodies)
+                seen.incomplete=not complete
             return header+encoded
     except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
         pass

@@ -1817,22 +1817,24 @@ class _Relay:
         if (self._chat_inputs-seen.presented).intersection(seen):
             self._context_read=None
             return
-        # New observations or withdrawals take precedence. Only an uninterrupted
-        # call can continue an unattempted suffix on the next ordinary wake.
+        self._context_read=None
         families=agent_context.families(seen)
-        if context:
-            parts=tuple(seen.native_parts(context))
-            window={ident:stamp for ident,stamp in seen.items()
-                    if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
-        else:
-            self._context_read=None
-            if tail is None or seen.incomplete:
-                return
+        if tail and not seen.incomplete:
             parts,window,original=tail
             pending={key for _,updates,_ in parts for key in updates}
-            families.update(agent_context.families(window))
-            if not original<=families or any(seen.get(k)!=stamp for k,stamp in window.items() if k not in pending):
-                return
+            started=window.keys()-pending
+            sources=families | agent_context.families(window)
+            # Finish a current record before the next observation. A header
+            # alone has exposed no record and can yield to the new selection.
+            if ((not context or seen.bodies and started) and original<=sources
+                    and all(seen.get(k)==window[k] for k in started)):
+                await self._append_context(parts,window,sources,seen)
+        if context:
+            window={ident:stamp for ident,stamp in seen.items()
+                    if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
+            await self._append_context(tuple(seen.native_parts(context)),window,families)
+
+    async def _append_context(self,parts,window,families,resuming=None):
         for index,(part,updates,keys) in enumerate(parts):
             # A correction of another source cannot strand this record
             # between its metadata and its text.
@@ -1840,13 +1842,12 @@ class _Relay:
             sources=families if keys is None else agent_context.families({key:pins.get(key) for key in keys})
             shared=agent_context.shared(pins)
             resume=None
-            if not context:
+            if resuming is not None:
                 resume=agent_call_memory.ContextPins(pins)
-                resume.recent=seen.recent
+                resume.recent=resuming.recent
             def current():
                 return self._current() and (resume is None or self.grant.context_access(sources,pins=resume))
             if not self._can_deliver() or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
-                self._context_read=None
                 return
             # The local source pin may survive a remote audience change.
             # Reopen the exact signed source at each dispatch boundary,
@@ -1854,9 +1855,8 @@ class _Relay:
             if shared or self.grant.context=="meet":
                 fresh=await asyncio.to_thread(self._probe,self.grant.context_fresh,shared)
                 if not fresh or not self._can_deliver():
-                    self._context_read=None
                     # One chance to obtain a missing proof, never to repeat a send.
-                    if (fresh is None and index and context and self._can_deliver()
+                    if (fresh is None and index and resuming is None and self._can_deliver()
                             and await asyncio.to_thread(self._current)
                             and await asyncio.to_thread(self.grant.context_access,sources,pins=pins)
                             and self._can_deliver()):
@@ -1872,9 +1872,7 @@ class _Relay:
                     or not self._can_deliver() or not self.grant.context_access(
                         sources,pins=resume if resume is not None else pins)
                     or not self._can_deliver()):
-                self._context_read=None
                 return
-            self._context_read=None
             if self._chat_inputs.intersection(pins):
                 return
             # Ambiguous sends cannot replay an attempted record. A later
@@ -1887,11 +1885,6 @@ class _Relay:
                     self.context_seen.pop(key,None)
                 self.context_seen.update(previous)
                 return
-        # A withdrawal notice takes its own wake. It cannot consume another
-        # record's one chance to finish under fresh authority.
-        if (context and tail and seen.bodies and not window and self._can_deliver()
-                and all(seen.get(k)!="withdrawn" for k in tail[1])):
-            self._context_tail=tail
 
     async def pump(self,receive):
         # The room transports audio. Only the worker's own reasoning

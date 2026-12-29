@@ -239,17 +239,59 @@ class NativeAttempts(IsolatedAsyncioTestCase):
         self.assertEqual(set(self.relay.context_seen.values()),{"withdrawn"})
         self.assertIsNone(self.relay._context_tail)
 
-    async def test_new_input_alongside_withdrawal_still_displaces_a_paused_suffix(self):
-        await self.pause_against_prior()
+    def add_observation(self):
         original=dict(id=3,kind="message",name="Owner",sender="owner",thread="dm:member",
                       title="Delivery",text="Newer observation.",at=3)
         item=attention._item("studio_chat",("work","ref","member"),3,original,3)
         self.items.append(item)
         self.visible.add(item["id"])
-        text=await self.refresh()
-        self.assertEqual(text.count("Newer observation."),1)
-        self.assertNotIn("end of first.",text)
+
+    async def test_new_input_alongside_withdrawal_keeps_a_current_suffix(self):
+        await self.pause_against_prior()
+        self.add_observation()
+        self.obstacle=None
+        await self.relay.refresh_context()
+        text="".join(frame["content"] for frame in self.frames)
+        self.assertLess(text.index("end of first."),text.index("Newer observation."))
+        self.assertEqual(text,await self.refresh())
+        for part in (self.first["id"],"First record","end of first.","Newer observation."):
+            self.assertEqual(text.count(part),1)
         self.assertEqual(self.relay.context_seen[self.second["id"]],"withdrawn")
+
+    async def test_new_input_and_withdrawal_of_the_paused_record(self):
+        await self.pause_against_prior()
+        self.visible.remove(self.first["id"])
+        self.add_observation()
+        text=await self.refresh()
+        self.assertNotIn("end of first.",text)
+        self.assertEqual(text.count("Newer observation."),1)
+        self.assertEqual(self.relay.context_seen[self.first["id"]],"withdrawn")
+
+    async def test_discard_during_suffix_proof_does_not_hide_new_input(self):
+        await self.pause_against_prior()
+        self.add_observation()
+        proof=self.relay.grant.context_fresh
+        def discard(pins):
+            current=proof(pins)
+            if self.first["id"] in pins:
+                self.items.remove(self.first)
+            return current
+        self.relay.grant.context_fresh=discard
+        text=await self.refresh()
+        self.assertNotIn(self.first,self.items)
+        self.assertNotIn("end of first.",text)
+        self.assertEqual(text.count("Newer observation."),1)
+        self.assertEqual(self.relay.context_seen[self.first["id"]],"withdrawn")
+
+    async def test_close_during_the_suffix_stops_new_input(self):
+        await self.pause_against_prior()
+        self.add_observation()
+        self.obstacle="close"
+        self.stop_after=len(self.frames)+1
+        await self.relay.refresh_context()
+        self.assertEqual(len(self.frames),self.stop_after)
+        self.assertFalse(self.relay._can_deliver())
+        self.assertIsNone(self.relay._context_tail)
 
     async def test_close_after_last_withdrawal_frame_releases_the_paused_record(self):
         await self.pause_against_prior()
@@ -258,9 +300,10 @@ class NativeAttempts(IsolatedAsyncioTestCase):
         start=len(self.frames)
         async def close(frame):
             await sent(frame)
-            if "".join(f["content"] for f in self.frames[start:])==self.reads[-1]:
+            if "".join(f["content"] for f in self.frames[start:]).endswith(self.reads[-1]):
                 self.relay._lose_authority()
         self.relay.live.send=close
         await self.relay.refresh_context()
+        self.assertIn("withdrawn",self.reads[-1])
         self.assertFalse(self.relay._can_deliver())
         self.assertIsNone(self.relay._context_tail)

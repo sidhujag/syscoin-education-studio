@@ -115,7 +115,9 @@ class ContextRefresh(IsolatedAsyncioTestCase):
             await relay.refresh_context()
             await relay.refresh_context()
         text="".join(frames)
-        self.assertEqual(text.count("Use the west entrance."),int(not obstacle and not newer))
+        self.assertEqual(text.count("Use the west entrance."),int(not obstacle))
+        if not obstacle:
+            self.assertLess(text.index("Use the west entrance."),text.index(update["text"]))
         self.assertEqual(text.count(update["text"]),1)
 
     async def test_failed_selection_cannot_resume_a_previous_message(self):

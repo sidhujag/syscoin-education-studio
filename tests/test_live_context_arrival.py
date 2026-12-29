@@ -74,19 +74,21 @@ class ContextArrival(IsolatedAsyncioTestCase):
             phase="resume"
             await relay.refresh_context()
             self.assertEqual(reads,["resume"])  # Only the interrupted tail needs lookahead.
-            if arrival=="between":
-                self.assertEqual(len(frames),3)
-            elif arrival in ("page","stored","proof","more"):
+            if arrival=="more":
                 self.assertEqual(len(frames),2)
+            else:
+                self.assertIn("Use the west entrance.","".join(frames))
             phase="next"
             await relay.refresh_context()
             await relay.refresh_context()
         text="".join(frames)
-        self.assertEqual(text.count("Use the west entrance."),int(arrival in ("quiet","after","discarded")))
+        self.assertEqual(text.count("Use the west entrance."),int(arrival!="more"))
+        if arrival!="more":
+            self.assertLess(text.index("Use the west entrance."),text.index(replacement["text"]))
         self.assertEqual(text.count(replacement["text"]),1)
         self.assertNotIn("Previously discarded",text)
 
-    async def test_arrival_or_incomplete_read_displaces_remaining_fragments(self):
+    async def test_arrival_preserves_current_fragments_but_an_incomplete_read_stops_them(self):
         for arrival in ("page","stored","proof","more","between"):
             with self.subTest(arrival=arrival):
                 await self.check(arrival)

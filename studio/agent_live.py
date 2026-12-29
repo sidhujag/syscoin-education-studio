@@ -463,9 +463,9 @@ class Grant:
                     agent_context.open_ids(db,self._agent,authority[1],list(pins))}!=pins:
                 return False
             if isinstance(pins,agent_call_memory.ContextPins) and pins.recent is not None:
-                # Reuse this last local check after the signed proof. A new
-                # observation can arrive without changing any original pin.
                 original,exclude=pins.recent
+                if exclude is None:
+                    return original==authority
                 current,_=agent_context.recent(db,self._agent,authority[1],
                     exclude_ticket=self._record.get("ticket"),exclude=exclude)
                 return original==authority and not current

@@ -17756,6 +17756,122 @@ for(const width of [320,1180])test("Agent hosting requires explicit Meet confirm
   ]);
 });
 
+// Keep the host read pending until the whole native wheel gesture lands.
+async function scrollMeetReader(p,start){
+  const delta=-170,target=start+delta;
+  await p.mouse.move(5,180);
+  const motion=await p.evaluateHandle(target=>{
+    const state={target,done:!("onscrollend" in document)};
+    if(!state.done)document.addEventListener("scrollend",function finish(event){
+      if(!event.isTrusted||scrollY!==target)return;
+      document.removeEventListener("scrollend",finish);
+      state.done=true;
+    });
+    return state;
+  },target);
+  await p.mouse.wheel(0,delta);
+  await p.waitForFunction(state=>state.done&&scrollY===state.target,motion);
+  await motion.dispose();
+  return target;
+}
+
+for(const width of [320,1180])for(const mode of ["same disconnect","same connect","same picker","changed revision","changed proof","failed read","newer Tab","newer wheel"])test("Meet passive pulse · "+mode+" keyboard context at "+width,async t=>{
+ const {p,open,user,config,handlers,reads,posts}=await portal(t,{width,wheel:mode==="newer wheel"});await pauseBeforeOpen(p,2);
+ const {host}=hostingFixture(handlers),unassigned=mode==="same connect"||mode==="same picker";
+ const access={...accessView,goal:"Improve developer onboarding."};
+ Object.assign(config,independentConfig,{founder_pending:false,shared_work:access});
+ user.voice=true;user.direct_model="";
+ const team={...pendingCoordinator(),founder_pending:false,founder_revision:2,placed:3,access,
+   email:{enabled:true,proposals:[],invites:unassigned?[{...pendingEmail,delivery:"queued"}]:[]}};
+ handlers.assembly=()=>team;
+ host.options=[{slot:"operator",label:"Agent operator",proof:"operator-1"}];
+ if(!unassigned)Object.assign(host,{slot:"operator",revision:1,state:"connected",seen:now-10});
+ await open("/#settings");await p.setViewportSize({width,height:340});
+ await p.locator("#hosting > summary").press("Enter");
+ const toggle=p.locator("#meet-toggle"),pick=p.locator("#meet-pick"),meet=p.locator("#meet-heading");
+ await toggle.filter({hasText:unassigned?"Connect Meet":"Disconnect Meet"}).waitFor();
+ if(unassigned)await pick.selectOption("operator");
+ await p.waitForFunction(()=>!document.getElementById("meet-toggle").disabled);
+ await meet.focus();await p.keyboard.press("Tab");
+ if(mode==="same connect")await p.keyboard.press("Tab");
+ const target=mode==="same picker"?pick:toggle,id=mode==="same picker"?"meet-pick":"meet-toggle";
+ const geo=()=>target.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:document.activeElement.id||document.activeElement.tagName,disabled:el.disabled,y:scrollY,rect:r.toJSON(),hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),visible:el.matches(":focus-visible")};});
+ const before=await geo();assert.equal(before.focus,id);assert.ok(before.hit&&before.visible,JSON.stringify(before));
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),action=unassigned?"assembly":"meet-host";
+ handlers[action]=()=>{started.resolve();return pending.promise;};t.after(()=>pending.resolve(unassigned?team:host));
+ const count=reads.filter(op=>op===action).length,other=reads.filter(op=>op===(unassigned?"meet-host":"assembly")).length;
+ const tick=p.clock.fastForward(15100);await started.promise;
+ const parked=await geo();assert.ok(parked.disabled);
+ let newer,wheel;
+ if(mode==="newer Tab"){await p.keyboard.press("Tab");newer=await p.evaluateHandle(()=>document.activeElement);assert.ok(await newer.evaluate(el=>el.id!=="meet-toggle"&&el!==document.body));}
+ if(mode==="newer wheel")wheel=await scrollMeetReader(p,parked.y);
+ const result=unassigned?team:mode==="changed revision"?{...host,revision:2}:mode==="changed proof"?{...host,options:[{...host.options[0],proof:"operator-2"}]}:
+  mode==="failed read"?{status:503,error:"Temporary host check unavailable."}:{...host};
+ pending.resolve(result);await tick;await p.waitForFunction(()=>!document.getElementById("hosting-refresh").disabled);
+ const after=await geo();console.log("MEET_PULSE_FOCUS",JSON.stringify({width,mode,before,parked,after,wheel}));
+ assert.equal(reads.filter(op=>op===action).length,count+1);
+ assert.equal(reads.filter(op=>op===(unassigned?"meet-host":"assembly")).length,other);assert.deepEqual(posts,[]);
+ if(mode.startsWith("same")){
+   assert.equal(after.focus,id,"unchanged current action regains native keyboard focus");assert.ok(after.hit&&after.visible);
+   assert.equal(after.y,before.y);
+   if(unassigned)assert.equal(await pick.inputValue(),"operator");
+   if(mode!=="same picker"){
+     const prompt=p.waitForEvent("dialog");p.once("dialog",d=>d.dismiss());await p.keyboard.press("Enter");
+     assert.match((await prompt).message(),unassigned?/Connect Meet on Agent operator/:/Disconnect Meet/);
+   }
+ }else if(newer)assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ else{
+   assert.notEqual(after.focus,id,"stale or abandoned action must not reacquire focus");
+   if(mode==="newer wheel")assert.equal(after.y,wheel);
+   if(mode==="failed read")assert.ok(await toggle.isHidden());
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const input of ["held Enter","wheel","newer Tab"])
+test("Meet changed action · "+input+" during a revision change at "+width,async t=>{
+  const {p,open,user,config,handlers,reads,posts}=await portal(t,{width,wheel:input==="wheel"});
+  await pauseBeforeOpen(p,2);
+  const {host}=hostingFixture(handlers),access={...accessView,goal:"Improve onboarding."};
+  Object.assign(config,independentConfig,{founder_pending:false,shared_work:access});
+  user.voice=true;user.direct_model="";
+  handlers.assembly=()=>({...pendingCoordinator(),founder_pending:false,founder_revision:2,placed:3,access});
+  Object.assign(host,{slot:"operator",revision:1,state:"connected",seen:now-10,
+    options:[{slot:"operator",label:"Agent operator",proof:"operator-1"}]});
+  await open("/#settings");await p.setViewportSize({width,height:340});
+  await p.locator("#hosting > summary").press("Enter");
+  const toggle=p.locator("#meet-toggle"),heading=p.locator("#meet-heading"),prompts=[];
+  await p.waitForSelector('#meet-toggle:enabled:has-text("Disconnect Meet")');
+  await heading.focus();await p.keyboard.press("Tab");
+  assert.ok(await toggle.evaluate(el=>el===document.activeElement));
+  p.on("dialog",dialog=>{prompts.push(dialog.message());return dialog.dismiss();});
+  const pending=Promise.withResolvers(),started=Promise.withResolvers();
+  t.after(()=>pending.resolve(host));
+  handlers["meet-host"]=()=>{started.resolve();return pending.promise;};
+  const tick=p.clock.fastForward(15100);await started.promise;
+  assert.ok(await toggle.isDisabled());
+  const parked=await toggle.evaluate(el=>el===document.activeElement);
+  let newer,position;
+  if(input==="held Enter")await p.keyboard.down("Enter");
+  else if(input==="newer Tab"){
+    await p.keyboard.press("Tab");newer=await p.evaluateHandle(()=>document.activeElement);
+    assert.ok(await newer.evaluate(el=>el!==document.body&&el.id!=="meet-toggle"));
+  }else position=await scrollMeetReader(p,await p.evaluate(()=>scrollY));
+  pending.resolve({...host,revision:2});await tick;
+  await p.waitForFunction(()=>!document.getElementById("meet-toggle").disabled);
+  if(input==="held Enter"){await p.keyboard.down("Enter");await p.keyboard.up("Enter");}
+  const after=await toggle.evaluate(el=>({focused:el===document.activeElement,y:scrollY}));
+  console.log("MEET_CHANGED_ACTION",JSON.stringify({width,input,parked,after}));
+  assert.ok(!after.focused);
+  if(newer)assert.ok(await newer.evaluate(el=>el===document.activeElement));
+  if(position!==undefined)assert.equal(after.y,position);
+  assert.deepEqual(prompts,[]);
+  await heading.focus();await p.keyboard.press("Tab");await p.keyboard.press("Enter");
+  assert.equal(prompts.length,1);assert.match(prompts[0],/Disconnect Meet/);
+  assert.equal(reads.filter(op=>op==="meet-host").length,2);
+  assert.deepEqual(posts,[]);
+});
+
 test("Agent hosting drops a changed selection and reconciles a lost approval receipt",async t=>{
   const {p,open,handlers,posts}=await portal(t);
   const {host}=hostingFixture(handlers);

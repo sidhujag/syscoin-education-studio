@@ -1320,22 +1320,20 @@ class _Relay:
                 if self._current(self.grant.current,db):
                     return self._pending_chat(db,{event}).get(event)
         pin=await asyncio.to_thread(current)
+        # The signed history copy may arrive while the first read returns.
+        # Qualify its first stamp at this same dispatch boundary.
+        if pin==(ident,None) and expected is None and self._can_deliver():
+            pin=current()
         if (not pin or pin[0]!=ident or expected is not None and pin[1]!=expected
                 or not self._can_deliver()):
             return False,None
-        fresh=True
-        if pin[1] is not None:
-            fresh=await asyncio.to_thread(self._probe,self.grant.context_fresh,{ident:pin[1]})
-        if fresh is False or not self._can_deliver():
+        if pin[1] is None:
+            return True,None
+        fresh=await asyncio.to_thread(self._probe,self.grant.context_fresh,{ident:pin[1]})
+        # A discard or correction can still race the signed proof.
+        if fresh is False or not self._can_deliver() or current()!=pin:
             return False,None
-        # The signed copy can arrive during this check. Its first stamp
-        # needs a proof too. A changed stamp, discard or correction stops it.
-        now=current()
-        if now==pin:
-            return fresh,pin[1]
-        if pin[1] is None and now and now[0]==ident:
-            return None,now[1]
-        return False,None
+        return fresh,pin[1]
 
     async def _send_direct(self,event,ident,parts,resume=None):
         stamp=resume

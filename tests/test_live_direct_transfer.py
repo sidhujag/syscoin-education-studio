@@ -50,8 +50,7 @@ class DirectTransfer(IsolatedAsyncioTestCase):
             await self.direct(self.parts)
         self.assertEqual(self.issued(),self.parts[:1])
 
-    async def test_history_arrives_during_check_and_later_messages_pass_in_order(self):
-        siblings=self.message("Side entrance.")+self.message("Bring a map.")
+    async def handoff(self):
         original=asyncio.to_thread
         async def boundary(*args,**kwargs):
             result=await original(*args,**kwargs)
@@ -60,18 +59,31 @@ class DirectTransfer(IsolatedAsyncioTestCase):
             return result
         with patch.object(asyncio,"to_thread",side_effect=boundary):
             await self.direct(self.parts)
+
+    async def test_history_arriving_during_check_is_proved_without_waiting_for_a_wake(self):
+        with patch.object(self.grant,"context_fresh",wraps=self.grant.context_fresh) as proof:
+            await self.handoff()
+            self.assertEqual(proof.call_count,len(self.parts)-1)
+        self.assertEqual(self.issued(),self.parts)
+        await self.relay.refresh_context()
+        self.assertEqual(self.issued(),self.parts)
+
+    async def test_denial_of_a_newly_arrived_copy_stops_the_message(self):
+        with patch.object(self.grant,"context_fresh",return_value=False) as proof:
+            await self.handoff()
+            proof.assert_called_once()
+        await self.relay.refresh_context()
+        self.assertEqual(self.issued(),self.parts[:1])
+
+    async def test_temporary_proof_loss_preserves_only_the_unsent_suffix(self):
+        siblings=self.message("Side entrance.")+self.message("Bring a map.")
+        await self.pause()
         await self.direct(siblings)
         self.assertEqual(self.issued(),self.parts[:1]+siblings)
         await self.relay.refresh_context()
-        await self.relay.refresh_context()
-        self.assertEqual(self.issued(),self.parts[:1]+siblings+self.parts[1:])
-
-    async def test_temporary_proof_loss_preserves_only_the_unsent_suffix(self):
-        await self.pause()
-        await self.relay.refresh_context()
         await self.direct(self.parts)
         await self.relay.refresh_context()
-        self.assertEqual(self.issued(),self.parts)
+        self.assertEqual(self.issued(),self.parts[:1]+siblings+self.parts[1:])
 
     async def test_lost_provider_response_never_replays_the_attempt_or_remainder(self):
         await self.pause()

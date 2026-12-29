@@ -308,6 +308,79 @@ class Personal(TestCase):
         self.assertEqual((result["state"], result["text"]), ("failed", ""))
         self.assertEqual(result["tokens"]["output_tokens"], 2)
 
+    def test_conflicting_trusted_receipt_rolls_back_only_its_own_mutation(self):
+        self.authorize()
+        with patch.object(models,"complete",side_effect=TimeoutError) as send:
+            first=self.invoke(route=OPENAI)
+            self.assertEqual(first["state"],"unknown")
+            send.assert_called_once()
+        ref=first["usage_ref"]
+        client_expenses.settle(self.db,11,ref,5)
+        self.db.commit()
+        def snapshot():
+            return tuple(tuple(self.db.execute(sql,(key,)).fetchone()) for sql,key in (
+                ("SELECT * FROM agent_model_runs WHERE request_id=?","check"),
+                ("SELECT * FROM org_cost_usage WHERE usage_ref=?",ref),
+                ("SELECT * FROM org_cost_receipts WHERE charge_ref=?",ref)))
+        before=snapshot()
+        with self.db:
+            pref=ai.prefer(self.db,"beth",route=SECOND,now=12,objective="unrelated")
+            for _ in range(2):  # A rejected receipt never becomes a valid replay.
+                with self.assertRaises(ValueError):
+                    ai.reconcile(self.db,"alice","check",now=12,evidence="wrong-price",spent_micros=7)
+                self.assertEqual(snapshot(),before)
+            later=ai.prefer(self.db,"beth",route=FIRST,now=13,objective="another")
+        self.db=self.open("one")
+        self.assertEqual(snapshot(),before)
+        self.assertEqual(ai.preference_id(self.db,"beth","unrelated"),pref)
+        self.assertEqual(ai.preference_id(self.db,"beth","another"),later)
+        with self.db:
+            receipt=ai.reconcile(self.db,"alice","check",now=14,evidence="actual-price",spent_micros=5)
+            self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",5))
+            self.assertEqual(ai.reconcile(self.db,"alice","check",now=14,evidence="actual-price",spent_micros=5),receipt)
+        with self.assertRaises(ValueError):
+            ai.reconcile(self.db,"alice","check",now=15,evidence="wrong-price",spent_micros=7)
+        self.assertEqual(ai.receipt(self.db,"alice","check"),receipt)
+        [usage]=client_expenses.portable(self.db)
+        self.assertEqual((usage["state"],usage["cost_micros"]),("failed",5))
+
+    def test_reconcile_preserves_outer_rollback_and_all_receipt_dependent_effects(self):
+        self.authorize()
+        with patch.object(models,"complete",side_effect=TimeoutError):
+            first=self.invoke(route=OPENAI)
+        self.assertEqual(first["state"],"unknown")
+        def reconcile():
+            return ai.reconcile(self.db,"alice","check",now=20,evidence="actual-price",spent_micros=5)
+        def snapshot():
+            return (tuple(self.db.execute("SELECT * FROM agent_model_runs").fetchone()),
+                    list(client_expenses.portable(self.db)))
+        before=snapshot()
+        # The low-level API does not commit the caller's transaction even
+        # when reconciliation is its first write on a default connection.
+        self.assertFalse(self.db.in_transaction)
+        with self.assertRaisesRegex(RuntimeError,"Outer interruption"):
+            with self.db:
+                self.assertEqual(reconcile()["cost_micros"],5)
+                self.assertTrue(self.db.in_transaction)
+                raise RuntimeError("Outer interruption")
+        self.assertEqual(snapshot(),before)
+        def interrupted(db,actor,usage_ref):
+            self.assertEqual(ai.receipt(db,actor,"check")["cost_micros"],5)
+            ai.prefer(db,"beth",route=SECOND,now=20,objective="interrupted")
+            raise RuntimeError("Assignment receipt interruption")
+        with self.db:
+            old=ai.prefer(self.db,"beth",route=FIRST,now=20,objective="unrelated")
+            with patch.object(ai,"_retire_settled_assignment",side_effect=interrupted):
+                with self.assertRaisesRegex(RuntimeError,"Assignment receipt interruption"):
+                    reconcile()
+            self.assertEqual(snapshot(),before)
+            self.assertEqual(ai.preference_id(self.db,"beth","unrelated"),old)
+            self.assertFalse(ai.preference_id(self.db,"beth","interrupted"))
+        with self.db:
+            receipt=reconcile()
+        self.assertEqual((receipt["state"],receipt["cost_micros"]),("failed",5))
+        self.assertEqual(len(list(client_expenses.portable(self.db))),1)
+
     def test_one_final_receipt_cannot_price_two_attempts_or_clear_a_second_hold(self):
         self.authorize()
         with patch.object(models, "complete", return_value=("Answer", (4, 1))):

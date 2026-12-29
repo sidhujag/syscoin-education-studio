@@ -633,8 +633,16 @@ def _insights(db, scope, views):
             yield row
 
 
+def _reflection_text(row):
+    return " ".join(row[k] for k in ("topic","insight","summary"))
+
+
 def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     terms = _terms(query)
+    literal_query = client_terms._literal_query(query)
+    # The same literal matcher as local history; typography is only an
+    # evidence hint for otherwise omitted identifiers in ambient context.
+    query_identifiers = literal_query[1] | client_terms._query_words(subject)[1]
     labels=_labels(query)
     terms.update(labels|{"label:"+tag for tag in labels if not tag.startswith("#")})
     focus = _terms(subject) if subject else set()
@@ -656,6 +664,12 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
                 yield row
             continue
         matches = terms.intersection(indexed)
+        learned = _reflection_text(row)
+        if explicit:
+            literal_score = client_terms._match_score(learned,*literal_query)
+        else:
+            exact = query_identifiers.intersection(client_terms._identifier_words(learned)) if query_identifiers else set()
+            literal_score = client_terms._match_score(learned,exact,query_identifiers) if exact else 0
         # A shared qualifier (version, quarter or time) must not link two
         # different tickets. A comparison can name both. Manual searches stay broad.
         if identifiers and not explicit and not _related(identifiers, _references(indexed), frequency):
@@ -665,13 +679,12 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
         # insight last longer and rank higher on its topic. Offering it on
         # every turn would also make it a premise of every unrelated lesson,
         # filling the signed source window even when the model never used it.
-        if not overlap and (query or not explicit):
+        if not overlap and not literal_score and (query or not explicit):
             continue
         # A source index can match boilerplate. Keep learned lessons
         # independently relevant and use actual current objective matches
         # for source pointers. The raw text has a separate stricter check.
-        if scope=="personal" and subject and not explicit:
-            learned=" ".join(row[k] for k in ("topic","insight","summary"))
+        if scope=="personal" and subject and not explicit and not literal_score:
             lineage=json.loads(row["origins"])
             if (not focus.intersection(_terms(learned)) and not terms.intersection(_terms(row["topic"]))):
                 if lineage.get("direct_observations"):
@@ -681,11 +694,11 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
                     prior=_work(db,work[0])
                     if not prior or not _source_relevance(subject,prior,auxiliary)[0]:
                         continue
-        if focus and overlap == 1 and matches.isdisjoint(focus) and matches.isdisjoint(_terms(row["topic"])):
+        if focus and overlap == 1 and not literal_score and matches.isdisjoint(focus) and matches.isdisjoint(_terms(row["topic"])):
             continue
-        score = overlap * 4 + _strength(row, now)
-        candidates.append((score, row))
-    for _, row in sorted(candidates, key=lambda x: -x[0]):
+        score = max(overlap,bool(literal_score)) * 4 + _strength(row, now)
+        candidates.append(((score,literal_score), row))
+    for _, row in sorted(candidates, key=lambda x: x[0],reverse=True):
         if _valid(db, json.loads(row["origins"])):
             yield row
 
@@ -701,7 +714,8 @@ def review(db, query="", *, limit=10):
     rows = _ranked(db, "personal", query, now, explicit=True)
     result = []
     views = _perspectives(db, "personal")
-    for row in sorted(rows, key=lambda r: -r["last_used"])[:limit]:
+    literal_query = client_terms._literal_query(query)
+    for row in sorted(rows, key=lambda r: (client_terms._match_score(_reflection_text(r),*literal_query),r["last_used"]),reverse=True)[:limit]:
         origins = json.loads(row["origins"])
         result.append(dict(id=row["id"], topic=row["topic"], insight=row["insight"],
                            importance=LEVELS[row["importance"]], uses=row["uses"],

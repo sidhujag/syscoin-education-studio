@@ -733,6 +733,36 @@ class Reflections(TestCase):
         self.assertEqual([r["topic"] for r in self.projection["reminders"]], ["Juniper"])
         self.assertEqual(len(self.worker.reflections()), 2)
 
+    def test_literal_reflections_and_ambient_identifiers_share_current_memory(self):
+        from studio import agent_recall
+        self.turn("Network upkeep", lesson("IT and HTTP maintenance", "IT team owns the HTTP maintenance schedule and budget."), brief="Network evidence.")
+        saved, = self.worker.reflections()
+        self.at(1)
+        self.turn("Garden planning", lesson("Garden budget", "It requires water. The soil is dry."), brief="Plants need care.")
+        self.at(2)
+        self.turn("Other accounts", lesson("Budget", "Check the invoice."), brief="Finance evidence.")
+        # Explicit review is the same literal experience, irrespective of
+        # casing; a genuine ordinary-word query still has its exact matches.
+        for query in ("IT","it","HTTP","http","maintenance","the"):
+            with self.subTest(query=query):
+                reviewed={r["id"] for r in self.worker.reflections(query)}
+                with self.worker.store() as db:
+                    page,_=agent_recall.capture_page(db,self.worker,dict(query=query,cursor="",open=[]))
+                history={r["id"].removeprefix("reflection:") for r in page["items"] if r["source"]=="reflection"}
+                self.assertEqual(reviewed,history)
+                self.assertIn(saved["id"],reviewed)
+        self.assertEqual(self.worker.reflections("IT budget",limit=1)[0]["id"],saved["id"])
+        for query in ("IT","HTTP","maintenance"):
+            with self.subTest(ambient=query):
+                self.turn(query,brief="")
+                self.assertEqual([r["topic"] for r in self.projection["reminders"]],["IT and HTTP maintenance"])
+        self.turn("it",brief="")
+        self.assertEqual(self.projection["reminders"],[])
+        self.turn("the",brief="")
+        self.assertEqual(self.projection["reminders"],[])
+        self.assertEqual(self.worker.reflections("unrelated"),[])
+
+
     def test_a_topic_specifically_named_in_the_brief_is_still_available(self):
         self.turn("Iridium", lesson("Logs", "Find the missing timestamp.", importance="high"))
         # The ordinary fixture puts "Inspect the logs." only in the brief.

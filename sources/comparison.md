@@ -34,7 +34,7 @@ The upstream encoder needs `ceil(1,048,607 ÷ 126,976) = 9` blobs. Syscoin fits 
 
 ## How networks publish rollup data
 
-**Studio teaching note — deployment scope.** The Syscoin PoDA row below describes ordinary PoDA before native activation. In the native proof integration, the reference median time past (MTP) comes from the same branch for both ordinary data and proof publications. Missing historical bytes can leave synchronization pending until the node checks them or authenticates the exact finalized history covering that publication. The adjusted-time rule below does not establish readiness under the native rules. Follow the rules active at the carrier block's height. See Retention and replay in the data availability source and When a node can omit the bytes in the native proofs source.
+**Studio note:** PoDA row: pre-native only. Native data/proofs use same-branch MTP; old omissions need checked bytes or authenticated covering finality. Use carrier-height rules.
 
 | Publication path | Commitment and availability check | History and settlement |
 | --- | --- | --- |

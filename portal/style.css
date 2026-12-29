@@ -399,8 +399,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .search{width:100%}
 main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #workspace:has(>:is(#team,#activity):not([hidden]))>.intro{gap:6px;align-items:stretch;margin-bottom:10px}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats span{overflow-wrap:break-word}
 /* Keep the next inline statistic fixed when the initial dash becomes a count. */
 #workspace:has(>:is(#team,#activity):not([hidden])) .stats strong{font-size:22px;min-inline-size:3ch}
 #workspace:has(>:is(#team,#activity):not([hidden])) h1#heading{font-size:36px}
@@ -410,10 +411,11 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #directory .team-chat{margin-bottom:6px}
 #directory .map{padding:10px}
 }
-/* Enlarged text in a compact header needs the label's column rather than
-   the remaining sliver beside its reserved count. Keep two statistics. */
+/* Keep equal columns where whole labels fit; allow another row when
+   enlarged reading text needs more space beside its reserved count. */
 @container workspace-stats (max-width:14em){
- #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px;min-width:min-content}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats span{min-width:min-content}
 }
 /* Preserve reading styles for static notes without loading private reflections in Chats. */
 .learning{margin:.6rem 0 1rem}

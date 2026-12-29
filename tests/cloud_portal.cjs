@@ -49805,6 +49805,8 @@ for(const [surface,width,field,mode] of [
   ["chat task",320,"events","poll newer focus"],
   ["Team task",320,"events","interrupted"],
   ["Team task",1180,"outputs","interrupted"],
+  ["Team task",320,"events","interrupted pointer"],
+  ["Team task",1180,"outputs","interrupted pointer"],
   ["Team task",320,"links","interrupted Retry"],
   ["Team task",320,"events","interrupted newer focus"],
   ["Work task",1180,"outputs","empty older"]
@@ -49852,13 +49854,26 @@ for(const [surface,width,field,mode] of [
     const r=el.getBoundingClientRect();
     return el===document.activeElement&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
   };
-  await older.scrollIntoViewIfNeeded();await older.focus();
-  if(interrupted||mode.startsWith("poll")||mode==="auto recovery"){
-    await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
-    assert.ok(await older.evaluate(el=>el===document.activeElement));
-    if(interrupted)assert.ok(await older.evaluate(focusedHit));
+  const pointer=mode==="interrupted pointer";
+  async function pressCenter(target){
+    const {x,y}=await target.evaluate(el=>{
+      const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+      return el.contains(document.elementFromPoint(x,y))?{x,y}:{};
+    });
+    assert.ok(Number.isFinite(x)&&Number.isFinite(y));
+    if(width===320)await p.touchscreen.tap(x,y);else await p.mouse.click(x,y);
   }
-  await p.keyboard.press("Enter");
+  await older.scrollIntoViewIfNeeded();
+  if(pointer)await pressCenter(older);
+  else{
+    await older.focus();
+    if(interrupted||mode.startsWith("poll")||mode==="auto recovery"){
+      await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+      assert.ok(await older.evaluate(el=>el===document.activeElement));
+      if(interrupted)assert.ok(await older.evaluate(focusedHit));
+    }
+    await p.keyboard.press("Enter");
+  }
   if(failures){
     const retry=scope.getByRole("button",{name:"Retry",exact:true});await retry.waitFor();
     assert.ok(await retry.evaluate(el=>el===document.activeElement));
@@ -49873,13 +49888,15 @@ for(const [surface,width,field,mode] of [
   if(interrupted){
     await started.promise;
     assert.equal(await scope.getAttribute("aria-busy"),"true");
-    assert.ok(await scope.locator("p:focus").evaluate(focusedHit));
+    if(pointer)await scope.locator("p.task-caption").waitFor();
+    else assert.ok(await scope.locator("p:focus").evaluate(focusedHit));
     const snapshot=handlers.snapshot,retry=scope.locator("[data-work-control=resume]");
     handlers.snapshot=()=>({status:503,error:"Connection lost"});
     await p.clock.fastForward(5500);await retry.waitFor();
-    assert.ok(await retry.evaluate(focusedHit));
+    if(!pointer)assert.ok(await retry.evaluate(focusedHit));
     handlers.snapshot=snapshot;
-    if(leaving){
+    if(pointer)await pressCenter(retry);
+    else if(leaving){
       await p.keyboard.press("Shift+Tab");assert.ok(await close.evaluate(el=>el===document.activeElement));
     }else await p.keyboard.press("Enter");
     release.resolve();

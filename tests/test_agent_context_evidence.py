@@ -257,6 +257,53 @@ class ContextEvidence(TestCase):
             self.assertFalse(fresh.reflections())
             self.assertEqual(model.call_count, 2)
 
+    def test_explicit_old_answer_links_to_the_reflection_it_used(self):
+        from studio import agent_local
+        from tests.test_agent_personal_reflections import lesson
+        self.enterContext(patch.object(agent_local, "now", return_value=1_800_000_000))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=12)
+            source = self.save(db, "riverside", {})
+
+        def first_answer(route, prompt, **kwargs):
+            recent = json.loads(prompt)["your_memory"]["recent_observations"]
+            row, = [item for item in recent if item["id"] == source]
+            return json.dumps(dict(text="Gather at " + row["text"].splitlines()[-1],
+                                   reflection=lesson("", ""))), (20, 8)
+
+        first = self.agent.goal("Arrange transport.")
+        with patch.object(agent_models, "complete", side_effect=first_answer):
+            self.assertEqual(self.agent.run(goal=first, route=practice.ROUTE)["state"], "completed")
+        # Move both records out of the automatic window with independent work.
+        with self.agent.store(write=True) as db:
+            for key in ("copper", "silver", "gold"):
+                self.save(db, key, {})
+        for _ in range(5):
+            self.answer()
+
+        def use_history(route, prompt, **kwargs):
+            recent = json.loads(prompt)["your_memory"].get("recent_observations", ())
+            self.assertNotIn(source, str(recent))
+            self.assertNotIn(first, str(recent))
+            self.assertIn("Gather at riverside", prompt)
+            return json.dumps(dict(text="Confirmed.", action="answer", next="keep",
+                                   reflection=lesson("Transport", "Meet at riverside."))), (20, 8)
+
+        goal = practice.selected_goal(self.agent, dict(query="", cursor="", open=[first]))
+        with patch.object(agent_models, "complete", side_effect=use_history):
+            self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
+        cold = Agent(self.agent.path)
+        child, = cold.reflections("Transport")
+        with cold.store() as db:
+            row = db.execute("SELECT origins FROM agent_insights WHERE id=?", (child["id"],)).fetchone()
+            self.assertIn(first, json.loads(row[0])["local_records"])
+        self.assertEqual(cold.forget_reflection("riverside"), 2)
+        fresh = Agent(self.agent.path)
+        self.assertCountEqual([r["id"] for r in fresh.reflections()], ["copper", "silver", "gold"])
+        with fresh.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?", (child["id"],)).fetchone())
+            self.assertTrue(agent_recall.record_pin(db, first))
+
     def test_recent_work_forwards_leaves_without_chaining_every_previous_answer(self):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=8)

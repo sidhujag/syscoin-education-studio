@@ -186,15 +186,17 @@ def _work_reflection_links(db,key,expected):
     # The audit answer can survive its withdrawn memory source. Verify the
     # same typed history record, then its original checkpoint context pins,
     # without requiring that the already-withdrawn source still reopen.
-    row=db.execute("""SELECT g.step,g.objective,g.brief,g.result,c.recorded FROM goals g
+    row=db.execute("""SELECT g.step,g.objective,g.brief,g.result,c.recorded,c.phase FROM goals g
         JOIN originated o ON o.goal=g.id JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
-        AND g.memories='[]' AND c.phase='iterate'""",(key,)).fetchone()
+        AND g.memories='[]' AND c.phase IN ('iterate','answer','decision')""",(key,)).fetchone()
     if row:
         parts=(row["objective"],"" if row["brief"]==row["result"] else row["brief"],row["result"])
         record=agent_recall._record(key,"work",row["recorded"],parts,{})
         if agent_recall._record_stamp(record)==expected:
-            return iteration_context(db,key,row["step"],_receipt_links=True) or {}
+            if row["phase"] == "iterate":
+                return iteration_context(db,key,row["step"],_receipt_links=True) or {}
+            return _paid_sources(db, [key]).get(key, {})
     return {}
 
 
@@ -232,6 +234,7 @@ def _reflection_dependencies(db,row,memo,*,lineage=None):
                 memo[key,stamp]=_work_reflection_links(db,key,stamp)
             links=memo[key,stamp]
             parents.extend(links.get("parents",{}))
+            parents.extend(_recent_parents(links.get("recent", {})))
             observations(links.get("observations",{}))
             records.extend(links.get("local_records",{}).items())
     return list(dict.fromkeys(parents))
@@ -300,26 +303,32 @@ def _scrub_pending(db,keys,memo):
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 
 
-def _exposed_lessons(db, keys):
-    """Find the exact private turn that supplied a recent thought to a saved lesson."""
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
-        return set()
-    found = set()
-    # Start from the bounded notebook, never from the full paid work history.
-    for row in db.execute("""SELECT i.id AS lesson, g.id, c.step, r.request_id, r.digest, r.usage_ref, x.sources,
+def _paid_sources(db, goals):
+    """Reopen only the requested ordinary work receipts, never the full paid history."""
+    if not goals or not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
+        return {}
+    found = {}
+    for row in db.execute("""SELECT g.id, c.step, r.request_id, r.digest, r.usage_ref, x.sources,
             json_extract(c.receipt,'$.memory_context') AS memory_context
-        FROM agent_insights i
-        CROSS JOIN goals g ON g.id=json_extract(i.origins,'$.work[0]')
+        FROM goals g
         CROSS JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         CROSS JOIN agent_iteration_context x ON x.goal=g.id AND x.step=c.step
         CROSS JOIN agent_model_runs r ON r.usage_ref=json_extract(c.receipt,'$.usage_ref')
-        WHERE i.scope='personal' AND c.phase IN ('answer','decision') AND json_valid(c.receipt)
-            AND x.request=r.request_id"""):
-        source = _work_sources(row, row["sources"])
-        if source and (not keys.isdisjoint(source["parents"])
-                       or not keys.isdisjoint(_recent_parents(source.get("recent", {})))):
-            found.add(row["lesson"])
+        WHERE g.id IN (SELECT value FROM json_each(?)) AND c.phase IN ('answer','decision')
+            AND json_valid(c.receipt) AND x.request=r.request_id""", (encode(goals),)):
+        if source := _work_sources(row, row["sources"]):
+            found[row["id"]] = source
     return found
+
+
+def _exposed_lessons(db, keys):
+    """Find only the turn that supplied a recent thought to each saved lesson."""
+    lessons = {key:goal for key,goal in db.execute("""SELECT id,json_extract(origins,'$.work[0]')
+        FROM agent_insights WHERE scope='personal'""") if goal}
+    sources = _paid_sources(db, list(lessons.values()))
+    return {key for key,goal in lessons.items() if (source := sources.get(goal))
+            and (not keys.isdisjoint(source["parents"])
+                 or not keys.isdisjoint(_recent_parents(source.get("recent", {}))))}
 
 
 def forget(db, key):

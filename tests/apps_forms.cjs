@@ -21,7 +21,10 @@ async function mount(t,role="owner",width=390,access="on"){
   p.on("pageerror",e=>{
     // Playwright's serviceWorkers:"block" injects a navigator.serviceWorker
     // read on every frame, even where the browser's sandbox forbids it.
-    if(state.html&&e.message==="Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.")return;
+    if(state.html&&state.frames&&!state.noPolicy&&[
+      "Failed to read the 'serviceWorker' property from 'Navigator': Service worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag.",
+      "Service Worker is disabled because the context is sandboxed and lacks the 'allow-same-origin' flag"
+    ].includes(e.message))return;
     errors.push(e.message);
   });
   t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});

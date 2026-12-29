@@ -3041,7 +3041,14 @@ test("Private response · exit with an inline answer and "+(other?"a chat draft"
   await p.route("**/api/studio?op=logout",route=>{
     writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
   });
-  const exit=()=>owner?p.keyboard.press("Escape"):p.locator("#logout").press("Enter");
+  async function exit(){
+    if(owner)return p.keyboard.press("Escape");
+    const logout=button(p,"Sign out"),back=button(p,"Back to workspace");
+    if(!await logout.isVisible())await button(p,"Workspace").press("Enter");
+    await logout.focus();assert.ok(await logout.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    if(await back.isVisible())await back.press("Enter");
+  }
   await Promise.all([p.waitForEvent("dialog"),exit()]);
   assert.equal(warnings.length,1);assert.match(warnings[0],owner?/private response/:/sign out/);
   assert.equal(await answer.inputValue(),"Review on Monday");

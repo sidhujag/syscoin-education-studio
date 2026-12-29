@@ -197,6 +197,7 @@ def _project(board,entry,*,actions=True):
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
     invitations, acceptance = {}, {}
+    superseded_progress = {}
     receipts = board.task_receipts
 
     def touch(member, row):
@@ -205,12 +206,15 @@ def _project(board,entry,*,actions=True):
             board.task_steps[key,member] = order, row["step"]
 
     def retire(member):
+        superseded_progress.pop(member,None)
         work.pop(member,None)
         if receipts is not None:
             receipts.pop((key,member),None)
             board.task_steps.pop((key,member),None)
 
-    def put(member, status, row, **extra):
+    def put(member, status, row, *, previous_progress=None, **extra):
+        if status not in ("working","submitted") or row["step"] in ("accept","volunteer"):
+            superseded_progress.pop(member,None)
         # Revisions and replacement outputs belong to the same accepted work.
         # Only project this continuity to the current assignee, regardless
         # of the task's audience. A public commitment has the same self-work
@@ -241,8 +245,9 @@ def _project(board,entry,*,actions=True):
             # declined offer, previous submission, or different worker.
             if row["step"] in ("accept","volunteer") or prior.get("state") not in ("working","changes","submitted"):
                 prior={}
-            progress=prior.get("progress",participation.unknown_progress())
-            source=prior.get("progress_source")
+            report_prior=prior if prior.get("progress_source") else previous_progress or prior
+            progress=report_prior.get("progress",participation.unknown_progress())
+            source=report_prior.get("progress_source")
             help_id=prior.get("help_id")
             if "progress" in row.keys() and row["progress"] is not None:
                 report=json.loads(row["progress"])
@@ -269,14 +274,25 @@ def _project(board,entry,*,actions=True):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
+            previous=superseded_progress.pop(actor,None)
+            previous_progress=previous[1] if previous and previous[0]==row.get("replaces") else None
             if row["state"]=="active":
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
-                put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
+                put(actor,"submitted",last,previous_progress=previous_progress,
+                    contested=row["contested"],truncated=len(row["body"])>300)
                 if receipts is not None and row.get("_release_id"):
                     receipts[key,actor] = ("task",row["_release_id"])
             else:
+                prior=work.get(actor,{})
                 retire(actor)
+                # Retire old publication/review state, but carry an explicit
+                # current commitment report only to its actual replacement.
+                # A held/withdrawn output cannot revive the old commitment.
+                if row["state"]=="superseded":
+                    report=prior if prior.get("progress_source") else previous_progress
+                    if report and report.get("progress_source"):
+                        superseded_progress[actor]=(row["id"],{k:report[k] for k in ("progress","progress_source")})
                 # Supersession changes the published version, not the
                 # acceptance. A withdrawal ends that continuity.
                 if actor==scope.actor and row["state"]!="superseded":

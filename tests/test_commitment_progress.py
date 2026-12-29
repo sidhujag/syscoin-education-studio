@@ -101,6 +101,43 @@ class Progress(TestCase):
             self.assertFalse(previous["task"]["offers"])
             self.assertFalse(previous["task"]["commitments"])
 
+    def test_replacing_a_current_contribution_keeps_the_accepted_report(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        first=report(requested=True)
+        saved=self.update(self.bob,first)
+        member=self.bob.sync()["actor"]
+        def commitment(viewer):
+            return next(c for c in self.view(viewer)["commitments"] if c["member"]==member)
+        def check(output):
+            for viewer in (self.bob,self.ada,self.aster):
+                item=commitment(viewer)
+                self.assertEqual((item["state"],item["output"]),("submitted",output))
+                self.assertEqual(item["progress"],first)
+                self.assertEqual(item["progress_source"],dict(id=saved["id"],at=at))
+                self.assertNotIn("review_id",item)
+        at=self.p.now
+        original=self.post(self.bob,fixture.recipe(self.key))
+        check(original)
+        self.act(self.ada,"approve",self.bob)
+        self.p.now+=1
+        replacement=self.post(self.bob,fixture.recipe(self.key,replaces=original)|dict(body="Revised sample."))
+        check(replacement)
+        self.p.now+=1
+        newest=self.post(self.bob,fixture.recipe(self.key,replaces=replacement)|dict(body="Second revision."))
+        check(newest)
+        # A colleague cannot reuse the original contributor's replacement.
+        with self.assertRaises(ValueError):
+            self.post(self.ada,fixture.recipe(self.key,replaces=newest))
+        self.bob.withdraw(newest,grant=self.bob.sync()["grant"],operation="retire-commitment")
+        for viewer in (self.bob,self.ada,self.aster):
+            self.assertFalse(any(c["member"]==member for c in self.view(viewer)["commitments"]))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.assertEqual(self.worker(self.bob)["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress_source",self.worker(self.bob))
+
     def test_only_new_explicit_help_consumes_manager_notice(self):
         self.close_public()
         self.key=self.post(self.bob,fixture.need(audience="team"))

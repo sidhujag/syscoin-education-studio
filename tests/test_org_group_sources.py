@@ -78,6 +78,24 @@ class GroupSources(TestCase):
             org_review_links.bind(db,key,jobs)
             return key
 
+    def test_exact_participant_room_preserves_held_heading_and_complete_grants(self):
+        from studio import org_people
+        self.join()
+        with store.database(self.f.path,write=True) as db:
+            actor=org_people.change(db,self.f.now,dict(action="add",group_id=1,revision=2,
+                name="Sam Miller",email="sam@example.org"),owner="owner@example.org")["id"]
+        with store.database(self.f.path) as db:
+            before=org_people.channels(db,actor)
+            self.assertEqual(org_people.channels(db,actor,room=1),before)
+            self.assertEqual(before[0]["title"],TITLE)
+        self.correct()
+        with store.database(self.f.path) as db:
+            current=org_people.channels(db,actor)
+            self.assertEqual(org_people.channels(db,actor,room=1),current)
+            self.assertEqual(current[0]["title"],"Group #1 · source on hold")
+            self.assertEqual(org_people.channels(db,actor,room=2),[])
+            self.assertEqual(current[0]["joined_after"],before[0]["joined_after"])
+
     def test_title_after_membership_change_survives_paging_but_not_correction(self):
         self.join()
         with store.database(self.f.path) as db:

@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import source_ref
 from studio.agent import Agent, main
 
@@ -197,8 +198,6 @@ class CanonicalPractice(TestCase):
     def test_local_canonical_equivalent_practice_reuses_current_method(self):
         self.check(Path(self.enterContext(TemporaryDirectory()))/"personal")
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_postgres_canonical_equivalent_practice_reuses_current_method(self):
+    def test_hosted_canonical_equivalent_practice_reuses_current_method(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        self.check(agent_cloud.Fleet(self.enterContext(pg_pool()), os.urandom(32)).slot("personal"))
+        self.check(agent_cloud.Fleet(operator_directory(self), os.urandom(32)).slot("personal"))

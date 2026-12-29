@@ -5,20 +5,20 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_cli, agent_cloud, agent_tools, agent_wasm
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_tools import copy_tool
 
 
 class AuthorChecks:
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
-            self.fleet = agent_cloud.Fleet(self.enterContext(pg_pool()), os.urandom(32))
+        if self.hosted:
+            self.fleet = agent_cloud.Fleet(operator_directory(self), os.urandom(32))
             location = self.fleet.slot("author")
             self.backend = ["--cloud", "author"]
         else:
@@ -83,9 +83,8 @@ class AuthorChecks:
 
 
 class SQLiteAuthor(AuthorChecks, TestCase):
-    postgres = False
+    hosted = False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable loopback PostgreSQL")
-class PostgresAuthor(AuthorChecks, TestCase):
-    postgres = True
+class HostedAuthor(AuthorChecks, TestCase):
+    hosted = True

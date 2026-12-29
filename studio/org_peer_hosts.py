@@ -1,4 +1,5 @@
 """One operator's signed service offer. Studio carries requests, never machine access."""
+from contextlib import closing
 from itertools import islice
 import json
 
@@ -182,17 +183,21 @@ def _jobs(scope, offer, targets):
     requesters={}  # Same actor and transaction only; recheck each job receipt below.
     # Keep seeks keyed by each current pair. Flattening this join can walk
     # every retired grant for the host. Keep FIFO across all eligible rows.
-    for job in db.execute("""SELECT j.* FROM unnest(%s::text[],%s::text[]) p(actor,permission)
+    # Fetch at most the next pull batch of argument bodies, including when
+    # an idle check stops at the first current job.
+    with db.stream("""SELECT j.* FROM unnest(%s::text[],%s::text[]) p(actor,permission)
         CROSS JOIN LATERAL (SELECT * FROM org_peer_host_jobs
             WHERE actor=p.actor AND permission=p.permission AND host=%s AND state='queued' OFFSET 0) j
         ORDER BY j.id""",
-        ([a for a,_ in candidates],[g for _,g in candidates],offer["host"])):
-        try:
-            requester,_,method,arguments,operation=_pending(db,now,offer,job,requesters=requesters)
-        except store.Conflict:
-            continue
-        yield dict(id=job["id"],actor=requester["member"],public_key=requester["public_key"],
-                   method=method,arguments=arguments,operation=operation,purpose=job["purpose"])
+        ([a for a,_ in candidates],[g for _,g in candidates],offer["host"])) as cursor:
+        while rows:=cursor.fetchmany(_PULL):
+            for job in rows:
+                try:
+                    requester,_,method,arguments,operation=_pending(db,now,offer,job,requesters=requesters)
+                except store.Conflict:
+                    continue
+                yield dict(id=job["id"],actor=requester["member"],public_key=requester["public_key"],
+                           method=method,arguments=arguments,operation=operation,purpose=job["purpose"])
 
 
 def _job(db, row, host, id):
@@ -354,16 +359,18 @@ def exchange(db, now, row, data, signed):
     if action=="host_idle":
         # A gap can mean an older offer is still in flight. Require a normal
         # ordered refresh to fence it. Never deliver a job on a repeatable read.
-        idle = (signed["serial"] == row["serial"] and offer is not None
-                and offer["provider"] == row["id"] and offer["expires"] > now + 90
-                and next(_jobs(scope, offer, targets), None) is None)
-        return dict(idle=idle)
+        with closing(_jobs(scope, offer, targets)) as jobs:
+            idle = (signed["serial"] == row["serial"] and offer is not None
+                    and offer["provider"] == row["id"] and offer["expires"] > now + 90
+                    and next(jobs, None) is None)
+            return dict(idle=idle)
     if action=="hosts":
         return uses.inventory_page(list(offers(scope,row,binding)),binding,"peer-hosts",data,"hosts")
     if action=="host_pull":
         if not offer or offer["provider"]!=row["id"]:
             raise store.Conflict(_CHANGED)
-        return dict(jobs=list(islice(_jobs(scope, offer, targets),_PULL)))
+        with closing(_jobs(scope, offer, targets)) as jobs:
+            return dict(jobs=list(islice(jobs,_PULL)))
     if not data["grant"] or _grant(offer,row,binding)!=data["grant"]:
         raise store.Conflict(_CHANGED)
     return _request(db,now,row,scope,data,signed,offer)

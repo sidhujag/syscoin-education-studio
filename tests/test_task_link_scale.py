@@ -7,7 +7,7 @@ from unittest import TestCase, skipUnless
 from studio import org_discussions, org_replies, org_store as store, org_task_threads as threads
 from tests import seeded_roster
 from tests.native_pg_metrics import measure_reads
-from tests.native_pg_fixture import reopen_workspace,SOURCES
+from tests.native_pg_fixture import reopen_workspace
 from tests.native_signed_checks import advance_identity,assert_read_only
 
 
@@ -159,7 +159,7 @@ class NativeLinks(LinkChecks, TestCase):
 
     def reopen_writer(self):
         from studio import pg_workspace
-        self.path=pg_workspace.Workspace(self.path.pool,SOURCES)
+        self.path=pg_workspace.Workspace(self.path.pool)
 
 
 @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable loopback PostgreSQL")

@@ -270,9 +270,8 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"))
-            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender") if k in body})
-            if body.get("superseded"):
-                meta["superseded"]=True
+            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender",
+                                             "superseded","superseded_sources") if k in body})
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
 
     # A reflection is a fallible interpretation, not a replay of the original.

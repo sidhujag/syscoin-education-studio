@@ -221,6 +221,25 @@ class Context(TestCase):
                 release.set()
         asyncio.run(scenario())
 
+    def test_correction_withdraws_both_exposed_source_and_answer_once(self):
+        source=self.f.dm("Use Magnolia.")
+        transport=self.f.team.exchange
+        incoming,=agent_messages.poll(self.agent,transport,observe=True)["result"]["messages"]
+        answer=agent_messages.deliver(self.agent,source,"Magnolia selected.",transport,
+                                      source=incoming["source"])["result"]["event"]
+        seen={}
+        self.assertIn("Magnolia selected.",agent_call_memory.live_context(self.grant,seen=seen))
+        old=[next(key for key in seen if key.startswith(f"studio_chat:{event}:")) for event in (source,answer)]
+        self.f.act("message",member_id=self.f.actor,body="Use Cherry instead.",reply_to=source,supersedes=source)
+        update=agent_call_memory.live_context(self.grant,seen=seen)
+        self.assertIn("Use Cherry instead.",update)
+        self.assertNotIn("Magnolia",update)
+        for key in old:
+            self.assertEqual(seen[key],"withdrawn")
+            self.assertIn(key,update)
+        self.assertEqual(agent_call_memory.live_context(self.grant,seen=seen),"")
+        self.assertNotIn("Magnolia",agent_call_memory.live_context(self.grant,"Magnolia"))
+
     def test_signed_current_group_context_and_authority(self):
         room=self.f.room()
         self.f.post(room,"Group source Atlas readiness.")

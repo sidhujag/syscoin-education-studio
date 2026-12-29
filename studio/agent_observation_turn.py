@@ -78,14 +78,22 @@ def _body(original,source="studio_chat"):
                         body["card_actions"]=card["actions"]
                 except (ValueError,TypeError,KeyError):
                     return dict(id=original["id"],withheld=True)
+    if source=="studio_chat" and original.get("superseded_sources"):
+        from .agent_messages import corrected_sources
+        body["superseded_sources"]=corrected_sources(original)
     if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items()
-                                            if k not in ("id","coordination","attachment","card_data","card_actions"))
+                                            if k not in ("id","coordination","attachment","card_data","card_actions","superseded_sources"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
             or len(agent_store.encode(body).encode())>_MAX_BYTES-512):
         # Do not let unsafe or indivisible text pin the intake queue forever.
         # This exact receipt-bound marker is not a view of the original text.
         return dict(id=original["id"],withheld=True)
     return body
+
+
+def stale(body):
+    """The message itself or an explicit source has been corrected."""
+    return bool(body.get("superseded") or body.get("superseded_sources"))
 
 
 def scope(db):
@@ -238,7 +246,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         else:
             order=" ORDER BY event"
         for row in db.execute("SELECT event,payload,observed,pending"+where+order,args):
-            original=json.loads(row["payload"])
+            original=events._observation(db,scope,row["payload"])
             yield row["event"],original,row["observed"],bool(row["pending"])
 
 
@@ -538,7 +546,9 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
     row=_row(db,agent,item)
     if not row or row["payload"] is None or pending and not row["pending"] or retained and row["pending"]:
         return None
-    original=json.loads(row["payload"])
+    from . import agent_messages
+    original=(agent_messages._observation(db,item["scope"],row["payload"])
+              if item["source"]=="studio_chat" else json.loads(row["payload"]))
     observed=row["observed"] if "observed" in row.keys() else original.get("observed",original.get("at"))
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
     if pin_item(fresh)!=pin_item(item):

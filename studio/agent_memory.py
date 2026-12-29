@@ -768,7 +768,7 @@ def _observation_witnesses(db, card):
     agent=SimpleNamespace(identity=identity,actor=actor,path=None)
     def witness(item):
         body=item["body"]
-        if body.get("withheld") or body.get("superseded"):
+        if body.get("withheld") or attention.stale(body):
             return None
         if body.get("direction")=="incoming":
             content=_substance(body.get("text"))
@@ -1276,7 +1276,7 @@ def _observation_detail(db, origins, focus, links, terms):
                 opened=attention.open_observation(db,agent,item,retained=True)
             except (KeyError,TypeError,ValueError):
                 continue
-            if (not opened or opened["body"].get("superseded")
+            if (not opened or attention.stale(opened["body"])
                     or not (line:=agent_recall.observation_text(opened))):
                 continue
             search=_source_search(opened["body"],line)
@@ -1315,7 +1315,7 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
     # Only already retained observations from the approved source scope, not
     # another collection or a provider fetch. The raw source is not a lesson.
     for item in attention.retained_observations(db,agent,allowed,query=query[:2000],limit=7):
-        if (item["id"] in seen or item["body"].get("superseded")
+        if (item["id"] in seen or attention.stale(item["body"])
                 or not (line:=agent_recall.observation_text(item))):
             continue
         search=_source_search(item["body"],line)
@@ -1407,6 +1407,7 @@ def _personal_cards(db, cfg, query, subject, now, *, observations=None, include_
 
 def observation(db, page, prompt, now):
     """An approved private attention page can reflect with the same personal mind."""
+    from . import agent_observation_turn as attention
     cfg = settings(db)
     if not cfg or not page:
         return None
@@ -1414,7 +1415,7 @@ def observation(db, page, prompt, now):
     # scheduler objective and withheld source text must never drive lookup.
     labels = []
     for item in prompt.get("local_observations",()):
-        if item.get("withheld") or item.get("superseded"):
+        if item.get("withheld") or attention.stale(item):
             continue
         labels.extend(item[k] for k in ("name","title","text","claimed_sender") if isinstance(item.get(k),str))
         callback = item.get("coordination", {}).get("facts",{}).get("values",{})

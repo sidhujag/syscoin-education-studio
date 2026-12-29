@@ -40,7 +40,7 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
                 item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events):
             continue
         body=item["body"]
-        if body.get("withheld") or body.get("superseded"):
+        if body.get("withheld") or attention.stale(body):
             continue
         # Records already put away by the agent age out with the ordinary
         # window. Only fresh, unhandled arrivals compete for the extra lookback.

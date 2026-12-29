@@ -225,6 +225,7 @@ def events(agent, transport, *, after=None, cursor=None, limit=20, before_dispat
         raise ValueError("Check the signed event order.")
     for item in items:
         coordination(item)
+        corrected_sources(item)
         if "quiet" in item and (item["quiet"] is not True or item.get("kind")!="handoff"
                 or not isinstance(item.get("sender"),str) or item["sender"] in ("owner",scope[2])
                 or not isinstance(item.get("thread"),str) or not item["thread"].startswith("pair:")):
@@ -336,27 +337,85 @@ def _pending(db,scope):
         AND member=? AND pending=1""",scope).fetchone()[0] if scope and _has_observations(db) else 0
 
 
+def _amendment(db,scope,key):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_amendments'").fetchone():
+        return db.execute("""SELECT replacement,sender,thread FROM arrival_observation_amendments
+            WHERE workspace=? AND reference=? AND member=? AND target=?""",(*scope,key)).fetchone()
+
+
+def corrected_sources(item):
+    """Only canonical references to older events are source evidence."""
+    sources=item.get("superseded_sources",[])
+    if (not isinstance(sources,list) or any(type(k) is not int or not 0<k<item["id"] for k in sources)
+            or sources!=sorted(set(sources))):
+        raise ValueError("Check the exact local correction reference.")
+    return sources
+
+
+def _observation(db,scope,payload):
+    """Project a retained answer against this placement's exact amendment receipts.
+
+    A later page may contain just the correction. Resolve its link on read so
+    an older answer arriving last and a store from before this check agree.
+    Never add the replacement's identifier to the answer.
+    """
+    item=json.loads(payload)
+    parent=item.get("reply_to")
+    if (type(parent) is not int or not 0<parent<item["id"] or item.get("supersedes")==parent
+            or parent in corrected_sources(item) or item["kind"] not in ("progress","handoff","group")):
+        return item
+    # The parent's own marker can be opaque. For a missing or discarded
+    # parent the immutable correction receipt still survives.
+    target=db.execute("""SELECT json_extract(payload,'$.superseded') OR json_extract(payload,'$.superseded_by')>?
+        FROM arrival_observations WHERE workspace=? AND reference=? AND member=? AND event=?
+        AND payload IS NOT NULL AND json_extract(payload,'$.thread')=?""",(item["id"],*scope,parent,item["thread"])).fetchone()
+    if target is None:
+        change=_amendment(db,scope,parent)
+        if (not change or change["thread"]!=item["thread"]
+                or change["replacement"] and change["replacement"]<=item["id"]):
+            return item
+    elif not target[0]:
+        return item
+    # A passive room post can quote a message without answering it. Only
+    # the original reply receipt or a signed history marker proves that link.
+    if item["kind"]=="group" and (
+            not any(r[1]=="parent" for r in db.execute("PRAGMA table_info(arrival_observation_receipts)"))
+            or not db.execute("""SELECT 1 FROM arrival_observation_receipts
+                WHERE workspace=? AND reference=? AND member=? AND event=? AND parent=?""",
+                (*scope,item["id"],parent)).fetchone()):
+        return item
+    item["superseded_sources"]=sorted([*item.get("superseded_sources",()),parent])
+    return item
+
+
 def _amend_observation(db, scope, item):
     """Keep only authenticated correction receipts, even after local discard."""
     key=item["id"]
     forward=item.get("supersedes")
     backward=item.get("superseded_by")
+    corrected_sources(item)
     if ((forward is not None and (type(forward) is not int or not 0<forward<key))
             or (backward is not None and (type(backward) is not int or not key<backward<=_MAX_EVENT))):
         raise ValueError("Check the exact local correction reference.")
-    installed=db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observation_amendments'").fetchone()
-    if forward is not None or backward is not None:
+    if forward is not None or backward is not None or item.get("superseded") is True:
         db.execute("""CREATE TABLE IF NOT EXISTS arrival_observation_amendments(
             workspace TEXT NOT NULL, reference TEXT NOT NULL, member TEXT NOT NULL,
             target INTEGER NOT NULL, replacement INTEGER NOT NULL,
             sender TEXT NOT NULL, thread TEXT NOT NULL,
             PRIMARY KEY(workspace,reference,member,target))""")
-        installed=True
+        # Zero is outside the event namespace. An opaque correction survives
+        # local discard without storing a hidden event ID. Only a signed
+        # exact link can fill the missing ID, never replace a known one.
+        if item.get("superseded") is True:
+            db.execute("INSERT OR IGNORE INTO arrival_observation_amendments VALUES(?,?,?,?,?,?,?)",
+                       (*scope,key,0,item["sender"],item["thread"]))
         for target,replacement in ((forward,key),(key,backward)):
             if target is None or replacement is None:
                 continue
             signature=(replacement,item["sender"],item["thread"])
-            db.execute("INSERT OR IGNORE INTO arrival_observation_amendments VALUES(?,?,?,?,?,?,?)",
+            db.execute("""INSERT INTO arrival_observation_amendments VALUES(?,?,?,?,?,?,?)
+                ON CONFLICT(workspace,reference,member,target) DO UPDATE SET replacement=excluded.replacement
+                WHERE replacement=0 AND sender=excluded.sender AND thread=excluded.thread""",
                        (*scope,target,*signature))
             old=db.execute("""SELECT replacement,sender,thread FROM arrival_observation_amendments
                 WHERE workspace=? AND reference=? AND member=? AND target=?""",(*scope,target)).fetchone()
@@ -372,14 +431,13 @@ def _amend_observation(db, scope, item):
                     payload["superseded_by"]=replacement
                 db.execute("""UPDATE arrival_observations SET payload=? WHERE workspace=? AND reference=?
                     AND member=? AND event=?""",(agent_store.encode(payload),*scope,target))
-    if installed:
-        row=db.execute("""SELECT replacement,sender,thread FROM arrival_observation_amendments
-            WHERE workspace=? AND reference=? AND member=? AND target=?""",(*scope,key)).fetchone()
-        if row:
-            if (item.get("sender"),item.get("thread"))!=tuple(row)[1:]:
-                raise ValueError("The original local correction audience changed.")
-            if not item.get("superseded"):
-                item=dict(item,superseded_by=row[0])
+    if row:=_amendment(db,scope,key):
+        if (item.get("sender"),item.get("thread"))!=tuple(row)[1:]:
+            raise ValueError("The original local correction audience changed.")
+        if not row[0]:
+            item=dict(item,superseded=True)
+        elif not item.get("superseded"):
+            item=dict(item,superseded_by=row[0])
     return item
 
 
@@ -447,6 +505,8 @@ def _store_observations(db,scope,items,*,replay=False):
             # visible. Never let an older cached page disclose its identifier.
             if merged.get("superseded"):
                 merged.pop("superseded_by",None)
+            if old.get("superseded_sources") and item.get("superseded_sources") is not None:
+                merged["superseded_sources"]=sorted(set(old["superseded_sources"])|set(item["superseded_sources"]))
             if merged!=old or own and prior["pending"]:
                 db.execute("""UPDATE arrival_observations SET payload=?,pending=? WHERE workspace=? AND reference=?
                     AND member=? AND event=?""",(agent_store.encode(merged),0 if own else prior["pending"],*scope,key))
@@ -630,11 +690,11 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
     """The signed current receipt itself supplies the author's exact local event."""
     scope=_scope(db)
     fields={"id","at","kind","thread","sender","name","title","text","reply_to"}
-    optional={"subject","supersedes","superseded_by","superseded"}
+    optional={"subject","supersedes","superseded_by","superseded","superseded_sources"}
     is_group=isinstance(item,dict) and item.get("kind")=="group"
     is_card=isinstance(item,dict) and ("attachment" in item or "card_content" in item)
     if is_card or is_group:
-        optional|={"attachment","card_content","superseded_sources"}
+        optional|={"attachment","card_content"}
     if (not scope or scope[1]!=reference or not isinstance(item,dict)
             or not fields<=item.keys() or set(item)-fields-optional
             or type(item.get("id")) is not int or item["id"]!=reply
@@ -801,7 +861,7 @@ def observations(agent,*,after=0,limit=20,pending=True):
                 WHERE workspace=? AND reference=? AND member=? AND event>? AND payload IS NOT NULL
                 AND (?=0 OR pending=1) ORDER BY event LIMIT ?""",(*scope,after,int(pending),limit))
             for row in rows:
-                result["items"].append(dict(json.loads(row["payload"]),
+                result["items"].append(dict(_observation(db,scope,row["payload"]),
                                            pending=bool(row["pending"]),observed=row["observed"]))
         return result
 

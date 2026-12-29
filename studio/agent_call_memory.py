@@ -371,7 +371,7 @@ def shared_context_plan(grant,pins):
             row=attention._row(db,grant._agent,item)
             if row and row["payload"] is not None:
                 expected[item["source_id"]]=(item,agent_messages.event_body_stamp(
-                    item["scope"],json.loads(row["payload"])))
+                    item["scope"],agent_messages._observation(db,item["scope"],row["payload"])))
     return expected,own
 
 
@@ -450,14 +450,14 @@ def live_context(grant,query="",seen=None):
         # No transport reservation, send or receipt affects this selection.
         shared={key:item["body_stamp"] for key,item in rows.items()
                 if item["source"] in ("studio_chat","studio_callbacks")
-                and not item["body"].get("withheld") and not item["body"].get("superseded")}
+                and not item["body"].get("withheld") and not attention.stale(item["body"])}
         visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
         selected=[]
         budget=3600-2
         for item in rows.values():
             body=item["body"]
             already=seen is not None and item["id"] in seen
-            if (body.get("withheld") or body.get("superseded")
+            if (body.get("withheld") or attention.stale(body)
                     or item["id"] in shared and visible.get(item["id"])!=item["body_stamp"]):
                 if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn":
                     withdrawn.append(item["id"])

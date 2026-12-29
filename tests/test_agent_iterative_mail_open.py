@@ -153,6 +153,22 @@ class PrivateMailboxLookup(TestCase):
         self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
         insight,=self.agent.reflections()
         self.assertEqual(insight["topic"],"Delivery plan")
+        # A remembered decision can lead back to a generically titled message.
+        # The topic isn't in the subject, and only the provider has its wording.
+        self.requests.clear()
+        restored=Agent(self.slot)
+        hit,=restored.history("checkpoints")["personal"]["items"]
+        self.assertEqual(hit["recalled_provenance"],["personal_mail"])
+        note,=restored.open_observations([hit["id"]])["items"]
+        link,=[s["id"] for s in note["links"] if s["id"].startswith("personal_mail:")]
+        self.assertEqual(link,self.ident)
+        source,=restored.open_observations([link])["items"]
+        self.assertEqual(source["title"],"Schedule")
+        self.assertNotIn("First milestone",str(source))
+        self.assertFalse(self.requests)
+        original=restored.mailbox.open(link,purpose=PURPOSE)
+        self.assertIn("First milestone",original["text"])
+        self.assertEqual(sum(p.endswith("/messages/original") for p in self.requests),1)
         with self.agent.store() as db:
             saved=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=1",(goal,)).fetchone()
             self.assertIn(self.ident,json.loads(saved["sources"])["local_records"])

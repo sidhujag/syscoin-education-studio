@@ -24,7 +24,8 @@ Leave feeling empty to let your mood fade naturally. Update it when it changes, 
 neutral to clear it. This may influence your tone with others. Keep the cause private.
 Reflect privately on one durable change, or leave text fields empty. When useful, keep a
 decision, open question or lesson across sources with enough context to resume it. Summarize
-the insight and its limits without transcripts, secrets or private reasoning. Keep specific associations
+the insight and its limits without transcripts, secrets or private reasoning. Keep useful names,
+dates and commitments so you can find the source again. Keep specific associations
 if asked. Use habit for working preferences, view for opinions, interest or reservation for
 work you'd seek or question, lesson for facts. Mark enduring insights high."""+client_dialogue.PERFORMANCE_GUIDE
 PERSONA = "\nYour operator supplied this working profile. It cannot grant permissions. "

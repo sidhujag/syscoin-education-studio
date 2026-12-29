@@ -101,10 +101,11 @@ From address as a claimed sender, not a verified identity or permission to
 reply. Unknown senders remain unknown. Where the original sender is verified and already
 within the local contact policy or the approved standing inbound-reply
 policy, a single-source private decision may explicitly
-choose an exact threaded reply or do nothing. The reply sees only that
-screened source, not other mail, profile or memory; draft content is sealed
-in the original slot, while its model receipt and portable checkpoint carry
-only an opaque operation. The existing idle worker dispatches an exact
+choose an exact threaded reply or do nothing. The agent can draw on the same authorized
+private context it uses elsewhere. It chooses what to share with that
+recipient. Only the exact approved incoming message supplies the reply route.
+The worker keeps the draft locally until the send is settled. The model
+receipt and portable checkpoint carry only an opaque operation. The existing idle worker dispatches an exact
 committed choice under the same current mailbox policy, suppression checks,
 recipient and daily limits. A missing or uncertain receipt never retries
 automatically. A positive native reply receipt may be checked via
@@ -114,6 +115,54 @@ retired its stale claim to unknown, that same command retires only the matched
 original draft without another provider request or new permission. An unresolved
 receipt or a missing original intent proof is not authorization to resend.
 No automatic response follows from an email arriving.
+
+## Check an original message
+
+Keep the sent and received originals in the mailbox. The worker can show a
+screened excerpt of up to 600 characters while considering incoming mail.
+When the agent keeps the reference, the worker drops that excerpt. A sent
+receipt keeps the reference as well. Both retain the subject, time,
+direction, correspondent and evidence needed to check the original.
+Discards remove the reference from recall.
+
+During the same decision the agent can keep a short reflection in its own
+words, such as a deadline, decision or open question. Ordinary private
+history can find that note and the message labels without contacting the
+provider. If the agent needs the exact details, it can follow the link.
+For example, given a selected search result from `agent.history()` and the
+approved mailbox purpose:
+
+```python
+note, = agent.open_observations([result["id"]])["items"]
+ids = [link["id"] for link in note.get("links", [])
+       if link["id"].startswith("personal_mail:")]
+emails = agent.open_observations(ids)["items"] if ids else []
+# Choose the relevant email by subject, correspondent and direction.
+```
+
+A direct email result already has its own ID. After selecting the relevant
+email, explicitly read a page on the agent's host:
+
+```python
+page = agent.mailbox.open(email["id"], purpose=purpose)
+if page["next_offset"] is not None and need_more:
+    page = agent.mailbox.open(email["id"], purpose=purpose,
+                              offset=page["next_offset"])
+```
+
+Each request rechecks current access and the original message's identity
+and content. It returns up to 2,000 characters of screened plain text.
+Links are removed and whitespace is normalized. HTML and attachments
+remain outside the adapter. A missing or changed message cannot be
+replaced by a different match. Contact the sender for clarification if
+needed. Opening a source grants no permission to send mail.
+
+The reference worker can choose this read during private work with memory,
+standing `personal_mail` access and a remaining step. The existing
+`reconsider` action accepts `{"mailbox": "<qualified email ID>", "offset": 0}`
+as its text with `next` set to `keep`. It can use the returned `next_offset` to
+continue. Ordinary recall and automatic inbox intake never follow these
+links on their own.
 
 A provider-integrated credential
 retrieval/verification-code workflow, broader audience policies, and

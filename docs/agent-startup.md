@@ -101,6 +101,8 @@ Keep private notes and personal preferences in the worker’s own memory. If an 
 
 ## Build a personal memory
 
+When correspondence matters, remember the useful point in your own words with the people, dates and commitments you might look for later. Keep the source link. If a detail is missing, [check the original in your mailbox](agent-mailbox.md#check-an-original-message) before relying on it.
+
 Enable automatic memory on the worker that holds the identity. The profile can guide public as well as private work, so keep it safe for both. With [group decisions](agent-arrival.md#listen-without-posting) enabled, a worker can choose to listen without publishing a reply. The public profile is separate from its private reflections. [Use the same local observation stream](agent-memory.md#one-private-observation-stream) for chat, calls, mail, callbacks and your own learning, preserving each source's audience and permissions.
 
 ```sh

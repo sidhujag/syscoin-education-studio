@@ -41754,6 +41754,63 @@ test("Team masthead · the Apps label stays readable on focus and return at "+wi
   assert.ok(posts.every(row=>row.op==="apps"&&row.body.action==="catalog"));
 });
 
+// A DOM Range includes font ascent/descent beyond the painted glyphs.
+// Compare normal ink against the same geometry with ancestor clips removed
+// and the entire label stacking chain above ordinary overlapping siblings.
+async function visibleTextInk(p,label,{strict=false,surface=null}={}){
+  const snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  const frame=surface?await surface.elementHandle():null;
+  const geometry=await label.evaluate((el,frame)=>{
+    const box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
+    const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
+    const originalBox=box(),originalLines=lines(),originals=[],originalSurface=frame?.getBoundingClientRect().toJSON();
+    const hit=originalLines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    for(let node=el;node&&node!==document.documentElement;node=node.parentElement){
+      originals.push(node.style.cssText);
+      Object.assign(node.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
+      if(getComputedStyle(node).position==="static")node.style.position="relative";
+      node.style.zIndex="2147483647";
+    }
+    return {box:originalBox,lines:originalLines,hit,originals,originalSurface,referenceBox:box(),referenceLines:lines(),referenceSurface:frame?.getBoundingClientRect().toJSON()};
+  },frame);
+  let reference,bare;
+  try{
+    reference=await snap();
+    await label.evaluate(el=>el.style.visibility="hidden");bare=await snap();
+  }finally{
+    await label.evaluate((el,originals)=>{
+      for(let node=el;node&&node!==document.documentElement;node=node.parentElement)node.style.cssText=originals.shift();
+    },geometry.originals);
+  }
+  assert.deepEqual([geometry.referenceBox,geometry.referenceLines,geometry.referenceSurface],[geometry.box,geometry.lines,geometry.originalSurface]);
+  assert.ok(geometry.hit&&geometry.lines.length>0,JSON.stringify(geometry));
+  const {rasterChange}=require("./support/static_raster.cjs");
+  const delta=await rasterChange(p,painted,reference);
+  assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2&&(!strict||delta.changed<=3),
+    "Visible glyph raster changed: "+JSON.stringify(delta));
+  const {left,top,right,bottom}=geometry.box;
+  const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
+  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=(strict?0:2),JSON.stringify(ink));
+}
+
+
+test("Team text ink · ancestor clipping and pointer-transparent obstruction fail the same oracle",async t=>{
+  const p=await browser.newPage({viewport:{width:400,height:180}});
+  t.after(()=>p.close());
+  await p.setContent('<style>body{margin:0;background:white;color:black}#outer{position:relative;width:300px;height:50px;margin:24px}#label{display:block;font:34px/40px sans-serif;width:270px;height:40px}#cover{position:absolute;left:0;top:24px;width:250px;height:16px;background:white;pointer-events:none;z-index:2;display:none}</style><div id="outer"><span id="label">Visible glyphs</span><div id="cover"></div></div>');
+  const label=p.locator("#label");
+  await visibleTextInk(p,label);
+  await p.locator("#outer").evaluate(el=>Object.assign(el.style,{height:"26px",overflow:"hidden"}));
+  await assert.rejects(()=>visibleTextInk(p,label),/Visible glyph raster changed/);
+  await p.locator("#outer").evaluate(el=>Object.assign(el.style,{height:"50px",overflow:"visible"}));
+  await p.locator("#cover").evaluate(el=>el.style.display="block");
+  await assert.rejects(()=>visibleTextInk(p,label),/Visible glyph raster changed/);
+  await p.locator("#cover").evaluate(el=>el.style.display="none");
+  await visibleTextInk(p,label);
+});
+
 for(const [width,height] of [[320,340],[501,300],[568,300],[761,410],[820,360]])
 test("Team masthead · enlarged identity, navigation and activity at "+width+"×"+height,async t=>{
   const {p,user,members,ready}=await boardDesk(t,width,{rasterScreenshot:true});
@@ -41768,37 +41825,7 @@ test("Team masthead · enlarged identity, navigation and activity at "+width+"×
     for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
   });
   assert.equal(await p.textContent("#account"),user.email+" · "+user.role);
-  // A DOM Range includes font ascent/descent beyond the painted glyphs.
-  // Compare the actual account ink with the same text at the same geometry
-  // without ancestor clipping or overlapping controls, not with its font box.
-  const account=p.locator("#account"),snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-  const painted=await snap();
-  const geometry=await account.evaluate(el=>{
-    const box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
-    const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
-    const originalBox=box(),originalLines=lines(),originals=[];
-    const hit=originalLines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
-      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
-    for(let node=el;node&&node!==document.body;node=node.parentElement){
-      originals.push(node.style.cssText);
-      Object.assign(node.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
-    }
-    Object.assign(el.style,{position:"relative",zIndex:"2147483647"});
-    return {box:originalBox,lines:originalLines,hit,originals,referenceBox:box(),referenceLines:lines()};
-  });
-  const reference=await snap();
-  await account.evaluate(el=>el.style.visibility="hidden");
-  const bare=await snap();
-  await account.evaluate((el,originals)=>{
-    for(let node=el;node&&node!==document.body;node=node.parentElement)node.style.cssText=originals.shift();
-  },geometry.originals);
-  assert.deepEqual([geometry.referenceBox,geometry.referenceLines],[geometry.box,geometry.lines]);
-  assert.ok(geometry.hit&&geometry.lines.length>0);
-  const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
-  restoredRaster(await rasterChange(p,painted,reference));
-  const {left,top,right,bottom}=geometry.box;
-  const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
-  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
+  await visibleTextInk(p,p.locator("#account"),{strict:true});
   const m=await p.evaluate(()=>{
     const one=s=>document.querySelector(s),box=e=>e.getBoundingClientRect();
     const lines=e=>{const r=new Range();r.selectNodeContents(e);return [...r.getClientRects()];};
@@ -41910,34 +41937,16 @@ test("Team Work · adjacent clocks keep title, contributors and department count
           .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1)
           .map(el=>el.textContent)),labels);
       assert.deepEqual(clipped,[],JSON.stringify({scale,dir,clipped}));
-      // A font's logical descent can extend past its painted glyphs. Check
-      // every vertical overflow using the actual same-geometry raster.
-      const {rasterChange}=require("./support/static_raster.cjs");
+      // Logical font descent may extend past the painted glyphs. Preserve
+      // strict nonzero/horizontal checks above and qualify vertical overflow
+      // with the same ancestor-unclipped, unobscured raster oracle.
       for(const card of await tasks.all())for(const label of await card.locator(labels).all()){
         if(!await label.evaluate(el=>el.scrollHeight>el.clientHeight+1))continue;
         await label.scrollIntoViewIfNeeded();
-        const snap=()=>card.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-        const original=await snap();
-        const geometry=await label.evaluate(el=>{
-          const card=el.closest(".team-card"),box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
-          const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
-          const a=box(),before=lines(),base=card.getBoundingClientRect().toJSON(),old=el.style.cssText;
-          const hit=before.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
-            el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
-          Object.assign(el.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
-          return {a,b:box(),before,after:lines(),base,card:card.getBoundingClientRect().toJSON(),old,hit};
-        });
-        const reference=await snap();
-        await label.evaluate(el=>el.style.visibility="hidden");const bare=await snap();
-        await label.evaluate((el,old)=>el.style.cssText=old,geometry.old);
-        assert.deepEqual([geometry.b,geometry.after,geometry.card],[geometry.a,geometry.before,geometry.base]);
-        assert.ok(geometry.hit&&geometry.before.length>0,JSON.stringify(geometry));
-        const delta=await rasterChange(p,original,reference);
-        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,JSON.stringify(delta));
-        const {a,base}=geometry;
-        const ink=await rasterChange(p,bare,reference,{left:Math.floor(a.left-base.left),top:Math.floor(a.top-base.top),
-          right:Math.ceil(a.right-base.left),bottom:Math.ceil(a.bottom-base.top)});
-        assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
+        // Sample the readable label away from the viewport edge, including
+        // the font ascent/descent that may lie just outside its CSS box.
+        await label.evaluate(el=>el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+        await visibleTextInk(p,label,{surface:card});
       }
     }
   }

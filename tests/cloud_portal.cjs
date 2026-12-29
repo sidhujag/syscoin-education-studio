@@ -13077,6 +13077,69 @@ async function chooseGrant(page,actor="dev-1",target="0"){
   await page.p.fill(grantForm+"[name=remedy]","Revert the change.");
 }
 
+async function completeNumericField(p,input,name,value){
+ const result=await input.evaluate(e=>{
+   const s=getComputedStyle(e),r=e.getBoundingClientRect(),ctx=document.createElement("canvas").getContext("2d");
+   ctx.font=s.font||s.fontSize+" "+s.fontFamily;
+   return {value:e.value,font:s.fontSize,rect:r.toJSON(),textWidth:ctx.measureText(e.value).width,
+     available:e.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight),scroll:e.scrollWidth,client:e.clientWidth};
+ });
+ assert.equal(result.value,value);
+ console.log("NUMERIC_FIELD",JSON.stringify({name,result}));
+ assert.ok(result.textWidth<=result.available+.5,"The complete numeric value must fit: "+JSON.stringify(result));
+ // Real native caret travel must not bring a previously hidden decimal
+ // or count into view. Validate the decoded pixels, not PNG bytes.
+ if(browser.browserType().name()==="chromium"){
+   const {rasterChange}=require("./support/static_raster.cjs");
+   await p.keyboard.press("Home");
+   const first=await input.screenshot({caret:"hide",scale:"css"});
+   await p.keyboard.press("End");
+   const last=await input.screenshot({caret:"hide",scale:"css"}),diff=await rasterChange(p,first,last);
+   assert.ok(diff.sameSize&&diff.changed<=3&&diff.maxRGB<=2,JSON.stringify({name,diff}));
+ }
+ assert.equal(await input.inputValue(),value);
+}
+for(const [width,height,scale,columns] of [[320,340,2,1],[390,340,2,1],[320,340,1,2],[1180,760,2,2]])test("Agent permission · complete numeric limits at "+width+"x"+height+" text="+scale,async t=>{
+ const page=await learningPage(t,width,"settings"),{p,posts}=page;await chooseGrant(page);
+ const form=p.locator("#service-permission"),field=name=>form.locator("[name="+name+"]");
+ await p.setViewportSize({width,height});
+ await form.evaluate((el,scale)=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const entries=[["day_limit","1000"],["hours","2160"],["limit","50.123456"],["max","0.123456"]];
+ for(const [name,value] of entries)await field(name).fill(value);
+ await field("day_limit").focus();
+ for(const [i,[name,value]] of entries.entries()){
+   if(i)await p.keyboard.press("Tab");
+   const input=field(name);
+   assert.ok(await input.evaluate(el=>el===document.activeElement));
+   await completeNumericField(p,input,name,value);
+ }
+ assert.equal(await form.locator(".learn-fields").evaluate(el=>getComputedStyle(el).gridTemplateColumns.split(/\s+/).length),columns);
+ const review=form.getByRole("button",{name:"Review permission",exact:true});
+ assert.ok(await review.isEnabled());
+ const ask=p.waitForEvent("dialog");p.once("dialog",d=>d.dismiss());await review.press("Enter");
+ const prompt=(await ask).message();
+ assert.match(prompt,/Alex Reed \(dev-1\) only/);assert.match(prompt,/Up to 1000 per day/);
+ assert.match(prompt,/\$50\.123456 total · \$0\.123456 per action/);
+ for(const [name,value] of entries)assert.equal(await field(name).inputValue(),value);
+ assert.deepEqual(posts,[]);
+});
+for(const width of [320,390])test("Learning observation · complete enlarged numeric counts at "+width,async t=>{
+ const {p,inspect,posts}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height:340});
+ await inspect("Faster first transfer");await inspect("Add observation");
+ const form=p.locator("#experiments form").filter({has:p.locator("[name=numerator]")}),field=name=>form.locator("[name="+name+"]");
+ await form.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await field("numerator").fill("12345678");await field("denominator").fill("98765432");await field("source_ref").fill("cohort-numeric");
+ await field("numerator").focus();await completeNumericField(p,field("numerator"),"numerator","12345678");
+ await p.keyboard.press("Tab");assert.ok(await field("denominator").evaluate(el=>el===document.activeElement));
+ await completeNumericField(p,field("denominator"),"denominator","98765432");
+ const submit=form.getByRole("button",{name:"Record observation",exact:true});assert.ok(await submit.isEnabled());
+ const ask=p.waitForEvent("dialog");p.once("dialog",d=>d.dismiss());await submit.press("Enter");
+ assert.match((await ask).message(),/Record 12345678 of 98765432/);
+ assert.equal(await field("numerator").inputValue(),"12345678");assert.equal(await field("denominator").inputValue(),"98765432");
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,390])test("Retired patch proposal is inert and unsaved service permission stays editable at "+width,async t=>{
   const page=await learningPage(t,width,"settings",data=>{
     data.actions.push("draft_pr");

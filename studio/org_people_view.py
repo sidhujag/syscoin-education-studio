@@ -254,7 +254,7 @@ def overview(db, now, actor, *, before=None, apps=None):
 
 def _channel(db, actor, group_id):
     store.integer(group_id,1,_MAX_ID,"group")
-    grant = next((g for g in org_people.channels(db,actor) if g["id"]==group_id),None)
+    grant = next(iter(org_people.channels(db,actor,room=group_id)),None)
     if not grant:
         raise PermissionError(_DENIED)
     return grant

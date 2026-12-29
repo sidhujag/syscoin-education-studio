@@ -48,7 +48,7 @@ def post(db, now, actor, data):
     if not isinstance(request, str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", request):
         raise ValueError("Use a stable request ID.")
     body = mail_text(data["body"], 1200)
-    channel = next((r for r in org_people.channels(db, actor) if r["id"] == room), None)
+    channel = next(iter(org_people.channels(db, actor, room=room)), None)
     if not channel or org_groups.groups(db, now, [room]).get(room, {}).get("archived", True):
         raise store.Conflict("Check the current group participants.")
     checksum = digest(data)

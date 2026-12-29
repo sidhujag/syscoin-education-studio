@@ -556,7 +556,7 @@ def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None):
             result["change_pp"]=None
     fields={k:row[k] for k in ("id","revision","metric","source","status","decision","reason","lesson",
                                 "receipt","started","created","updated")}
-    if not (row["shared"] and verified) and actor not in ("owner",org_roster.coordinator(db),row["lead"],row["author"],
+    if actor!="owner" and not (row["shared"] and verified) and actor not in (org_roster.coordinator(db),row["lead"],row["author"],
             *design["collaborators"],*json.loads(row["assigned"])):
         fields["lesson"]=""
     conflicts=[r["id"] for r in _conflicts(db,row,now)] if status in ("proposed","running") else []
@@ -583,7 +583,7 @@ def _access(db, actor):
         _member(db,actor)
     audience=org_guides.study_audience(db,actor)
     def visible(report):
-        if actor in ("owner",org_roster.coordinator(db),report["lead_id"],report["proposer_id"]):
+        if actor=="owner" or actor in (org_roster.coordinator(db),report["lead_id"],report["proposer_id"]):
             return True
         if audience(report):
             return True

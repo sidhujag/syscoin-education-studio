@@ -50286,3 +50286,83 @@ test("Independent Work entry origin · revisit nested Review · "+mode+" at "+wi
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const changed of ["removed","filtered"])test("Owner Team directory · vanished focused member returns visible search at "+width+" "+changed,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{width});
+  const members=handlers.snapshot().members;
+  for(let i=0;i<48;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"engineering",name:"Directory QA "+i,role:"Contributor"});
+  await open();await p.click("#team-people");
+  const last=p.locator('#people [data-member="person-47"]'),search=p.locator("#find");
+  if(changed==="filtered")await search.fill("Directory QA");
+  await last.focus();await pauseAfterSetup(p);
+  const before=await last.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,top:r.top,bottom:r.bottom,visible:r.top>=0&&r.bottom<=innerHeight};});
+  assert.ok(before.focused&&before.visible,JSON.stringify(before));assert.ok(await search.evaluate(el=>el.getBoundingClientRect().bottom<0));
+  const count=reads.length;
+  if(changed==="removed")members.splice(members.findIndex(x=>x.id==="person-47"),1);else members.find(x=>x.id==="person-47").name="No matching name";
+  await p.clock.fastForward(5200);await last.waitFor({state:"detached"});
+  const after=await search.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,top:r.top,bottom:r.bottom,visible:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log('OWNER_DIRECTORY '+JSON.stringify({width,changed,before,after,reads:reads.slice(count),posts}));
+  assert.ok(after.focused&&after.visible&&after.hit,JSON.stringify(after));assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])for(const newer of ["offscreen","search"])test("Owner Team directory · passive member retirement respects "+newer+" at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width});user.conversations=true;
+  const members=handlers.snapshot().members;
+  for(let i=0;i<48;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"engineering",name:"Directory QA "+i,role:"Contributor"});
+  await open();await p.click("#team-people");const search=p.locator("#find"),row=p.locator('#people [data-member="person-40"]');
+  await search.fill("Directory QA");await row.focus();await pauseAfterSetup(p);
+  if(newer==="offscreen"){
+    const interval=await p.evaluate(()=>({low:document.querySelector("#find").getBoundingClientRect().bottom+scrollY+10,
+      high:document.querySelector('#people [data-member="person-40"]').getBoundingClientRect().top+scrollY-innerHeight-10}));
+    assert.ok(interval.high>interval.low,JSON.stringify(interval));
+    await p.evaluate(({low,high})=>scrollTo({top:(low+high)/2,behavior:"instant"}),interval);
+    assert.ok(await row.evaluate(e=>e===document.activeElement&&e.getBoundingClientRect().top>=innerHeight));
+    assert.ok(await search.evaluate(e=>e.getBoundingClientRect().bottom<0));
+  }else{await search.focus();await search.evaluate(e=>e.setSelectionRange(0,9));}
+  const old=await p.evaluate(()=>scrollY);members.find(m=>m.id==="person-40").name="No matching name";
+  await p.clock.fastForward(5200);await row.waitFor({state:"detached"});
+  assert.ok(await search.evaluate(e=>e===document.activeElement&&e.value==="Directory QA"));
+  if(newer==="offscreen"){
+    assert.ok(await search.evaluate(e=>e.getBoundingClientRect().bottom<0));
+    assert.ok(Math.abs(await p.evaluate(()=>scrollY)-old)<=1);
+  }else assert.ok(await search.evaluate(e=>e.selectionStart===0&&e.selectionEnd===9));
+  assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Owner Team directory · visible member retirement respects genuine reader wheel at "+width,async t=>{
+  const {p,open,user,handlers,posts}=await portal(t,{width,wheel:true});user.conversations=true;
+  const members=handlers.snapshot().members;
+  for(let i=0;i<48;i++)members.push({id:"person-"+i,manager_id:"eng",sector:"engineering",name:"Directory QA "+i,role:"Contributor"});
+  await open();await p.click("#team-people");const search=p.locator("#find"),row=p.locator('#people [data-member="person-40"]');
+  await search.fill("Directory QA");await row.focus();await pauseAfterSetup(p);
+  const before=await p.evaluate(()=>scrollY);await p.mouse.move(width/2,500);await boardWheel(p,46);
+  await p.clock.runFor(150);await p.waitForFunction(y=>scrollY>y,before);
+  const chosen=await p.evaluate(()=>scrollY);assert.ok(await row.evaluate(e=>e===document.activeElement&&e.getBoundingClientRect().top>=0&&e.getBoundingClientRect().bottom<=innerHeight));
+  members.find(m=>m.id==="person-40").name="No matching name";
+  await p.clock.fastForward(5200);await row.waitFor({state:"detached"});
+  const after=await search.evaluate(e=>({focused:e===document.activeElement,bottom:e.getBoundingClientRect().bottom,scroll:scrollY}));
+  console.log('OWNER_DIRECTORY_WHEEL '+JSON.stringify({width,before,chosen,after,posts}));
+  assert.ok(after.focused&&after.bottom<0&&Math.abs(after.scroll-chosen)<=1,JSON.stringify(after));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const count of [10,30])test("History modal · keyboard local Show more reveals first new conversation at "+width+" rows="+count,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);
+  handlers.briefing=()=>({items:[],retired:[],more_threads:false,threads:Array.from({length:count},(_,i)=>({thread:'group:'+(i+1),title:'Release notes '+(i+1),preview:'Synthetic read-only update',created_at:now-i}))});
+  await open('/#settings');await enterHistory(p);
+  const rows=p.locator('#conversations [data-thread]'),pager=p.locator('#chat-more');
+  await rows.first().waitFor();await pauseAfterSetup(p);
+  assert.equal(await rows.count(),6);await rows.last().focus();await p.keyboard.press('Tab');
+  assert.ok(await pager.evaluate(e=>e===document.activeElement));assert.equal(await pager.innerText(),'Show more');
+  const before=reads.length;
+  await p.keyboard.press('Enter');assert.equal(await rows.count(),Math.min(18,count));
+  const state=await rows.nth(6).evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest('dialog').getBoundingClientRect();return {focused:e===document.activeElement,active:document.activeElement?.dataset.thread||document.activeElement?.id||document.activeElement?.tagName,inside:r.top>=Math.max(0,d.top)-1&&r.bottom<=Math.min(innerHeight,d.bottom)+1,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log('LOCAL_HISTORY '+JSON.stringify({width,count,...state,pagerHidden:await pager.isHidden(),readDelta:reads.length-before,posts}));
+  assert.ok(state.focused&&state.inside&&state.hit,JSON.stringify(state));
+  await p.keyboard.press('Tab');assert.ok(await rows.nth(7).evaluate(e=>e===document.activeElement));
+  assert.equal(await pager.isHidden(),count<=18);
+  if(count>18){
+    await rows.last().focus();await p.keyboard.press('Tab');assert.ok(await pager.evaluate(e=>e===document.activeElement));
+    await p.keyboard.press('Enter');assert.equal(await rows.count(),count);assert.ok(await pager.isHidden());
+    assert.ok(await rows.nth(18).evaluate(e=>e===document.activeElement));
+    await p.keyboard.press('Tab');assert.ok(await rows.nth(19).evaluate(e=>e===document.activeElement));
+  }
+  assert.equal(reads.length,before);assert.deepEqual(posts,[]);
+});

@@ -99,7 +99,7 @@ class Pairing(TestCase):
         self.assertIsNone(getattr(service.swarm, "org_index", None))
         self.assertEqual(len(self.history), 1)
 
-    def test_retired_model_environment_does_not_block_existing_signed_team(self):
+    def test_retired_environment_does_not_block_existing_signed_team(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from fastapi.testclient import TestClient
@@ -121,7 +121,9 @@ class Pairing(TestCase):
 
         api_pool = pg_store.Pool(self.pool.fixture_dsn, schema=self.schema, shared=True)
         self.addCleanup(api_pool.close)
-        api_env = dict(CLOUD_API_MODEL="old-hosted-api", CLOUD_INFERENCE_ROUTES="unused-api-routes")
+        api_env = dict(CLOUD_API_MODEL="old-hosted-api", CLOUD_INFERENCE_ROUTES="unused-api-routes",
+                       CLOUD_REPOSITORIES="old-repository", CLOUD_ENGINEERING_PROFILES="old-profile",
+                       STUDIO_RPC_ROLLOUTS="old-rollout")
         with patch.dict(os.environ, api_env):
             api = cloud.Service(cloud.Config.env(), api_pool)
             self.assertEqual(api.config.model, "")
@@ -226,15 +228,18 @@ class Pairing(TestCase):
 
     def test_mismatched_settings_do_not_configure_a_worker(self):
         from studio import cloud
-        def changed(headers):
-            with patch.dict(os.environ, CLOUD_REPOSITORIES="different"):
-                return self.relay(headers)
-        self.target = changed
-        with patch.object(self.pool, "close") as closed, patch.object(cloud, "Service") as start:
-            with self.assertRaisesRegex(ValueError, "settings do not match"):
-                worker.connect()
-            closed.assert_called_once()
-            start.assert_not_called()
+        for name, value in (("CLOUD_VIEWERS", "another@example.org"),
+                            ("CLOUD_SERVICE_CONNECTIONS", "[]"), ("STUDIO_PGVECTOR", "0")):
+            with self.subTest(name=name):
+                def changed(headers):
+                    with patch.dict(os.environ, {name: value}):
+                        return self.relay(headers)
+                self.target = changed
+                with patch.object(self.pool, "close") as closed, patch.object(cloud, "Service") as start:
+                    with self.assertRaisesRegex(ValueError, "settings do not match"):
+                        worker.connect()
+                    closed.assert_called_once()
+                    start.assert_not_called()
 
     def test_probe_without_worker_uses_no_local_model(self):
         with patch("studio.org_semantic.hosted_index", side_effect=AssertionError()):

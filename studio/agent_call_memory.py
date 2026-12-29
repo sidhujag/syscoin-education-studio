@@ -501,41 +501,35 @@ def live_context(grant,query="",seen=None):
             rows.update({key:item for key,item in prior_current.items() if key not in rows and seen[key]!="withdrawn"})
             own=_own_replies(db,rows.values())
         selected=[]
-        # One bounded signed page reopens current recent source candidates.
-        # Older sparse candidates outside the page are simply not included.
         shared=[i["source_id"] for i in rows.values() if i["source"] in ("studio_chat","studio_callbacks")]
         fresh_by_id={}
         pages=[]
         checked={key for key in prior if key not in prior_current or
                  prior_current[key]["source"] not in ("studio_chat","studio_callbacks") or
                  prior_current[key]["body"].get("withheld") or prior_current[key]["body"].get("superseded")}
-        if shared:
-            # A prior sparse reference must not crowd a new event out of the
-            # one bounded page. The newest 20 global IDs always fit this read.
-            start=max(min(shared)-1,max(shared)-20)
+        def reopen(start):
             page=agent_messages.events(agent,transport,after=start,limit=20)
-            fresh_by_id={e["id"]:e for e in page["events"]}
-            pages.append((start,page))
-        def verified_absent(key):
-            return any(key>after and (not page["more"] or any(e["id"]>=key for e in page["events"]))
-                       for after,page in pages)
-        # The newest signed page remains the normal context update. One
-        # older page can recheck a sparse prior source without starving new
-        # DMs; unverified older keys keep their position for the next turn.
-        older=next((prior_current[key]["source_id"] for key in prior if key not in checked
-                    and prior_current[key]["source_id"] not in fresh_by_id
-                    and not verified_absent(prior_current[key]["source_id"])),None)
-        if older is not None:
+            pages.append(page)
+            events={e["id"]:e for e in page["events"]}
+            # None means signed absence. Outside this page's range the
+            # source remains unknown, even when the page was byte-limited.
+            for key in shared:
+                if key>start and (not page["more"] or key<=page["events"][-1]["id"]):
+                    fresh_by_id[key]=events.get(key)
+        if shared:
+            reopen(max(min(shared)-1,max(shared)-20))
+        # Global IDs also count other members' traffic. Use at most one
+        # more page, giving the rotating withdrawal check first choice.
+        missing=set(shared)-fresh_by_id.keys()
+        if missing:
+            older=next((prior_current[key]["source_id"] for key in prior if key not in checked
+                        and prior_current[key]["source_id"] in missing),min(missing))
             try:
-                page=agent_messages.events(agent,transport,after=older-1,limit=20)
+                reopen(older-1)
             except (OSError,ValueError,wire.Superseded):
                 complete=False  # Still consider current items from the newest page.
-            else:
-                pages.append((older-1,page))
-                fresh_by_id.update({e["id"]:e for e in page["events"]})
         for key in prior:
-            if key not in checked and (prior_current[key]["source_id"] in fresh_by_id
-                    or verified_absent(prior_current[key]["source_id"])):
+            if key not in checked and prior_current[key]["source_id"] in fresh_by_id:
                 checked.add(key)
         budget=3600-2
         for item in rows.values():
@@ -575,10 +569,12 @@ def live_context(grant,query="",seen=None):
                         elif key in prior:
                             checked.add(key)
                     else:
-                        valid=False if event is not None or verified_absent(item["source_id"]) else None
+                        valid=False if item["source_id"] in fresh_by_id else None
                     if valid is not True:
                         if valid is None:
                             complete=False
+                            if not already:
+                                omitted=True
                         if valid is False and already and isinstance(seen,dict) and seen[key]!="withdrawn":
                             withdrawn.append(key)
                         continue
@@ -605,8 +601,8 @@ def live_context(grant,query="",seen=None):
                 # arriving input for normal replay, never use it as context here.
                 if pages:
                     last=max(through or shared)
-                    if pages[0][1]["more"] or any(event["id"]>last and agent_messages.event_source(event) in approved
-                                                for event in fresh_by_id.values()):
+                    if pages[0]["more"] or any(event["id"]>last and agent_messages.event_source(event) in approved
+                                             for page in pages for event in page["events"]):
                         return ""
                 seen.recent=allowed,{item["id"]:item["body_stamp"] for item in recent}
             if isinstance(seen,ContextPins):

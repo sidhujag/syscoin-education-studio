@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import agent_practice, agent_synthesis, agent_tools as tools, agent_wasm as wasm, client_expenses
+from . import agent_practice, agent_skill, agent_synthesis, agent_tools as tools, agent_wasm as wasm, client_expenses
 
 
 _CODE = ("source", "contract", "abi", "runtime")
@@ -17,6 +17,8 @@ _PUBLIC = ("name", "purpose", *_CODE)
 
 def validate(artifact):
     """Check the wire envelope without loading, compiling or invoking a guest."""
+    if agent_skill.is_skill(artifact):
+        return agent_skill.validate(artifact)
     if type(artifact) is not dict or set(artifact) != set(_PUBLIC):
         raise ValueError("Share only the public method fields.")
     contract = artifact["contract"]
@@ -36,6 +38,8 @@ def validate(artifact):
 
 
 def _fingerprint(checked):
+    if agent_skill.is_skill(checked):
+        return agent_skill.fingerprint(checked)
     return wasm.digest({key: checked[key] for key in _CODE})
 
 
@@ -118,10 +122,13 @@ def _save(db, action, result, *, artifact=None, inputs=(), retain=False):
     response.update(result)
     if artifact:
         response.update(fingerprint=fingerprint(artifact), artifact_digest=wasm.digest(artifact))
-    if action.kind in ("evaluate", "run"):
-        # Native author/fork batches already have their own registry expenses.
-        response.update(usage_ref=action.ref, calls=1,
-                        executions=response["total"] if response["module_sha256"] else 0)
+    if action.kind in ("evaluate", "run") and result.get("assessment") != "examples":
+        response["usage_ref"] = action.ref
+        # A chain already counted its actual primitive batches and guest invocations.
+        if "calls" not in result:
+            response.update(calls=1, executions=response["total"] if response["module_sha256"] else 0)
+        if not response["executions"]:
+            inputs = ()
         client_expenses.record(db, action.now, objective=action.goal, kind="tools", actor=action.actor,
                             usage_ref=action.ref, state="completed" if result["ok"] else "failed")
     fields = [action.ref, action.actor, action.goal, action.kind, action.signature,
@@ -230,7 +237,7 @@ def _seen(db, actor, artifact, hashes):
         return True
     # A personal archive can contain the original program and its run history
     # even when it predates the board or omits all peer checks and pins.
-    if tools.installed(db):
+    if not agent_skill.is_skill(artifact) and tools.installed(db):
         for tool, version, raw in db.execute("""SELECT v.tool,v.version,v.manifest
                 FROM agent_tools t JOIN agent_tool_versions v ON v.tool=t.id
                 WHERE t.author=? AND json_extract(v.manifest,'$.source')=?""",
@@ -248,10 +255,37 @@ def _seen(db, actor, artifact, hashes):
     return False
 
 
-def evaluate(db, actor, artifact, cases, *, objective, request_id, now, pin=False):
-    """Compare with the recipient's labels outside the sandbox. No labels enter the guest."""
+def _inputs(method, cases):
+    if agent_skill.is_skill(method):
+        return agent_skill.inputs(method, cases)
+    return tools._tests(cases, method["contract"], minimum=2)
+
+
+def _measure(method, cases, components):
+    if not agent_skill.is_skill(method):
+        if components:
+            raise ValueError("A primitive tool takes no component list.")
+        return tools._measure(method, cases)
+    if not method["steps"]:
+        if components:
+            raise ValueError("Guidance has no executable steps.")
+        batch = dict(cases=[dict(value=c["observed"]) for c in cases],
+                     assessment="examples", elapsed_ns=0, calls=0, executions=0)
+    else:
+        batch = agent_skill.batch(method, [c["input"] for c in cases], components)
+    return tools._assessment(batch, cases)
+
+
+def measure(artifact, cases, *, components=()):
+    """Shared review check. Only typed inputs enter isolated tools."""
     method = validate(artifact)
-    inputs = tools._tests(cases, method["contract"], minimum=2)
+    return _inputs(method, cases), _measure(method, cases, components)
+
+
+def evaluate(db, actor, artifact, cases, *, objective, request_id, now, pin=False, components=()):
+    """Compare with the recipient's private cases, or record worked examples."""
+    method = validate(artifact)
+    inputs = _inputs(method, cases)
     if type(pin) is not bool:
         raise ValueError("Choose whether to keep this method.")
     action, old = _begin(db, actor, objective, request_id, now, "evaluate", [method, cases, pin])
@@ -259,15 +293,16 @@ def evaluate(db, actor, artifact, cases, *, objective, request_id, now, pin=Fals
         return old
     if _seen(db, actor, method, inputs):
         raise ValueError("Supply previously unseen local check inputs.")
-    result = tools._measure(method, cases)
+    result = _measure(method, cases, components)
     result["pinned"] = pin and result["ok"]
-    return _save(db, action, result, artifact=method, retain=result["pinned"],
-                 inputs=inputs if result["module_sha256"] else ())
+    return _save(db, action, result, artifact=method, retain=result["pinned"], inputs=inputs)
 
 
-def run(db, actor, artifact, value, *, objective, request_id, now):
+def run(db, actor, artifact, value, *, objective, request_id, now, components=()):
     """One explicit use. Repeated inputs remain useful locally but are not fresh evidence."""
     method = validate(artifact)
+    if agent_skill.is_skill(method) and not method["steps"]:
+        raise ValueError("Worked examples do not authorize program execution.")
     contract = method["contract"]
     tools._plain(wasm.encode(value, contract["input"]), wasm.LIMITS["input_bytes"], allow_empty=True)
     action, old = _begin(db, actor, objective, request_id, now, "run", [method, value])
@@ -276,7 +311,12 @@ def run(db, actor, artifact, value, *, objective, request_id, now):
     check = _checked(db, actor, method, objective)
     inputs = [wasm.digest(value)]
     fresh = not _seen(db, actor, method, inputs)
-    batch = wasm.run(method["source"], contract, [value])
+    if agent_skill.is_skill(method):
+        batch = agent_skill.batch(method, [value], components)
+    else:
+        if components:
+            raise ValueError("A primitive tool takes no component list.")
+        batch = wasm.run(method["source"], contract, [value])
     result, = batch.pop("cases")
     if batch["module_sha256"] != check["module_sha256"]:
         result = {"error": result.get("error", "Compiled method changed after local validation.")}
@@ -287,7 +327,7 @@ def run(db, actor, artifact, value, *, objective, request_id, now):
         except ValueError:
             result = {"error": "Output contains unsupported private material."}
     result.update(batch, ok="value" in result, total=1, fresh=fresh, validation_ref=check["receipt_id"])
-    return _save(db, action, result, artifact=method, inputs=inputs if batch["module_sha256"] else ())
+    return _save(db, action, result, artifact=method, inputs=inputs)
 
 
 def suspend(db, actor, artifact, *, objective, reason, request_id, now):
@@ -333,6 +373,8 @@ def pinned(db, actor, *, objective):
 def fork(db, actor, artifact, cases, *, name, purpose, objective, request_id, now):
     """Explicitly make a new, independently tested personal tool, eligible for export."""
     method = validate(artifact)
+    if agent_skill.is_skill(method):
+        raise ValueError("Compose a new skill from current tools.")
     tools._tests(cases, method["contract"])
     tools._plain(name, 72)
     tools._plain(purpose, 240)

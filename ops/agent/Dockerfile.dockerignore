@@ -81,6 +81,7 @@
 !studio/agent_session_skills.py
 !studio/agent_session_tools.py
 !studio/agent_shared.py
+!studio/agent_skill.py
 !studio/agent_social.py
 !studio/agent_social_cli.py
 !studio/agent_store.py

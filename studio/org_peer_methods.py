@@ -1,7 +1,7 @@
 """Admission of Studio-wide peer programs. Posting and reading never run code."""
 import json
 
-from . import agent_peer_tools, agent_tools, agent_wasm, org_expenses, org_peer_tasks, org_tool_review, org_store as store
+from . import agent_peer_tools, agent_skill, agent_tools, agent_wasm, org_expenses, org_peer_tasks, org_tool_review, org_store as store
 from .agent_store import digest
 
 
@@ -27,8 +27,9 @@ def install(db):
 def _record(db, actor, now, request, phase, inputs, result):
     ref, signature, goal = request
     response = dict(result, usage_ref=ref)
-    org_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
-                        state="completed" if result.get("fresh_ok", result["ok"]) else "failed")
+    if result.get("assessment") != "examples":
+        org_expenses.record(db, now, objective=goal, kind="tools", usage_ref=ref, actor=actor,
+                            state="completed" if result.get("fresh_ok", result["ok"]) else "failed")
     db.execute("INSERT INTO agent_tool_runs VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                (ref, actor, result["id"], result["version"], phase, signature,
                 agent_wasm.canonical(inputs), agent_wasm.canonical(response), agent_wasm.digest(response), now))
@@ -73,7 +74,10 @@ def status(db, entry, author, data, state, *, review_path=None):
                 or result["passed"]!=result["total"] or result["total"]<2
                 or trial[2]!=(review_path or org_tool_review.path)(db,author)[0]):
             raise ValueError("The review evidence changed.")
-        check = {k:result[k] for k in ("passed","total","module_sha256","ok")}
+        manual = data.get("skill") and not data["steps"]
+        if manual and result.get("assessment") != "examples":
+            raise ValueError("Missing independent worked examples.")
+        check = {k:result[k] for k in ("passed","total","assessment" if manual else "module_sha256","ok")}
     votes = db.execute("""SELECT actor,decision FROM agent_tool_decisions
         WHERE tool=%s AND version=%s AND digest=%s AND evidence=%s
         AND decision IN ('approve','endorse') ORDER BY id""",
@@ -86,20 +90,67 @@ def status(db, entry, author, data, state, *, review_path=None):
         return {}
     if not pending or any(v[1]!="endorse" for v in votes):
         raise ValueError("Check this review.")
-    return dict(id=ident, version=version, digest=checksum, author=author, state=state,
+    card = dict(id=ident, version=version, digest=checksum, author=author, state=state,
                 name=data["title"], contract=data["contract"], awaiting=pending[0],
                 reviews_left=len(pending), evaluation=check)
+    if data.get("skill"):
+        card["skill"] = True
+    return card
 
 
-def artifact(board, entry):
+def _primitive_board(scope, ids):
+    """Project only the named public tools and parents, never a graph of skills."""
+    from . import org_peers
+    rows = scope.db.execute("""SELECT e.target,e.actor,p.actor AS parent FROM org_peer_entries e
+        JOIN org_peer_entries p ON p.id=e.target AND p.goal=e.goal AND p.kind='opportunity'
+        WHERE e.goal=%s AND e.id=ANY(%s::bigint[]) AND e.kind='contribution' AND e.state='active'
+        AND e.audience='studio' AND p.audience='studio' AND e.details::jsonb->>'format'='tool'
+        AND e.details::jsonb->>'skill' IS NULL""", (scope.goal,sorted(ids))).fetchall()
+    if len(rows) != len(ids):
+        raise store.Conflict("Select current approved Studio tools.")
+    if scope.narrow:
+        # Private review notices start with just the submitting author's path.
+        from . import org_peer_access, org_roster
+        actors = {r["actor"] for r in rows} | {r["parent"] for r in rows}
+        members = org_roster.active_lineages(scope.db,actors | {scope.actor})
+        scope = org_peer_access.Scope(scope.db,scope.now,scope.actor,owner=scope.owner,_lineage=members.values())
+    return org_peers.Board(scope,opportunities=[r["target"] for r in rows],descendants=ids,defer_tasks=True)
+
+
+def primitives(scope, steps, board=None):
+    # All pins predate the skill. A complete read snapshot has already
+    # checked these rows; only a partial view needs another projection.
+    ids = {step["id"] for step in steps}
+    if board is None or not scope.db.repeatable_snapshot or not ids.issubset(board.records):
+        board = _primitive_board(scope,ids)
+    for step in steps:
+        row = board.get(step["id"],kind="contribution")
+        if (row["format"] != "tool" or row["audience"] != "studio" or row.get("skill")
+                or row["version"] != step["version"] or row["fingerprint"] != step["fingerprint"]):
+            raise store.Conflict("Refresh the skill's approved tools.")
+    return board
+
+
+def components(board, value):
+    if not agent_skill.is_skill(value) or not value["steps"]:
+        return ()
+    return agent_skill.resolve(value, primitives(board.scope,value["steps"],board).fetch)
+
+
+def _implementation(board, entry):
     row = board.scope.db.execute("SELECT artifact FROM org_peer_artifacts WHERE entry=%s", (entry,)).fetchone()
     if not row:
         raise store.Conflict("The submitted implementation is unavailable.")
     value = agent_peer_tools.validate(json.loads(row[0]))
-    original = board.details[entry].get("artifact_digest")
-    if original and digest(value)!=original:
+    data = board.details[entry]
+    original = data.get("artifact_digest")
+    if agent_skill.is_skill(value) != bool(data.get("skill")) or original and digest(value)!=original:
         raise store.Conflict("The submitted implementation changed.")
-    return value
+    return value, components(board,value)
+
+
+def artifact(board, entry):
+    return _implementation(board,entry)[0]
 
 
 def _review_scope(db, actor, now):
@@ -172,28 +223,32 @@ def act(db, actor, card, now, decision, **fields):
     return decide(board,entry,digest(card),decision,**fields)
 
 
-def inspect(board, entry, stamp):
+def _selection(board, entry, stamp):
     row = board.get(entry,kind="contribution",states=("pending","checked"))
     card = row.get("review")
     if not card or card["awaiting"]!=board.scope.actor or stamp!=digest(card):
         raise store.Conflict("Refresh the version waiting for your review.")
-    return dict(record=row,artifact=artifact(board,entry))
+    value, parts = _implementation(board,entry)
+    return dict(record=row,artifact=value), parts
+
+
+def inspect(board, entry, stamp):
+    return _selection(board,entry,stamp)[0]
 
 
 def decide(board, entry, stamp, decision, *, cases=(), reason=""):
     """Perform only the explicitly selected manager action in its own transaction."""
-    selected = inspect(board,entry,stamp)
+    selected, parts = _selection(board,entry,stamp)
     data, scope = board.details[entry], board.scope
     db, actor, now = scope.db, scope.actor, scope.now
     card = selected["record"]["review"]
     checksum = card["digest"]
     if decision=="evaluate":
         if card["state"]!="pending":
-            raise store.Conflict("This program has already been tested.")
-        inputs = agent_tools._tests(cases,card["contract"],minimum=2)
+            raise store.Conflict("This version has already been checked.")
+        inputs, check = agent_peer_tools.measure(selected["artifact"],cases,components=parts)
         request = agent_tools._request(actor,scope.goal,"peer-review/"+checksum+"/"+str(entry),
                                        "peer_review",[card,cases])
-        check = agent_tools._measure(selected["artifact"],cases)
         if check.get("error")==agent_wasm.UNAVAILABLE:
             raise store.Conflict("The isolated runner is unavailable. No approval was recorded.")
         result = _record(db,actor,now,request,"peer_review",inputs,

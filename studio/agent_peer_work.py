@@ -435,6 +435,13 @@ class Study:
         self.progress["seen"].append(target)
         self.progress.setdefault("awaiting",{})[str(target)] = max(self.public,default=0)
 
+    def can_try(self, row):
+        # This text study has approval for one primitive batch at a time.
+        # It cannot resolve additional tools or attest to a worked example.
+        return (row["kind"]=="contribution" and row["format"]=="tool" and not row.get("skill")
+                and row["state"]=="active" and not row.get("contested")
+                and row["actor"]!=self.binding["member"] and row["id"] not in self.progress["seen"])
+
     def match(self):
         """Filter by goal relevance. Never treat popularity as local validation."""
         topic = self.spec["topic"]
@@ -444,9 +451,7 @@ class Study:
             cards = [dict(id=r["id"],name=r["title"],purpose=r["body"],
                           contract={"input":"string","output":"string"}) for r in rows]
             return agent_discovery.rank(cards,dict(phase="learn",objective=topic,tool="auto",brief=""))
-        offers = [row for row in self.public.values() if row["kind"]=="contribution"
-                  and row["format"]=="tool" and row["state"]=="active" and not row.get("contested")
-                  and row["actor"]!=self.binding["member"] and row["id"] not in self.progress["seen"]]
+        offers = [row for row in self.public.values() if self.can_try(row)]
         # Only a unique exact public topic can suppress a new request or
         # become an automatic sharing target. Descriptions are evidence,
         # not authority to merge unrelated opportunities.
@@ -579,6 +584,7 @@ class Study:
         live = self.client.fetch(target,grant=self.binding["grant"],purpose=self.spec["topic"])
         artifact = live["artifact"]
         if ("validation" not in live or live["record"].get("contested") or live["record"]["id"]!=target
+                or live["record"].get("skill") or artifact.get("abi")!=methods.wasm.ABI
                 or methods.fingerprint(artifact)!=candidate["fingerprint"]
                 or artifact["contract"]!=dict(input="string",output="string")):
             self.progress["seen"].append(target)

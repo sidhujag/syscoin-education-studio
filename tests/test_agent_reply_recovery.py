@@ -12,6 +12,7 @@ from unittest.mock import patch
 from studio import agent_inference, agent_local, agent_models, agent_relay, agent_tools, agent_wasm, client_expenses, org_store
 from studio.agent import Agent, main
 from studio.agent_connector import Studio
+from tests.agent_fixture import operator_directory
 from tests import test_agent_discovery as discovery
 
 
@@ -663,21 +664,17 @@ class CurrentReplyCancellation(TestCase):
         f.t.h.llama.request.assert_called_once()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresCurrentReplyCancellation(CurrentReplyCancellation):
+class HostedCurrentReplyCancellation(CurrentReplyCancellation):
     def setUp(self):
-        from tests.pg_fixture import pg_pool
-        self.pool=self.enterContext(pg_pool())
-        with self.pool.connection() as pg:
-            self.schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        self.directory=operator_directory(self)
         self.secret=os.urandom(32)
 
     def fixture(self):
-        from studio.agent_postgres import Postgres
+        from studio.agent_store import Slot
         from tests.native_pg_fixture import reopen_workspace
         create=Agent.create
         def personal(path,name,**kw):
-            return create(Postgres(self.pool,"reply-cancel",self.secret) if name=="Builder" else path,name,**kw)
+            return create(Slot(self.directory,"reply-cancel",self.secret) if name=="Builder" else path,name,**kw)
         with patch.object(Agent,"create",side_effect=personal):
             f=super().fixture()
         previous=f.t.team
@@ -690,11 +687,8 @@ class PostgresCurrentReplyCancellation(CurrentReplyCancellation):
         return f
 
     def cold(self, agent):
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
-        pool=Pool(self.pool.fixture_dsn,schema=self.schema)
-        self.addCleanup(pool.close)
-        return Agent(Postgres(pool,"reply-cancel",self.secret))
+        from studio.agent_store import Slot
+        return Agent(Slot(self.directory,"reply-cancel",self.secret))
 
 
 @skipUnless(find_spec("wasmtime"), "Install the optional local tool runtime.")

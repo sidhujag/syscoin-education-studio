@@ -1,5 +1,6 @@
 """Exercise the worker template outside the checkout. No Docker daemon or model."""
 import ast
+import base64
 from importlib.metadata import PackageNotFoundError, version
 import json
 from pathlib import Path
@@ -21,7 +22,8 @@ class Export(TestCase):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.worker = self.home / "agent"
         self.worker.mkdir()
-        self.env = {"HOME": str(self.home), "PATH": "/bin:/usr/bin", "AGENT_KEY": "synthetic"}
+        self.env = {"HOME": str(self.home), "PATH": "/bin:/usr/bin",
+                    "AGENT_KEY": base64.b64encode(b"k" * 32).decode()}
         self.command(sys.executable, "-ISB", EXPORT, self.worker, cwd=self.home)
 
     def command(self, *args, cwd=None, result=0, data=""):
@@ -40,13 +42,13 @@ class Export(TestCase):
         self.assertEqual(marker.read_bytes(), (ROOT / "studio/py.typed").read_bytes())
         self.assertEqual(manifest[4:], ["!studio/" + path.name for path in sorted([*modules, marker])])
         names = {path.stem for path in modules}
-        self.assertFalse(names & {"agent_migration", "agent_connector", "agent_hosted", "agent_review",
+        self.assertFalse(names & {"agent_postgres", "pg_store", "pg_bridge", "pg_tls",
+                                  "agent_migration", "agent_connector", "agent_hosted", "agent_review",
                                   "agent_volunteer", "agent_mission", "agent_cooperation", "organization"})
         self.assertTrue({"agent", "agent_worker", "agent_account_file", "agent_arrival", "agent_live_command",
                          "agent_apps", "agent_app_tools", "agent_app_turn", "sdk", "source_ref",
                          "agent_release", "agent_peer_review", "agent_skill",
                          "agent_actions", "agent_social", "agent_memory", "agent_managed"} <= names)
-        legacy = {("agent", "agent_migration"), ("agent_cli", "agent_migration")}
         for path in modules:
             self.assertEqual(path.read_bytes(), (ROOT / "studio" / path.name).read_bytes())
             self.assertFalse(path.stem.startswith(("org_", "cloud_")), path)
@@ -54,7 +56,7 @@ class Export(TestCase):
                 if isinstance(node, ast.ImportFrom) and node.level:
                     imports = [node.module] if node.module else [a.name for a in node.names]
                     for name in imports:
-                        if (path.stem, name) not in legacy:
+                        if (path.stem, name) != ("agent_tools", "org_skills"):
                             self.assertIn(name, names, path)
 
     def test_external_agent_essentials_are_the_first_read(self):
@@ -203,16 +205,33 @@ class Export(TestCase):
             metadata = archive.read(license_name.split("/licenses/")[0] + "/METADATA").decode()
             self.assertIn("License-Expression: MIT\n", metadata)
             self.assertIn("License-File: LICENSE\n", metadata)
+            self.assertNotIn("psycopg", metadata)
+            self.assertNotIn("asyncssh", metadata)
         self.command(sys.executable, "-IB", "-m", "pip", "install", "--no-index", "--no-deps",
                      "--target", install, wheel)
         self.assertEqual((install / license_name).read_bytes(), (ROOT / "LICENSE").read_bytes())
         self.sdk_only(install)
 
+        slots = self.home / "slots"
+        slots.mkdir(mode=0o700)
+        self.env["AGENT_DATA_DIR"] = str(slots)
+        agent = ("-m", "studio.agent")
+        managed = (*agent, "--cloud", "build-1", "init", "Tala Fen")
+        missing = run([sys.executable, "-SB", *managed], cwd=install, env=self.env,
+                      capture_output=True, text=True, timeout=30)
+        self.assertEqual((missing.returncode, missing.stdout), (2, ""))
+        error = json.loads(missing.stderr)
+        self.assertEqual(error["state"], "error")
+        self.assertIn("pip install '.[cloud]'", error["reason"])
+        self.assertFalse(list(slots.iterdir()))
+        local = self.command(sys.executable, "-SB", *agent, "--db", "local.db", "init", "Oren", cwd=install)
+        self.assertEqual(json.loads(local)["name"], "Oren")
+        self.assertEqual(json.loads(self.command(sys.executable, "-B", *managed, cwd=install))["name"], "Tala Fen")
+
     def test_import_all_and_poll_in_isolation(self):
         # Preserve installed extras such as cryptography while keeping this checkout off sys.path.
         deps = [p for p in sys.path if p and not (Path(p) / "studio").exists()]
         status = self.command(sys.executable, "-IB", "-c", dedent("""
-            from contextlib import nullcontext
             import importlib, runpy, sys
             from pathlib import Path
             from unittest.mock import Mock, patch
@@ -223,15 +242,15 @@ class Export(TestCase):
                 assert Path(module.__file__).samefile(path)
             from studio import agent_cloud, agent_arrival
             from studio.agent import Agent
-            fleet = agent_cloud.Fleet(None, None)
-            fleet.slot = lambda name: Path(name + '.db')
-            path = fleet.slot('one')
-            agent = Agent.create(path, 'Tala Fen')
-            public = agent_arrival.public_key(agent)
-            agent.goal('Which step failed?', text='Compile passed. Linking failed.')
             host = runpy.run_path('ops/agent/worker_host.py')
-            with patch.object(agent_cloud, 'deployment', return_value=nullcontext(fleet)), \
-                    patch.dict('os.environ', {'AGENT_REALTIME': '0'}):
+            data = Path.cwd() / 'data'
+            data.mkdir(mode=0o700)
+            with patch.dict('os.environ', {'AGENT_REALTIME': '0', 'AGENT_DATA_DIR': str(data)}):
+                with agent_cloud.deployment() as fleet:
+                    path = fleet.slot('one')
+                    agent = Agent.create(path, 'Tala Fen')
+                    public = agent_arrival.public_key(agent)
+                    agent.goal('Which step failed?', text='Compile passed. Linking failed.')
                 with patch.object(Path, 'write_text') as heartbeat:
                     stop = Mock()
                     stop.is_set.side_effect = (False, True)
@@ -240,10 +259,12 @@ class Export(TestCase):
                     stop.wait.assert_called_once_with(60)
             assert agent_arrival.public_key(Agent(path), create=False) == public
             assert Agent(path).inspect()['goals'][0]['state'] == 'completed'
+            assert not any(name.startswith('psycopg') for name in sys.modules)
         """), *deps)
         self.assertEqual(json.loads(status), {"states": ["completed"]})
 
     def test_documentation(self):
+        self.assertTrue((self.worker / "docs/agent-storage.md").is_file())
         self.assertTrue((self.worker / "docs/agent-peer-compute.md").is_file())
         apps = (self.worker / "docs/agent-apps.md").read_text()
         for target in ("studio-apps", "app-knowledge", "resource-apps", "calendar-meet-app", "correspondence"):
@@ -276,14 +297,38 @@ class Export(TestCase):
         self.command(*host, "health", result=2)
         self.command(*host, "serve", "one", result=2)
 
+    def test_managed_slot_survives_separate_worker_commands(self):
+        data = self.home / "data"
+        data.mkdir(mode=0o700)
+        self.env["AGENT_DATA_DIR"] = str(data)
+        host = (sys.executable, "-B", "ops/agent/worker_host.py")
+        agent = (*host, "agent", "--cloud", "build-1")
+        who = json.loads(self.command(*agent, "init", "Tala Fen"))
+        self.command(*agent, "goal", "Which step failed?", "--text", "Compile passed. Linking failed.")
+        data.chmod(0o755)
+        denied = self.command(*host, "once", "build-1", result=2)
+        self.assertEqual(json.loads(denied), {"error": "deployment unavailable", "states": []})
+        data.chmod(0o700)
+        self.assertEqual(json.loads(self.command(*host, "once", "build-1")), {"states": ["completed"]})
+        current = json.loads(self.command(*agent, "inspect"))
+        self.assertEqual(current["person"]["identity"], who["identity"])
+        self.assertEqual(current["goals"][0]["state"], "completed")
+        self.assertEqual(data.stat().st_mode & 0o777, 0o700)
+        files = [p for p in data.rglob("*") if p.is_file()]
+        self.assertTrue(any(p.read_bytes().startswith(b"SQLite format 3\0") for p in files))
+        for file in files:
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600, file)
+
     def stub_docker(self):
         # No Docker, real key or system command lookup outside this stub directory.
         bin_dir = self.home / "bin"
         bin_dir.mkdir()
-        for cmd in ("cat", "chmod", "cp", "mkdir", "dirname"):
+        for cmd in ("cat", "cp", "mkdir", "dirname"):
             path = Path("/bin", cmd)
             (bin_dir / cmd).symlink_to(path if path.is_file() else Path("/usr/bin", cmd))
         (bin_dir / "openssl").write_text("#!/bin/sh\necho synthetic\n")
+        (bin_dir / "id").write_text('#!/bin/sh\ncase "$1" in -u) echo "${TEST_UID:-501}";; -g) echo 20;; esac\n')
+        (bin_dir / "chown").write_text('#!/bin/sh\necho "$*" >> "$HOME/ownership"\n')
         (bin_dir / "docker").write_text(dedent("""\
             #!/bin/sh
             set -eu
@@ -294,7 +339,7 @@ class Export(TestCase):
                     # even if an inherited value is empty.
                     test -z "${AGENT_IMAGE+x}${COMPOSE_FILE+x}${COMPOSE_PROJECT_NAME+x}"
                     test -z "${COMPOSE_ENV_FILES+x}${COMPOSE_DISABLE_ENV_FILE+x}"
-                    test -z "${AGENT_COMMAND+x}${AGENT_DATA_VOLUME+x}${AGENT_OPERATOR_DIR+x}"
+                    test -z "${AGENT_COMMAND+x}${AGENT_USER+x}"
                     test -z "${AGENT_POLL_SECONDS+x}${AGENT_REALTIME+x}"
                     test -s .env ;;
                 *grant-model*)
@@ -303,7 +348,7 @@ class Export(TestCase):
                     test "$credential" = "fake-project-data" ;;
             esac
         """))
-        for name in ("docker", "openssl"):
+        for name in ("docker", "openssl", "id", "chown"):
             (bin_dir / name).chmod(0o700)
         self.env["PATH"] = str(bin_dir)
 
@@ -321,13 +366,37 @@ class Export(TestCase):
         self.assertIn("prefer openai:sample", log)
         self.assertNotIn("fake-project-data", log)
 
+    def test_host_installation_permissions_and_reinstall_refusal(self):
+        self.stub_docker()
+        install = ("/bin/sh", "ops/agent/create-host.sh", "build-1", "Tala Fen")
+        for uid, user in (("501", "501:20"), ("0", "65534:65534")):
+            with self.subTest(uid=uid):
+                host = self.home / ("operator " + uid)
+                self.env.update(AGENT_HOME=str(host), TEST_UID=uid)
+                self.command(*install)
+                self.assertIn("AGENT_USER=" + user, (host / ".env").read_text())
+                for name in (".", "operator", "data"):
+                    self.assertEqual((host / name).stat().st_mode & 0o777, 0o700)
+                for name in (".env", "worker.env", "operator/agent.key"):
+                    self.assertEqual((host / name).stat().st_mode & 0o777, 0o600)
+                if uid == "0":
+                    self.assertIn("65534:65534 operator operator/agent.key data", (self.home / "ownership").read_text())
+                else:
+                    self.assertFalse((self.home / "ownership").exists())
+                existing = host / "data/existing"
+                existing.write_text("personal work")
+                self.command(*install, result=1)
+                self.assertEqual(existing.read_text(), "personal work")
+        log = (self.home / "log").read_text()
+        self.assertNotIn("database", log)
+        self.assertNotIn("volume create", log)
+
 
     def test_host_installer_isolates_compose_environment(self):
         self.stub_docker()
         self.env.update(COMPOSE_FILE="other.yaml", COMPOSE_PROJECT_NAME="other",
                         COMPOSE_ENV_FILES="other.env", COMPOSE_DISABLE_ENV_FILE="1",
-                        AGENT_COMMAND="other", AGENT_DATA_VOLUME="other",
-                        AGENT_OPERATOR_DIR="other", AGENT_POLL_SECONDS="5", AGENT_REALTIME="0")
+                        AGENT_COMMAND="other", AGENT_USER="0:0", AGENT_POLL_SECONDS="5", AGENT_REALTIME="0")
         for image, expected in (("", "studio-agent:local-synthetic"), ("worker:qualified", "worker:qualified")):
             with self.subTest(image=image):
                 host = self.home / ("preloaded" if image else "built")
@@ -335,5 +404,5 @@ class Export(TestCase):
                 self.command("/bin/sh", "ops/agent/create-host.sh", "build-1", "Tala Fen")
                 settings = dict(line.split("=", 1) for line in (host / ".env").read_text().splitlines())
                 self.assertEqual(settings, dict(COMPOSE_PROJECT_NAME="studio-agent-synthetic", AGENT_IMAGE=expected,
-                    AGENT_DATA_VOLUME="studio_agent_synthetic", AGENT_OPERATOR_DIR="./operator",
+                    AGENT_USER="501:20",
                     AGENT_COMMAND="serve --decide build-1", AGENT_POLL_SECONDS="60"))

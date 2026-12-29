@@ -23,7 +23,10 @@ class Agent:
         self.path = agent_store.location(path)
         self._studio = None
         with agent_store.database(self.path) as db:
-            self.identity, self.actor, self.name = db.execute("SELECT identity,actor,name FROM person").fetchone()
+            person = db.execute("SELECT identity,actor,name FROM person").fetchone()
+            if person is None:
+                raise agent_store.StoreError("The agent identity is missing. Restore a verified backup.")
+            self.identity, self.actor, self.name = person
             self._audience = agent_relay.audience(db)
 
     @classmethod

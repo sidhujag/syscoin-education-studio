@@ -69,7 +69,6 @@
 !studio/agent_peers.py
 !studio/agent_personas.py
 !studio/agent_placement.py
-!studio/agent_postgres.py
 !studio/agent_practice.py
 !studio/agent_public_scope.py
 !studio/agent_recall.py
@@ -123,9 +122,6 @@
 !studio/client_turn.py
 !studio/model.py
 !studio/peer_participation.py
-!studio/pg_bridge.py
-!studio/pg_store.py
-!studio/pg_tls.py
 !studio/project_channels.py
 !studio/py.typed
 !studio/sdk.py

@@ -1,5 +1,6 @@
 """A real SSH channel and a fresh child with pipes. Only loopback and synthetic accounts."""
 import asyncio
+from base64 import b64encode
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from importlib.util import find_spec
@@ -13,9 +14,8 @@ from unittest import TestCase, skipUnless
 from unittest.mock import AsyncMock, patch
 
 from studio import client_live
-from studio import agent_cloud, agent_hiring, agent_live, agent_live_command, agent_live_sdk
-from studio import cloud_meet, cloud_operator_live as gateway, cloud_ssh, cloud_voice, org_store
-from tests import test_agent_hiring as hire, test_agent_model_pool as pool, test_live_connection as fixture
+from studio import agent_hiring, agent_live_command, agent_live_sdk
+from studio import cloud_meet, cloud_operator_live as gateway, cloud_ssh, cloud_voice
 from tests.meet_fixtures import event
 
 
@@ -30,7 +30,7 @@ def _record(kind):
 
 
 def _create(*, session, transport):
-    assert session["delegation"]["responses"]["model"] == pool.MODEL.split(":")[1]
+    assert session["delegation"]["responses"]["model"] == os.environ["FIXTURE_MODEL"]
     assert transport["type"] == "webrtc"
     _record("private")
     sdp = transport["sdp"]
@@ -62,35 +62,26 @@ class _Live:
 
 
 def _worker():
-    """Run the actual command and authorization with real sealed native slots; replace only provider."""
+    """Reopen the operator files through the production command. No Studio connection."""
     read = agent_hiring.config
-    from studio.pg_store import Pool
-    from psycopg.conninfo import conninfo_to_dict
-    endpoint=os.environ["STUDIO_FIXTURE_PINNED_DSN"]
-    if conninfo_to_dict(endpoint).get("hostaddr") not in ("127.0.0.1","::1"):
-        raise AssertionError("Offline disposable PostgreSQL only")
-    db=Pool(endpoint,schema=os.environ["STUDIO_FIXTURE_SCHEMA"],shared=True)
-    fleet = agent_cloud.Fleet(db,bytes.fromhex(os.environ["AGENT_KEY"]))
-    try:
-        with (
-            patch("socket.socket.connect",side_effect=AssertionError("No provider connections")),
-            patch("socket.getaddrinfo",side_effect=AssertionError("No DNS")),
-            patch("time.time",return_value=hire.NOW),
-            patch.object(agent_cloud,"deployment",return_value=nullcontext(fleet)),
-            patch.object(agent_hiring,"config",side_effect=lambda _:read("team.json")),
-            patch.object(client_live,"sdk",return_value=nullcontext(Event(create=_create))),
-            patch.object(client_live,"meeting_sdk",return_value=nullcontext(_Live())),
-            patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock),
-        ):
-            return agent_live_command.main()
-    finally:
-        db.close()
+    with (
+        patch("socket.socket.connect",side_effect=AssertionError("No provider connections")),
+        patch("socket.getaddrinfo",side_effect=AssertionError("No DNS")),
+        patch("time.time",return_value=int(os.environ["FIXTURE_NOW"])),
+        patch.object(agent_hiring,"config",side_effect=lambda _:read("team.json")),
+        patch.object(client_live,"sdk",return_value=nullcontext(Event(create=_create))),
+        patch.object(client_live,"meeting_sdk",return_value=nullcontext(_Live())),
+        patch.object(agent_live_sdk,"_append_context",new_callable=AsyncMock),
+    ):
+        return agent_live_command.main()
 
 
 @skipUnless(find_spec("asyncssh"),"Requires the SSH extra")
 class Wire(TestCase):
     def setUp(self):
         import asyncssh
+        from tests import test_agent_hiring as hire, test_agent_model_pool as pool, test_live_connection as fixture
+        self.now, self.keys, self.fixture = hire.NOW, pool.VALUES, fixture
         self.host, self.client = [asyncssh.generate_private_key("ssh-ed25519") for _ in range(2)]
         self.port = None
         connect, resolve = socket.socket.connect, socket.getaddrinfo
@@ -119,12 +110,9 @@ class Wire(TestCase):
         self.enterContext(patch.object(socket.socket,"connect",loopback))
         self.enterContext(patch.object(socket,"getaddrinfo",numeric))
         self.f = f = test.f
-        with f.personal.connection() as pg:
-            schema,=pg.execute("SELECT current_schema()").fetchone()
         self.env = dict(PYTHONPATH=os.pathsep.join(str(Path(p).absolute()) for p in sys.path if p),
-                        PYTHONNOUSERSITE="1",HOME=str(f.root),AGENT_KEY=f.key.hex(),
-                        STUDIO_TEST_PG_URL=os.environ["STUDIO_TEST_PG_URL"],
-                        STUDIO_FIXTURE_PINNED_DSN=f.personal.fixture_dsn,STUDIO_FIXTURE_SCHEMA=schema,
+                        PYTHONNOUSERSITE="1",HOME=str(f.root),AGENT_KEY=b64encode(f.key).decode(),
+                        AGENT_DATA_DIR=str(f.personal),FIXTURE_NOW=str(self.now),FIXTURE_MODEL=pool.MODEL.split(":")[1],
                         AGENT_MODEL_POOLS=pool.config(),**dict(zip(pool.NAMES,pool.VALUES)))
         self.frames, self.errors, self.returncodes = [], [], []
         self.drop = None
@@ -165,7 +153,7 @@ class Wire(TestCase):
                         self.frames.append(json.loads(data))
                         if self.frames[-1]["type"] == "ready":
                             if self.drop == "withdraw":
-                                fixture.wire.voice(self.f.agent,self.f.send,enabled=False)
+                                self.fixture.wire.voice(self.f.agent,self.f.send,enabled=False)
                             if self.drop == "delay":
                                 # The command sent ready, but Studio never received it.
                                 # Wait for Studio's handshake deadline to close stdin.
@@ -221,14 +209,14 @@ class Wire(TestCase):
                     await asyncio.wait_for(self.finished.wait(),5)
         self.assertEqual(self.errors,[])
         self.assertEqual(self.returncodes,[self.expected_exit])
-        for value in (*pool.VALUES,self.test.secret):
+        for value in (*self.keys,self.test.secret):
             self.assertNotIn(value,repr(self.frames))
 
     def test_paired_command_refuses_even_a_valid_signed_private_offer(self):
         # A compromised transport cannot dispatch a Studio call through SSH:
         # present the *valid* current worker authorization to the real command.
-        profile,_=cloud_voice.reserve(self.test.service,"coordinator",fixture.TICKET)
-        identity=cloud_voice.preflight(self.test.service,fixture.TICKET,admitted=True)
+        profile,_=cloud_voice.reserve(self.test.service,"coordinator",self.fixture.TICKET)
+        identity=cloud_voice.preflight(self.test.service,self.fixture.TICKET,admitted=True)
         packet=dict(type="private",session=profile,sdp="v=0\r\nm=audio 9")
         async def check():
             async with self._local():
@@ -245,10 +233,10 @@ class Wire(TestCase):
     async def meet(self,hangup):
         service = self.test.service
         actor = "coordinator"
-        invite = event(actor,hire.NOW)
+        invite = event(actor,self.now)
         with self.f.db() as db:
             db.execute("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref,checked_at)
-                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,invite.address,hire.NOW))
+                VALUES(%s,'email','agentmail',%s,%s,'fixture',%s)""",(actor,actor,invite.address,self.now))
         cloud_voice.reserve(service,actor,invite.ticket,room=invite.room,expiry=invite.end,invitation=invite)
         cloud_meet._name(service,invite)
         cloud_meet._bot(service,invite.ticket,"bot_synthetic")

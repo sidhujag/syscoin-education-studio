@@ -1,6 +1,5 @@
 """Explicit local replan after a settled args-only authoring failure."""
-import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference, agent_local, agent_models, agent_wasm
@@ -184,9 +183,8 @@ class TypedReplan:
 
 
 class SQLite(TypedReplan, TestCase):
-    postgres = False
+    hosted = False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use isolated loopback PostgreSQL.")
-class Postgres(TypedReplan, TestCase):
-    postgres = True
+class Hosted(TypedReplan, TestCase):
+    hosted = True

@@ -1,5 +1,7 @@
 # Shared Studio native PostgreSQL port — draft milestone
 
+This draft records an earlier port. Its references to personal PostgreSQL images are historical. Current [personal workers](agent-storage.md) use local SQLite files.
+
 **Incomplete; do not merge or deploy this draft.** Baseline
 `8164a0ad48f63b1cea70e8775c3fa5439501d7e8`. The current stack still contains
 unconverted domain SQL and test scaffolding. Local milestones are not a whole

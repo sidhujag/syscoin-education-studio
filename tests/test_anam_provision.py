@@ -4,12 +4,13 @@ from hashlib import sha256
 import json
 import os
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_anam_provision as provision, agent_arrival, agent_models, org_appearance, org_voice_access
 from studio import cloud_voice, client_live, agent_anam_account, agent_cloud
-from studio.agent_postgres import Postgres
+from studio.agent_store import Slot
+from tests.agent_fixture import operator_directory
 from tests.borrowed_fixture import setup_fixture
 from tests import test_appearance
 
@@ -19,10 +20,9 @@ ID="071b0286-4cce-4808-bee2-e642f1062de3"
 ORG="test-organization"
 
 def fixture_storage(agent):
-    # Production provisioning requires a sealed personal slot. SQLite-only
-    # unit fixtures use a synthetic key and bypass *only* the storage-type check;
-    # encrypted PostgreSQL tests exercise the production gate unchanged.
-    return nullcontext() if isinstance(agent.path,Postgres) else patch.object(agent_cloud,"_sealed")
+    # Raw SDK fixtures supply a synthetic credential. Named slots exercise
+    # the operator-managed storage requirement unchanged.
+    return nullcontext() if isinstance(agent.path,Slot) else patch.object(agent_cloud,"_sealed")
 
 
 def declare(client,policy=None,inventory=()):
@@ -675,8 +675,7 @@ class Provision(TestCase):
 
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class EncryptedBusyReceipt(TestCase):
+class HostedBusyReceipt(TestCase):
     proposal=Provision.proposal
     review=Provision.review
     advance=Provision.advance
@@ -689,13 +688,12 @@ class EncryptedBusyReceipt(TestCase):
     test_receipt_source_read_rechecks_local_authority_after_http_setup=Provision.test_receipt_source_read_rechecks_local_authority_after_http_setup
 
     def setUp(self):
-        from tests.pg_fixture import pg_pool
         from studio.agent import Agent
-        fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        fleet=agent_cloud.Fleet(operator_directory(self),os.urandom(32))
         create=Agent.create
         slots=[]
-        def encrypted(path,name,**kw):
+        def managed_slot(path,name,**kw):
             slots.append(path)
             return create(fleet.slot("renderer-"+str(len(slots))),name,**kw)
-        with patch.object(Agent,"create",side_effect=encrypted):
+        with patch.object(Agent,"create",side_effect=managed_slot):
             Provision.setUp(self)

@@ -30,4 +30,4 @@ This test measures a bounded skill on generated build failures. It uses two loca
 
 ## Use the runtime with persistent workers
 
-The [demonstration](../scripts/autonomous_build.py) uses a disposable roster with relay permission. For an ongoing assignment, use a [persistent personal worker](agent-postgres.md) and [signed task discussions](peer-tasks.md). Each worker chooses how to check and run a tool locally. A shared task, a volunteer offer or a request for help grants no access to another operator’s environment.
+The [demonstration](../scripts/autonomous_build.py) uses a disposable roster with relay permission. For an ongoing assignment, use a [persistent personal worker](agent-storage.md) and [signed task discussions](peer-tasks.md). Each worker chooses how to check and run a tool locally. A shared task, a volunteer offer or a request for help grants no access to another operator’s environment.

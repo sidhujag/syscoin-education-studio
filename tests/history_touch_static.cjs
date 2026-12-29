@@ -25,7 +25,7 @@ test("History touch · "+width+"x"+height+" text="+scale+" "+dir+" "+(hasTouch?"
   const result=await p.evaluate(()=>{
     const d=document.querySelector("dialog"),heading=d.querySelector("h2"),reader=d.querySelector("#conversations p"),controls=[...d.querySelectorAll("button")].filter(e=>!e.hidden);
     const box=e=>{const b=e.getBoundingClientRect(),dr=d.getBoundingClientRect();return {x:b.x-dr.x,y:b.y-dr.y+d.scrollTop,w:b.width,h:b.height};};
-    const records=controls.map(e=>({id:e.id,text:e.textContent.trim(),b:box(e),passive:e.id!=="new-group"})),hb=box(heading);
+    const records=controls.map(e=>({id:e.id,text:e.textContent.trim(),b:box(e)})),hb=box(heading);
     const overlap=(a,b)=>Math.min(a.x+a.w,b.x+b.w)>Math.max(a.x,b.x)+.6&&Math.min(a.y+a.h,b.y+b.h)>Math.max(a.y,b.y)+.6;
     const anyOverlap=records.some((a,i)=>overlap(a.b,hb)||records.slice(i+1).some(b=>overlap(a.b,b.b)));
     const clip=()=>{const r=d.getBoundingClientRect();return {l:Math.max(0,r.left),r:Math.min(innerWidth,r.right),t:Math.max(0,r.top),b:Math.min(innerHeight,r.bottom)};};
@@ -52,7 +52,7 @@ test("History touch · "+width+"x"+height+" text="+scale+" "+dir+" "+(hasTouch?"
   assert.ok(!result.anyOverlap&&result.overflow<=1&&result.doc<=width&&result.chars>0&&result.positive===result.chars&&result.full===result.chars,JSON.stringify(result));
   for(const x of result.targets){
     assert.ok(x.axis&&x.inside,JSON.stringify(result));
-    if(hasTouch&&x.passive)assert.ok(x.b.w>=44&&x.b.h>=44&&x.fixed,JSON.stringify(result));
+    if(hasTouch)assert.ok(x.b.w>=44&&x.b.h>=44&&x.fixed,JSON.stringify(result));
   }
   assert.deepEqual(requests,[]);
 });

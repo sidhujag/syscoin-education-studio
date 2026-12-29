@@ -2175,7 +2175,8 @@ test("Thread cards · first read and private retry from the "+place+" at "+width
   assert.deepEqual(sent[0].values,{build:"B"});assert.deepEqual(writes,[]);
 });
 
-test("Thread cards · widening the reader restores the earlier reply while a response is pending",async t=>{
+for(const newer of [false,true])
+test("Thread cards · widening the reader "+(newer?"keeps a newer scroll":"restores the earlier reply")+" while a response is pending",async t=>{
   const {p,dm,history,card,channel,human,requests,writes,state}=await mount(t,{width:1180,height:760});
   signedPrivateCard(card,history);
   const root=history.at(-2),items=history.map((post,i)=>({...post,id:40+i}));
@@ -2216,14 +2217,29 @@ test("Thread cards · widening the reader restores the earlier reply while a res
   await resizeViewport(p,930,640);
   const narrow=await position();
   assert.equal(narrow.id,before.id);
+  // Scroll in the wider layout, before resize observers have run. The
+  // previous offset no longer fits and the pending status is visible again.
+  if(newer)await pane.evaluate(box=>{
+    addEventListener("resize",()=>{
+      const max=box.scrollHeight-box.clientHeight;
+      box.scrollTop=max-84;
+      box.dataset.chosen=String(box.scrollTop);
+    },{once:true});
+  });
   await resizeViewport(p,1180,760);
   const back=await position();
   assert.ok(narrow.top>back.max);
-  assert.equal(back.id,before.id);assert.ok(Math.abs(back.offset-before.offset)<=1);
+  if(newer){
+    const chosen=Number(await pane.getAttribute("data-chosen"));
+    assert.ok(Math.abs(chosen-(back.max-84))<=1);
+    assert.ok(Math.abs(back.top-chosen)<=1,JSON.stringify({before,narrow,back,chosen}));
+  }else{
+    assert.equal(back.id,before.id);assert.ok(Math.abs(back.offset-before.offset)<=1);
+  }
   assert.ok(await pending.evaluate(el=>el===document.activeElement));
   receipt.resolve({event:card.event,submitted:true});
   await row.getByText("Sent privately.",{exact:true}).waitFor();
-  assert.equal((await position()).id,before.id);
+  assert.equal((await position()).id,back.id);
   assert.equal(requests.filter(b=>b.action==="respond").length,1);
   assert.deepEqual(writes,[]);
 });

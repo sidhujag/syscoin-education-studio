@@ -127,11 +127,12 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // hide its trigger, closing the menu while the reader is using it.
     const active=focusedControl(),file=mediaControl(active);
     if(active?.closest(":popover-open"))return save();
-    // A visible replacement normally supersedes the old bottom. Widening
-    // the pane can also clamp a reader to the new bottom, exposing a status
-    // they had scrolled past. In that case restore the message they were reading.
-    const clamped=top>box.scrollHeight-box.clientHeight;
+    // Widening can expose a pending status the reader already passed.
+    // Only restore through that status if still pinned at the new limit.
+    // A scroll away or native anchoring can land before this observer.
+    const limit=box.scrollHeight-box.clientHeight,clamped=top>limit;
     const reading=anchor&&!end&&!keepFocus&&paneResized()&&clamped;
+    if(reading&&box.scrollTop<limit)return save();
     if(!reading&&active?.matches("[role=status]")&&inView(active))return save();
     const row=anchor&&Array.from(box.children).find(n=>id(n)===anchor);
     const rect=(row||(mediaOnly?article:null))?.getBoundingClientRect(),edge=box.getBoundingClientRect().top;
@@ -139,7 +140,7 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
     // saved row hasn't moved within the log, a newer scroll away from the
     // bottom is the reader's position, even when the old offset no longer
     // fits. A clamp alone would have left the reader at the new bottom.
-    if(row&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<box.scrollHeight-box.clientHeight&&
+    if(row&&!paneResized()&&box.scrollTop!==top&&box.scrollTop<limit&&
        Math.abs(rect.top-edge+box.scrollTop-(offset+top))<=.5)return save();
     // Native anchoring can move the log while keeping the same message
     // in view. Respect a gesture or a direct scroll to another message

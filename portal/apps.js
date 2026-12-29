@@ -650,8 +650,12 @@ export function createApps(host){
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
     if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
-    const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
-    const controls=main.querySelectorAll(".ap-settings summary,.ap-form :is(input,select,textarea,button)");
+    const height=frame.clientHeight-top.offsetHeight-tabs.offsetHeight;
+    const room=height-bar.offsetHeight;
+    // An error can be read before the form arrives. Keep its own scroll
+    // area inside the full pane even when the footer has to move below it.
+    main.style.setProperty("--ap-reader-height",Math.max(0,height-1)+"px");
+    const controls=main.querySelectorAll(".ap-settings summary,.ap-setting-detail,.ap-form :is(input,select,textarea,button)");
     // A fractional field origin can span one more row than its CSS height.
     // At an exact fit an integral scroll offset can clip either edge.
     const pane=box.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
@@ -1165,6 +1169,14 @@ export function createApps(host){
       detail.setAttribute("role","region");
       detail.setAttribute("aria-label","Save error");
       detail.tabIndex=0;
+      // Repeating Home or End at the edge of a scrollable explanation
+      // must not send the surrounding panel to its opposite end.
+      detail.onkeydown=e=>{
+        if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+        const limit=detail.scrollHeight-detail.clientHeight;
+        if(limit>0&&(e.key==="Home"&&detail.scrollTop<=0||e.key==="End"&&detail.scrollTop>=limit-1))
+          e.preventDefault();
+      };
       value.replaceChildren(detail);
     }else value.textContent=text;
     if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});

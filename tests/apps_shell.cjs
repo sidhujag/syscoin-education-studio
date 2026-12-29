@@ -4288,11 +4288,11 @@ test("App settings · read the whole refusal and retry · "+role+(mode?" · "+mo
 
 for(const mode of ["touch","follow","scroll away","reason","reason scrolled away","failed read","failed read after Tab",
   "focus while tools pending","reason refocused while tools pending","wheel back to top while tools pending",
-  "results while tools pending","long error while tools pending"])
+  "results while tools pending","long error while tools pending","enlarged error while tools pending"])
 test("App permission refusal stays readable through a refresh · "+mode,async t=>{
   const wheelBack=mode==="wheel back to top while tools pending";
-  const results=mode==="results while tools pending";
-  const {p,app,requests,writes}=await mount(t,{width:320,height:wheelBack?160:results?180:240});
+  const results=mode==="results while tools pending",enlarged=mode==="enlarged error while tools pending";
+  const {p,app,requests,writes}=await mount(t,{width:320,height:wheelBack?160:results||enlarged?180:240});
   const reason=mode.startsWith("reason"),late=mode.endsWith("tools pending");
   const follow=mode==="follow"||reason||late;
   const failed=mode.startsWith("failed"),panel=p.locator(".apps-host");
@@ -4367,6 +4367,7 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   if(late){
     // The refreshed app shows the refusal before it has finished loading the form.
     await loading;
+    if(enlarged)await enlargeComposerText(p,2,".apps-host .ap-preference-refusal");
     const target=wheelBack?panel.locator(".ap-heading"):results?button(panel,"My results"):
       notice.getByRole("region",{name:"Save error"});
     const control=await target.elementHandle();
@@ -4387,7 +4388,7 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
     assert.ok(await focused(),"Keep focus on the same control when the form arrives");
     if(wheelBack)assert.equal(await pane.evaluate(el=>el.scrollTop),0);
     assert.ok(await readable(results?target:notice),"Keep the reading position in view when the form arrives");
-    if(long){
+    if(long||enlarged){
       assert.ok(await control.evaluate(el=>el.scrollHeight>el.clientHeight));
       await p.keyboard.press("End");
       await p.waitForFunction(()=>{
@@ -4395,6 +4396,13 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
         return el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;
       });
       assert.ok(await focused()&&await readable(target));
+      await p.keyboard.press("End");await paint();
+      assert.ok(await control.evaluate(el=>{
+        const range=document.createRange();range.selectNodeContents(el);
+        const last=Array.from(range.getClientRects()).at(-1);
+        const b=el.getBoundingClientRect(),port=el.closest(".ap-scroll").getBoundingClientRect();
+        return last.top>=Math.max(b.top,port.top)&&last.bottom<=Math.min(b.bottom,port.bottom);
+      }),"End exposes the entire final line above the form actions");
     }
   }
   if(failed){

@@ -145,6 +145,7 @@
 [role=status]>.ap-setting-copy{position:relative;min-height:2lh}
 .ap-setting-detail{
   position:absolute;inset:0;overflow:auto;overflow-wrap:anywhere;
+  max-height:var(--ap-reader-height,100%);
   scrollbar-width:thin;scrollbar-color:var(--ap-note) transparent;
 }
 .ap-settings button+.ap-hint{margin-top:18px}

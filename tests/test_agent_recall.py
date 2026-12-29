@@ -201,6 +201,9 @@ class Recall(TestCase):
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,self.agent,query,dict(pin,view="0"*64))
             pin.pop("view")
+            with self.assertRaisesRegex(ValueError,"Check the original local history selection"):
+                agent_recall.restore_page(db,self.agent,query,pin)
+            pin.pop("ranking")
             pin["binding"]=agent_recall._history_binding(db,old["query"],"")
             with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
                 agent_recall.restore_page(db,self.agent,old,pin)

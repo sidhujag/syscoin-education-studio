@@ -364,7 +364,17 @@ class Appearance(TestCase):
                       for actor in ids if (code:=org_appearance.portrait(db,actor)) is not None}
             self.assertEqual(org_appearance.portraits(db,ids),expected)
             rows=[{"id":actor} for actor in ids]
-            org_portraits.members(db,rows)
+            with patch.object(org_portraits,"_agents",wraps=org_portraits._agents) as stock:
+                org_portraits.members(db,rows)
+                stock.assert_called_once_with(db)
+            # A current managed seat, including a pending face, cannot use a
+            # stock portrait. Do not read the unrelated full stock roster.
+            managed_rows=[{"id":actor} for actor in ids if actor in expected]
+            with patch.object(org_portraits,"_agents",wraps=org_portraits._agents) as stock:
+                org_portraits.members(db,managed_rows)
+                org_portraits.members(db,[])
+                stock.assert_not_called()
+            self.assertEqual(managed_rows,[row for row in rows if row["id"] in expected])
             for row in rows:
                 if row["id"] in expected:
                     code,status=expected[row["id"]]

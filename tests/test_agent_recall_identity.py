@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from studio import agent_arrival as wire, agent_inference, agent_memory, agent_messages
 from studio import agent_models, agent_recall as recall, agent_store as store
+from studio import agent_context, agent_local, agent_observation_turn as attention
 from studio.agent import Agent
 from tests import test_agent_practice_history_provenance as practice
 
@@ -52,6 +53,75 @@ class ConversationIdentity(TestCase):
             original=self.exact[row["id"]]
             for key in (*IDENTITY,"direction","audience"):
                 self.assertEqual(row.get(key),original[key],key)
+
+    def linked_report(self, ids):
+        self.agent.memory(enabled=True)
+        self.agent.consume_observations(ids)
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+            rows=attention.open_ids(db,self.agent,ids)
+            page=attention.pin(dict(source="mixed",scope=rows[0]["scope"],items=rows))
+            for key in ("report","review"):
+                agent_memory._remember(db,key,"personal",dict(topic="Inspect the crate",insight=key,
+                    importance=1,summary="",parents=[],origins=dict(observations={store.digest(page):page})),
+                    agent_local.now())
+
+    def test_shared_quote_appears_once_and_exact_open_keeps_both_lessons(self):
+        first,second=list(self.exact)[:2]
+        self.linked_report([first,second])
+        goal=self.agent.goal("Inspect the crate",loop=dict(route=practice.ROUTE,effort="low",steps=2,budget_micros=0))
+        packets=[]
+        def decide(route,prompt,**kw):
+            packets.append(json.loads(prompt)["your_memory"])
+            if len(packets)==1:
+                return practice.response("reconsider",dict(query="",cursor="",open=[first]))
+            return practice.response("answer","Checked.")
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+            result=Agent(self.agent.path).run(goal=goal)
+            self.assertEqual(result["state"],"completed")
+            self.assertEqual(Agent(self.agent.path).run(goal=goal),result)
+            self.assertEqual(model.call_count,2)
+        for n,packet in enumerate(packets):
+            cards=packet["reminders"]
+            self.assertEqual([c["number"] for c in cards],list(range(1,3+n)))
+            self.assertEqual([c["source_id"] for c in cards if c["kind"]=="history"],[first]*n)
+            sources=[s["id"] for c in cards for s in c.get("sources",())]
+            self.assertCountEqual(sources,[second] if n else [first,second])
+            self.assertCountEqual([r["id"] for r in packet["recent_observations"]],set(self.exact)-{first,second})
+        with self.agent.store() as db:
+            self.assertCountEqual(recall.context_evidence(db,goal,self.agent,authored=True)[1],self.exact)
+            retained=recall.exact_record(db,second,self.agent)
+            self.assertEqual(retained,dict(self.exact[second],pending=False))
+        self.agent.consume_observations([first],retain=False)
+        with Agent(self.agent.path).store() as db:
+            self.assertFalse(recall.context_evidence(db,goal,self.agent,authored=True)[0])
+            self.assertEqual(recall.exact_record(db,second,self.agent),retained)
+
+    def test_recent_original_supersedes_linked_excerpt_and_signals_real_gaps(self):
+        self.agent.consume_observations(list(self.exact),retain=False)
+        ending="The loading gate is closed."
+        for i,count in enumerate((16,56),5):
+            text="Inspect the crate. "+"A numbered packing slip and the checklist are attached to each case. "*count+ending
+            self.replay([dict(self.events[-1],id=i,at=1800000000+i,text=text)])
+            item,=self.agent.observations()["items"]
+            self.linked_report([item["id"]])
+            goal=self.agent.goal("Inspect the crate")
+            with patch.object(agent_models,"complete",return_value=practice.response("answer","Checked.")) as model:
+                result=self.agent.run(goal=goal,route=practice.ROUTE,decide=True)
+                self.assertEqual(result["state"],"completed")
+            packet=json.loads(model.call_args.args[1])["your_memory"]
+            record,=[r for r in packet.get("recent_observations",()) if r["id"]==item["id"]]
+            self.assertEqual(len(packet["reminders"]),2)
+            self.assertFalse(any(c.get("sources") for c in packet["reminders"]))
+            self.assertEqual(record.get("excerpt",False),count==56)
+            self.assertEqual(agent_context.HISTORY_HINT in model.call_args.kwargs["instructions"],count==56)
+            self.assertTrue(record["text"].endswith(ending))
+            if count==16:
+                self.assertEqual(record["text"],text)
+            with Agent(self.agent.path).store() as db:
+                self.assertEqual(recall.exact_record(db,item["id"],self.agent)["text"],text)
+            self.agent.consume_observations([item["id"]],retain=False)
 
     def test_same_names_and_text_survive_recent_ranked_and_exact_restore(self):
         with self.agent.store() as db:

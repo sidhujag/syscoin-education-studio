@@ -99,11 +99,11 @@ def _personal(db,agent,approved,exclude,origins):
                            provenance=view["provenance"]),pin
 
 
-def projected_ids(cards):
-    """Exact records already included in a reminder, including opened evidence."""
-    return {value for card in cards for value in (
-        card["view"].get("source_id"),*(row.get("id") for row in card["view"].get("sources",())))
-        if value}
+def projected_ids(cards, *, complete_only=False):
+    """A reminder excerpt still leaves room for the current original."""
+    return {key for card in cards for view in (card["view"], *card["view"].get("sources", ()))
+            if (key := view.get("source_id") or view.get("id"))
+            and not (complete_only and view.get("excerpt"))}
 
 
 def payload(item):
@@ -282,7 +282,7 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
         kept, used = _fit_reminders(db, reminders, used)
         omitted |= len(kept) < len(reminders)
         reminders[:] = kept
-        projected = projected_ids(kept)
+        projected = projected_ids(kept, complete_only=True)
     for item in ordered:
         if item["id"] in projected:
             continue

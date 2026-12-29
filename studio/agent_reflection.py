@@ -124,10 +124,11 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if frame.event:
                 events.add(frame.event)
             if reminders is None:
-                excluded.update(agent_context.projected_ids(frame.cards))
+                excluded.update(agent_context.projected_ids(frame.cards,complete_only=True))
             else:
                 # Linked originals only count as shown if their lesson fits.
-                excluded.update(c["view"]["source_id"] for c in reminders if "source_id" in c["view"])
+                excluded.update(c["view"]["source_id"] for c in reminders
+                                if "source_id" in c["view"] and not c["view"].get("excerpt"))
         if event:=getattr(decision,"event",None):
             events.add(event)
         if decision:
@@ -211,8 +212,9 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=tuple(reminders))
         if records:
             frame=replace(frame,recent_observations=records,recent_pins=pins)
-        if omitted:
-            instructions+="\n"+agent_context.HISTORY_HINT
+    if omitted or any(item.get("excerpt") or any(s.get("excerpt") for s in item.get("sources",()))
+                      for item in frame.projection()["reminders"]):
+        instructions+="\n"+agent_context.HISTORY_HINT
     if frame.draft_context:
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema

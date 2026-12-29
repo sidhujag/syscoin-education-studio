@@ -1016,6 +1016,22 @@ class Context:
 
     def projection(self):
         items = [dict(number=i, **c["view"]) for i,c in enumerate(self.cards, 1)]
+        # Keep the exact opening or current record ahead of a linked quote.
+        # Numbering and the underlying evidence on each card stay intact.
+        shown = {row["id"] for row in self.recent_observations}
+        shown.update(item["source_id"] for item in items if item["kind"] == "history")
+        for item in items:
+            if item["kind"] == "observation" and item["source_id"] in shown:
+                item.pop("thought", None)
+                item.pop("excerpt", None)
+            if key := item.get("source_id"):
+                shown.add(key)
+        for item in items:
+            for detail in item.pop("sources", ()):
+                if detail.get("id") not in shown:
+                    item.setdefault("sources", []).append(detail)
+                    if key := detail.get("id"):
+                        shown.add(key)
         context = dict(profile=self.profile, reminders=items)
         if self.recent_observations:
             context["recent_observations"]=list(self.recent_observations)
@@ -1374,6 +1390,7 @@ def _observation_detail(db, origins, focus, links, terms):
                                     who=_source_who(opened["body"]),
                                     at=opened["body"].get("at",opened["observed"]),
                                     audience=opened["body"].get("audience","private"),text=excerpt,
+                                    **(dict(excerpt=True) if excerpt!=line else {}),
                                     **agent_recall.observation_identity(opened["body"]),
                                     **{k:opened["body"][k] for k in ("direction","speech","timing") if k in opened["body"]}))
     # Provide the strongest matching passages first and keep the same small
@@ -1414,6 +1431,7 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
         view=dict(kind="observation",source_kind=item["source"],origin="external",
                   who=_source_who(item["body"]),at=item["body"].get("at",item["observed"]),
                   source_id=item["id"],thought=excerpt,tentative=True,
+                  **(dict(excerpt=True) if excerpt!=line else {}),
                   audience=item["body"].get("audience","private"),
                   **{k:item["body"][k] for k in ("direction","speech","timing") if k in item["body"]})
         if identity:=agent_recall.observation_identity(item["body"]):

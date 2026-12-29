@@ -20,8 +20,12 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   }
   for(const button of sections)button.onclick=()=>expand(button,button.getAttribute("aria-expanded")!=="true");
   more.onclick=()=>{
-    expanded=!expanded;draw();
-    if(!expanded){
+    expanded=!expanded;
+    if(expanded){
+      const rooms=$("rail-channels"),shown=new Set([...rooms.children].map(b=>b.dataset.thread));
+      draw(more,()=>[...rooms.children].find(b=>!shown.has(b.dataset.thread)));
+    }else{
+      draw();
       $("rail-channels").querySelector("[aria-current]")?.scrollIntoView({block:"nearest"});
       more.scrollIntoView({block:"nearest"});
     }
@@ -300,7 +304,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     $("rail-tasks").classList.toggle("current",!thread()&&board);
     inbox.classList.toggle("current",!thread()&&!board&&!phone.matches);
   }
-  function draw(firstContact){
+  function draw(expander,firstNewRow){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
     const term=query.value.trim();
@@ -350,11 +354,11 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
       if(focus===b.dataset.thread&&b.getClientRects().length)restored=b;
       if(anchor&&anchor.dataset.thread===b.dataset.thread&&b.getClientRects().length)scroller.scrollTop+=b.getBoundingClientRect().top-y;
     }
-    // An explicit local expansion continues at the newly revealed contact,
-    // not at the retired pager or beyond the whole new group of rows.
-    if(firstContact!==undefined&&active===$("rail-contacts")){
-      const next=$("rail-dms").children[firstContact];
-      if(list[firstContact]&&next?.getClientRects().length){
+    // An explicit local expansion continues at the first newly revealed row,
+    // not at the pager or beyond the whole new group of rows.
+    if(expander&&active===expander){
+      const next=firstNewRow();
+      if(next?.getClientRects().length){
         next.focus({preventScroll:true});
         if(document.activeElement===next){
           if(!inView(next))next.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -438,7 +442,10 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   };
   $("rail-more").onclick=()=>{if(page?.before)load([...stack,page.before]);};
   $("rail-newer").onclick=()=>load(stack.slice(0,-1));
-  $("rail-contacts").onclick=()=>{const first=limit;limit+=40;draw(first);};
+  $("rail-contacts").onclick=()=>{
+    const first=limit;limit+=40;
+    draw($("rail-contacts"),()=>$("rail-dms").children[first]);
+  };
   retry.onclick=()=>{
     if(request||!failed)return;
     // WebKit can focus the dialog on click. Let draw hand off only if

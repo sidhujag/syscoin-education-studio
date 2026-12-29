@@ -22224,6 +22224,63 @@ for(const width of [320,1180])test("Chats rail · failed paging retries the requ
   assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,input,selected] of [
+  [320,340,"keyboard",false],[320,340,"pointer",false],[320,340,"touch",false],
+  [568,300,"keyboard",false],[1180,340,"keyboard",false],[1180,340,"pointer",false],
+  [320,340,"keyboard",true],[320,340,"touch",true],[1180,340,"pointer",true]
+])test("Chats rail · local channel expansion "+input+" "+width+" selected="+selected,async t=>{
+  const {p,open,handlers,rail,posts,reads}=await chatDesk(t,width);
+  const ids=Array.from({length:32},(_,i)=>i+1);
+  if(selected){ids.splice(6,1);ids.splice(20,0,7);}
+  const rooms=ids.map((id,i)=>({id,title:id===7?"Wallet beta":"Release discussion "+id,updated_at:now-i}));
+  handlers.conversations=(_m,_before,_job,q)=>({channels:rooms.filter(r=>r.title.includes(q.get("search")||"")),
+    recent:["eng","coordinator"],before:"c".repeat(34)});
+  const rows=p.locator("#rail-channels [data-thread]"),more=p.locator("#rail-expand"),older=p.locator("#rail-more");
+  const values=()=>rows.evaluateAll(els=>els.map(e=>e.dataset.thread));
+  await p.setViewportSize({width,height});await open();await p.click("#show-chats");await rows.first().waitFor();
+  if(selected){
+    await p.fill("#rail-search","Wallet beta");await p.locator("#rail-channels [data-thread='group:7']").waitFor();
+    await p.click("#rail-channels [data-thread='group:7']");await p.waitForSelector("#messages [data-message='44']");
+    await rail();await p.fill("#rail-search","");await p.waitForFunction(()=>document.querySelectorAll("#rail-channels [data-thread]").length===7);
+  }
+  await pauseAfterSetup(p);
+  const expected=ids.map(id=>"group:"+id),initial=expected.slice(0,6).concat(selected?["group:7"]:[]);
+  assert.deepEqual(await values(),initial);assert.ok(await older.isHidden());
+  const first=expected.find(id=>!initial.includes(id)),next=expected[expected.indexOf(first)+1];
+  const measure=()=>p.evaluate(thread=>{
+    const scroller=document.getElementById("rail-scroll"),pager=document.getElementById("rail-expand"),active=document.activeElement,
+      row=document.querySelector('#rail-channels [data-thread="'+thread+'"]'),r=row?.getBoundingClientRect(),b=scroller.getBoundingClientRect();
+    const clip=[Math.max(0,b.top),Math.min(innerHeight,b.bottom)];
+    return {focus:active.dataset.thread||active.id||active.tagName,y:scroller.scrollTop,pagerTop:pager.getBoundingClientRect().top,
+      rowTop:r?.top,visible:!!r&&r.top>=clip[0]-1&&r.bottom<=clip[1]+1&&row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  },first);
+  if(input==="keyboard"){await rows.last().focus();await p.keyboard.press("Tab");assert.ok(await more.evaluate(e=>e===document.activeElement));}
+  await more.scrollIntoViewIfNeeded();
+  await more.evaluate(e=>e.addEventListener("click",event=>{
+    const a=document.activeElement;window.channelExpandInput={trusted:event.isTrusted,owned:a===e,detail:event.detail,
+      focus:a.dataset.thread||a.id||a.tagName};
+  },{capture:true,once:true}));
+  const before=await measure(),count=reads.length;
+  if(input==="keyboard")await p.keyboard.press("Enter");
+  else if(input==="pointer")await more.click();
+  else{const b=await more.boundingBox();assert.ok(b);await p.touchscreen.tap(b.x+b.width/2,b.y+b.height/2);}
+  await p.waitForFunction(()=>document.querySelectorAll("#rail-channels [data-thread]").length===32);
+  const after=await measure(),activation=await p.evaluate(()=>channelExpandInput);
+  assert.ok(activation.trusted);assert.equal(await more.getAttribute("aria-expanded"),"true");
+  assert.deepEqual(await values(),expected);assert.ok(await older.isVisible());
+  assert.ok(after.visible,JSON.stringify({before,after,activation}));
+  if(input==="keyboard")assert.ok(activation.owned&&activation.detail===0);
+  if(activation.owned)assert.equal(after.focus,first);
+  else assert.equal(after.focus,activation.focus);
+  if(!selected)assert.ok(Math.abs(after.y-before.y)<=1&&Math.abs(after.rowTop-before.pagerTop)<=1,JSON.stringify({before,after}));
+  if(input==="keyboard"){await p.keyboard.press("Tab");assert.equal(await p.locator('#rail-channels [data-thread="'+next+'"]').evaluate(e=>e===document.activeElement),true);}
+  if(selected)assert.equal(await p.getAttribute("#rail-channels [data-thread='group:7']","aria-current"),"true");
+  await more.click();
+  assert.deepEqual(await values(),initial);assert.ok(await older.isHidden());
+  assert.equal(await more.getAttribute("aria-expanded"),"false");
+  assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const total of [45,85])for(const input of width===320?["keyboard","pointer","touch"]:["keyboard","pointer"])test("Pass55 Chats rail local contact expansion "+input+" "+width+" total="+total,async t=>{
  const {p,start,handlers,reads,posts}=await chatDesk(t,width);const roster=handlers.snapshot().members;
  roster.push(...Array.from({length:total-roster.length},(_,i)=>({id:"synthetic-peer-"+i,name:"Synthetic contact "+i,role:"Reviewer",sector:"engineering",manager_id:"eng"})));

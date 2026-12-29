@@ -732,7 +732,7 @@ export function createApps(host){
   }
   const responseDirty=answer=>!!(answer?.draft?.size&&!answer.sending);
   function retireResponse(answer){
-    if(answer){answer.draft?.clear();delete answer.draft;}
+    if(answer){answer.draft?.clear();delete answer.draft;delete answer.refusal;}
   }
   function dropResponse(view){
     retireResponse(view?.responseDraft);
@@ -3330,7 +3330,7 @@ export function createApps(host){
         return;
       }
       if(job?.done&&!restored)votes.delete(c.event);
-      notice.style.minHeight="";notice.textContent="";
+      notice.style.minHeight="";notice.textContent=restored?.refusal||"";
       if(!restored)dropResponse(view);
       answer=restored||{action:action.id,draft:new Map(),revision:bound.revision,projection};
       if(view)view.responseDraft=answer;
@@ -3383,7 +3383,7 @@ export function createApps(host){
           // notice so the reader sees the final layout.
           const other=editing&&attempt&&!own;
           notice.textContent=other?"Your draft is unsent. The other response was declined.":
-            error||(own&&editing?"Check your answer and try again.":sent?"You already sent a response.":"");
+            (own&&editing?answer.refusal:error)||(sent?"You already sent a response.":"");
           return notice;
         }
         if(!editing)editor.replaceChildren();
@@ -3454,7 +3454,7 @@ export function createApps(host){
         control.focus({preventScroll:true});
       // A retry can be launched elsewhere. It still belongs to the original
       // answer, never to an independent edit of the same question.
-      if(!retry){answer.sending=true;editing=null;}
+      if(!retry){answer.sending=true;delete answer.refusal;editing=null;}
       const job={pending:true,body,owner:receiptOwner,question:projection,response:retry?retry.response:answer};
       votes.set(c.event,job);updateVotes(job);
       try{
@@ -3470,8 +3470,12 @@ export function createApps(host){
         job.pending=false;
         if(definite(e)){
           votes.delete(c.event);
-          if([400,422].includes(e.status))job.response.sending=false;
-          else retireResponse(job.response);
+          if([400,422].includes(e.status)&&job.response.draft){
+            // The submitting row can be temporarily absent. Keep the reason
+            // with its answer for the next authorized render of this reader.
+            job.response.sending=false;
+            job.response.refusal=message(e)||"Check your answer and try again.";
+          }else retireResponse(job.response);
         }
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}

@@ -3223,6 +3223,8 @@ test("Private response · thread delayed refusal · "+mode,async t=>{
     await reload.press("Enter");
   }
   await field.waitFor();assert.equal(await field.inputValue(),"");
+  await root.getByText("Check this answer.",{exact:true}).waitFor();
+  assert.equal(await source.getByText("Check this answer.",{exact:true}).count(),0);
   assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(warnings,[]);
   await button(log,"Earlier replies").press("Enter");assert.equal(warnings.length,1);
   await field.fill("Tuesday");await button(root,"Send privately").press("Enter");

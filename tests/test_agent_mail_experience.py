@@ -107,6 +107,29 @@ class MailExperience(TestCase):
             with self.assertRaises(ValueError):
                 agent.mailbox.open(self.ident,purpose=purpose)
 
+    def test_blocked_sent_mail_requires_exact_evidence_to_remove_its_link(self):
+        self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
+        items=self.agent.history(mail.CONTACT)["personal"]["items"]
+        sent,=[item["id"] for item in items if item.get("direction")=="outgoing"]
+        row=dict(inbox_id=mail.INBOX,message_id="sent-1",labels=["sent","trash"],to=[mail.CONTACT],
+                 text=mail.REPLY,extracted_text="A different provider excerpt.",**{"from":mail.INBOX})
+        def read(host,key,path,**kwargs):
+            if path.endswith("/messages/sent-1"):
+                kwargs["before_read"]()
+                return row
+            return self.box.provider(host,key,path,**kwargs)
+        with patch.object(client_agentmail,"_request",side_effect=read):
+            for edit in ({},dict(extracted_code="held",to=["other@example.org"]),
+                         dict(extracted_code="held",text="A different message.")):
+                with patch.dict(row,edit),self.assertRaises(client_agentmail.MailError):
+                    self.agent.mailbox.open(sent,purpose=mail.PURPOSE)
+                self.assertTrue(self.agent.open_observations([sent])["items"])
+            with patch.dict(row,extracted_code="held"),self.assertRaises(client_agentmail.MessageWithheld):
+                self.agent.mailbox.open(sent,purpose=mail.PURPOSE)
+        self.assertFalse(Agent(self.agent.path).open_observations([sent])["items"])
+        self.assertTrue(self.agent.open_observations([self.ident])["items"])
+        self.assertEqual(len(self.box.sent),1)
+
     def test_bulk_label_holds_reply_but_keeps_unchanged_source(self):
         self.box.native["labels"].append("bulk")
         item,=self.agent.mailbox.read(purpose=mail.PURPOSE)["items"]

@@ -276,9 +276,9 @@ def original_stamp(at, sender, text):
         raise MailError("Invalid mailbox text.") from None
 
 
-def _message_stamp(at, message):
+def _message_stamp(at, sender, text):
     try:
-        return original_stamp(at, message.get("from"), message.get("extracted_text") or message.get("text"))
+        return original_stamp(at, sender, text)
     except MailError:
         return None  # A partial listing cannot identify an earlier body.
 
@@ -305,10 +305,6 @@ def read_message(credential, inbox_id, *, expected, locator, content, direction,
         raise MailError("The inbox address changed.")
     sent = direction == "outgoing"
     message, status = _detail(credential, inbox_id, locator, check=check, at=at, sent=sent)
-    if status == "blocked":
-        if not sent and _local_private(message) and _message_stamp(at, message) == content:
-            raise MessageWithheld("The original correspondence is now restricted.")
-        raise MessageReclassified("The requested AgentMail message is no longer available.")
     if not status:
         raise MailError("The requested AgentMail message is unavailable.")
     if sent:
@@ -320,8 +316,13 @@ def read_message(credential, inbox_id, *, expected, locator, content, direction,
             raise MailError("The original correspondence changed.")
         text = message.get("text")
     else:
+        sender = message.get("from")
         text = message.get("extracted_text") or message.get("text")
-    if original_stamp(at, sender if sent else message.get("from"), text) != content:
+    if status == "blocked":
+        if _local_private(message) and _message_stamp(at, sender, text) == content:
+            raise MessageWithheld("The original correspondence is now restricted.")
+        raise MessageReclassified("The requested AgentMail message is no longer available.")
+    if original_stamp(at, sender, text) != content:
         raise MailError("The original correspondence changed.")
     item = _item(locator, at, message, sender=message.get("from"), text=text, private=_local_private, full=True)
     if item["redacted"]:
@@ -349,7 +350,7 @@ def read(credential, inbox_id, *, since=None, check=None, expected=None, notific
 
     def record(ident, at, message):
         # Overlapping pages can disagree on a label while identifying the same original.
-        stamp = _message_stamp(at, message)
+        stamp = _message_stamp(at, message.get("from"), message.get("extracted_text") or message.get("text"))
         if stamp:
             evidence.setdefault(ident, set()).add(stamp)
         return stamp

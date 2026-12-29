@@ -132,6 +132,19 @@ def fit_menu(entries, budget, *, query="", overflow_reserve=0):
     return result
 
 
+def menu_page(entries, budget, *, query):
+    """Fit eligible entries into an existing array and disclose any truncation."""
+    count = len(entries)
+    notice = dict(resource_inventory=dict(shown=count, available=count))
+    # A comma replaces the two outer braces in a nonempty prompt object.
+    reserve = len(encode(notice).encode()) - 1
+    selected = fit_menu(entries, budget, query=query, overflow_reserve=reserve)
+    if len(selected) == count:
+        return selected, {}
+    notice["resource_inventory"]["shown"] = len(selected)
+    return selected, notice if len(encode(notice).encode()) - 1 <= budget else {}
+
+
 def _pin(agent, transport, entry, purpose, arguments, operation, current):
     """Hold on a changed proposal. A lost submit acknowledgment repeats the same signed operation."""
     identifier(operation)

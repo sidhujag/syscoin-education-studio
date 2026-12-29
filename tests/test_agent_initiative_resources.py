@@ -349,6 +349,30 @@ class Choices(TestCase):
         self.assertEqual(self.use.call_args.args[-1],pending)
         self.local.request.assert_called_once()
 
+    def test_overflow_rechecks_unsent_choices_and_preserves_the_completed_decision(self):
+        self.approve(focus="measure")
+        self.menu.return_value = [dict(key=f"m{i}", method=f"host-{i}", description="𠮷"*240)
+                                  for i in range(80)] + [ENTRY]
+        with patch.object(ai, "infer", side_effect=OSError):
+            self.assertRaises(OSError, self.wake)
+        # The extra method changes only the count shown on the pending prompt.
+        self.menu.return_value.append(dict(self.menu.return_value[0], key="extra"))
+        self.assertEqual(self.wake(), "ready")
+        self.assertEqual(self.status()["last"], "stale")
+        self.local.request.assert_not_called()
+        self.answer(USE)
+        with patch.object(initiative, "_use", side_effect=OSError):
+            self.assertRaises(OSError, self.wake)
+        page, actions = self.wire()
+        self.assertIn("use_estimate", actions)
+        self.assertEqual(page["resource_inventory"], dict(shown=len(page["services"]), available=82))
+        self.menu.return_value = [ENTRY]
+        self.assertEqual(self.wake(False), "held")
+        self.use.assert_not_called()
+        self.assertEqual(self.wake(), "ready")
+        self.use.assert_called_once()
+        self.local.request.assert_called_once()
+
     def test_unaccepted_request_rechecks_the_board_after_interruption(self):
         self.approve()
         self.answer(USE)

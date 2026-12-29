@@ -708,13 +708,15 @@ def _with_services(client, cfg, prompt):
     # changed since the last board read, even if the menu is now empty.
     if client.sync()["grant"]!=cfg["grant"]:
         raise ValueError("Check the current assignment.")
-    if not services:
+    eligible = [entry for entry in services if _allowed(entry,cfg)]
+    if not eligible:
         return prompt
     # Keep whole records. An optional menu must not crowd out current work.
     packet = json.loads(prompt)
     budget = 64000-len(prompt.encode())-len(',"services":[]')
-    offered = agent_shared.fit_menu((entry for entry in services if _allowed(entry,cfg)),budget)
-    return encode(dict(packet,services=offered)) if offered else prompt
+    query = " ".join(packet.get(k,"") for k in ("objective","your_evidence")).strip()
+    offered, notice = agent_shared.menu_page(eligible, budget, query=query)
+    return encode(dict(packet,services=offered,**notice)) if offered or notice else prompt
 
 
 def _copies_note(page, title, content):
@@ -1014,7 +1016,7 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
         changes,prompt,stamps = _snapshot(client,cfg,row["previous"],operation,
                                          recheck=target,reminder=run.get("reminder"),
                                          **({"isolate_work":True} if run.get("isolate_work") else {}))
-        if packet.get("services"):
+        if "services" in packet:
             if not receipt:
                 # Resume an unsent offer only under the original permissions.
                 if not resources:
@@ -1028,7 +1030,9 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
                     menu = agent_shared.menu(agent,client.transport,public=True)
                     if _knowledge_key(menu)!=_knowledge_key(packet["services"]):
                         return False
-                prompt = encode(dict(json.loads(prompt),services=packet["services"]))
+                # Preserve the exact menu seen by the completed decision.
+                saved = {k:packet[k] for k in ("services","resource_inventory") if k in packet}
+                prompt = encode(dict(json.loads(prompt),**saved))
         return (changes,prompt,stamps)==(run["changes"],run["prompt"],run.get("stamps",{}))
 
     packet = json.loads(run["prompt"])

@@ -1,10 +1,60 @@
 """Offline worker menu projections from actual Studio grants and tool descriptions."""
+import json
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import agent_app_tools, app_mcp, app_native, app_search, org_app_forms, org_app_results, org_apps
+from studio import agent_app_tools, agent_initiative, agent_shared, app_mcp, app_native, app_search
+from studio import org_app_forms, org_app_results, org_apps
+
+
+class PublicMenus(TestCase):
+    def offer(self, entries, *, objective="", allow_paid=False, **fields):
+        client = SimpleNamespace(agent=None, transport=None, sync=lambda: dict(grant="g"))
+        prompt = agent_shared.encode(dict(records=[], objective=objective, **fields))
+        with patch.object(agent_shared, "menu", return_value=entries):
+            packet = agent_initiative._with_services(client, dict(grant="g", allow_paid=allow_paid), prompt)
+        self.assertLessEqual(len(packet.encode()), 64000)
+        return json.loads(packet)
+
+    def test_late_matching_operation_is_offered_with_the_eligible_count(self):
+        hosts = [agent_shared._offer("op-"+str(i), "capacity "*26, dict(kind="host", host="id"+str(i)),
+                                     server="Example")[0] for i in range(300)]
+        guides = agent_shared._offer("reference_guides", "Studio knowledge", dict(kind="guides"),
+                                     server="Studio knowledge", public_guides=True)[0]
+        packet = self.offer([*hosts, guides], objective="find reference_guides")
+        shown = packet["services"]
+        self.assertEqual(shown[0], guides)
+        self.assertLess(len(shown), 301)
+        self.assertEqual(packet["resource_inventory"], dict(available=301, shown=len(shown)))
+        actions = agent_initiative._actions(agent_shared.encode(packet))
+        self.assertEqual(actions["use_"+guides["key"]], guides)
+
+        target = dict(key="free", method="measure", description="測定")
+        priced = [dict(target, key="sandbox", paid=True), dict(target, key="metered", max_micros=1)]
+        packet = self.offer([*priced, *hosts, target], your_evidence="measure", personal_reminder="capacity")
+        self.assertEqual(packet["services"][0], target)
+        self.assertEqual(packet["resource_inventory"]["available"], 301)
+        self.assertFalse(any(entry in packet["services"] for entry in priced))
+        self.assertEqual(self.offer([*priced, target], allow_paid=True)["services"], [*priced, target])
+
+    def test_full_prompt_keeps_evidence_and_lists_only_whole_operations(self):
+        entry = dict(key="record", method="check", description="𠮷"*240)
+        small = self.offer([entry], padding="")
+        allowance = 64000 - len(agent_shared.encode(small).encode())
+        exact = self.offer([entry], padding="x"*allowance)
+        self.assertEqual(exact["services"], [entry])
+        self.assertNotIn("resource_inventory", exact)
+        crowded = self.offer([entry], padding="x"*(allowance+1))
+        self.assertEqual(crowded["services"], [])
+        self.assertEqual(crowded["resource_inventory"], dict(shown=0, available=1))
+        notice = dict(records=[], objective="", services=[], resource_inventory=dict(shown=0, available=10), padding="")
+        notice["padding"] = "x"*(64000-len(agent_shared.encode(notice).encode()))
+        self.assertEqual(self.offer([dict(entry, key=str(i)) for i in range(10)], padding=notice["padding"]), notice)
+        full = self.offer([], padding="")
+        full["padding"] = "x"*(64000-len(agent_shared.encode(full).encode()))
+        self.assertEqual(self.offer([entry], padding=full["padding"]), full)
 
 
 class AppMenus(TestCase):
@@ -71,7 +121,7 @@ class ResourceContracts(TestCase):
     def test_local_sandbox_and_same_named_host_check_their_own_grants(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
-        from studio import agent_managed, agent_shared
+        from studio import agent_managed
         from studio.agent import Agent
 
         agent = Agent.create(Path(self.enterContext(TemporaryDirectory())) / "local", "Sky")

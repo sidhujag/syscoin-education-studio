@@ -125,16 +125,8 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
         entries = agent_shared.menu(agent,transport,public=False,owner=True)
         task = dict(prompt,resources=[],agent_template=agent_template.GUIDE)
         budget = 63000-len(encode(task).encode())
-        # Reserve the inventory notice only if selection needs it. In the
-        # non-empty task object a comma replaces the notice's two braces.
-        inventory=dict(shown=len(entries),available=len(entries))
-        reserve=len(encode(dict(resource_inventory=inventory)).encode())-1
-        selected=agent_shared.fit_menu(entries,budget,query=prompt.get("message",""),
-                                        overflow_reserve=reserve)
-        if len(selected)<len(entries):
-            # A bounded view is not a claim that other approved services are absent.
-            task["resource_inventory"]=dict(inventory,shown=len(selected))
-        entries=task["resources"]=selected
+        entries, notice = agent_shared.menu_page(entries, budget, query=prompt.get("message",""))
+        task.update(notice, resources=entries)
         if len(encode(task).encode())>63000:
             raise ValueError("Choose a smaller set of shared services.")
         verify()
@@ -149,7 +141,7 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
 
     entry = proposal["entry"]
     args = proposal["arguments"]
-    if entry["method"]=="invite" and "server" not in entry:
+    if agent_shared.local_method(entry)=="invite":
         from . import client_invites
         address = client_invites.normalize(args.get("email"))
         local, domain = address.split("@")

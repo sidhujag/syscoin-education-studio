@@ -24486,8 +24486,8 @@ for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220
  assert.equal(calls,2);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","clipped","wheel return","raw return","retry wheel","key","touch","slow stationary","resize stationary","resize wheel","failure wheel","failure raw","invalidated motion","newer","refocus"])test("Knowledge paging reader context · "+width+" "+mode,async t=>{
- const {p,item,handlers,posts}=await libraryDesk(t,width);await p.setViewportSize({width,height:340});
+for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","clipped","wheel return","raw return","retry wheel","key","touch","slow stationary","slow raw","raw slow","slow wheel","wheel slow","resize stationary","resize wheel","failure wheel","failure raw","invalidated motion","newer","refocus"])test("Knowledge paging reader context · "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width,false,{wheel:["slow wheel","wheel slow"].includes(mode)});await p.setViewportSize({width,height:340});
  const held=Promise.withResolvers(),started=Promise.withResolvers(),pages=[];t.after(()=>held.resolve({items:[],before:"",total:0,disputed:0}));
  const previous=Array.from({length:12},(_,i)=>({...item,key:"tool:"+(i+1),kind:"tool",title:"Retained result "+(i+1),summary:"Read this prior result and its exact evidence."}));
  let attempt=0;
@@ -24506,8 +24506,9 @@ for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","cli
  await p.keyboard.press("Enter");await started.promise;assert.ok(await status.evaluate(el=>el===document.activeElement));
  const parked=await geo();
  if(mode.startsWith("resize")){await p.setViewportSize({width:width===320?568:1100,height:320});await p.waitForTimeout(180);}
+ const slow=async()=>{await p.clock.fastForward(2200);await status.getByText("Still searching…",{exact:true}).waitFor();await p.waitForTimeout(120);};
+ if(mode.startsWith("slow "))await slow();
  const resized=await geo();
- if(mode==="slow stationary"){await p.clock.fastForward(2200);await p.waitForTimeout(120);}
  if(mode==="newer"||mode==="refocus"){
    await p.locator("#knowledge-search").focus();assert.ok(await p.locator("#knowledge-search").evaluate(el=>el===document.activeElement));
    if(mode==="refocus")await status.focus();
@@ -24528,6 +24529,7 @@ for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","cli
    await send("touchStart",b.y+25);for(const y of [45,65,85,105,125]){await send("touchMove",b.y+y);await p.waitForTimeout(60);}await send("touchEnd");await cdp.detach();
    await p.waitForFunction(y=>document.querySelector("#knowledge-results").scrollTop<y,resized.results);await p.waitForTimeout(300);
  }
+ if(mode.endsWith(" slow"))await slow();
  const chosen=await geo();
  const failure=mode.startsWith("failure"),invalidated=mode==="invalidated motion";
  held.resolve(invalidated?{status:409,error:"Library changed"}:failure?{status:503,error:"Synthetic unavailable"}:{items:[item],before:"",total:13,disputed:0});
@@ -24538,7 +24540,7 @@ for(const width of [320,1180])for(const mode of ["wheel","raw","stationary","cli
  if(mode==="newer")assert.ok(await p.locator("#knowledge-search").evaluate(el=>el===document.activeElement));
  else if(mode==="refocus")assert.ok(await status.evaluate(el=>el===document.activeElement));
  else assert.ok(await target.evaluate(el=>el===document.activeElement));
- if(["wheel","raw","clipped","retry wheel","wheel return","raw return","key","touch","resize wheel","failure wheel","failure raw"].includes(mode)){
+ if(["wheel","raw","clipped","retry wheel","wheel return","raw return","key","touch","slow raw","raw slow","slow wheel","wheel slow","resize wheel","failure wheel","failure raw"].includes(mode)){
    assert.equal(after.results,Math.min(chosen.results,after.max),JSON.stringify({chosen,after}));
    assert.equal(after.browser,chosen.browser);
  }else if(["stationary","slow stationary","resize stationary"].includes(mode))assert.ok(after.full,JSON.stringify(after));

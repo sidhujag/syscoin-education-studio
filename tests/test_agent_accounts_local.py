@@ -71,6 +71,35 @@ raise SystemExit(status)
             self.assertNotIn(value, data)
             self.assertNotIn(value.hex().encode(), data)
 
+    def test_listing_and_export_do_not_open_or_transfer_credentials(self):
+        extra, _ = accounts._add(self.person, "Service recovery", "recovery", value=UNSAFE)
+        with self.person.store(write=True) as db:
+            foreign = accounts._account(db, self.person, extra)["material"]
+            db.execute("UPDATE private_accounts SET material=? WHERE provider='github'", (foreign,))
+        listed = accounts.inventory()
+        self.assertEqual([(item["id"],item["label"]) for item in listed],
+                         [(self.ref,"Private build alias"),(extra,"Service recovery")])
+        self.assertEqual(accounts.invoke(self.ref,"verify_identity")["outcome"], "held")
+        self.assertEqual(len(self.provider.calls), 1)
+        archive = self.directory / "transfer"
+        self.person.export(archive)
+        for data in (self.person.path.file.read_bytes(), archive.read_bytes()):
+            for item in (extra, self.ref, "Service recovery", UNSAFE, PAT):
+                self.assertNotIn(item.encode(), data)
+        Agent.restore(self.fleet.slot("restored"), archive)
+        with patch.dict(os.environ, AGENT_ACCOUNT_SLOT="restored"):
+            self.assertFalse(accounts.inventory())
+
+    def test_private_labels_cannot_be_exchanged_between_accounts(self):
+        extra, _ = accounts._add(self.person, "Deploy", "github", hours=1)
+        with self.person.store(write=True) as db:
+            other = accounts._account(db, self.person, extra)
+            target = accounts._account(db, self.person, self.ref)
+            db.execute("UPDATE private_accounts SET details=? WHERE id=?", (other["details"],target["id"]))
+        with self.assertRaises(accounts.Held):
+            accounts.inventory()
+        self.assertEqual(len(self.provider.calls), 1)
+
     def test_shared_database_settings_cannot_select_an_accounts_directory(self):
         with patch.dict(os.environ, {"AGENT_DATABASE_MTLS":"external-fixture", "DATABASE_URL":"outside"}):
             self.assertEqual(accounts.inventory()[0]["id"],self.ref)

@@ -309,6 +309,8 @@ def _open(file, slot, *, write, create=False, detached=False, nowait=False):
             row = db.execute("SELECT tag FROM slot_binding WHERE singleton=1").fetchone()
             if not row or not isinstance(row[0], bytes) or not hmac.compare_digest(row[0], slot._binding):
                 raise StoreError("Check the selected agent and operator key.")
+        elif not create and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='slot_binding'").fetchone():
+            raise StoreError("Open this managed agent with its operator slot.")
         yield db
 
 

@@ -126,6 +126,36 @@ class Sessions(TestCase):
         self.assertEqual(invoke()["state"],"succeeded")
         self.assertEqual(len(self.records),1)
 
+    def _reject_root_input(self, text, *, newer=False):
+        self.grant()
+        self.assertEqual(self.use()["state"],"waiting")
+        original=self.handle
+        def changed(request):
+            response=original(request)
+            if request.url.path.endswith("/items"):
+                data=response.json()
+                item=dict(id="unexpected-input",turn_id="root",type="message",role="user",
+                          status="completed",content=[dict(type="input_text",text=text)])
+                if newer:data["data"].insert(0,item)
+                else:data["data"].append(item)
+                return httpx2.Response(200,json=data)
+            return response
+        with patch.object(self,"handle",side_effect=changed):
+            self.assertEqual(self.settle(),"failed")
+        self.assertEqual(self.window(),(1,30000,0))
+        self.assertEqual(len(self.records),1)
+        self.assertEqual(sum(verb=="POST" for verb,_,_ in self.wire),1)
+        self.assertEqual(self.use()["state"],"failed")
+        with self.agent.store() as db:
+            row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+            self.assertEqual((row["text"],row["cost"]),("",30000))
+
+    def test_unsubmitted_root_input_cannot_qualify_a_paid_result(self):
+        self._reject_root_input("Do another task.")
+
+    def test_original_root_input_newer_than_final_cannot_qualify_a_paid_result(self):
+        self._reject_root_input(ARGS["brief"],newer=True)
+
     def test_private_opt_in_only(self):
         self.assertEqual(managed.menu(self.agent), [])
         self.assertIsNone(managed.reconcile(self.agent))

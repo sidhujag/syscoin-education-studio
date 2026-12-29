@@ -468,6 +468,7 @@ class _Relay:
             event = await receive()
             _bounded(event,_keys(self.grant))
             kind = event["type"]
+            keyed_context=None
             if kind=="session.close":
                 _require(set(event)=={"type"})
                 # End delivery and queue the single upstream close here.
@@ -487,6 +488,17 @@ class _Relay:
                 agent_store.text(event["content"],2000)
                 if "event_id" in event:
                     _id(event["event_id"])
+                if kind=="session.thinking.append" and self.captions is not None and self.grant.context=="meet":
+                    context=dict(type=agent_call_memory.MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
+                                 start_ms=0,end_ms=0,delta=event["content"])
+                    if "event_id" in event:
+                        keyed_context=context
+                    else:
+                        # Each authenticated room update is already an input to
+                        # this worker. Provider delivery can fail or be cancelled.
+                        _require(await self._caption(context,incoming=True) is not False)
+                        if not self._can_deliver():
+                            return
                 # Silent context also crosses the local operator's authority
                 # boundary. The room's admission can outlive a worker grant.
                 _require(await asyncio.to_thread(self.grant.current))
@@ -534,15 +546,9 @@ class _Relay:
                     parts.clear()
                     continue
                 sent=await self.live.send(event)
-                if (sent is not False and self.captions is not None and self.grant.context=="meet"
-                        and kind=="session.thinking.append"):
-                    # Keep only context actually sent on this authenticated
-                    # local relay. Unkeyed room updates are separate observed
-                    # sends; do not content-dedupe legitimate repeated text.
-                    # This is not a spoken turn or a provider acknowledgment.
-                    from .agent_call_memory import MEET_TEXT
-                    await self._caption(dict(type=MEET_TEXT,event_id=event.get("event_id") or secrets.token_hex(16),
-                        start_ms=0,end_ms=0,delta=event["content"]),incoming=True)
+                if sent is not False and keyed_context is not None:
+                    # Keyed handoffs still require a successful send.
+                    await self._caption(keyed_context,incoming=True)
 
     def _current_turn(self,origin):
         return origin is None or origin==getattr(self.live,"turn",None)

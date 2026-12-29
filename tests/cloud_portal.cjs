@@ -23980,12 +23980,53 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
  const measure=()=>p.evaluate(()=>{
   const d=document.querySelector("dialog"),port=d.querySelector(".portrait-options"),radio=document.activeElement,proxy=radio.nextElementSibling,s=getComputedStyle(proxy),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
   const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
-  return {focus:radio.matches(":focus-visible"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
+  return {focus:radio.matches("input[type=radio]:checked:focus"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
  });
  const first=await measure();for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
  await p.keyboard.press("Tab");const cancel=await p.locator("#cancel").evaluate(el=>{const r=el.getBoundingClientRect(),q=el.closest("dialog").getBoundingClientRect();return el===document.activeElement&&r.top>=Math.max(q.top,0)-1&&r.bottom<=Math.min(q.bottom,innerHeight)+1;});
  assert.deepEqual(requests,[]);assert.ok(cancel,"Cancel remains keyboard-reachable and visible");
  for(const [m,label] of [[first,"Example 1"],[last,"Example 16"]]){assert.equal(m.label,label);assert.ok(m.focus&&m.outline==="solid"&&m.width===2);assert.ok(m.visible,`Focused proxy ${m.proxy}px + ring must fit within ${m.clip}px`);}
+});
+
+// Exercise the mounted editor through its real owner Settings launcher.
+for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Portrait picker · mounted focused option ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});
+ await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
+ await open("/#settings");await p.waitForSelector("#portraits > summary");
+ await p.setViewportSize({width,height});
+ await p.locator("#portraits > summary").press("Enter");
+ await p.locator("#portraits button").press("Enter");
+ const dialog=p.locator(".portrait-picker[open]"),radios=dialog.locator(".portrait-option input");
+ await dialog.waitFor();assert.equal(await radios.count(),16);
+ await dialog.evaluate((box,scale)=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const measure=()=>dialog.evaluate(d=>{
+   const radio=document.activeElement;
+   if(!radio?.matches(".portrait-option input[type=radio]"))return {active:false,id:radio?.id};
+   const port=d.querySelector(".portrait-options"),proxy=radio.nextElementSibling,s=getComputedStyle(proxy),r=proxy.getBoundingClientRect(),q=port.getBoundingClientRect(),z=d.getBoundingClientRect();
+   const top=Math.max(0,q.top+port.clientTop,z.top+d.clientTop),bottom=Math.min(innerHeight,q.top+port.clientTop+port.clientHeight,z.top+d.clientTop+d.clientHeight),ring=parseFloat(s.outlineWidth)+parseFloat(s.outlineOffset);
+   const left=Math.max(0,q.left+port.clientLeft,z.left+d.clientLeft),right=Math.min(innerWidth,q.left+port.clientLeft+port.clientWidth,z.left+d.clientLeft+d.clientWidth);
+   return {active:radio.matches(":focus"),checked:radio.checked,value:radio.value,
+     marker:getComputedStyle(proxy,"::before").content,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),
+     visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5&&r.left-ring>=left-.5&&r.right+ring<=right+.5,
+     hit:radio.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
+ const first=await measure();for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
+ for(const [m,value] of [[first,"p01"],[last,"p16"]]){
+   assert.equal(m.value,value);assert.ok(m.active&&m.checked&&m.outline==="solid"&&m.width===2&&m.marker.includes("✓")&&m.visible&&m.hit,JSON.stringify(m));
+ }
+ const cancel=dialog.getByRole("button",{name:"Cancel",exact:true});
+ await p.keyboard.press("Tab");assert.ok(await cancel.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();return document.activeElement===el&&r.top>=Math.max(d.top,0)-.5&&r.bottom<=Math.min(d.bottom,innerHeight)+.5;}));
+ // Pointer selection remains a separate checked state; only the currently
+ // focused native radio can have the focus outline.
+ await radios.nth(1).click();assert.ok(await radios.nth(1).isChecked()&&!await radios.nth(15).isChecked());
+ const pointer=await radios.evaluateAll(elements=>elements.map(el=>({focused:el===document.activeElement,
+   outline:getComputedStyle(el.nextElementSibling).outlineStyle,marker:getComputedStyle(el.nextElementSibling,"::before").content})));
+ for(const item of pointer)assert.equal(item.outline,item.focused?"solid":"none");
+ assert.ok(pointer[1].marker.includes("✓"));
+ await cancel.press("Enter");await dialog.waitFor({state:"hidden"});
+ assert.deepEqual(posts,[]);
 });
 
 // Static native controls only: do not mount the application, load a page,

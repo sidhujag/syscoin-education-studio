@@ -39076,6 +39076,23 @@ test("Team tools & skills · one discoverable entry for an empty workspace at "+
   assert.ok(posts.every(({op})=>op==="apps"));
 });
 
+test("Team tools & skills · inspect an approval with no shareable reference",async t=>{
+  const {p,ready,handlers,published,details,approved,back,lookups}=await teamToolsDesk(t,320);
+  const original=handlers.knowledge;
+  handlers.knowledge=(...args)=>{
+    const reply=original(...args);
+    if(!reply.item)return {items:[],before:"",total:0,disputed:0};
+    return {item:{...reply.item,body:"",source:"",citation:"",status:"proven"}};
+  };
+  await ready();await published.press("Enter");await details(approved).press("Enter");
+  const detail=p.locator("#knowledge-detail");
+  await detail.getByText("Description and source are unavailable to share.",{exact:true}).waitFor();
+  assert.match(await detail.innerText(),/Approved · Other operator groups: 4 checked · 2 used/);
+  assert.equal(await detail.getByRole("button",{name:/Copy reference|Cite in draft/}).count(),0);
+  assert.deepEqual(lookups,[approved.key]);
+  await back(approved);
+});
+
 test("Team tools & skills · reject a mismatched version and recover on a valid board read",async t=>{
   const {p,ready,board,pending,reviews,row,lookups}=await teamToolsDesk(t,320);
   await ready();await reviews.press("Enter");

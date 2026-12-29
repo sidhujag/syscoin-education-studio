@@ -257,7 +257,7 @@ def _scope(db, now):
             return scope
 
 
-def _detail(db, now, scope, key):
+def _detail(db, now, scope, key, *, required=True):
     if library.valid_key(key):
         for row in _entries(db, now, scope, "", key):
             if row["key"] == key:
@@ -267,21 +267,27 @@ def _detail(db, now, scope, key):
                 line = " · ".join(" ".join(p.split()) for p in parts if p)
                 row.pop("_search",None)
                 return dict(row, citation=line.replace("@", "＠"))
-    raise store.Conflict("This reference is no longer available.")
+    if required:
+        raise store.Conflict("This reference is no longer available.")
 
 
 def _release_detail(db, now, scope, key):
-    """A pending Team review can be inspected by the owner, never cited in chat."""
+    """Team approval and availability as a shareable Knowledge reference are separate."""
     from . import org_team_board
 
     if not library.valid_key(key) or not (team := org_team_board.release_card(scope, key)):
         raise store.Conflict("This tool version is no longer available.")
-    if team["state"] == "approved":
-        row = _detail(db, now, scope, key)
-    else:
+    approved = team["state"] == "approved"
+    row = _detail(db, now, scope, key, required=False) if approved else None
+    if row is None:
+        # Keep the current Team record inspectable without exposing screened
+        # text, individual reports or a citation for a missing reference.
         text = dict(title=team["title"], body="", source="", name=scope._members[team["author"]]["name"])
         row = _entry(key, "tool", text, team["updated"], version=str(team["version"]), revision=team["version"])
         row.update(author=team["author"], release=key, state=team["state"], citation="")
+        if approved:
+            row.update(checks=team["checks"], uses=team["uses"], published=True)
+            row["status"] = method_status(dict(row, contested=team["contested"]))
         if team["kind"] == "skill":
             row["skill"] = True
     row.update(reviewer=team["reviewer"], reviewer_name=scope._members.get(team["reviewer"], {}).get("name", ""),

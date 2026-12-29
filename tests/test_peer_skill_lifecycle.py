@@ -44,6 +44,33 @@ class SkillVersions(TestCase):
         for item in (check, use):
             f.b.publish(item, grant=f.gb, operation=f"{item['result']}-{key}")
 
+    def test_team_release_remains_inspectable_when_knowledge_withholds_the_text(self):
+        from studio import org_library_view as library, org_store, org_team_board
+        f = self.f
+        revised = dict(self.original, purpose="Pin the version before installation.",
+                       instructions="Keep the working build until the next review.")
+        entry = self.submit(revised, "pin", self.old)
+        key = typed_key("peer", entry, 2)
+        with f.w.db() as db:
+            pending = library.page(db, f.w.now, item=key)["item"]
+            self.assertEqual((pending["state"], pending["citation"]), ("pending", ""))
+            self.assertTrue(library.page(db, f.w.now, item=typed_key("peer", self.old, 1))["item"]["citation"])
+        f.approve(entry, test_peer_skills.WORKED)
+        self.adopt(entry)
+        with f.w.db() as db:
+            card = org_team_board.release_card(library._scope(db, f.w.now), key)
+            self.assertEqual((card["state"], card["reference"]), ("approved", ""))
+            row = library.page(db, f.w.now, item=key)["item"]
+            self.assertEqual((row["key"], row["skill"], row["state"], row["checks"], row["uses"]),
+                             (key, True, "approved", 1, 1))
+            self.assertFalse(any(row[k] for k in ("citation", "body", "source", "summary", "evidence")))
+            self.assertFalse(library.page(db, f.w.now, search=key)["items"])
+            self.assertRaises(org_store.Conflict, library.check_citations, db, f.w.now, key,
+                              [dict(key=key, status=row["status"])])
+        f.a.withdraw(entry, grant=f.ga, operation="retire")
+        with f.w.db() as db:
+            self.assertRaises(org_store.Conflict, library.page, db, f.w.now, item=key)
+
     def test_same_references_new_instructions_need_review_and_start_with_no_evidence(self):
         f = self.f
         self.adopt(self.old)

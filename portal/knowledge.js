@@ -3,6 +3,7 @@ import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
+const canCite=item=>!inReview(item)&&item.citation!=="";
 
 const icons={
   check:"m5 12 4 4 10-10",question:"M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M9 9a3 3 0 1 1 4 2.8c-.9.4-1 1-1 2.2m0 3h.01",
@@ -69,6 +70,10 @@ function evidence(item){
   if(inReview(item)){
     if(item.state==="checked")panel.append(node("p","kb-meta",check));
     panel.append(node("p","kb-meta",reviewProgress(item)));
+    return panel;
+  }
+  if(item.citation===""){
+    panel.append(node("p","kb-meta",releaseUsage(item)),node("p","kb-meta","Description and source are unavailable to share."));
     return panel;
   }
   if(item.release&&item.status==="reference"){
@@ -382,7 +387,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       };
       actions.append(message);
     }
-    if(!inReview(item)){
+    if(canCite(item)){
       if(session)act("Cite in draft",cite);
       act("Copy reference",copy);
     }
@@ -442,7 +447,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           if(resolved(b,current))return;
           const changed=b.dataset.status!==current.status;
           inline.replaceChildren();present(b,current);
-          if((mode==="cite"||mode==="copy")&&inReview(current))inline.textContent="This revision is awaiting approval.";
+          if((mode==="cite"||mode==="copy")&&!canCite(current))inline.textContent=inReview(current)?
+            "This revision is awaiting approval.":"This version has no shareable reference.";
           else if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
           else if(mode==="cite")cite(current,inline);
           else if(mode==="copy")copy(current,inline);
@@ -475,7 +481,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(item.release||item.status!=="reference")action("Evidence","down","evidence");
     action(item.scope==="Field report"?(item.source?"Topic":"Details"):
       item.task_key||item.source?"Source":"Details","source","source");
-    if(!inReview(item))action(session?"Cite":"Copy","cite",session?"cite":"copy");
+    if(canCite(item))action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }
   async function load(append=false,saved=null,retryFrom=null){

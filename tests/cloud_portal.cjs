@@ -38978,7 +38978,7 @@ test("Team tools & skills · retry the requested review version and respect a wi
 test("Team tools & skills · retry a failed approved page and keep its exact keyboard position",async t=>{
   const {p,ready,board,data,handlers,tools,published,row,action,approved,checked,reads,posts,releases,inspect,lookups}=await teamToolsDesk(t,390);
   const tool={...approved,key:"peer:25:1",title:"Inspect release logs",updated:now-90,
-    checks:5,uses:2,recommended:false};
+    checks:0,uses:0,recommended:true};
   const disputed={...approved,key:"peer:24:1",title:"Measure archive size",updated:now-120,
     contested:true,recommended:false};
   const skill={...checked,key:"peer:42:1",state:"approved",title:"Check archive paths",updated:now-150,
@@ -38996,6 +38996,9 @@ test("Team tools & skills · retry a failed approved page and keep its exact key
   };
   await ready();await published.press("Enter");
   releases.push(tool,disputed,skill);
+  assert.match(await row(tool).innerText(),/Used by a peer/);
+  assert.doesNotMatch(await row(tool).innerText(),/Recommended/);
+  assert.match(await row(tool).innerText(),/Other operator groups: 0 checked · 0 used/);
   assert.match(await row(disputed).innerText(),/Disputed/);
   assert.doesNotMatch(await row(disputed).innerText(),/Recommended/);
   const next=action("approved_tools-next"),previous=action("approved_tools-previous");

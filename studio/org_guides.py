@@ -41,13 +41,8 @@ def _allowed(db, who, row):
     coordinator = org_roster.coordinator(db)
     if who["id"] == coordinator:
         return True
-    if row["author"] == coordinator:
-        reviewer = db.execute("""SELECT id FROM org_members WHERE active=1 AND rank='manager'
-            AND parent_id=%s ORDER BY sector!='engineering',id LIMIT 1""",(coordinator,)).fetchone()
-    else:
-        # A fallback within the author's sector or the coordinator is already covered.
-        reviewer = db.execute("""SELECT m.id FROM org_members m JOIN org_members a ON a.parent_id=m.id
-            WHERE a.id=%s AND m.active=1 AND m.rank!='staff'""",(row["author"],)).fetchone()
+    reviewer = db.execute("""SELECT m.id FROM org_members m JOIN org_members a ON a.parent_id=m.id
+        WHERE a.id=%s AND m.active=1 AND m.rank!='staff'""",(row["author"],)).fetchone()
     return bool(reviewer and reviewer[0] == who["id"])
 
 

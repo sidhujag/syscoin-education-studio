@@ -242,7 +242,7 @@ def restore_review_cases(db, actor, tool_id, version, cases, *, now):
                (row["evidence"], wasm.canonical(cases)))
 
 
-def _history(db, tool_id, prior, contract, now):
+def _history_cases(db, tool_id, prior, contract, now, *, version_at, supported, review_cases):
     """Keep every distinct case on the retained lineage, including older private ancestors."""
     pending, visited, known = [prior], set(), {}
     while pending:
@@ -250,7 +250,7 @@ def _history(db, tool_id, prior, contract, now):
         if not version or version in visited:
             continue
         visited.add(version)
-        row, manifest = _version(db, tool_id, version)
+        row, manifest = version_at(db, tool_id, version)
         if not all(0 <= row[key] < version for key in ("parent", "fallback")):
             raise ValueError("Invalid tool lineage.")
         pending.extend([row["parent"], row["fallback"]])
@@ -258,24 +258,30 @@ def _history(db, tool_id, prior, contract, now):
             continue
         if manifest["contract"] != contract:
             raise ValueError("Use a separate tool name for a different contract.")
-        if not _supported(db, row, now) or not json.loads(row["validation"])["ok"]:
+        if not supported(db, row, now) or not json.loads(row["validation"])["ok"]:
             raise ValueError("Earlier tool evidence is unavailable.")
         cases = manifest["tests"]
         if row["state"] == "approved":
-            cases = cases + _review_cases(db, row, manifest)
+            cases = cases + review_cases(db, row, manifest)
         for case in cases:
             known[wasm.digest(case)] = case
     return list(known.values())
 
 
-def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, *, cases=None):
+def _history(db, tool_id, prior, contract, now):
+    return _history_cases(db, tool_id, prior, contract, now, version_at=_version,
+                          supported=_supported, review_cases=_review_cases)
+
+
+def _regression_batches(db, actor, now, request, tool_id, version, manifest, prior, check, *,
+                        cases=None, history, measure, request_for, record):
     """Charge each bounded batch once. Keep blind and regression scores distinct."""
     summary = dict(version=prior, ok=False, passed=0, total=0, fuel=0, elapsed_ns=0,
                    error="", usage_refs=[])
     check.update(fresh_ok=check["ok"], regression=summary)
     try:
         if cases is None:
-            cases = _history(db, tool_id, prior, manifest["contract"], now)
+            cases = history(db, tool_id, prior, manifest["contract"], now)
     except (ValueError, KeyError, TypeError) as exc:
         summary["error"] = str(exc) if type(exc) is ValueError else "Earlier tool evidence is unavailable."
     else:
@@ -284,12 +290,12 @@ def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, 
         digest = wasm.digest(manifest)
         for offset in range(0, len(cases), size):
             batch = cases[offset:offset+size]
-            trial = _measure(manifest, batch)
+            trial = measure(manifest, batch)
             if trial["module_sha256"] != check["module_sha256"]:
                 trial.update(ok=False, error=trial["error"] or "Compiled tool changed during testing.")
-            operation = _request(actor, request[2], f"{request[0]}:{offset}", "regression",
+            operation = request_for(actor, request[2], f"{request[0]}:{offset}", "regression",
                                  [tool_id, version, digest, prior, batch])
-            result = _record(db, actor, now, operation, "regression", [wasm.digest(c["input"]) for c in batch],
+            result = record(db, actor, now, operation, "regression", [wasm.digest(c["input"]) for c in batch],
                              dict(trial, id=tool_id, version=version, digest=digest, prior=prior))
             summary["usage_refs"].append(result["usage_ref"])
             for key in ("passed", "fuel", "elapsed_ns"):
@@ -303,6 +309,12 @@ def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, 
         if summary["total"] and reason != wasm.UNAVAILABLE:
             reason = f"Matched {summary['passed']}/{summary['total']} previous cases. " + reason
         check["error"] = reason
+
+
+def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, *, cases=None):
+    return _regression_batches(db, actor, now, request, tool_id, version, manifest, prior, check,
+                               cases=cases, history=_history, measure=_measure,
+                               request_for=_request, record=_record)
 
 
 def author_batches(db, actor, name, contract, now):

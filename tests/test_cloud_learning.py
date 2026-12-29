@@ -337,7 +337,7 @@ class Studies(Fixture):
         self.path=f.path
         control,treatment=f.viewers[:6],f.viewers[6:]
         baseline=f.invite(control[0])
-        trial.period(control,baseline,completions=2,resolved=3,returns=1)
+        trial.period(control,baseline,resolved=3,returns=1)
         f.now+=7*store.DAY
         project=f.invite(treatment[0],baseline=baseline)
         study=trial.begin(project)
@@ -345,7 +345,7 @@ class Studies(Fixture):
         with self.assertRaises(PermissionError):
             self.post(dict(action="observe",request_id="manual",id=study["id"],
                            revision=study["revision"],**SAMPLE))
-        trial.period(treatment,project,completions=5,resolved=5,returns=4)
+        trial.period(treatment,project,resolved=5,returns=4)
         self.now=f.now+7*store.DAY
         before=self.read()
         for hidden in ("Private question","Private guidance","Private name","example.invalid","community_receipts"):

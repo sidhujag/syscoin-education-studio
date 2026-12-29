@@ -6,14 +6,14 @@ from types import SimpleNamespace
 import unittest
 from xml.etree import ElementTree as ET
 
-from studio import (cloud_briefing,org_briefs,org_coordination,org_delivery,org_projects,
+from studio import (cloud_briefing,org_coordination,org_delivery,org_projects,
                     org_store as store,org_storyboard as media,org_work)
 from tests import seeded_roster
 
 
 NOW=1700000000
-SOURCE={"title":"Source","url":"https://syscoin.org"}
-RELEASE={"title":"Release","url":"https://github.com/syscoin/syscoin/releases/tag/v0.0.1"}
+SOURCE={"title":"Source","url":"https://example.org/reference"}
+RELEASE={"title":"Release","url":"https://example.org/release/0.0.1"}
 LEGACY={"frames":[dict(scene="studio",caption="First"),dict(scene="outdoors",caption="Second")]}
 
 
@@ -73,13 +73,13 @@ class Board(unittest.TestCase):
                         body="Attached for review.")
             org_projects.apply(db,store.member(db,"marketing"),NOW+4,action,self.work)
 
-    def manager(self,inspect=True,actor="coordinator",without_excerpts=False):
+    def manager(self,inspect=True,actor="coordinator",without_sources=False):
         with self.db() as db:
             project=dict(action="update",id=self.project,title="",status="done",
                          lead_id="",body=f"Approve media #{self.work}\nI checked the captions against each source.")
             packet={"inspect":org_delivery._item(db,actor,self.work)} if inspect else {}
-            if without_excerpts:
-                packet["inspect"].pop("media_evidence",None)
+            if without_sources:
+                packet["inspect"].pop("sources",None)
             org_projects.apply(db,store.member(db,actor),NOW+9,project,
                                context={"my_work":packet,"projects":[{"id":self.project}]})
 
@@ -157,7 +157,7 @@ class Board(unittest.TestCase):
         self.assertFalse(self.details()["work"]["media"]["issues"])
 
     def test_hold_follows_work_and_release_requires_a_new_review_in_each_project(self):
-        self.save(links=org_briefs.marketing(None,NOW)["sources"])
+        self.save(links=[SOURCE])
         self.attach()
         first=self.project
         self.approve(self.args())
@@ -196,7 +196,7 @@ class Board(unittest.TestCase):
         self.assertEqual(self.details()["work"]["media"]["review"],"owner")
 
     def test_review_packet_predating_hold_cannot_sign_off_after_clearance(self):
-        self.save(links=org_briefs.marketing(None,NOW)["sources"])
+        self.save(links=[SOURCE])
         self.attach()
         with self.db() as db:
             prior=org_delivery._item(db,"coordinator",self.work)
@@ -211,7 +211,7 @@ class Board(unittest.TestCase):
         self.manager()
 
     def test_manager_requires_actual_current_direct_report_and_separate_scope(self):
-        self.save(links=org_briefs.marketing(None,NOW)["sources"])
+        self.save(links=[SOURCE])
         self.assertRaises(ValueError,self.manager)  # unconfirmed legacy attachment
         self.attach()
         self.assertRaises(ValueError,self.manager,True,"coordinator",True)
@@ -232,7 +232,7 @@ class Board(unittest.TestCase):
         self.assertTrue(self.approve(self.args())["ready"])
         data=lesson()
         data["frames"][0].update(stage="released",caption="Version 0.0.1 shipped.")
-        self.save(data)
+        self.save(data,[])
         self.assertRaises(store.Conflict,self.approve,self.args())
         self.save(data,[RELEASE])
         self.assertRaises(ValueError,self.manager)
@@ -321,7 +321,7 @@ class Board(unittest.TestCase):
             self.assertRaises(ValueError,self.save,dict(lesson(),subtitles=tracks))
 
     def test_broken_second_language_cannot_earn_review(self):
-        self.save(links=org_briefs.marketing(None,NOW)["sources"])
+        self.save(links=[SOURCE])
         self.attach()
         with self.db() as db:
             db.execute("UPDATE org_story_renders SET packet=decode('01','hex') WHERE work=%s AND language='es'",(self.work,))
@@ -414,8 +414,7 @@ class Corrections(unittest.TestCase):
         self.t.restart()
 
     def submit(self):
-        sources=org_briefs.marketing(self.t.swarm.db_path,self.t.now)["sources"]
-        self.assertTrue(media.evidence(sources))
+        sources=[SOURCE]
         self.apply("rpc",project=self.update(),deliverable=self.draft(),links=sources,attach=-1)
         return self.current()["work"]
 

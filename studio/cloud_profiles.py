@@ -29,7 +29,7 @@ def parse(value):
     if module and (len(module) > 180 or any(not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*",part)
                                             for part in module.split("/"))):
         raise Refused(_ERROR)
-    if "build" in value and (profile != "core-cpp" or value["build"] not in ("cmake", "autotools")):
+    if "build" in value and (profile != "cpp" or value["build"] not in ("cmake", "autotools")):
         raise Refused(_ERROR)
     return value
 
@@ -55,12 +55,12 @@ def decode(runner):
 def guidance(profile):
     target = profile["profile"]
     guidance = {
-        "core-cpp":"Write one standalone C++20 main using <cassert> assertions and the actual implementation. "
+        "cpp":"Write one standalone C++20 main using <cassert> assertions and the actual implementation. "
                    "Include the implementation if necessary. The compiler includes the project root and src.",
-        "sysgeth-go":"Use the selected Go package. Define TestStudioRegression(t *testing.T), with "
+        "go":"Use the selected Go package. Define TestStudioRegression(t *testing.T), with "
                       "t.Errorf or t.Fatalf from that test file on mismatched output.",
-        "zksys-rust":"Use one public-API Cargo integration test #[test] fn studio_regression() with assert_eq!.",
-        "pali-ts":"Use a Vitest test named exactly 'studio regression', importing the actual implementation. "
+        "rust":"Use one public-API Cargo integration test #[test] fn studio_regression() with assert_eq!.",
+        "typescript":"Use a Vitest test named exactly 'studio regression', importing the actual implementation. "
                   "Use expect(...).toEqual(...) and deterministic fixtures.",
     }
     return dict(test_pattern=org_native.regression(profile),
@@ -68,8 +68,8 @@ def guidance(profile):
 
 
 def scope(profile):
-    labels={"core-cpp":"C++20 regression and "+profile.get("build","cmake")+" build and tests",
-            "sysgeth-go":"Go package regression, build and tests below the selected path",
-            "zksys-rust":"Cargo integration regression, locked build and crate tests",
-            "pali-ts":"TypeScript type check, Vitest regression and project suite"}
+    labels={"cpp":"C++20 regression and "+profile.get("build","cmake")+" build and tests",
+            "go":"Go package regression, build and tests below the selected path",
+            "rust":"Cargo integration regression, locked build and crate tests",
+            "typescript":"TypeScript type check, Vitest regression and project suite"}
     return labels[profile["profile"]] + " · " + (profile.get("module") or "repository root")

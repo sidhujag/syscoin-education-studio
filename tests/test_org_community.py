@@ -47,7 +47,7 @@ class Community(TestCase):
     def invite(self,user,project=None,**extra):
         if not project:
             extra.update(label="Prueba voluntaria",brief="Usa solo datos públicos.")
-            extra.setdefault("kind","es-zksys")
+            extra.setdefault("kind","general")
         return self.act(self.a,"invite",email=user.email,approved=True,project=project,**extra)[0]["id"]
 
     def member(self,user):
@@ -177,8 +177,6 @@ class Community(TestCase):
         self.invite(self.c,project)
         self.submit(self.b,"join",consent=True,credit="Blue Lantern")
         self.submit(self.c,"join",consent=True)
-        self.submit(self.b,"attempt")
-        self.submit(self.b,"outcome",step="explorer")
         self.submit(self.b,"proposal",body="A short example")
         self.submit(self.b,"question",body="Where is the violet screen?",
                     source="https://github.com/syscoin/syscoin/issues/407")
@@ -191,15 +189,15 @@ class Community(TestCase):
         briefing=cloud_briefing.read(self.s.swarm,now=self.now)
         self.assertIn(q["ticket"],[r["id"] for r in briefing["items"] if r["category"]=="Case"])
         details=cloud_briefing.details(self.s.swarm,f"case:{q['ticket']}",now=self.now)
-        self.assertEqual(details["lead_id"],"community-spanish")
+        self.assertEqual(details["lead_id"],"community")
         self.assertNotIn("violet",str((briefing,details)))
         with store.database(self.path) as db:
             context={}
-            who=store.member(db,"community-spanish")
+            who=store.member(db,"community")
             org_cases.attach(db,who,self.now,context)
             case=context["daily_cases"][0]
             self.assertEqual(case["id"],q["ticket"])
-            self.assertIn("explorer",case["title"])
+            self.assertEqual(case["title"],f"Community question #{q['id']}")
             self.assertNotIn("violet",str(context))
             self.assertEqual(case["status"],"unanswered")
             self.assertEqual(db.execute("SELECT count(*) FROM org_case_threads").fetchone()[0],0)
@@ -236,28 +234,28 @@ class Community(TestCase):
         for i,p in enumerate(self.viewers[:6]):
             project=self.invite(p,project)
             self.submit(p,"join",consent=True,credit=f"Hidden {i}")
-            self.submit(p,"attempt")
+            self.submit(p,"question",body=f"Question {i}")
+            member=self.member(p)
+            post=member["posts"][0]["id"]
+            self.act(self.a,"answer",member,post=post,body="Guidance",approved=True)
             if i<5:
-                self.submit(p,"outcome",step="completed" if i<4 else "network")
-        self.assertEqual(self.metrics()["onboarding_completion"]["missing"],1)
-        self.assertIsNone(self.metrics()["onboarding_completion"]["value"])
-        self.submit(self.viewers[5],"outcome",step="other")
+                self.submit(p,"resolve" if i<4 else "reopen",post=post)
+        self.assertEqual(self.metrics()["question_resolution"]["missing"],1)
+        self.assertIsNone(self.metrics()["question_resolution"]["value"])
+        post=self.member(self.viewers[5])["posts"][0]["id"]
+        self.submit(self.viewers[5],"reopen",post=post)
         self.now+=human.WEEK-1
         with self.assertRaises(store.Conflict):
             self.submit(self.b,"return",confirmed=True)
         self.now+=1
-        complete=self.metrics()["onboarding_completion"]
-        self.assertEqual(complete["value"],4/6)
-        self.assertEqual(complete["first_stops"]["network"],1)
-        self.assertEqual(complete["ended_at"],complete["followup_start"])
-        with self.assertRaises(store.Conflict):
-            self.submit(self.viewers[5],"outcome",step="completed")
         for p in self.viewers[:3]:
             self.submit(p,"return",confirmed=True)
-        self.assertEqual(complete,self.metrics()["onboarding_completion"])
         self.assertEqual(self.metrics()["return_7d"]["missing"],6)
         self.assertIsNone(self.metrics()["return_7d"]["value"])
         self.now+=human.WEEK
+        complete=self.metrics()["question_resolution"]
+        self.assertEqual(complete["value"],4/6)
+        self.assertEqual(complete["ended_at"],complete["followup_end"])
         a=self.metrics()["return_7d"]
         self.assertEqual((a["numerator"],a["denominator"],a["value"]),(3,6,0.5))
         self.assertEqual(a["source"],"community")
@@ -278,17 +276,17 @@ class Community(TestCase):
         self.invite(self.b,baseline=project)
         self.assertEqual(self.read(self.a)[0]["baseline"],project)
 
-    def test_no_credit_for_an_invite_a_login_a_reading_or_an_early_return(self):
+    def test_no_credit_for_an_invite_a_login_or_an_early_return(self):
         self.invite(self.b)
         self.submit(self.b,"join",consent=True)
         with store.database(self.path,write=True) as db:
             db.execute("INSERT INTO org_reactions(member_id,created_at,outcome,previous,result) VALUES(%s,%s,'would_try','','')",
                        ("spanish-examples",self.now))
         with self.assertRaises(ValueError):
-            self.submit(self.b,"attempt",simulated=True)
-        self.assertEqual(self.metrics()["onboarding_completion"]["attempts"],0)
+            self.submit(self.b,"proposal",body="Not a real suggestion",simulated=True)
+        self.assertEqual(self.metrics()["return_7d"]["initial"],0)
         self.now+=human.WEEK-1
-        self.submit(self.b,"attempt")
+        self.submit(self.b,"proposal",body="Try a label.")
         self.now+=1
         with self.assertRaises(store.Conflict):
             self.submit(self.b,"return",confirmed=True)
@@ -298,7 +296,29 @@ class Community(TestCase):
         self.assertEqual(self.metrics()["return_7d"]["numerator"],0)
         self.assertEqual(self.metrics()["return_7d"]["denominator"],1)
         self.assertIsNone(self.metrics()["return_7d"]["value"])
-        self.assertEqual(self.metrics()["onboarding_completion"]["missing"],1)
+
+    def test_retired_domain_presets_and_actions_do_not_create_receipts(self):
+        before=self.empty_state()
+        for kind in ("es-zksys","zksys-build"):
+            with self.assertRaises(ValueError):
+                self.invite(self.b,kind=kind)
+            self.assertEqual(self.empty_state(),before)
+        self.invite(self.b)
+        member=self.member(self.b)
+        with self.assertRaises(ValueError):
+            self.act(self.b,"join",member,consent=True,developer_consent=True)
+        self.submit(self.b,"join",consent=True)
+        member=self.member(self.b)
+        for action,fields in (("attempt",{}),("outcome",{"step":"completed"}),
+                              ("confirm_tutorial",{"scope":"old","confirmed":True}),
+                              ("developer_result",{"receipt":{}})):
+            with self.subTest(action=action),self.assertRaises(ValueError):
+                self.act(self.b,action,member,**fields)
+            self.assertEqual(self.member(self.b),member)
+        self.assertEqual(set(self.metrics()),{"return_7d","question_resolution","repeat_questions"})
+        with store.database(self.path) as db:
+            for table in ("org_developer_plans","org_developer_receipts","org_tutorial_readings"):
+                self.assertFalse(db.table_exists(table))
 
     def test_proposals_owner_feedback_removed_access_and_retry(self):
         self.invite(self.b,kind="general")
@@ -327,14 +347,14 @@ class Community(TestCase):
         self.submit(self.b,"question",body="Old question")
         prepared={}
         with store.database(self.path) as db:
-            org_cases.attach(db,store.member(db,"community-spanish"),self.now,prepared)
+            org_cases.attach(db,store.member(db,"community"),self.now,prepared)
             self.assertTrue(org_cases.current(db,prepared))
         self.submit(self.b,"withdraw")
         self.submit(self.c,"question",body="Different question")
         with store.database(self.path) as db:
             self.assertFalse(org_cases.current(db,prepared))
             fresh={}
-            org_cases.attach(db,store.member(db,"community-spanish"),self.now,fresh)
+            org_cases.attach(db,store.member(db,"community"),self.now,fresh)
             self.assertTrue(org_cases.current(db,fresh))
             self.assertNotEqual(prepared["daily_cases"][0]["title"],fresh["daily_cases"][0]["title"])
 
@@ -412,11 +432,11 @@ class Community(TestCase):
         results=self.metrics()
         self.assertEqual(results["question_resolution"]["value"],3/5)
         self.assertEqual(results["repeat_questions"]["value"],2/5)
-        self.assertEqual(len({r["id"] for r in results.values()}),4)
+        self.assertEqual(len({r["id"] for r in results.values()}),3)
         self.assertNotIn("Private issue",str(results))
         self.assertNotIn("Try this step.",str(results))
-        with self.assertRaises(ValueError):
-            self.invite(self.c,kind="general",baseline=project)
+        self.invite(self.c,kind="general",baseline=project)
+        self.assertEqual(self.read(self.a)[0]["baseline"],project)
 
     def test_private_confirmation_cannot_resolve_or_erase_public_support(self):
         self.invite(self.b)

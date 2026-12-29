@@ -35,8 +35,6 @@ def _cases(field, key, seen):
             sample = [gen.randrange(2) for _ in range(width)]
         else:
             sample = [gen.randint(1,99) for _ in range(width)]
-            if field=="source_words" and i%3==1:
-                sample[1]=0
         shape = tuple(sorted(sample))
         if shape in seen or shape in chosen or len(set(sample))<2:
             continue

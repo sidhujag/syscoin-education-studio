@@ -176,6 +176,18 @@ class Speech(TestCase):
         self.assertNotIn("speech", self.history("DM retention", speakers=["Unknown"]))
         self.assertNotIn("speech", self.history("DM retention", speakers=["Nia"], agent=self.p.agent))
 
+    def test_speaker_selection_can_browse_without_a_search_term(self):
+        lines=["The museum opens tomorrow.", "The artist has arrived."]
+        for line in lines:
+            self.say(("user", line), meeting=True, label="Emilia")
+        self.say(("user", "A different attendee."), meeting=True, label="Blue")
+        for options in ({}, {"query":""}, {"query":"   "}, {"query":"…"}):
+            with self.subTest(options=options):
+                rows=self.history(speakers=["Emilia"], **options)["speech"]
+                self.assertEqual({(r["display_name"], r["text"]) for r in rows},
+                                 {("Emilia",line) for line in lines})
+        self.assertNotIn("speech", self.history(speakers=["Unknown"]))
+
     def test_speaker_scope_preserves_normalized_subject_over_later_question_words(self):
         earlier = "The harbour inspection changed colour."
         later = "What did we say about the parcel?"

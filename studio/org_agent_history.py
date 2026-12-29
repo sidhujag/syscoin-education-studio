@@ -392,8 +392,8 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     # explicitly scoped archive, literal words can break ties (e.g. a
     # channel name) or supply the entire query when no topic remains.
     topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
-    literal_query = client_terms._literal_query(query) if speakers else None
     words=client_terms._words(query)
+    literal_query = client_terms._literal_query(query) if speakers and words else None
     ids=set()
     if topics or literal_query:
         sector = store.member(db, actor)["sector"]

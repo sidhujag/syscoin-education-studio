@@ -91,20 +91,19 @@ def _replaceable(state, reference_hold, successor):
     return state == "active" or reference_hold and successor.get("skill")
 
 
-def _tool_review(scope, item, author, details, state, predecessor, *, review_path=None, board=None):
+def _tool_review(scope, item, author, details, state, predecessor, *, batch=None, board=None):
     db = scope.db
     if state in ("pending", "checked") and "replaces" in details and not predecessor:
         state = "held"
     review = None
     if state in ("pending", "checked", "active"):
         try:
-            review = (methods.status(db, item, author, details, state, review_path=review_path)
-                      if review_path else methods.status(db, item, author, details, state))
+            review = methods.status(db, item, author, details, state, batch=batch)
         except ValueError:
             return "held", None, False
         if details.get("references"):
             try:
-                methods.references(scope, details["references"], board)
+                methods.references(scope, details["references"], board, batch=batch)
             except ValueError:
                 # Keep the approved lineage for a repair. The held release cannot be fetched.
                 return "held", None, state == "active" and details.get("skill")
@@ -152,7 +151,7 @@ def draft_review(db, goal, item, author, seat, target, details, state):
 class Board:
     """Per-transaction scoped index. Tool bodies stay off all list/read paths."""
     def __init__(self, scope, *, opportunities=None, descendants=None, references=False, reference=None,
-                 author=None, formats=None, task_order=False, defer_tasks=False):
+                 author=None, formats=None, task_order=False, defer_tasks=False, _references_complete=False):
         self.scope = scope
         self._defer_tasks = defer_tasks
         # Owner headlines and Work labels need exact current receipt order.
@@ -212,20 +211,20 @@ class Board:
                 SELECT id FROM org_peer_entries WHERE goal=%(goal)s AND kind='evidence'
                 AND target IN (SELECT id FROM outputs))"""
         hidden = []
-        # A read-only Board owns one exact transaction snapshot. Reused
-        # author routes are facts within this read, never cached authority
-        # for a writer, another Board, or a later transaction.
-        review_paths = {}
-        def read_review_path(db, author):
-            if author not in review_paths:
-                review_paths[author] = org_tool_review.path(db, author)
-            return review_paths[author]
-        review_path = read_review_path if scope.db.repeatable_snapshot else None
         # Only opportunities can be reserved. A null key avoids a claim
         # index lookup for every contribution and evidence row in a branch.
-        for row in scope.db.execute(f"""{prefix}SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
+        rows = scope.db.execute(f"""{prefix}SELECT e.*, c.actor claimant,c."grant" claim_grant,c.lease,c.until
                 FROM {source} e LEFT JOIN org_peer_claims c ON c.entry=CASE WHEN e.kind='opportunity' THEN e.id END
-                WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params):
+                WHERE e.goal=%(goal)s {branch} ORDER BY e.id""", params)
+        batch, metadata = None, {}
+        if scope.db.repeatable_snapshot:
+            rows = rows.fetchall()
+            metadata = {r["id"]:json.loads(r["details"]) for r in rows
+                        if r["kind"] == "contribution" and r["audience"] == "studio"}
+            tools = {i:d for i,d in metadata.items() if d.get("format") == "tool"}
+            if tools:
+                batch = methods.ReviewBatch(scope, tools, complete=_references_complete)
+        for row in rows:
             item, author = row["id"], row["actor"]
             circle = json.loads(row["circle"])
             kind, target, state = row["kind"], row["target"], row["state"]
@@ -246,7 +245,7 @@ class Board:
                 elif kind=="evidence":
                     hidden.append(item)
             self.circles[item] = circle
-            d = self.details[item] = json.loads(row["details"])
+            d = self.details[item] = metadata.get(item) or json.loads(row["details"])
             if kind=="opportunity" and not present:
                 self._stale_authors.add(item)
             state = _entry_state(state, present, target, parent)
@@ -254,12 +253,12 @@ class Board:
             if d.get("format")=="tool" and row["audience"]=="studio":
                 prior = "replaces" in d and self._predecessor(d, author, target)
                 state, review, reference_hold = _tool_review(scope, item, author, d, state, prior,
-                                                             review_path=review_path, board=self)
+                                                             batch=batch, board=self)
                 if reference_hold:
                     self._reference_holds.add(item)
                 # Publication changes the shared history. A private review
                 # or its cancellation must not change anyone's assignment.
-                if state!="active" and not methods.published(scope.db,item,d):
+                if state!="active" and not methods.published(scope.db,item,d,batch=batch):
                     if not (scope.owner or scope.actor==author or review and review["awaiting"]==scope.actor):
                         continue
                     self._drafts.add(item)

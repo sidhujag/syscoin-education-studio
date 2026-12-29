@@ -49738,3 +49738,219 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const [width,start,mode,view] of [
+  ...[320,1180].flatMap(width=>[false,true].flatMap(start=>["current","newer focus","unchanged"].map(mode=>[width,start,mode,"Team"]))),
+  ...[320,1180].flatMap(width=>[false,true].map(start=>[width,start,"current","Work"])),
+  [320,false,"deliberate reader","Team"],[1180,true,"deliberate reader","Team"]
+])test("Agent2 shared work launcher transition · "+view+" "+(start?"open":"paused")+" "+mode+" at "+width,async t=>{
+  const {p,ready,open,shared_work,handlers,reads,posts}=await pausedBoard(t);
+  shared_work.enabled=start;
+  await p.setViewportSize({width,height:480});if(view==="Work")await open("/#activity");else await ready();await pauseAfterSetup(p);
+  const paused=p.locator("#work-paused a"),goal=p.locator("#workspace-goal-link"),
+    source=start?goal:paused,destination=start?paused:goal,other=p.locator(view==="Work"?"#work-back":"#team-people");
+  await source.waitFor();await source.scrollIntoViewIfNeeded();
+  await source.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  const state=async(el)=>el.evaluate(e=>{const r=e.getBoundingClientRect(),fragments=[...e.getClientRects()].filter(b=>b.width>0&&b.height>0);
+    return {focused:document.activeElement===e,visible:e.getClientRects().length>0,focusVisible:e.matches(":focus-visible"),
+      tag:document.activeElement.tagName,active:document.activeElement.id||document.activeElement.textContent.slice(0,70),
+      top:r.top,bottom:r.bottom,hit:fragments.length>0&&fragments.every(b=>e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))),scroll:scrollY};});
+  const before=await state(source);assert.ok(before.focused&&before.visible&&before.focusVisible&&before.hit,JSON.stringify(before));
+  const writes=posts.length;const first=await source.elementHandle(),base=handlers.snapshot;
+  let held=false;
+  const started=Promise.withResolvers(),release=Promise.withResolvers();t.after(()=>release.resolve());
+  handlers.snapshot=async()=>{if(!held){held=true;started.resolve();await release.promise;}return base();};
+  const tick=p.clock.fastForward(5200);await started.promise;
+  if(mode==="newer focus"){await other.focus();assert.ok(await other.evaluate(e=>e===document.activeElement));}
+  let chosen;
+  if(mode==="deliberate reader"){
+    await p.mouse.move(width/2,440);await p.mouse.wheel(0,600);await p.clock.runFor(100);
+    await p.waitForFunction(()=>scrollY>200,null,{timeout:3000});
+    chosen=await state(source);assert.ok(chosen.focused&&!chosen.hit&&chosen.bottom<0,JSON.stringify(chosen));
+  }
+  if(mode!=="unchanged"){shared_work.enabled=!start;shared_work.revision++;}
+  release.resolve();await tick;await p.waitForFunction(open=>document.querySelector("#work-paused").hidden===open,shared_work.enabled);
+  await p.clock.runFor(100);
+  const target=mode==="unchanged"?source:mode==="newer focus"?other:destination,after=await state(target);
+  console.log("AGENT2_SHARED_WORK_LAUNCHER",JSON.stringify({width,start,mode,view,before,chosen,after}));
+  assert.ok(posts.slice(writes).every(post=>post.op==="apps"));
+  if(mode==="unchanged")assert.ok(await first.evaluate(e=>e.isConnected&&e===document.activeElement));
+  else assert.ok(!await source.isVisible()&&await destination.isVisible());
+  assert.ok(after.focused&&after.focusVisible,"The current equivalent settings launcher (or deliberate newer focus) must own native keyboard focus");
+  if(mode==="deliberate reader")assert.ok(!after.hit&&after.scroll>200&&after.bottom<0,"A deliberate older reading viewport must not be auto-revealed");
+  else assert.ok(after.hit);
+  if(mode==="current"){
+    assert.ok(after.top>=0&&after.bottom<=480);
+    await p.keyboard.press("Enter");await p.waitForSelector("#shared-goal");
+    assert.equal(await p.inputValue("#shared-goal"),shared_work.goal);
+    assert.ok(posts.slice(writes).every(post=>post.op==="apps"));
+  }
+});
+
+for(const [width,height] of [[320,240],[1180,180]])for(const mode of ["no motion","actual wheel","canceled wheel","newer focus","refocus"])test("Agent2 shared work launcher short reader · "+mode+" at "+width+"x"+height,async t=>{
+ const wheel=["actual wheel","newer focus","refocus"].includes(mode);
+ const {p,open,shared_work,handlers,posts}=await pausedBoard(t);
+ shared_work.enabled=false;
+ await p.setViewportSize({width,height});await open("/#activity");await pauseAfterSetup(p);
+ const source=p.locator("#work-paused a"),target=p.locator("#workspace-goal-link");
+ await source.waitFor();await source.scrollIntoViewIfNeeded();await source.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const state=el=>el.evaluate(e=>{const r=e.getBoundingClientRect();return {focused:document.activeElement===e,y:scrollY,top:r.top,bottom:r.bottom,viewport:innerHeight,active:document.activeElement.id||document.activeElement.tagName,
+  fragments:[...e.getClientRects()].map(r=>({top:r.top,bottom:r.bottom,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))}))};});
+ const before=await state(source);assert.ok(before.focused&&before.top>=0&&before.bottom<=height,JSON.stringify(before));
+ const started=Promise.withResolvers(),release=Promise.withResolvers(),base=handlers.snapshot;let held=false;
+ t.after(()=>release.resolve());handlers.snapshot=async()=>{if(!held){held=true;started.resolve();await release.promise;}return base();};
+ const tick=p.clock.fastForward(5200);await started.promise;
+ if(mode!=="no motion"){
+   if(mode==="canceled wheel")await p.evaluate(()=>document.addEventListener("wheel",e=>{
+     e.preventDefault();window.sharingWheelCanceled=e.isTrusted&&e.defaultPrevented;
+   },{once:true,passive:false}));
+   await p.mouse.move(width/2,height-6);await p.mouse.wheel(0,22);await p.clock.runFor(100);
+   if(wheel)await p.waitForFunction(y=>scrollY>y,before.y,{timeout:4000});
+   else assert.ok(await p.evaluate(()=>window.sharingWheelCanceled));
+ }
+ const chosen=await state(source);assert.ok(wheel?chosen.y>before.y:chosen.y===before.y,JSON.stringify(chosen));assert.ok(chosen.focused&&chosen.top>=0&&chosen.bottom<=height&&chosen.fragments.every(x=>x.hit),JSON.stringify(chosen));
+ const other=p.locator("#work-back");let later;
+ if(mode==="newer focus"||mode==="refocus"){
+   await other.evaluate(e=>e.focus({preventScroll:true}));
+   assert.ok(await other.evaluate(e=>document.activeElement===e));
+   if(mode==="newer focus")later=await state(other);
+   if(mode==="refocus"){
+     await source.evaluate(e=>e.focus({preventScroll:true}));
+     assert.ok(await source.evaluate(e=>document.activeElement===e&&e.matches(":focus-visible")));
+   }
+ }
+ await p.evaluate(()=>{window.launcherReveals=[];const old=Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView=function(...args){launcherReveals.push([this.id||this.tagName,args]);return old.apply(this,args);};});
+ const writes=posts.length;
+ shared_work.enabled=true;shared_work.revision++;release.resolve();await tick;await target.waitFor();await p.clock.runFor(100);
+ const after=await state(target),otherAfter=await state(other),reveals=await p.evaluate(()=>window.launcherReveals);
+ console.log("MODERATE WHEEL",JSON.stringify({width,height,mode,before,chosen,later,after,otherAfter,reveals,posts:posts.slice(writes),url:p.url()}));
+ if(mode==="newer focus"){
+   assert.ok(!after.focused&&otherAfter.focused&&otherAfter.fragments.every(x=>x.hit));
+   // The new focus owns its actual position, not the former launcher's raw scroll.
+   assert.ok(Math.abs(otherAfter.top-later.top)<=1&&Math.abs(otherAfter.bottom-later.bottom)<=1,JSON.stringify({later,otherAfter}));
+ }else assert.ok(after.focused);
+ assert.ok(p.url().endsWith("#activity"));assert.equal(await p.locator("#shared-goal").isVisible(),false);
+ assert.deepEqual(posts.slice(writes),[]);
+ if(mode==="actual wheel"||mode==="newer focus"){
+   assert.deepEqual(reveals,[], "Real newer viewport intent must not trigger explicit reveal even while prior launcher remains entirely visible");
+   if(mode==="actual wheel")assert.equal(after.y,chosen.y);
+ }
+ else assert.ok(after.top>=0&&after.bottom<=height&&after.fragments.every(x=>x.hit));
+});
+
+for(const width of [320,1180])for(const mode of ["success","denied","lost","newer focus"])
+test("Agent2 Resources Check access · "+mode+" retains current owned keyboard route at "+width,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});await p.setViewportSize({width,height:340});
+  const slot=width===320?"runpod":"clore",revision=7;
+  inventory.providers[slot]={configured:true,revision,hint:"••••SYN7"};
+  await p.selectOption("#provider",slot);await p.click("#resource-refresh");
+  const check=p.locator("#compute-check"),status=p.locator("#resource-status"),refresh=p.locator("#resource-refresh"),outside=p.locator("#prefs");
+  await check.waitFor();await check.scrollIntoViewIfNeeded();await check.focus();
+  const before=await resourceRefreshGeometry(check);assert.ok(before.focus&&before.top>=0&&before.bottom<=340&&before.hit,JSON.stringify(before));
+  const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve());
+  handlers.resource=async()=>{started.resolve();await hold.promise;return mode==="lost"?"drop":
+    {...inventory,check:{status:mode==="denied"?"denied":"ok",count:3,more:false}};};
+  const count=reads.filter(op=>op==="resources").length;
+  await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#compute-check:disabled");
+  const parked=await resourceRefreshGeometry(status);
+  if(mode==="newer focus")await outside.focus();
+  hold.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  const message=mode==="lost"?"No confirmation. Refresh before trying again.":mode==="denied"?"denied access":"connected · 3";
+  await p.waitForSelector("#resource-status:has-text('"+message+"')");
+  const target=mode==="lost"?refresh:check,after=await resourceRefreshGeometry(target);
+  const feedback=await resourceRefreshGeometry(status);
+  const focusedBefore=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  if(mode!=="newer focus")await p.keyboard.press("Tab");
+  const tab=await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+  console.log("AGENT2_RESOURCE_CHECK",JSON.stringify({width,mode,before,parked,after,feedback,focusedBefore,tab,message:await status.textContent()}));
+  assert.deepEqual(posts,[{op:"resource",body:{action:"check",slot,revision}}]);
+  assert.equal(reads.filter(op=>op==="resources").length,count);
+  if(mode==="newer focus")assert.equal(focusedBefore,"prefs");
+  else{
+    assert.ok(parked.focus&&parked.hit&&parked.top>=0&&parked.bottom<=340,"Pending check must preserve reachable owned status: "+JSON.stringify(parked));
+    assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=340,"Completed check must preserve reachable current action or safe Refresh: "+JSON.stringify(after));
+    assert.ok(feedback.hit&&feedback.top>=0&&feedback.bottom<=340,"Current result must also be reachable: "+JSON.stringify(feedback));
+    if(mode!=="lost")assert.equal(tab,"compute-show","Continue to the next current provider control");
+  }
+});
+
+for(const [width,height,mode] of [[320,180,"pointer"],[1180,180,"pointer"],[320,340,"wheel success"],[1180,340,"wheel loss"],[320,340,"retry read"],[1180,340,"repeat check"]])
+test("Agent2 Resources Check continuation · "+mode+" at "+width+"×"+height,async t=>{
+  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width,wheel:mode.startsWith("wheel")});await p.setViewportSize({width,height});
+  const slot=width===320?"runpod":"clore",revision=7,lost=mode==="wheel loss"||mode==="retry read";
+  inventory.providers[slot]={configured:true,revision,hint:"••••SYN7"};
+  await p.selectOption("#provider",slot);await p.click("#resource-refresh");
+  const check=p.locator("#compute-check"),status=p.locator("#resource-status"),refresh=p.locator("#resource-refresh");
+  await check.waitFor();await check.scrollIntoViewIfNeeded();await check.focus();
+  const before=await resourceRefreshGeometry(check);assert.ok(before.focus&&before.top>=0&&before.bottom<=height&&before.hit,JSON.stringify(before));
+  const started=Promise.withResolvers(),hold=Promise.withResolvers();t.after(()=>hold.resolve());
+  const receipt=()=>({...inventory,check:{status:"denied",count:0,more:false}});
+  handlers.resource=async()=>{started.resolve();await hold.promise;return lost?"drop":receipt();};
+  const count=reads.filter(op=>op==="resources").length;
+  if(mode==="pointer")await check.click();else await p.keyboard.press("Enter");
+  await started.promise;await p.waitForSelector("#compute-check:disabled");
+  const parked=await resourceRefreshGeometry(status);assert.ok(parked.focus&&parked.hit&&parked.top>=0&&parked.bottom<=height,JSON.stringify(parked));
+  let scrolled;
+  if(mode.startsWith("wheel")){
+    await p.evaluate(()=>{window.checkReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+      if(["compute-check","resource-status","resource-refresh"].includes(this.id))checkReveals.push(this.id);return original.apply(this,args);};});
+    await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-280);
+    await p.waitForFunction(y=>scrollY===y-280,parked.y);await p.waitForTimeout(160);
+    scrolled=await resourceRefreshGeometry(status);assert.ok(scrolled.focus&&scrolled.y===parked.y-280&&!scrolled.hit,JSON.stringify(scrolled));
+  }
+  hold.resolve();await p.waitForSelector("#resource-refresh:enabled");
+  await p.waitForSelector("#resource-status:has-text('"+(lost?"No confirmation. Refresh before trying again.":"denied access")+"')");
+  const target=lost?refresh:check,after=await resourceRefreshGeometry(target),feedback=await resourceRefreshGeometry(status);
+  console.log("AGENT2_RESOURCE_CONTINUATION",JSON.stringify({mode,width,height,before,parked,scrolled,after,feedback}));
+  assert.ok(after.focus);const exact={op:"resource",body:{action:"check",slot,revision}};
+  assert.deepEqual(posts,[exact]);assert.equal(reads.filter(op=>op==="resources").length,count);
+  if(mode.startsWith("wheel")){
+    const max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+    assert.deepEqual(await p.evaluate(()=>checkReveals),[]);assert.ok(Math.abs(after.y-Math.min(scrolled.y,max))<=1,JSON.stringify({scrolled,after,max}));
+  }else{
+    assert.ok(after.hit&&after.top>=0&&after.bottom<=height,JSON.stringify(after));
+    assert.ok(feedback.hit&&feedback.top>=0&&feedback.bottom<=height,JSON.stringify(feedback));
+    if(mode==="retry read"){
+      await p.keyboard.press("Enter");await check.waitFor();await p.waitForSelector("#resource-refresh:enabled");
+      assert.ok(await refresh.evaluate(el=>document.activeElement===el));assert.deepEqual(posts,[exact]);
+      assert.equal(reads.filter(op=>op==="resources").length,count+1);
+    }else if(mode==="repeat check"){
+      handlers.resource=receipt;await p.keyboard.press("Enter");await p.waitForSelector("#compute-check:enabled");
+      assert.deepEqual(posts,[exact,exact]);assert.ok(await check.evaluate(el=>document.activeElement===el));
+      assert.equal(reads.filter(op=>op==="resources").length,count);
+    }
+  }
+});
+
+for(const width of [320,1180])test("History · exact destination binding survives actor retirement at "+width,async t=>{
+ const {p,inventory,posts,handlers}=await resourcesPage(t,{width});
+ inventory.servers.sequencer.configured=true;
+ const channel={provider:"folder",handle:"Education",account_id:"42",revision:1,account_state:"ready",id:null,mode:null,state:null};
+ const data=[{...channel,binding:"a".repeat(64),destination:"First education folder",operator:"eng"},
+   {...channel,binding:"b".repeat(64),destination:"Second education folder",operator:"community"},
+   {...channel,binding:"c".repeat(64),account_id:"43",destination:"Other education folder",operator:"marketing"}];
+ inventory.public={accounts:[],posts:[],questions:[],channels:data};
+ await p.click("#resource-refresh");await p.click("#project-accounts > summary");
+ const rows=p.locator("#project-receipts details");
+ const one=rows.filter({has:p.getByText(/First education folder/, {exact:false})}),two=rows.filter({has:p.getByText(/Second education folder/)}),other=rows.filter({has:p.getByText(/Other education folder/)});
+ await one.locator("summary").click();await one.locator("summary").focus();
+ const initial=await rows.evaluateAll(els=>els.map(e=>({open:e.open,key:e.dataset.channelReceipt,text:e.textContent,active:e.contains(document.activeElement)})));
+ assert.equal(initial.filter(e=>e.open).length,1);
+ const members=handlers.snapshot().members;const index=members.findIndex(m=>m.id==="eng");
+ assert.ok(index>=0);members.splice(index,1);
+ const sync=await p.textContent("#sync"),snapshot=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(16000);await snapshot;
+ await p.waitForFunction(previous=>document.getElementById("sync").textContent!==previous,sync);
+ const prior=await one.elementHandle();
+ await p.clock.fastForward(31000);await p.waitForFunction(el=>!el.isConnected,prior);
+ const after=await rows.evaluateAll(els=>els.map(e=>({open:e.open,key:e.dataset.channelReceipt,text:e.textContent,active:e.contains(document.activeElement)})));
+ console.log("EXACT RECEIPT", JSON.stringify({width,initial,after,posts}));
+ assert.match(await one.innerText(),/By eng/);
+ assert.equal(await other.evaluate(e=>e.open),false);
+ assert.deepEqual(posts,[]);
+ assert.ok(data.every(r=>!after.some(row=>row.text.includes(r.binding))),"Opaque binding must not be displayed");
+ assert.equal(await two.evaluate(e=>e.open),false,"Different original binding must not inherit the opened account's disclosure");
+ assert.equal(await one.evaluate(e=>e.open&&e.querySelector("summary")===document.activeElement),true);
+ assert.equal(new Set(after.map(e=>e.key)).size,3);
+});

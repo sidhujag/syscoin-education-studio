@@ -3828,6 +3828,10 @@ for(const [older,change] of [
   else if(change!=="other page"){
     await button(source,"Publish replacement").click();await field.fill(answer);
   }
+  const shared=r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="shared";
+  // Finish the old chat page’s passive recheck against the replacement.
+  // Otherwise it can see the next server state and mask a cancelled Open.
+  const recheck=chat&&change==="replacement"&&p.waitForResponse(shared);
   first.resolve();await (await request.response()).finished();
   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   if(change==="other page"){
@@ -3846,8 +3850,21 @@ for(const [older,change] of [
   for(const r of queued)await (await r.response()).finished();
   if(change==="replacement"){
     // A genuinely newer read may return to the original question.
-    Object.assign(card,old);
-    await open();await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
+    if(recheck){
+      await (await recheck).finished();
+      const warnings=[],reads=()=>requests.filter(r=>r.action==="shared"),before=reads().length;
+      p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+      await Promise.all([p.waitForEvent("dialog"),open()]);
+      assert.deepEqual(warnings,["Discard unsent private responses?"]);
+      assert.equal(await field.inputValue(),answer);assert.ok(await field.isEditable());
+      assert.equal(reads().length,before);
+      Object.assign(card,old);
+      p.once("dialog",d=>{warnings.push(d.message());return d.accept();});
+      await Promise.all([p.waitForResponse(shared),open()]);
+      assert.deepEqual(warnings,Array(2).fill("Discard unsent private responses?"));
+      assert.deepEqual(reads().slice(before).map(r=>r.events),[[39]]);
+    }else{Object.assign(card,old);await open();}
+    await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
     assert.equal(await field.count(),0);
   }
   assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);

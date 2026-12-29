@@ -158,10 +158,10 @@ def portable(db):
             FROM org_cost_usage LEFT JOIN org_cost_receipts USING(charge_ref) WHERE state!='native'""")
 
 
-def _portable_owners(db, add=None):
+def _fold_portable(rows, add=None):
     """Fold charge ownership once; objective totals are optional."""
     owners = {}
-    for key, kind, actor, ref, charge, price, state, inputs, outputs in portable(db):
+    for key, kind, actor, ref, charge, price, state, inputs, outputs in rows:
         # An invoice can cover several categories. Only a sole member can
         # be assigned its full price, even on a later replay.
         if owners.setdefault(charge, actor) != actor:
@@ -184,7 +184,7 @@ class Ledger:
             for key, count in db.execute("""SELECT objective,count(*) FROM org_cost_outcomes
                                          WHERE withdrawn IS NULL GROUP BY objective"""):
                 self._row(key)["outcomes"] = count
-            self.portable_owners = _portable_owners(db, self.add)
+            self.portable_owners = _fold_portable(portable(db), self.add)
 
     def _row(self, key):
         if (row := self.rows.get(key)) is None:

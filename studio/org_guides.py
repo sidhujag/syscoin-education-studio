@@ -392,13 +392,14 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     browse=query in ("@guides","@guides:mine")
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
-    from . import org_agent_library as library, org_knowledge, guide_sources, client_terms
+    from . import org_agent_library as library, org_knowledge, guide_sources, client_terms, app_discovery
     terms=_tokens(" ".join(client_terms._terms(topic)))
     series=next((name for name,aliases in guide_sources.SERIES if topic.casefold() in aliases),None)
-    # Explicit words include short technical names and symbols. Inflection
-    # is a ranking hint, not an exclusion or a provider-specific vocabulary.
     def search_words(value):
-        return set(client_terms._words(value)) | _tokens(value)
+        # Keep literal spellings for identifiers. Only ordinary discovery
+        # terms get the same inflection handling as tool searches.
+        words=set(client_terms._words(value))
+        return words | {app_discovery._stem(word) for word in client_terms._kept_terms(words)}
     explicit=targeted or not hosted
     # A Find query is explicit even without @guides. Preserve the existing
     # literal symbol spelling; otherwise use the shared query terms, with
@@ -441,7 +442,7 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
             if explicit and not browse:
                 title=explicit_words & search_words(fields[0])
                 details=explicit_words & search_words(fields[1])
-                source=explicit_words & search_words(fields[2])
+                source=explicit_words & search_words(fields[2].split("://",1)[-1])
                 exact=any(key.search(" ".join(fields)) for key in symbols)
                 score=12*len(title)+4*len(details-title)+2*len(source-title-details)+24*exact
             else:

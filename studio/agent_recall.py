@@ -499,15 +499,35 @@ def record_source(db,ident,expected,memo=None):
         return memo.get(("local-record-source",ident))
 
 
+def _exact_reader(db,agent,ids):
+    """Batch exact native records within one read; leave nested sources unchanged."""
+    from . import agent_observation_turn as attention
+    native={key for key in ids if key.partition(":")[0] not in {*attention.SOURCES,"reflection"}}
+    records={}
+    if len(native)>1:
+        try:
+            records={key:_record(key,source,at,parts,meta)
+                     for key,source,at,_,parts,meta in _sources(
+                         db,"",len(native),agent,include_observations=False,include_reflections=False,only=native)}
+        except ValueError:
+            # Preserve each caller's exact-record error handling if an
+            # individual source cannot be interpreted.
+            native.clear()
+    else:
+        native.clear()
+    return lambda key: records.get(key) if key in native else exact_record(db,key,agent)
+
+
 def model_page(db,agent,selector):
     """The selected page/open uses the same SDK history and current sources."""
     selector=selection(selector)
     if not selector["open"]:
         return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"])
     result=dict(items=[],truncated=False)
+    read=_exact_reader(db,agent,selector["open"])
     for ident in selector["open"]:
         try:
-            record=exact_record(db,ident,agent)
+            record=read(ident)
         except ValueError:
             record=None
         if record:
@@ -519,8 +539,7 @@ def model_page(db,agent,selector):
     return result
 
 
-def _page_source_stamp(db,agent,ident):
-    record=exact_record(db,ident,agent)
+def _page_source_stamp(record):
     if record is None:
         raise ValueError("A selected local memory is no longer available.")
     # Retaining an unchanged previously pending observation does not rewrite
@@ -533,8 +552,10 @@ def capture_page(db,agent,selector):
     # Exact opens already returned the full current source. Ranked excerpts
     # still need their original full-source pin in the same transaction.
     view=[_record_stamp(row) for row in found["items"]]
-    stamps=view if selector["open"] else [
-        _page_source_stamp(db,agent,row["id"]) for row in found["items"]]
+    stamps=view
+    if not selector["open"]:
+        read=_exact_reader(db,agent,[row["id"] for row in found["items"]])
+        stamps=[_page_source_stamp(read(row["id"])) for row in found["items"]]
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
@@ -564,16 +585,19 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     if (not isinstance(labels,list) or any(type(k) is not str or k not in _PRESENTATION_LABELS for k in labels)
             or labels!=sorted(set(labels))):
         raise ValueError("Check the original local history presentation.")
-    records={}
+    ids=[]
     for item in pin["rows"]:
         if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
-                or item[0] in records):
+                or item[0] in ids):
             raise ValueError("A selected local memory changed.")
-        record=exact_record(db,item[0],agent)
-        if not record or _record_stamp(record)!=item[1]:
+        ids.append(item[0])
+    read=_exact_reader(db,agent,ids)
+    records={}
+    for ident,stamp in pin["rows"]:
+        record=read(ident)
+        if not record or _record_stamp(record)!=stamp:
             raise ValueError("A selected local memory changed.")
-        records[item[0]]=record
-    ids=list(records)
+        records[ident]=record
     if selector["open"]:
         if [key for key in selector["open"] if key in records]!=ids:
             raise ValueError("Check the original local history selection.")

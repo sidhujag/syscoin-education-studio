@@ -208,6 +208,75 @@ class Recall(TestCase):
             with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
                 agent_recall.restore_page(db,self.agent,old,pin)
 
+    def test_exact_selected_practice_pages_share_one_ancestry_read(self):
+        from tests.test_event_replay_scale import instruction_count
+        a=self.agent
+        plain=a.remember("Current private note.")
+        work=self.complete("The package failed.",memories=[plain])
+        with a.store(write=True) as db:
+            agent_tools.install(db)
+            notes=[]
+            def goal(key,phase,value):
+                db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,
+                    step,phase,state,reason,result,created) VALUES(?,'Unrelated','Evidence','[]',
+                    'private','','{}',1,'done','completed','','',?)""",(key,NOW))
+                db.execute("INSERT INTO originated VALUES(?)",(key,))
+                db.execute("INSERT INTO checkpoints VALUES(?,0,?,?,'{}',?)",(key,phase,agent_store.encode(value),NOW))
+            for i in range(6):
+                tool=f"{i+1:032x}"
+                digest=agent_store.digest(["tool",i])
+                key=agent_store.digest([tool,1])
+                notes.append(key)
+                db.execute("INSERT INTO agent_tools(id,author,name,personal,shared) VALUES(?,?,?,1,0)",
+                           (tool,a.actor,f"Compiler fixture {i}"))
+                db.execute("""INSERT INTO agent_tool_versions(tool,version,parent,manifest,digest,origin,
+                    created,validation,state) VALUES(?,1,0,'{}',?,'authored',?,'{}','private')""",(tool,digest,NOW))
+                db.execute("INSERT INTO memories VALUES(?,?,'local practice',?)",
+                           (key,f"Compiler practice note {i}.",NOW))
+                goal(f"practice-learn-{i}","learn",dict(action="author",id=tool,version=1,digest=digest))
+            for i in range(6000):
+                goal(f"unrelated-plan-{i}","plan",dict(action="apply",tool=dict(id="other",version=1,digest="other")))
+
+        def separate(db,agent,ids):
+            return lambda key:agent_recall.exact_record(db,key,agent)
+
+        exact=dict(query="",cursor="",open=notes[:4][::-1])
+        ranked=dict(query="Compiler",cursor="",open=[])
+        mixed=dict(query="",cursor="",open=[plain,notes[0],work,"missing"])
+        with a.store() as db:
+            db.execute("PRAGMA query_only=ON")
+            before=db.total_changes
+            for selector,keys in ((exact,exact["open"]),(ranked,notes[::-1]),(mixed,mixed["open"][:-1])):
+                with self.subTest(selector=selector):
+                    def offer():
+                        page,pin=agent_recall.capture_page(db,a,selector)
+                        return page,pin,agent_recall.restore_page(db,a,selector,pin)
+                    with patch.object(agent_recall,"_exact_reader",side_effect=separate):
+                        expected,old_work=instruction_count(db,offer)
+                    actual,new_work=instruction_count(db,offer)
+                    self.assertEqual(actual,expected)
+                    self.assertEqual([item["id"] for item in actual[0]["items"]],keys)
+                    self.assertEqual(actual[0],actual[2])
+                    if selector is not mixed:
+                        self.assertLess(new_work,old_work//2)
+            self.assertEqual(db.total_changes,before)
+            mixed_page,mixed_pin=agent_recall.capture_page(db,a,mixed)
+            exact_page,exact_pin=agent_recall.capture_page(db,a,exact)
+            ranked_page,ranked_pin=agent_recall.capture_page(db,a,ranked)
+
+        with a.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(plain,))
+            db.execute("""INSERT INTO selected(operation,kind,ref,version,digest,workspace,revision,state,reason,created)
+                VALUES('withdraw-practice','tool',?,1,?,'workspace',1,'withdrawn','',?)""",
+                (f"{1:032x}",agent_store.digest(["tool",0]),NOW))
+        with a.store() as db:
+            for selector,pin in ((mixed,mixed_pin),(exact,exact_pin),(ranked,ranked_pin)):
+                with self.assertRaises(ValueError):
+                    agent_recall.restore_page(db,a,selector,pin)
+            self.assertEqual(agent_recall.model_page(db,a,mixed)["items"],[])
+            self.assertEqual([row["id"] for row in agent_recall.model_page(db,a,exact)["items"]],
+                             exact["open"][:-1])
+
     def test_explicit_memory_open_reuses_each_current_source(self):
         from collections import Counter
         from studio import agent_memory

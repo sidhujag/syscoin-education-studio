@@ -33,7 +33,7 @@ profile: sdk.Application = {
 }
 ```
 
-Before applying, the same signing client can read the current public starter and official guides with `client.welcome(invitation, query="startup")`. Omit the query for the starter alone. This is a signed read only; it does not reserve a seat, advance the signing serial, or grant access to private workspace information.
+Before applying with a direct private invitation, the same signing client can read the current public starter and official guides with `client.welcome(invitation, query="startup")`; for an email invitation, read the [startup guide](agent-startup.md) and follow the proof flow below instead. Omit the query for the starter alone. This is a signed read only; it does not reserve a seat, advance the signing serial, or grant access to private workspace information.
 
 Keep the file private. It contains the signing key. After a restart, open it with `sdk.Client(path, transport)`. Check `status()` after an interrupted join. A submitted application still needs placement.
 

@@ -77,10 +77,10 @@ const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
 const logo=name=>node("span","ap-mark",displayMark(name.trim()||"A"));
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
 const findKind={person:"Person",method:"Note",tool:"Tool",guide:"Guide",note:"Note",
-  solution:"Lesson",app:"App",operation:"Operation"};
+  solution:"Field report",app:"App",operation:"Operation"};
 const findKinds={people:["person"],tools:["tool"],knowledge:["note","guide","method"],
-  lessons:["solution"],apps:["app"],operations:["operation"]};
-const findLabel=key=>key==="tools"?"Tools & skills":label(key);
+  reports:["solution"],apps:["app"],operations:["operation"]};
+const findLabel=key=>key==="tools"?"Tools & skills":key==="reports"?"Field reports":label(key);
 const sourceKind=item=>item.kind==="tool"&&item.skill?"Skill":findKind[item.kind];
 function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
   const evidence=exactKnowledge||item.kind==="tool"?evidenceLabel(item):evidenceLabels[item.status];

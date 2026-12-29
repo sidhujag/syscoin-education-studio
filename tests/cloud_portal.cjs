@@ -50049,3 +50049,209 @@ test("Agent2 first-run founder held reader · "+mode+" "+width,async t=>{
    assert.equal(reads.filter(op=>op==="assembly").length,1);assert.deepEqual(posts,[]);
  }
 });
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["accepted","conflict","newer focus","reader motion","validation","lost","implicit"])
+test("Agent2 server edit keyboard save outcome "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.locator("#resources,#resources button,#resources input,#resources label,#resources select").evaluateAll(els=>{for(const el of els)el.style.fontSize="2rem";});
+ Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Synthetic server",revision:1,jobs:false,online:false,host:"192.0.2.9",username:"synthetic",unit:"test.service"});
+ await p.locator("#resource-refresh").click();const opener=p.locator('#ssh-open:text-is("Edit server")');
+ await opener.waitFor(); await pauseAfterSetup(p);
+ const started=Promise.withResolvers(),finish=Promise.withResolvers();t.after(()=>finish.resolve());
+ const beforeRead=reads.filter(x=>x==="resources").length;
+ handlers.resource=async data=>{
+   assert.deepEqual(data,{slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false});
+   started.resolve();await finish.promise;
+   if(mode==="conflict")return {status:409,error:"Server changed. Refresh before trying again."};
+   if(mode==="validation")return {status:422,error:"Current server settings refused."};
+   Object.assign(inventory.servers.sequencer,{label:data.label,revision:2});
+   // The synthetic current edit committed, but its response was lost.
+   if(mode==="lost")return "drop";
+   return {...inventory,selected:"sequencer"};
+ };
+ await opener.focus();await p.keyboard.press("Enter");await p.waitForSelector("#ssh-label:focus");
+ await p.locator("#ssh-label").fill("Renamed synthetic server");
+ // Actual keyboard Tab from the final field instead of invoking submit directly.
+ const save=p.locator("#ssh-save");
+ if(mode==="implicit")await p.locator("#ssh-label").focus();
+ else{await p.locator("#ssh-jobs").focus();await p.keyboard.press("Tab");assert.ok(await save.evaluate(el=>el===document.activeElement));}
+ const measure=()=>p.evaluate(()=>{
+   const el=document.activeElement,r=el.getBoundingClientRect(),note=document.querySelector("#resource-status"),n=note.getBoundingClientRect();
+   return {active:el.id||el.tagName,full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1,hit:r.height>0&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),r:[r.top,r.bottom],y:scrollY,status:note.textContent,n:[n.top,n.bottom],view:innerHeight,max:document.scrollingElement.scrollHeight-innerHeight,bodyHidden:document.querySelector("#resource-body").hidden,editorHidden:document.querySelector("#ssh").hidden};
+ });
+ const before=await measure();assert.ok(before.hit&&before.full,JSON.stringify(before));
+ await p.keyboard.press("Enter");await started.promise;
+ await p.clock.runFor(100);const during=await measure();
+ if(mode==="newer focus"){
+   await p.locator("#prefs").focus();await p.keyboard.press("Shift+Tab");
+   assert.notEqual((await measure()).active,"resource-status");
+   await p.evaluate(()=>{window.serverEditorNewer=document.activeElement;});
+ }else if(mode==="reader motion"){
+   const motion=await p.evaluateHandle(()=>{
+     const guard=new AbortController(),options={capture:true,signal:guard.signal};let start=null,end=null,version=0;
+     document.addEventListener("keydown",event=>{if(event.isTrusted&&event.key==="PageUp")start=scrollY;},options);
+     window.addEventListener("scroll",()=>{if(start!==null){end=null;version++;}},options);
+     window.addEventListener("scrollend",()=>{if(start!==null&&start-scrollY>40)end=scrollY;},options);
+     return {settled:()=>end!==null&&scrollY===end?{end,version}:null,clear:()=>guard.abort()};
+   });
+   try{
+     await p.keyboard.press("PageUp");await p.clock.runFor(400);
+     let stable=false;
+     for(let n=0;n<4;n++){
+       await p.waitForFunction(x=>x.settled()!==null,motion);
+       const a=await motion.evaluate(x=>x.settled());await new Promise(resolve=>setTimeout(resolve,100));const b=await motion.evaluate(x=>x.settled());
+       if(a&&b&&a.end===b.end&&a.version===b.version){assert.ok(during.y-b.end>40);stable=true;break;}
+     }
+     assert.ok(stable);
+   }finally{await motion.evaluate(x=>x.clear());await motion.dispose();}
+ }
+ const chosen=await measure();
+ await p.evaluate(()=>{window.serverEditorReveals=[];const scroll=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-status"||this.id==="ssh-open"||this.id==="resource-refresh")serverEditorReveals.push(this.id);return scroll.apply(this,args);};});
+ finish.resolve();
+ await p.waitForSelector(mode==="conflict"||mode==="lost"?"#resource-refresh:enabled":mode==="validation"?"#ssh-save:enabled":"#ssh-open:enabled");
+ await p.clock.runFor(100);
+ const after=await measure(),reveals=await p.evaluate(()=>serverEditorReveals);
+ console.log("SERVER_EDIT_KEYBOARD",JSON.stringify({width,height,mode,before,during,chosen,after,reveals,posts,reads:reads.filter(x=>x==="resources").length-beforeRead}));
+ assert.deepEqual(posts,[{op:"resource",body:{slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false}}]);
+ assert.equal(reads.filter(x=>x==="resources").length-beforeRead,0);
+ assert.equal(after.editorHidden,mode!=="validation");
+ const expectedOutcome={conflict:"Server changed. Refresh before trying again.",validation:"Current server settings refused.",lost:"No confirmation. Refresh before trying again."}[mode]||"SSH login verified. Server saved.";
+ assert.equal(after.status,expectedOutcome);
+ if(mode==="validation")assert.equal(await p.locator("#ssh-label").inputValue(),"Renamed synthetic server");
+ if(mode==="newer focus"){
+   assert.ok(await p.evaluate(()=>document.activeElement===window.serverEditorNewer));assert.equal(after.y,chosen.y);assert.deepEqual(reveals,[]);
+ }
+ else {
+   assert.equal(during.active,"resource-status","A current explicit keyboard Save parks the actual busy receipt.");
+   assert.ok(during.hit&&during.full,JSON.stringify(during));
+   assert.equal(after.active,"resource-status","Current result retains the visible receipt reader rather than restarting global Tab order.");
+   if(mode==="reader motion"){assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));assert.deepEqual(reveals,[]);}
+   else{
+     assert.ok(after.hit&&after.full,JSON.stringify(after));
+     await p.keyboard.press("Tab");
+     const next=await measure();
+     assert.equal(next.active,mode==="conflict"||mode==="lost"?"resource-refresh":mode==="validation"?"ssh-save":"ssh-open",JSON.stringify(next));
+     assert.ok(next.hit&&next.full,JSON.stringify(next));
+     if(mode==="lost"){
+       // Only the user's new explicit Refresh reads the authoritative current
+       // server label; no replay of an uncertain update.
+       await p.keyboard.press("Enter");await p.waitForSelector('#server option:text-is("Renamed synthetic server")',{state:"attached"});
+       assert.equal(await p.locator("#server").inputValue(),"sequencer");assert.equal(posts.length,1);
+       assert.equal(reads.filter(x=>x==="resources").length-beforeRead,1);
+     }
+   }
+ }
+});
+
+
+for(const [width,height] of [[320,240],[1180,340]])for(const newer of [false,true])
+test("Maintainability settled server receipt during passive refusal "+width+" "+(newer?"newer":"owned"),async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.locator("#resources,#resources button,#resources input,#resources label,#resources select").evaluateAll(els=>{for(const el of els)el.style.fontSize="2rem";});
+ Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Synthetic server",revision:1,jobs:false,online:false,host:"192.0.2.9",username:"synthetic",unit:"test.service"});
+ await p.locator("#resource-refresh").click();
+ const opener=p.locator('#ssh-open:text-is("Edit server")');
+ await opener.waitFor();await pauseAfterSetup(p);
+ const expected={slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false};
+ handlers.resource=data=>{assert.deepEqual(data,expected);
+   Object.assign(inventory.servers.sequencer,{label:data.label,revision:2});return {...inventory,selected:"sequencer"};
+ };
+ await opener.focus();await p.keyboard.press("Enter");await p.waitForSelector("#ssh-label:focus");
+ await p.locator("#ssh-label").fill(expected.label);
+ await p.locator("#ssh-jobs").focus();await p.keyboard.press("Tab");await p.keyboard.press("Enter");
+ const status=p.locator("#resource-status");await p.getByText("SSH login verified. Server saved.",{exact:true}).waitFor();
+ await p.locator("#ssh-open:enabled").waitFor();
+ const state=()=>p.evaluate(()=>{
+   const a=document.activeElement,s=document.querySelector("#resource-status"),r=s.getBoundingClientRect();
+   return {active:a.id||a.tagName,summary:a===document.querySelector("#resources > summary"),inside:document.querySelector("#resources").contains(a),
+     status:s.textContent,full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1,hit:s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight};
+ });
+ await p.clock.runFor(100);
+ const settled=await state();assert.ok(settled.active==="resource-status"&&settled.full&&settled.hit,JSON.stringify(settled));
+ const before=reads.filter(x=>x==="resources").length,started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
+ handlers.resources=async()=>{started.resolve();await done.promise;return {status:503,error:"Synthetic report unavailable"};};
+ await p.clock.fastForward(31000);await started.promise;
+ const during=await state();assert.equal(during.active,"resource-status");
+ if(newer){
+   await p.keyboard.press("Shift+Tab");assert.ok((await state()).summary);
+   await p.clock.runFor(100);await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ const chosen=await state();
+ await p.evaluate(()=>{window.passiveServerReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-status"||this.id==="resource-refresh")passiveServerReveals.push(this.id);return original.apply(this,args);};});
+ done.resolve();await p.waitForSelector("#resource-body",{state:"hidden"});await p.waitForSelector("#resource-refresh:enabled");await p.clock.runFor(100);
+ const after=await state(),reveals=await p.evaluate(()=>passiveServerReveals);
+ console.log("INDEPENDENT_SERVER_PASSIVE_RECEIPT",JSON.stringify({width,newer,settled,during,chosen,after,reveals,reads:reads.filter(x=>x==="resources").length-before,posts:posts.length}));
+ assert.equal(after.status,"Synthetic report unavailable");
+ assert.deepEqual(posts,[{op:"resource",body:expected}]);assert.equal(reads.filter(x=>x==="resources").length-before,1);
+ if(newer){
+   assert.ok(after.summary);assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1);assert.deepEqual(reveals,[]);
+ }else{
+   assert.ok(after.active==="resource-status"||after.active==="resource-refresh","Current settled reader must remain at its actual refusal or visible retry, not BODY.");
+   assert.ok(after.full&&after.hit);
+ }
+});
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["motion refusal","healthy"])
+test("Agent2 settled server receipt during passive report "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
+ await p.setViewportSize({width,height});
+ await p.locator("#resources,#resources button,#resources input,#resources label,#resources select").evaluateAll(els=>{for(const el of els)el.style.fontSize="2rem";});
+ Object.assign(inventory.servers.sequencer,{mode:"ssh",configured:true,label:"Synthetic server",revision:1,jobs:false,online:false,host:"192.0.2.9",username:"synthetic",unit:"test.service"});
+ await p.locator("#resource-refresh").click();const opener=p.locator('#ssh-open:text-is("Edit server")');
+ await opener.waitFor();await pauseAfterSetup(p);
+ const expected={slot:"sequencer",revision:1,action:"update",unit:"test.service",label:"Renamed synthetic server",jobs:false};
+ handlers.resource=data=>{assert.deepEqual(data,expected);Object.assign(inventory.servers.sequencer,{label:data.label,revision:2});return {...inventory,selected:"sequencer"};};
+ await opener.focus();await p.keyboard.press("Enter");await p.waitForSelector("#ssh-label:focus");
+ await p.locator("#ssh-label").fill(expected.label);await p.keyboard.press("Enter");
+ const status=p.locator("#resource-status");await p.getByText("SSH login verified. Server saved.",{exact:true}).waitFor();
+ await p.locator("#ssh-open:enabled").waitFor();await p.clock.runFor(100);
+ const identity=await status.elementHandle();
+ const state=()=>identity.evaluate(s=>{const r=s.getBoundingClientRect();return {
+   owned:s===document.activeElement,connected:s.isConnected,text:s.textContent,y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
+   full:r.height>0&&r.top>=-1&&r.bottom<=innerHeight+1,hit:s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await state();assert.ok(before.owned&&before.full&&before.hit,JSON.stringify(before));
+ const count=reads.filter(x=>x==="resources").length,started=Promise.withResolvers(),done=Promise.withResolvers();t.after(()=>done.resolve());
+ handlers.resources=async()=>{started.resolve();await done.promise;
+   if(mode==="motion refusal")return {status:503,error:"Synthetic report unavailable"};
+   Object.assign(inventory.servers.sequencer,{hostname:"Synthetic current host",last_seen:now,online:true});return inventory;
+ };
+ await p.clock.fastForward(31000);await started.promise;
+ const during=await state();assert.ok(during.owned&&during.full&&during.hit,JSON.stringify(during));
+ if(mode==="motion refusal"){
+   // A real native PageUp while this same current receipt is focused. The
+   // virtual app clock is paused, so require a directional native end and
+   // two stable host observations before releasing the held report.
+   const motion=await p.evaluateHandle(()=>{
+     const guard=new AbortController(),options={capture:true,signal:guard.signal};let start=null,end=null,version=0;
+     document.addEventListener("keydown",event=>{if(event.isTrusted&&event.key==="PageUp")start=scrollY;},options);
+     window.addEventListener("scroll",()=>{if(start!==null){end=null;version++;}},options);
+     window.addEventListener("scrollend",()=>{if(start!==null&&start-scrollY>40)end=scrollY;},options);
+     return {settled:()=>end!==null&&scrollY===end?{end,version}:null,clear:()=>guard.abort()};
+   });
+   try{
+     await p.keyboard.press("PageUp");await p.clock.runFor(400);let stable=false;
+     for(let n=0;n<4;n++){
+       await p.waitForFunction(x=>x.settled()!==null,motion);const a=await motion.evaluate(x=>x.settled());
+       await new Promise(resolve=>setTimeout(resolve,100));const b=await motion.evaluate(x=>x.settled());
+       if(a&&b&&a.end===b.end&&a.version===b.version){assert.ok(during.y-b.end>40);stable=true;break;}
+     }
+     assert.ok(stable);
+   }finally{await motion.evaluate(x=>x.clear());await motion.dispose();}
+ }
+ const chosen=await state();assert.ok(chosen.owned);
+ await p.evaluate(()=>{window.passiveServerReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-status"||this.id==="resource-refresh")passiveServerReveals.push(this.id);return original.apply(this,args);};});
+ done.resolve();
+ if(mode==="motion refusal")await p.waitForSelector("#resource-body",{state:"hidden"});
+ else await p.waitForSelector("#server-state:has-text('Synthetic current host')");
+ await p.waitForSelector("#resource-refresh:enabled");await p.clock.runFor(100);
+ const after=await state(),reveals=await p.evaluate(()=>passiveServerReveals);
+ console.log("AGENT2_SERVER_PASSIVE_REPORT",JSON.stringify({width,mode,before,during,chosen,after,reveals,reads:reads.filter(x=>x==="resources").length-count,posts:posts.length}));
+ assert.equal(reads.filter(x=>x==="resources").length-count,1);assert.deepEqual(posts,[{op:"resource",body:expected}]);
+ assert.ok(after.owned&&after.connected,JSON.stringify(after));assert.deepEqual(reveals,[]);
+ if(mode==="motion refusal"){
+   assert.equal(after.text,"Synthetic report unavailable");
+   assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
+ }else assert.equal(after.text,before.text);
+});

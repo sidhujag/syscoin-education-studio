@@ -601,17 +601,18 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     // card. Leave only that owned, unambiguous card physically connected.
     const reading=(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
       row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
-    const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
+    const key=rowKeys.get(reading),candidate=key&&
       prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
+    let anchor=renderedContext===context?candidate:null;
     // Keep an exact visible selection at its reader-chosen position when the
     // retained card is reordered. Layout may already have anchored it.
-    const range=anchor&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
-      !selection.isCollapsed&&anchor.contains(selection.anchorNode)&&anchor.contains(selection.focusNode)?
+    const range=candidate&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
+      !selection.isCollapsed&&candidate.contains(selection.anchorNode)&&candidate.contains(selection.focusNode)?
       selection.getRangeAt(0):null;
-    const placement=range&&elementPlacement(anchor),fragments=range&&Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
+    const placement=range&&elementPlacement(candidate),fragments=range&&Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
     const fragment=placement?fragments.findIndex(r=>
       r.top>=placement.clip.top&&r.bottom<=placement.clip.bottom&&r.left>=placement.clip.left&&r.right<=placement.clip.right&&
-      anchor.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))):-1;
+      candidate.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))):-1;
     const selected=fragment>=0?{top:fragments[fragment].top,start:range.startContainer,end:range.endContainer,
       from:range.startOffset,to:range.endOffset}:null;
     function action(label,decision,item,cls){
@@ -623,6 +624,12 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     panel.hidden=false;
     const heading=node("summary","","Earlier research assignments"+(review?" · "+review+" awaiting review":""));
     heading.dataset.action="heading";const desired=[heading];
+    function appendRow(row,identity){
+      // The registry may change another card without changing this exact
+      // reader's evidence or controls. Compare the freshly rendered row.
+      if(!anchor&&candidate&&identity===key&&candidate.isEqualNode(row))anchor=candidate;
+      desired.push(anchor&&identity===key?anchor:row);
+    }
     for(const {item,author,reviewer,key:identity} of entries){
       if(anchor&&identity===key){desired.push(anchor);continue;}
       const row=node("article","initiative"),buttons=node("div","buttons");
@@ -632,14 +639,14 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       if(item.decision==="verify"){
         row.append(node("small","needed","Past work #"+item.job+" · Confirm the original requirements to check credit."),
           action("Review earlier evidence","verify",item));
-        desired.push(row);
+        appendRow(row,identity);
         continue;
       }
       if(outdated.has(item.scope_id)){
         const retry=button("Refresh assignments",()=>refresh());
         retry.dataset.action="refresh-"+item.scope_id;
         row.append(node("small","","Assignment changed. Refresh to see the latest version."),retry);
-        desired.push(row);
+        appendRow(row,identity);
         continue;
       }
       if(item.decision==="unavailable"){
@@ -656,7 +663,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         buttons.append(action("Amend scope","amend",item));
       }
       buttons.append(action("Close assignment","decline",item));
-      row.append(buttons);desired.push(row);
+      row.append(buttons);appendRow(row,identity);
     }
     if(anchor){
       for(const child of [...panel.children])if(child!==anchor)child.remove();
@@ -665,7 +672,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     }else{
       panel.replaceChildren();for(const row of desired)panel.append(row);
     }
-    if(selected&&document.hasFocus()&&document.activeElement===active&&anchor.isConnected&&
+    if(selected&&document.hasFocus()&&document.activeElement===active&&anchor?.isConnected&&
        selection.rangeCount===1&&selection.getRangeAt(0)===range&&
        range.startContainer===selected.start&&range.endContainer===selected.end&&
        range.startOffset===selected.from&&range.endOffset===selected.to){

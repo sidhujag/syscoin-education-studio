@@ -1057,7 +1057,11 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         if not selector["open"]:
             _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]
-    if len(agent_store.encode(result).encode())>_BUDGET or ("view" in pin and
+    # A pinned observation can become considered between capture and replay.
+    # JSON false costs one byte more than true. Preserve the exact selected
+    # range without relaxing the budget for any new page or source text.
+    growth=sum(row.get("pending") is False for row in result["items"]) if "view" in pin else 0
+    if len(agent_store.encode(result).encode())>_BUDGET+growth or ("view" in pin and
             agent_store.digest([_record_stamp(row) for row in result["items"]])!=pin["view"]):
         raise ValueError("A selected local memory changed.")
     return result

@@ -1,9 +1,11 @@
 """Provider-backed mail reads with the ordinary worker, SQLite and a fake mailbox."""
+import json
+import os
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio.agent import Agent
-from studio import agent_recall, client_agentmail
+from studio import agent_inference, agent_iterative, agent_recall, agent_store, client_agentmail
 from tests import test_agent_mail_one_brain as mail
 from tests.borrowed_fixture import setup_fixture
 
@@ -60,6 +62,56 @@ class MailLinks(TestCase):
             self.agent.consume_observations([self.ident],retain=False)
             with self.assertRaises(ValueError):
                 self.agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
+
+    def test_reclassified_full_page_replays_only_the_original_selection(self):
+        selector=dict(query="",cursor="",open=[self.ident,self.agent.remember("Travel.")])
+        with self.agent.store() as db:
+            page=agent_recall.model_page(db,self.agent,selector)
+        free=9000-len(agent_store.encode(page).encode())
+        selector["open"][1]=self.agent.remember("Travel."+"."*free)
+        with self.agent.store() as db:
+            before,pin=agent_recall.capture_page(db,self.agent,selector)
+            self.assertEqual(len(agent_store.encode(before).encode()),9000)
+        with patch.dict(self.box.native,labels=["received","spam"]):
+            self.agent.mailbox.read(purpose=mail.PURPOSE)
+        cold=Agent(self.agent.path)
+        with cold.store() as db:
+            after=agent_recall.restore_page(db,cold,selector,pin)
+            self.assertEqual(after,dict(before,items=[dict(before["items"][0],pending=False),before["items"][1]]))
+            fresh=agent_recall.model_page(db,cold,selector)
+            self.assertLessEqual(len(agent_store.encode(fresh).encode()),9000)
+
+    def test_reclassified_history_keeps_paid_choice_through_dispatch_and_restart(self):
+        route="openai:private-history-fixture"
+        self.enterContext(patch.dict(os.environ,HISTORY_OFFER_KEY="synthetic-fixture-only"))
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=route,private=True,calls=10,payer="own",
+                key_env="HISTORY_OFFER_KEY",budget_micros=100000,input_rate=1000,output_rate=1000,efforts=["low"])
+        self.agent.prefer(route)
+        self.agent.continuation(dict(route=route,effort="low",steps=2,budget_micros=100000,
+                                     observation_sources=["personal_mail"],observation_wake=True))
+        goal=self.agent.goal("Review the build.")
+        selector=dict(query="",cursor="",open=[self.ident])
+        def choose(route,prompt,**kw):
+            kw["before_post"]()
+            return json.dumps(dict(action="reconsider",text=selector,next="keep",reflection=mail.lesson("",""))),(40,12)
+        with patch.object(mail.agent_models,"complete",side_effect=choose):
+            self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
+        def answer(route,prompt,**kw):
+            item,=[v["record"] for v in json.loads(prompt)["your_memory"]["reminders"] if v.get("kind")=="history"]
+            self.assertEqual(item["id"],self.ident)
+            with patch.dict(self.box.native,labels=["received","trash"]):
+                self.agent.mailbox.read(purpose=mail.PURPOSE)
+            kw["before_post"]()
+            return json.dumps(dict(action="answer",text="Reviewed.",next="keep",reflection=mail.lesson("",""))),(40,12)
+        with patch.object(mail.agent_models,"complete",side_effect=answer) as model:
+            with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("After inference")):
+                with self.assertRaisesRegex(RuntimeError,"After inference"):
+                    self.agent.run(goal=goal,steps=1)
+            result=Agent(self.agent.path).run(goal=goal,steps=1)
+            self.assertEqual((result["state"],result["text"]),("completed","Reviewed."))
+            model.assert_called_once()
+        self.assertFalse(self.box.sent)
 
     def test_current_permission_and_exact_item_are_required_through_response(self):
         def read(*args,**kwargs):

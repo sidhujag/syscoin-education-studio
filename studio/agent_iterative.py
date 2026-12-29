@@ -846,7 +846,8 @@ class Iterative(agent_local.Personal):
                         # The original private page, not a new top match, is
                         # the input to this already-reserved decision. Older
                         # offers keep their original source digest fence.
-                        memory_page_pin=json.loads(saved["offer"]).get("history_page")
+                        original=json.loads(saved["offer"])
+                        memory_page_pin=original.get("history_page")
                         if memory_page_pin is not None:
                             receipt=(ai.receipt(db,self.agent.actor,step.key) if
                                      isinstance(memory_page_pin,dict) and "view" not in memory_page_pin else None)
@@ -855,6 +856,12 @@ class Iterative(agent_local.Personal):
                             # match this exact projection before using it.
                             memory_page=agent_recall.restore_page(db,self.agent,lookup,memory_page_pin,
                                 legacy_offer=bool(receipt and receipt["state"]=="completed"))
+                            # Replay the historical label seen at selection. The
+                            # current source, permissions and full digest still
+                            # have to match. This cannot reopen a live action.
+                            for item in memory_page["items"]:
+                                if item.get("pending") is False and item["id"] in original.get("history_pending",()):
+                                    item["pending"]=True
                         else:
                             memory_page=agent_recall.model_page(db,self.agent,lookup)
                     else:
@@ -941,6 +948,9 @@ class Iterative(agent_local.Personal):
                          source=digest(material), step=row["step"])
             if memory_page_pin is not None:
                 offer["history_page"]=memory_page_pin
+                if isinstance(memory_page_pin,dict) and "view" in memory_page_pin:
+                    if pending:=[item["id"] for item in memory_page["items"] if item.get("pending")]:
+                        offer["history_pending"]=pending
             if standing:
                 offer["pause"] = not config.get("local_attention") and remaining >= (3 if public else 2)
             if local_pin:

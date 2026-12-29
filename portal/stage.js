@@ -151,7 +151,9 @@ function view(picture,name){
     const x=e.detail?(e.clientX-r.left-r.width/2)/(16*scale):0;
     const y=e.detail?(e.clientY-r.top-r.height/2)/(9*scale):0;
     zoom.ariaPressed=String(!fit);
-    port.scrollLeft=fit?0:(.5+x)*zoom.offsetWidth-port.clientWidth/2;
+    // x is physical image-relative; RTL scrollLeft starts at the right edge.
+    const origin=getComputedStyle(port).direction==="rtl"?port.scrollWidth-port.clientWidth:0;
+    port.scrollLeft=fit?0:(.5+x)*zoom.offsetWidth-port.clientWidth/2-origin;
     port.scrollTop=fit?0:(.5+y)*zoom.offsetHeight-port.clientHeight/2;
   };
   return port;

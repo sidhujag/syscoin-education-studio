@@ -552,9 +552,10 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     };
     document.body.append(modal);modal.showModal();
   }
-  function restore(key){
+  function restore(key,identity){
     const action=Array.from(panel.querySelectorAll("button")).find(b=>b.dataset.action===key);
-    (action||panel.querySelector("summary"))?.focus({preventScroll:true});
+    const same=action&&(identity===undefined||boardIdentity(action)===identity);
+    (same?action:panel.querySelector("summary"))?.focus({preventScroll:true});
   }
   function draw(items,names=benchmarks,measurements=registry){
     if(!items?.length){
@@ -605,7 +606,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
     // A fresh card can still offer the same action. Remember its reader
     // independently of whether the old evidence can stay on screen.
-    const owner=boardIdentity(focusedBoardAction()),readerMoved=owner&&boardMoved(active);
+    const previous=focusedBoardAction(),owner=boardIdentity(previous),readerMoved=owner&&boardMoved(active);
     const focusAt=owner&&!readerMoved&&document.hasFocus()&&active.matches(":focus-visible:not(:active)")?
       elementPlacement(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
@@ -694,7 +695,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       }
     }
     const retired=focused&&!active.isConnected&&document.activeElement===document.body;
-    if(retired)restore(focused);
+    if(retired)restore(focused,previous?owner??null:undefined);
     const current=focusedBoardAction();
     if(owner&&(retired||current===active)&&boardIdentity(current)===owner){
       // Only our own restoration inherits motion. Layout may already

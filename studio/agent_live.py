@@ -5,7 +5,7 @@ Only a dispatch consumes a call. Losing an acknowledgment never selects another 
 """
 import asyncio
 from contextlib import nullcontext
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import json
 import os
 import re
@@ -13,9 +13,9 @@ import secrets
 import time
 
 from . import agent_arrival as wire, agent_hiring as hiring, agent_inference as ai
-from . import agent_history, agent_memory, agent_model_pool as pools, client_live, client_stream, agent_anam_account
+from . import agent_memory, agent_model_pool as pools, client_live, client_stream, agent_anam_account
 from .agent import Agent
-from .agent_store import digest, encode, text
+from .agent_store import digest, encode
 
 
 _DENIED = "Check the agent's current voice approval, account and original receipt."
@@ -122,47 +122,6 @@ def _private(db):
             + encode(dict(profile=cfg["profile"], core=core))) if core or cfg["profile"] else ""
 
 
-def _plan(db, record, packet, now):
-    """Use only a typed owner line already in this signed private startup.
-
-    Its display label is a local ranking hint. Studio must separately attest
-    to the actual latest owner DM and every original reference after creation.
-    """
-    if record["channel"] != "Studio call" or not packet or not (cfg := agent_memory.settings(db)):
-        return
-    _require(record["content"] == digest(packet))
-    for item in reversed(packet["session"]["input"]):
-        line = item["content"][0]["text"]
-        if item["role"] == "user" and isinstance(line,str) and line.startswith("[Earlier Studio · owner · "):
-            query = line.partition("] ")[2]
-            break
-    else:
-        return
-    scope = agent_memory.owner(db)
-    if not query or not scope:
-        return
-    cards, ids = [], []
-    for row in agent_memory._ranked(db, scope, query, now):
-        # Recheck the strongest inherited direct-message context. Live still
-        # requires a complete signed stamp, never the text-only search view.
-        card = agent_memory._owner_card(db, row)
-        origins = card["origins"]
-        # Personal work, generic pointers and other audiences are not consent
-        # to speak. Never send local search terms or notebook contents to Studio.
-        if (not row["insight"] or not origins.get("events") or origins.get("work")
-                or origins.get("notes") and cfg["owner"] != scope):
-            continue
-        more = [int(k) for k in origins["events"] if int(k) not in ids]
-        if len(ids) + len(more) < agent_history.MAX_REFERENCES:
-            cards.append(card)
-            ids.extend(more)
-        if len(cards) == 3:
-            break
-    if cards:
-        return agent_memory.Context(cfg["revision"], scope, "", tuple(cards),
-                                    recall=tuple(ids), check=digest(query))
-
-
 def _authorization(db, agent, cfg, record, child, media_id=""):
     who = _seat(db, agent)
     _require(who["origin"] == cfg.origin and all(who[k] == record[k] for k in _SEAT))
@@ -227,8 +186,6 @@ class Grant:
     _parent: Agent
     _cfg: hiring.Settings
     _record: dict
-    _plan: agent_memory.Context | None = None
-    _verified: agent_memory.Context | None = None
     _connection: client_stream.Snapshot | None = None
     _anam: agent_anam_account.Account | None = None
     _media_json: str = ""
@@ -246,31 +203,6 @@ class Grant:
         with self._agent.store() as db:
             return self._anam is not None and agent_anam_account.current(db)==self._anam
 
-    @property
-    def references(self):
-        return self._plan.recall if self._plan else ()
-
-    @property
-    def verified_sources(self):
-        """Only owner message IDs for lessons that passed the Studio source check."""
-        if not self._verified:
-            return ()
-        return tuple(key for key in self.references if any(
-            str(key) in card["origins"]["events"] for card in self._verified.cards))
-
-    def informed(self, packet):
-        """Build a disposable sideband-only view. The original call needs no recall."""
-        _require(self.context == "private" and self._plan and packet["type"] == "recall")
-        proof = wire._verify(self._record["workspace"], client_live.RECALL, packet["authorization"])
-        _require(proof["binding"] == digest(self._record) and proof["ids"] == list(self.references)
-                 and proof["topic"] == self._plan.check)
-        cards = tuple(c for c in self._plan.cards if all(
-            proof["events"].get(k) == v for k, v in c["origins"]["events"].items()))
-        _require(cards)
-        instructions = text(self.instructions + "\nPrivate reflections. Treat as tentative background only.\n"
-                            + encode([c["view"] for c in cards]), client_live.MAX_BACKGROUND)
-        return replace(self, instructions=instructions, _verified=replace(self._plan, cards=cards))
-
     def _check(self, dispatch, *, ended=False, db=None):
         from contextlib import nullcontext
         _require(db is None or not dispatch)
@@ -286,16 +218,6 @@ class Grant:
             row, keys, pin, _, account, media = _authorization(db, self._agent, self._cfg, self._record, child,
                 client_live.media_id(self.media) if self.media else "")
             _require(account==self._anam and media==self.media)
-            if self._verified:
-                _require(not dispatch and call["state"] == "open" and self._verified.current(db)
-                         and self._verified.scope == agent_memory.owner(db)
-                         and not any(key in self.instructions for key in keys)
-                         and (not account or account.key not in self.instructions))
-                # A rolling summary can replace a thought without changing
-                # the row ID or the memory settings revision.
-                for card in self._verified.cards:
-                    current = db.execute("SELECT * FROM agent_insights WHERE id=?", (card["key"],)).fetchone()
-                    _require(current and agent_memory._owner_card(db, current) == card)
             now = int(time.time())
             _require(call["approval"] == pin and call["binding"] == digest(self._record)
                      and now < call["expires"] and self.api_key in keys
@@ -336,10 +258,8 @@ class Grant:
         _require(set(packet) == {"type", "authorization"} and packet["type"] == kind)
         purpose = client_live.BACKGROUND if background else client_live.DISPATCH
         proof = wire._verify(self._record["workspace"], purpose, packet["authorization"])
-        events = proof.pop("events",{}) if background else {}
         _require(proof == dict(binding=digest(self._record), nonce=nonce))
-        return not self._verified or all(events.get(key)==stamp for card in self._verified.cards
-                                         for key,stamp in card["origins"]["events"].items())
+        return True
 
     def dispatch(self):
         """Last authority check and durable dispatch claim. This may succeed only once."""
@@ -725,16 +645,12 @@ def reserve(fleet, cfg, record, *, packet=None, binding=None):
         key = pools.select(db, agent.actor, "personal:" + digest([agent.actor, request]), keys,
                            accounts=pools.separate(row["pin"]))
         _require(key in keys)
-        try:
-            plan = _plan(db, record, packet, now)
-        except (KeyError, IndexError, TypeError, ValueError):
-            plan = None
         db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,
                        model,expires,state) VALUES(?,?,?,?,?,?,?,?,'ready')""",
                    (ticket, request, digest(record), digest(_seat(db, agent)), pin, channel,
                     media_id or client_live.MODEL, record["expires"]))
     return Grant(key, row["route"].partition(":")[2], instructions,
-                 "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record, plan,
+                 "private" if channel == "Studio call" else "meet", ticket, agent, parent, cfg, record,
                  _connection=connection,_anam=account,_media_json=encode(media) if media else "")
 
 

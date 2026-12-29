@@ -1,12 +1,9 @@
 """Real signed owner DM and private call over framed pipes, with both providers simulated."""
-from contextlib import nullcontext
-import json
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from studio import agent_arrival as wire, agent_live, agent_live_sdk, agent_memory, agent_models, cloud_voice
+from studio import agent_arrival as wire, agent_live, agent_live_command, agent_live_sdk, agent_memory, agent_models, cloud_voice
 from studio import cloud_operator_live as gateway, org_arrivals, org_shared_work, org_store, organization
 from studio.agent_store import digest
 from tests import test_agent_hiring as hiring, test_agent_memory_mail as mail, test_live_connection as voice
@@ -117,14 +114,40 @@ class Recall(TestCase):
                 with self.subTest(ids=ids), self.assertRaises(ValueError):
                     gateway._witness(db,self.call.clock,"coordinator",ids)
 
+    def owner_label(self):
+        return dict(type="message",role="user",content=[dict(type="input_text",
+            text="[Earlier Studio · owner · today] compiler")])
+
+    def test_private_call_does_not_use_display_text_to_select_a_reflection(self):
+        self.teach()
+        setup=cloud_voice.setup
+        def labelled(*args,**kwargs):
+            profile=setup(*args,**kwargs)
+            profile["input"].append(self.owner_label())
+            return profile
+        with patch.object(cloud_voice,"setup",side_effect=labelled), \
+                patch.object(agent_memory,"_ranked",wraps=agent_memory._ranked) as ranked:
+            self.assertIn(self.call.secret,self.private_start())
+        ranked.assert_not_called()
+        self.assertIn(self.owner_label(),self.call.sdk.create.call_args.kwargs["session"]["input"])
+
     def test_meet_has_no_private_selection_even_when_given_owner_text(self):
         self.teach()
-        packet=dict(session=dict(input=[dict(role="user",content=[dict(
-            text="[Earlier Studio · owner · today] compiler")])]))
         with self.f.agent.store() as db:
             self.assertIsNotNone(agent_memory.settings(db))
-            self.assertIsNone(agent_live._plan(db,dict(channel="Meet",content=digest(packet)),
-                                               packet,self.call.clock))
+            seat=agent_live._seat(db,self.f.agent)
+        with self.f.db() as db:
+            profile=cloud_voice.setup(db,org_store.member(db,seat["member"]),self.call.clock,"",shared=True)
+            profile["input"].append(self.owner_label())
+            packet=dict(type="session.start",session=profile)
+            record=dict({k:seat[k] for k in agent_live._SEAT},ticket=voice.TICKET,channel="Meet",
+                        expires=self.call.clock+1800,nonce="a"*64,content=digest(packet))
+            signed=wire._signed(org_arrivals._signer(db),gateway.LABEL,record)
+        grant=agent_live_command._authorize(self.f.fleet,self.call.cfg,
+            dict(type="open",packet=packet,authorization=signed),record["nonce"])
+        self.assertEqual((grant.context,grant.instructions),("meet",""))
+        with self.assertRaises(ValueError):
+            agent_live_sdk._profile(grant,packet,meet=True)
 
 
 class SourceTiming(TestCase):

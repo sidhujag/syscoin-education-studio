@@ -1,5 +1,4 @@
 """Admission of Studio-wide peer programs. Posting and reading never run code."""
-from contextlib import closing
 import json
 
 from . import agent_peer_tools, agent_skill, agent_tools, agent_wasm, org_peer_tasks, org_tool_review, org_store as store
@@ -56,7 +55,6 @@ class ReviewBatch:
     def __init__(self, scope, tools, *, complete=False):
         self.members = scope._members
         self.paths = {}
-        self.approved_pins = {}
         self.requests = org_tool_review.requests(scope.db, "peer", tools)
         self.votes, self.trials, self.published = {}, {}, set()
         # A decision is bound to the exact digest and proof. A former
@@ -85,7 +83,7 @@ class ReviewBatch:
             missing = set()
             for data in tools.values():
                 try:
-                    ids = {i for family, i, _ in map(release_parts, data.get("references") or ()) if family == "peer"}
+                    ids = {i for i, _ in map(release_parts, data.get("references") or ())}
                 except ValueError:
                     continue  # The individual release will fail its own check.
                 if not ids <= tools.keys():
@@ -128,13 +126,11 @@ def status(db, entry, author, data, state, *, batch=None):
                 or result["passed"]!=result["total"] or result["total"]<2
                 or trial[2]!=review_path(db,author)[0]):
             raise ValueError("The review evidence changed.")
-        # Earlier receipts predate the private summary and retain their original proof.
-        if "artifact_digest" in result and (
-                result["artifact_digest"]!=data["artifact_digest"] or result.get("id")!=ident
+        if (result.get("artifact_digest")!=data["artifact_digest"] or result.get("id")!=ident
                 or result.get("version")!=version or result.get("inputs_sha256")!=agent_wasm.digest(json.loads(trial[3]))):
             raise ValueError("The reviewed implementation or examples changed.")
         manual = result.get("assessment") == "examples"
-        if data.get("skill") and not data.get("steps") and not manual:
+        if data.get("skill") and not manual:
             raise ValueError("Missing independent worked examples.")
         check = {k:result[k] for k in ("passed","total","assessment" if manual else "module_sha256","ok")}
     votes = batch.votes.get((ident, version, checksum, proof), ()) if batch else db.execute("""SELECT actor,decision FROM agent_tool_decisions
@@ -177,7 +173,7 @@ def _reference_board(scope, ids, *, partial=False):
         for row in rows:
             try:
                 refs = map(release_parts, json.loads(row["refs"] or "[]"))
-                earlier = {target for family, target, _ in refs if family == "peer"}
+                earlier = {target for target, _ in refs}
                 if any(target >= row["id"] for target in earlier):
                     raise store.Conflict("Check the referenced version.")
             except ValueError:
@@ -198,20 +194,7 @@ def _reference_board(scope, ids, *, partial=False):
 
 def references(scope, keys, board=None, *, batch=None):
     """Check each exact pin and return its peer projection, without loading code."""
-    from . import org_portable_tools, org_skills
-    peers = []
-    approved = batch.approved_pins if batch else {}
-    for key in keys:
-        family, ident, version = release_parts(key)
-        if family == "peer":
-            peers.append((ident, version))
-            continue
-        if key not in approved:
-            registry = org_skills if family == "skill" else org_portable_tools
-            with closing(registry.team_versions(scope.db, scope.now, selection=(ident, version), shared=True)) as rows:
-                approved[key] = any(row["key"] == key and row["state"] == "approved" for row in rows)
-        if not approved[key]:
-            raise store.Conflict("Refresh the referenced release.")
+    peers = [release_parts(key) for key in keys]
     if not peers:
         return None
     ids = {ident for ident, _ in peers}
@@ -233,8 +216,7 @@ def artifact(board, entry):
         raise store.Conflict("The submitted implementation is unavailable.")
     value = agent_peer_tools.validate(json.loads(row[0]))
     data = board.details[entry]
-    original = data.get("artifact_digest")
-    if agent_skill.is_skill(value) != bool(data.get("skill")) or original and digest(value)!=original:
+    if agent_skill.is_skill(value) != bool(data.get("skill")) or digest(value)!=data.get("artifact_digest"):
         raise store.Conflict("The submitted implementation changed.")
     if value.get("references", []) != data.get("references", []):
         raise store.Conflict("The submitted references changed.")
@@ -257,20 +239,18 @@ def _selected(db, actor, now, ident):
     return org_peers._contribution_board(scope,entry),entry
 
 
-def reviews(db, actor, now, *, reader_metadata=True):
-    """Current private manager queue for both supported shared submission routes."""
+def reviews(db, actor, now):
+    """Current tool and skill submissions awaiting this reviewer."""
     from . import org_expenses, org_peer_access, org_peers, org_roster, org_shared_work
-    from . import org_portable_tools
-    cards = org_portable_tools.versions(db,actor,review=True,now=now,reader_metadata=reader_metadata)
     if not org_peer_access.installed(db):
-        return cards
+        return []
     try:
         goal=org_expenses.objective_id(org_shared_work.access(db)["goal"])
         pending=db.execute("""SELECT DISTINCT actor,target FROM org_peer_entries
             WHERE goal=%s AND kind='contribution' AND state IN ('pending','checked') AND audience='studio'""",
             (goal,)).fetchall()
         if not pending:
-            return cards
+            return []
         scope=_review_scope(db,actor,now)
         # An awaiting reviewer must be a current strict reporting ancestor.
         # This only selects candidate roots; Board still validates the saved
@@ -284,21 +264,17 @@ def reviews(db, actor, now, *, reader_metadata=True):
                 continue
         roots=list(dict.fromkeys(target for author,target in pending if author in authors))
         if not roots:
-            return cards
+            return []
         # The complete selected branches retain the parent, predecessor,
         # audience and evidence checks. This queue never displays tasks.
         board=org_peers.Board(scope,opportunities=roots,defer_tasks=True)
     except (store.Conflict,ValueError):
-        return cards
-    cards.extend(row["review"] for row in board.records.values()
-                 if row.get("review",{}).get("awaiting")==actor)
-    return cards
+        return []
+    return [row["review"] for row in board.records.values()
+            if row.get("review",{}).get("awaiting")==actor]
 
 
 def source(db, actor, ident, version, now):
-    if not ident.startswith("peer-"):
-        from . import org_portable_tools
-        return org_portable_tools.implementation(db,actor,ident,version,now=now)
     board, entry = _selected(db,actor,now,ident)
     card = board.get(entry,kind="contribution",states=("pending","checked")).get("review")
     if not card or card["id"]!=ident or card["version"]!=version or card["awaiting"]!=actor:

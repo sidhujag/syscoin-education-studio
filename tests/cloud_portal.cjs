@@ -32213,6 +32213,27 @@ async function duplicateMentionFixture(t,width,height,surface){
  await input.fill("@Cristina");await menu.waitFor();await pauseAfterSetup(p);
  return {...scope,ids,name,input,menu,options:menu.getByRole("option")};
 }
+for(const width of [320,1180])for(const surface of ["channel","discussion"])test("Mention editor · modified vertical arrows keep native editing "+surface+" at "+width,async t=>{
+ const {p,input,menu,options,posts}=await duplicateMentionFixture(t,width,680,surface);
+ const text="First line for review.\nSecond line for notes.\nPlease ask @Cristina";
+ const selection=()=>input.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ async function reopen(){
+   await input.fill("");await input.fill(text);await menu.waitFor();
+   assert.deepEqual((await selection()).slice(0,3),[text,text.length,text.length]);
+ }
+ for(const key of ["Shift+ArrowUp","Control+ArrowUp"]){
+   await reopen();await input.press("Escape");await menu.waitFor({state:"hidden"});
+   await input.press(key);const native=await selection();
+   assert.ok(native[1]<text.length,JSON.stringify({key,native}));
+   await reopen();await input.press(key);
+   assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await menu.waitFor({state:"hidden"});
+ }
+ await reopen();const before=await selection(),selected=await input.getAttribute("aria-activedescendant");
+ await input.press("ArrowDown");assert.deepEqual(await selection(),before);
+ assert.notEqual(await input.getAttribute("aria-activedescendant"),selected);
+ assert.equal(await options.count(),2);assert.deepEqual(posts,[]);
+});
 async function mentionGeometry(menu){return menu.evaluate(el=>{
  const m=el.getBoundingClientRect(),input=document.querySelector('[aria-controls="'+el.id+'"]');
  return {menu:{top:m.top,bottom:m.bottom,left:m.left,right:m.right,client:el.clientHeight,scroll:el.scrollTop,scrollHeight:el.scrollHeight,width:el.clientWidth,scrollWidth:el.scrollWidth,x:el.scrollLeft},inputFocus:input===document.activeElement,selection:input?.selectionStart,value:input?.value,rows:[...el.querySelectorAll('[role="option"]')].map(b=>{const r=b.getBoundingClientRect(),range=document.createRange(),n=b.lastChild;range.setStart(n,n.length-3);range.setEnd(n,n.length);const g=range.getBoundingClientRect(),first=document.createRange();first.setStart(n,0);first.setEnd(n,3);const a=first.getBoundingClientRect();return {first:{top:a.top,bottom:a.bottom,left:a.left,right:a.right,hit:b.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))},text:b.textContent,selected:b.getAttribute("aria-selected"),top:r.top,bottom:r.bottom,height:r.height,width:b.clientWidth,scrollWidth:b.scrollWidth,glyph:{top:g.top,bottom:g.bottom,left:g.left,right:g.right},hit:b.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};})};

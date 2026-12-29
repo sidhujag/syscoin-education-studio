@@ -674,6 +674,8 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     }
     if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
     if(["ArrowDown","ArrowUp"].includes(e.key)){
+      // Modified arrows belong to native textarea editing, not recipient choice.
+      if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){dismiss();return false;}
       e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return true;
     }
     if(!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&["PageDown","PageUp"].includes(e.key)&&

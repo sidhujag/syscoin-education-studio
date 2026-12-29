@@ -486,7 +486,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 #inbox-hint{flex:1 1 200px}
-#inbox-notify{white-space:nowrap;flex:none}
+#inbox-notify{white-space:normal;flex:none;max-width:100%;overflow-wrap:anywhere}
 #chat-inbox .row{flex-wrap:wrap}
 #organize{border-top:1px solid var(--hair);margin-top:20px;padding-top:14px}
 #organize summary{cursor:pointer;font-size:14px}

@@ -1926,7 +1926,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         candidate=_draft_proof(candidate)
     observation_source=json.loads(frame.source).get("observations")
     if observation_source and not frame.event:
-        # Observation lessons stay in the encrypted local mind. They are
+        # Observation lessons stay in the private local store. They are
         # tentative and do not directly change public appearance or mood.
         from . import agent_observation_turn as attention
         if not attention.origins_current(db,observation_source):

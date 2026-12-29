@@ -289,7 +289,10 @@ def _direction(original,source,scope):
 
 def _item(source,scope,key,original,observed):
     # Bind mail to the stable reference, never to a second body in memory.
-    preview=original.pop("preview",None) if source=="personal_mail" else None
+    preview=None
+    if source=="personal_mail" and "preview" in original:
+        original=dict(original)
+        preview=original.pop("preview")
     ident=qualify(source,key,scope,original)
     body=_projection(original,source)
     at=original.get("at",observed)
@@ -569,7 +572,7 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
     original=(agent_messages._observation(db,item["scope"],row["payload"])
               if item["source"]=="studio_chat" else json.loads(row["payload"]))
     observed=row["observed"] if "observed" in row.keys() else original.get("observed",original.get("at"))
-    if item["source"]=="personal_mail" and row["pending"]:
+    if pending and item["source"]=="personal_mail":
         original["preview"]=row["preview"]
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
     if pin_item(fresh)!=pin_item(item):
@@ -582,7 +585,7 @@ def restore(db,agent,saved):
         raise ValueError("The original local observation scope changed.")
     items=[]
     for item in saved["items"]:
-        if not (fresh:=open_observation(db,agent,item)):
+        if not (fresh:=open_observation(db,agent,item,pending=item["source"]=="personal_mail")):
             raise ValueError("The original local observation changed.")
         items.append(fresh)
     return dict(saved,items=items)

@@ -534,10 +534,12 @@ class Tools:
 
     @staticmethod
     def _projection(p,item):
-        from . import agent_memory
+        from . import agent_memory, agent_recall
         body={k:item[k] for k in ("at","redacted","sender","title")}
         body["text"]=""
-        if not item["redacted"]:
+        if not item["redacted"] and not agent_recall._safe("observation",item["title"],item["text"]):
+            body["redacted"]=True
+        if not body["redacted"]:
             body.update(locator=item.get("_locator"),content=item.get("_content"),
                         preview_stamp=store.digest(item["text"]),substance=agent_memory._substance(item["text"]))
         if item.get("_origin") and (p["reply_inbound"] or item["sender"].lower() in p["recipients"]):
@@ -617,7 +619,7 @@ class Tools:
         """One due local inbox check, no inference or Studio event.
 
         Reserve its polling time first, then commit a bounded complete page.
-        Durably retain received inputs regardless of pending consideration.
+        Keep a short intake excerpt only until the message is considered.
         Storage failure leaves the original cursor available for retry.
         """
         agent_cloud._sealed(self.agent)
@@ -653,7 +655,7 @@ class Tools:
                     # _suppress has already invalidated changed projections.
                     # A source tombstone is permanent; never expose it anew.
                     continue
-                if not item["redacted"]:
+                if not body["redacted"]:
                     body["preview"]=item["text"]
                 fresh.append((mailbox,source,p["permission"],store.encode(dict(body,observed=now)),stamp))
             db.executemany("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)

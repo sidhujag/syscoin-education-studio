@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from studio import agent_anam_account, agent_call_memory, agent_live, agent_live_sdk, client_live
 from studio import agent_observation_turn as attention, agent_recall
-from studio.agent_store import digest
+from studio.agent_store import StoreError, digest, seal
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_live
 from tests.test_agent_live import fixture, ROUTE, TERMS
@@ -51,7 +51,6 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertEqual([tuple(row) for row in rows],[("first",100),("second",102)])
 
     async def test_late_caption_writer_failure_is_observed_after_valid_terminal(self):
-        from studio.agent_store import StoreError
         for kind,opening,late,error in (("native",self.f.reserve,True,StoreError),
                 ("Anam",self.open,True,StoreError),("native",self.f.reserve,False,TimeoutError)):
             with self.subTest(kind=kind,late=late):
@@ -755,9 +754,18 @@ class CallMemory(IsolatedAsyncioTestCase):
             # the old formatter's caller-supplied record.
             for field in ("workspace","reference","member","signer"):
                 saved=db.execute(f"SELECT {field} FROM arrival_link").fetchone()[0]
-                replacement=(agent_live.wire.Ed25519PrivateKey.generate().private_bytes_raw()
-                             if field=="signer" else "other")
+                replacement="other"
+                if field=="signer":
+                    # A raw key is unreadable in an operator slot. Use a valid
+                    # alternative signer to exercise the placement check.
+                    alternate=agent_live.wire.Ed25519PrivateKey.generate()
+                    raw=alternate.private_bytes_raw()
+                    db.execute("UPDATE arrival_link SET signer=?",(raw,))
+                    self.assertRaises(StoreError,attention.open_ids,db,self.agent,ids)
+                    replacement=seal(db,"arrival.signer",raw)
                 db.execute(f"UPDATE arrival_link SET {field}=?",(replacement,))
+                if field=="signer":
+                    self.assertEqual(agent_live.wire.seed(db),agent_live.wire._public(alternate))
                 self.assertEqual(attention.open_ids(db,self.agent,ids),[])
                 self.assertEqual(attention.observations(db,self.agent,["meet_calls"]),[])
                 db.execute(f"UPDATE arrival_link SET {field}=?",(saved,))

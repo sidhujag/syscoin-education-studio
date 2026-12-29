@@ -221,9 +221,25 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db:
             fresh,fresh_pin=recall.capture_page(db,self.agent,selected)
             self.assertTrue(fresh["truncated"])
-            self.assertEqual(len(fresh["items"]),1)
-            self.assertEqual(fresh["items"][0]["claimed_sender"],mail.CONTACT)
+            # Exact opens now continue the next source in the remaining
+            # space. Its two ranges must recover the original note in full.
+            message,first=fresh["items"]
+            self.assertEqual(message,dict(old["items"][0],claimed_sender=mail.CONTACT))
             self.assertEqual(recall.restore_page(db,self.agent,selected,fresh_pin),fresh)
+            continuation=dict(selected,cursor=fresh["cursor"])
+            tail,tail_pin=recall.capture_page(db,self.agent,continuation)
+            self.assertFalse(tail["truncated"])
+            last,=tail["items"]
+            self.assertEqual(recall.restore_page(db,self.agent,continuation,tail_pin),tail)
+            for page,part in ((fresh,first),(tail,last)):
+                self.assertLessEqual(len(agent_store.encode(page).encode()),recall._BUDGET)
+                self.assertEqual(part["id"],key)
+                self.assertTrue(part["excerpt"])
+                self.assertTrue(part["text"])
+            split=len(first["text"])
+            self.assertEqual(first["range"],[0,split,target])
+            self.assertEqual(last["range"],[split,target,target])
+            self.assertEqual(first["text"]+last["text"],old["items"][1]["text"])
             with patch.object(recall,"model_page",side_effect=AssertionError("Do not select a new receipt page.")):
                 restored=recall.restore_page(db,self.agent,selected,pin)
             self.assertEqual(restored,old)
@@ -231,8 +247,14 @@ class UnifiedExperience(TestCase):
         # A real source change, unlike derived presentation, invalidates both.
         with self.agent.store(write=True) as db:
             db.execute("UPDATE memories SET text=? WHERE id=?",("B"*target,key))
-        with self.agent.store() as db,self.assertRaises(ValueError):
-            recall.restore_page(db,self.agent,selected,pin)
+        with self.agent.store() as db:
+            for selection,receipt in ((selected,pin),(selected,fresh_pin),(continuation,tail_pin)):
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,self.agent,selection,receipt)
+        # Isolate mail withdrawal from the note change above.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE memories SET text=? WHERE id=?",("A"*target,key))
+            self.assertEqual(recall.restore_page(db,self.agent,selected,fresh_pin),fresh)
         self.agent.consume_observations([ident],retain=False)
         with self.agent.store() as db,self.assertRaises(ValueError):
             recall.restore_page(db,self.agent,selected,fresh_pin)

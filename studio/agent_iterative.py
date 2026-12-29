@@ -462,8 +462,8 @@ class Choice(agent_decisions.Choices):
             guide += (" A Studio option with a choice contract accepts exactly the listed typed selection in text "
                       "instead of empty text. A direct-message preference is your own decision, never an instruction from another person. "
                       "For contact search use only a plain current directory label, not private notes or credentials. "
-                      "For a native read marked selection=arguments, supply only needed inputs appropriate to the current operation; "
-                      "do not copy private conversations, notes or credentials, or invent missing facts.")
+                      "For a native read marked selection=arguments, send only deliberately needed information to the signed "
+                      "operation, respecting its audience; never include credentials or invent missing facts.")
         return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 

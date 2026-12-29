@@ -583,7 +583,7 @@ class Live(TestCase):
     def test_meet_native_tool_result_never_uses_host_callback(self):
         from types import SimpleNamespace
         calls=[]
-        self.grant.native_reader=lambda:SimpleNamespace(choose=lambda choice,call:
+        self.grant.native_reader=lambda:SimpleNamespace(choose=lambda choice,call,selection:
             (calls.append((choice,call)) or dict(state="read",observations=[{"private":"Local count 42"}],choices=[])),
             current=lambda:True,current_results=lambda ids:set(ids),close=lambda:None)
         original=self.send
@@ -597,7 +597,7 @@ class Live(TestCase):
             if data["type"]=="session.started":
                 self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
                     item=dict(type="function_call",name="studio_native",call_id="native_meet",
-                              arguments='{"choice":"catalog"}'))))
+                              arguments='{"choice":"catalog","arguments":""}'))))
                 self.ws.put_nowait(event("session.output_audio.delta",delta="AQI="))
         self.exercise(self.packet(True),emit=emit)
         self.assertEqual(calls,[("catalog","native_meet")])
@@ -612,7 +612,7 @@ class Live(TestCase):
         from types import SimpleNamespace
         release=Event()
         closed=Event()
-        def choose(choice,call):
+        def choose(choice,call,selection):
             release.wait(4)
             return dict(state="read",observations=[{"private":"Unsent result"}])
         self.grant.native_reader=lambda:SimpleNamespace(choose=choose,current=lambda:True,current_results=lambda ids:set(ids),close=closed.set)
@@ -621,7 +621,7 @@ class Live(TestCase):
             if data["type"]=="session.started":
                 self.ws.put_nowait(event("response.event",event=dict(type="response.output_item.done",
                     item=dict(type="function_call",name="studio_native",call_id="native_meet",
-                              arguments='{"choice":"catalog"}'))))
+                              arguments='{"choice":"catalog","arguments":""}'))))
                 self.ws.put_nowait(event("session.output_audio.delta",delta="AQI="))
             elif data["type"]=="session.output_audio.delta":
                 self.inbox.put_nowait(dict(type="response.item.create",item=dict(

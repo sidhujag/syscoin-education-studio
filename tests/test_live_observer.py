@@ -247,7 +247,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
         live=SimpleNamespace(send=send,tool_current=lambda call:call!="first" or not arrived.is_set())
         relay=agent_live_sdk._Relay(self.grant,live,None,{"studio_native"},"s1",worker=object(),native=native)
         async def ask(key):
-            await relay._native_read(dict(call_id=key,arguments='{"choice":"catalog"}'))
+            await relay._native_read(dict(call_id=key,arguments='{"choice":"catalog","arguments":""}'))
         first=asyncio.create_task(ask("first"))
         try:
             self.assertTrue(await asyncio.to_thread(arrived.wait,2))
@@ -323,7 +323,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
         class Socket:
             async def __aiter__(inner):
                 yield SimpleNamespace(type="response.event",event=dict(type="response.output_item.done",
-                    item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog"}')))
+                    item=dict(type="function_call",name="studio_native",call_id="read",arguments='{"choice":"catalog","arguments":""}')))
                 self.assertTrue(await asyncio.to_thread(entered.wait,2))
                 yield SimpleNamespace(type="session.usage.updated",usage=SimpleNamespace(seconds=3))
                 yield terminal(7)

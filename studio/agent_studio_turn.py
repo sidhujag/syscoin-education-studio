@@ -227,9 +227,7 @@ def menu(db,row,config,records):
                     plan=dict(studio="call",app=app,tool=tool,arguments=args)
                     if digest(plan) not in used:
                         _offer(methods,"call",app=app,tool=tool,arguments=args)
-                elif row is not None and "studio_inputs" not in _typed(row) and not config.get("local_attention"):
-                    # Only a goal row uses the typed selection receiver. The
-                    # live reader accepts choice IDs and keeps fixed inputs.
+                elif "studio_inputs" not in _typed(row) and not config.get("local_attention"):
                     # The standing read grant also admits a model-selected input
                     # against this exact signed schema. An explicit input map,
                     # including an empty one, remains a fixed input policy.
@@ -768,13 +766,20 @@ class NativeReader:
             plans=menu(db,None,self.config,records).values()
             return {("catalog" if p["studio"]=="catalog" and not records else digest(p)):p for p in plans}
 
-    def choose(self,choice,call_id):
+    def choose(self,choice,call_id,selection=None):
         from . import agent_apps
-        # There are no model-composed arguments. A live call is not a new
-        # approval to disclose local memory or to execute a paid operation.
+        # Use the same exact signed read and typed choice as a private goal.
+        # A live call is not a new approval to disclose memory or buy a service.
         try:
-            plan=self._menu().get(choice)
-            if not plan or plan["studio"] not in NATIVE_READS:
+            offered=self._menu().get(choice)
+            if not offered or offered["studio"] not in NATIVE_READS:
+                return dict(state="unavailable")
+            try:
+                plan=select(offered,selection)
+            except (ValueError,TypeError,KeyError,RecursionError):
+                return dict(state="unavailable")
+            if plan["studio"]=="call" and any(r["plan"]==plan for r in self.records):
+                # A completed operation stays spent even if its output was interrupted.
                 return dict(state="unavailable")
             if not read_current(self.observer,self.current):
                 return None
@@ -812,7 +817,8 @@ class NativeReader:
                 detail=describe(p)
                 kind="discovery" if p["studio"] in _METADATA else "operation"
                 choices.append(dict(id=key,kind=kind,
-                    **{k:detail[k] for k in ("name","app","operation","input_fields") if k in detail}))
+                    **{k:detail[k] for k in ("name","app","operation","input_fields","selection") if k in detail},
+                    **({"contract":detail["contract"]} if detail.get("selection")=="arguments" else {})))
             result=dict(state="read",observations=projection(records)[-1:],choices=choices)
             if len(encode(result).encode())>30000:
                 raise ValueError("Choose a smaller Studio result.")

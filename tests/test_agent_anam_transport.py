@@ -233,7 +233,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.worker.now)))
         self.worker.agent.continuation(dict(route=self.worker.cfg.live_route,effort="low",steps=9,
             budget_micros=100000,studio_actions=["apps"]))
-        self.responses[:]=[[dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')],
+        self.responses[:]=[[dict(tool(),name="studio_native",arguments='{"choice":"catalog","arguments":""}')],
                            ["I have the catalog."]]
         self.assertEqual((await self.open())["type"],"session.started")
         await self.peer.words("user1","Check the native catalog.")

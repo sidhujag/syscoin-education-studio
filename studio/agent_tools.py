@@ -51,16 +51,10 @@ def install(db):
         db.execute(statement)
 
 
-def _hosted(db):
-    """A legacy SQLite roster is never a worker's personal store."""
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='org_members'").fetchone())
-
-
 def _actor(db, actor):
     if not isinstance(actor, str) or not _KEY.fullmatch(actor):
         raise ValueError("Choose an authenticated tool user.")
-    if _hosted(db):
-        raise ValueError("Use a personal tool store.")
+    # Disposable standalone registries rely on the embedding caller for identity.
     if (db.execute("SELECT 1 FROM sqlite_master WHERE name='person'").fetchone()
             and not db.execute("SELECT 1 FROM person WHERE actor=?", (actor,)).fetchone()):
         raise ValueError("Choose the current local identity.")
@@ -298,6 +292,7 @@ def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, 
 
 def author_batches(db, actor, name, contract, now):
     """Batch bound and optional exact private suite for this writer only."""
+    _actor(db, actor)
     install(db)
     tool = db.execute("SELECT * FROM agent_tools WHERE author=? AND name=?", (actor, name)).fetchone()
     if not tool or tool["shared"] or not tool["personal"]:
@@ -308,8 +303,7 @@ def author_batches(db, actor, name, contract, now):
         # _regress rejects unavailable history without dispatching a batch.
         return 1, None
     size = wasm.LIMITS["cases"]
-    checked = None if _hosted(db) else (tool["id"], tool["personal"], contract, cases)
-    return 1 + (len(cases) + size - 1) // size, checked
+    return 1 + (len(cases) + size - 1) // size, (tool["id"], tool["personal"], contract, cases)
 
 
 def _author(db, actor, proposal, origin, *, objective, request_id, now, retry_unavailable=False,

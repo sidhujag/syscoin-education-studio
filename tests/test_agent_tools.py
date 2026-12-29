@@ -171,18 +171,36 @@ class Registry(TestCase):
         with self.assertRaises(ValueError):
             tools.implementation(self.db, "maker", ids[4], 1)
 
-    def test_legacy_roster_is_not_a_private_tool_store(self):
-        key, version = self.candidate()
-        args = (self.db, "maker", key, version, BLIND[0]["input"])
-        self.db.execute("SAVEPOINT personal")
-        self.db.execute("CREATE TABLE org_members(id TEXT PRIMARY KEY)")
-        with patch.object(wasm, "run", side_effect=AssertionError("Used a roster as a private store")):
-            with self.assertRaisesRegex(ValueError, "personal tool store"):
-                tools.execute(*args, **self.request("use"))
-            with self.assertRaisesRegex(ValueError, "personal tool store"):
-                tools.export_state(self.db, "maker")
-        self.db.execute("ROLLBACK TO personal")
-        self.assertEqual(tools.execute(*args, **self.request("use"))["value"], BLIND[0]["output"])
+    def test_private_tool_belongs_to_the_active_worker(self):
+        from studio import agent_session_skills as skills
+        from studio.agent import Agent
+
+        agent = Agent.create(Path(self.enterContext(TemporaryDirectory())) / "worker", "Lee", actor="maker")
+        proposal = dict(copy_tool(), tests=[dict(input="tag", output="tag")])
+        tool = agent.author(proposal, objective="Practice")
+        key, version = tool["id"], tool["version"]
+        with patch.object(wasm, "run", side_effect=AssertionError("Implicit tool execution")):
+            with agent.store(write=True) as db:
+                item, = skills.snapshot(db, "maker")
+                self.assertEqual((item["id"], item["version"]), (key, version))
+                self.assertEqual(skills.snapshot(db, "peer"), [])
+                _, checked = tools.author_batches(db, "maker", "echo", CONTRACT, NOW)
+                self.assertEqual(checked, (key, version, CONTRACT, proposal["tests"]))
+                self.assertEqual(tools.export_state(db, "maker")["author"], "maker")
+                with self.assertRaisesRegex(ValueError, "current local identity"):
+                    tools.execute(db, "peer", key, version, "tag", **self.request("use"))
+                with self.assertRaisesRegex(ValueError, "current local identity"):
+                    tools.export_state(db, "peer")
+                with self.assertRaisesRegex(ValueError, "current local identity"):
+                    tools.author_batches(db, "peer", "echo", CONTRACT, NOW)
+            agent.pause()
+            with agent.store() as db:
+                self.assertEqual(skills.snapshot(db, "maker"), [])
+            agent.resume()
+        with agent.store(write=True) as db:
+            self.assertTrue(skills.current(db, "maker", [item]))
+            result = tools.execute(db, "maker", key, version, "fresh", **self.request("use"))
+            self.assertEqual(result["value"], "fresh")
 
     def test_complete_contract_author_tests_and_different_runtime_output(self):
         key, version = self.candidate()

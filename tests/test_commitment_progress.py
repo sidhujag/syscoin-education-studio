@@ -32,9 +32,9 @@ class Progress(TestCase):
     def close_public(self):
         self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
 
-    def manager(self):
+    def manager(self, *, oversee=True):
         agent_initiative.volunteer(self.p.agent,operation="reviews",objective=fixture.placement.GOAL,
-                                   focus="Review commitments",calls=None,transport=self.p.exchange,oversee=True)
+                                   focus="Review commitments",calls=None,transport=self.p.exchange,oversee=oversee)
         self.model=self.enterContext(patch.object(agent_models,"complete",
             return_value=(json.dumps(dict(action="skip",title="",text="")),(20,10))))
 
@@ -115,6 +115,12 @@ class Progress(TestCase):
         packet=json.loads(self.model.call_args.args[1])
         self.assertTrue(packet["team_only"])
         self.assertIn("Help with the missing permission.",str(packet))
+        # Aster supervises Bob but is not in Bob’s original private team.
+        self.assertTrue(fixture.records(self.aster.sync())[self.key]["oversight"])
+        self.assertNotIn(f"reply_{self.key}",agent_initiative._actions(self.model.call_args.args[1]))
+        with self.assertRaises(ValueError):
+            self.aster.publish(dict(kind="record",target=self.key,title="Unauthorized",body="Outside this team."),
+                               grant=self.aster.sync()["grant"],operation="outside-team-reply")
         self.assertEqual(self.wake(),"waiting")
         # Repeating the same request with a changed next action is a status
         # update, not another reason to buy a manager decision.
@@ -128,7 +134,7 @@ class Progress(TestCase):
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(self.worker(self.bob)["state"],"working")
 
-    def test_help_stays_visible_without_paid_skip_only_turn(self):
+    def test_manager_can_reply_to_help_in_original_team_audience(self):
         self.close_public()
         self.key=self.post(self.aster,fixture.need(audience="team"))
         for peer in (self.ada,self.bob,self.cam,self.dan):
@@ -137,17 +143,45 @@ class Progress(TestCase):
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wake(),"waiting")
         requested=self.update(self.bob,report(requested=True))
-        self.assertEqual(self.wake(),"waiting")
+        action=f"reply_{self.key}"
+        body="I can help locate the permission owner; please share the missing access details."
+        self.model.return_value=json.dumps(dict(action=action,title="Help with access",text=body)),(20,10)
+        self.assertEqual(self.wake(),"ready")
+        prompt=self.model.call_args.args[1]
+        packet=json.loads(prompt)
+        self.assertTrue(packet["team_only"])
+        self.assertIn(action,agent_initiative._actions(prompt))
+        self.assertIn("Help with the missing permission.",prompt)
         member=self.bob.sync()["actor"]
         self.assertEqual(next(c["help_id"] for c in self.view(self.aster)["commitments"]
                               if c["member"]==member),requested["id"])
-        self.assertEqual(self.model.call_count,1)
-        # The same exact request is eligible when actual review actions open.
-        self.act(self.dan,"submit")
-        self.assertEqual(self.wake(),"ready")
-        self.assertIn("Help with the missing permission.",self.model.call_args.args[1])
+        replies=[r for r in self.bob.sync()["records"] if r.get("target")==self.key]
+        self.assertEqual([(r["kind"],r["body"],r["audience"]) for r in replies],[("record",body,"team")])
+        with self.p.db() as db:
+            parent=db.execute("SELECT circle FROM org_peer_entries WHERE id=%s",(self.key,)).fetchone()[0]
+            reply=db.execute("SELECT circle FROM org_peer_entries WHERE id=%s",(replies[0]["id"],)).fetchone()[0]
+        self.assertEqual(reply,parent)
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,2)
+        self.update(self.bob,report(requested=True,blocker="A second permission is missing."))
+        self.model.return_value=json.dumps(dict(action="skip",title="",text="")),(20,10)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,3)
+        self.assertEqual(len([r for r in self.bob.sync()["records"] if r.get("target")==self.key]),1)
+
+    def test_team_help_does_not_expand_ordinary_volunteer_approval(self):
+        self.close_public()
+        self.key=self.post(self.aster,fixture.need(audience="team"))
+        for peer in (self.ada,self.bob,self.cam,self.dan):
+            self.act(peer,"volunteer")
+        self.manager(oversee=False)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.update(self.bob,report(requested=True))
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,1)
+        self.assertFalse([r for r in self.bob.sync()["records"] if r.get("target")==self.key])
 
     def _mixed_help_and_review(self, *, private, reviewers=1, retire=False):
         from tests.test_peer_tasks import chart, place
@@ -171,8 +205,7 @@ class Progress(TestCase):
         for peer in helpers:
             self.p.now+=1
             self.update(peer,report(requested=True))
-        if private:
-            self.assertEqual(self.wake(),"waiting")
+        # Keep both kinds pending for the mixed bounded evidence control.
         for peer in peers:
             self.p.now+=1
             self.act(peer,"submit")

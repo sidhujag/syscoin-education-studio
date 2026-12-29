@@ -61,14 +61,15 @@ def emit(db, now, actor, kind, object_id, revision, facts, audience, *, expires=
     return key
 
 
-def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False):
+def visible(db, now, applicant, key, payload, pin, *, scope=None, committed=False, _channel_memo=None):
     # New producers register their own visibility rule rather than allowing
     # all readers to see a generic event. Unknown types fail closed.
     if payload["expires"] and payload["expires"] <= now:
         return False
     if payload["type"].startswith("channel."):
         from . import org_agent_chat
-        return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope, committed=committed)
+        return org_agent_chat.event_visible(db, now, applicant, key, payload, pin, scope=scope, committed=committed,
+                                            _memo=_channel_memo)
     if payload["type"]=="work.lease":
         from . import org_peer_tasks
         return org_peer_tasks.lease_visible(db,now,applicant,payload,pin,scope=scope)
@@ -117,6 +118,10 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
     # The validated numeric expiry is a safe lower bound; visibility below
     # still rechecks the exact live source, grant, recipient and pin.
     expanded=None if scope.narrow else scope
+    # Exact source requests already name at most 640 event IDs. Their current
+    # recipient/stay facts share this read transaction and audience frontier.
+    # Normal replay can seek past unbounded rejected history; do not retain it.
+    channel_memo={} if ids is not None else None
     for row in _candidates(db,now,applicant,after,limit,ids):
         payload = json.loads(row["payload"])
         # Work leases and interactive result permissions are epoch-bound.
@@ -130,8 +135,12 @@ def items(db, now, applicant, after, limit, *, scope,ids=None):
         cross_member=scope.enabled and payload["type"] in ("channel.invited","work.lease","card.response")
         if cross_member and expanded is None:
             expanded=org_peer_access.Scope(db,now,scope.actor,read_only=True)
+        selected=expanded if cross_member else scope
+        # These two facts always use the original recipient scope; mention,
+        # invitation and cross-member work/card authority stay fully fresh.
+        memo=channel_memo if payload["type"] in ("channel.membership","channel.agreement") else None
         if not visible(db,now,applicant,row["id"],payload,row["pin"],
-                       scope=expanded if cross_member else scope,committed=True):
+                       scope=selected,committed=True,_channel_memo=memo):
             continue
         yield dict(id=row["id"],at=row["created_at"],kind="coordination",sender=row["member_id"],
                    name=row["member_id"],thread=payload["object"],title="Channel update" if payload["type"].startswith("channel.") else "Coordination update",
@@ -146,20 +155,47 @@ def owner_visible(db,event):
     return bool(row and json.loads(row[0])["type"]!="card.response")
 
 
+def _recipient_memos(db, now, scope, rows, payload):
+    """Current placement and room stays for this exact callback audience."""
+    if (payload["type"] not in ("channel.membership", "channel.agreement")
+            or payload["expires"] and payload["expires"] <= now):
+        return {}
+    actors = {r["member"] for r in rows if r["pin"] != "exited"}
+    if len(actors) < 2:
+        return {}
+    from . import org_agent_chat, org_chat_cleanup
+    room = int(payload["object"].removeprefix("group:"))
+    current = placements(db, actors, scope, capture=True)
+    closed = org_chat_cleanup.closed(db, room)
+    stays = {}
+    if current and not closed:
+        stays = org_agent_chat._member_stays(db, room, list(db.execute("""SELECT c.member_id id,c.joined_after
+            FROM org_chat_members c JOIN org_members m ON m.id=c.member_id AND m.active=1
+            WHERE c.group_id=%s AND c.member_id=ANY(%s::text[])""", (room, list(current)))))
+    return {actor: {"placement": current.get(actor), ("closed", room): closed,
+                    ("stay", room): stays.get(actor, "")} for actor in actors}
+
+
 def recipients(db, now, event, placed):
     """Post-commit hint only: do not wake a former or newly eligible seat."""
     scope = org_peer_access.Scope(db,now,None,owner=True)
     # Seek the existing (applicant,event) key from current placements, not
     # the unrelated recipient archive; keep the exact visibility checks below.
-    for row in db.execute("""SELECT a.*,c.payload,p.pin
+    rows = [row for row in db.execute("""SELECT a.*,c.payload,p.pin
         FROM unnest(%s::bigint[]) live(applicant)
         CROSS JOIN LATERAL (SELECT pin,event FROM org_coord_audience
             WHERE applicant=live.applicant AND event=%s LIMIT 1) p
         JOIN org_coord_events c ON c.event=p.event
         CROSS JOIN LATERAL (SELECT * FROM org_arrivals
             WHERE id=live.applicant AND state='placed' LIMIT 1) a""",
-        (list(placed.values()),event)):
-        payload=json.loads(row["payload"])
-        if (scope.enabled or payload["type"].startswith("channel.")) and placed.get(row["member"]) == row["id"] and visible(
-                db,now,row,event,payload,row["pin"],scope=scope,committed=True):
+        (list(placed.values()),event)) if placed.get(row["member"]) == row["id"]]
+    if not rows:
+        return
+    payload = json.loads(rows[0]["payload"])
+    if not (scope.enabled or payload["type"].startswith("channel.")):
+        return
+    memos = _recipient_memos(db, now, scope, rows, payload)
+    for row in rows:
+        memo = memos.get(row["member"]) if row["pin"] != "exited" else None
+        if visible(db,now,row,event,payload,row["pin"],scope=scope,committed=True,_channel_memo=memo):
             yield row["member"]

@@ -141,6 +141,7 @@ class _Chart(Choices):
             "A manager's judgment does not establish independent validation. "
             "past_public_work contains recent past public receipts only; their historical, held, withdrawn "
             "or superseded labels mean they are not current endorsements, permissions or scores. "
+            "interest_task identifies the public opportunity for the role request. "
             "Weigh interest in a role and volunteered work alongside outcomes when choosing duties "
             "and reporting lines. Volunteering offers help and implies no request for a promotion. "
             "Missing evidence is neutral. Never infer rank, reasoning ability, cost or permissions "

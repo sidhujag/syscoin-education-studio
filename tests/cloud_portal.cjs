@@ -24216,7 +24216,7 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
     const kind=q.get("kind")||"",term=q.get("search")||"";
     reads.push([kind,term]);
     const items=hasGuide&&!term&&(!kind||kind==="guide")?[guide]:[];
-    if(hasDispute&&!term&&(!kind||kind==="note"||kind==="contested"))items.push({...item,status:"contested"});
+    if(hasDispute&&!term&&(!kind||kind==="writing"||kind==="contested"))items.push({...item,status:"contested"});
     return {items,before:"",total:items.length,disputed:items.filter(row=>row.status==="contested").length};
   };
   const filter=name=>p.locator("#knowledge-filters").getByRole("button",{name,exact:true});
@@ -24245,7 +24245,7 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
   hasDispute=false;
   await p.locator("#knowledge-issues").press("Enter");
   await status.getByText("No disputed entries.",{exact:true}).waitFor();
-  assert.deepEqual(reads,[["",""],["tool",""],["note",""],["guide",""],["",""],["guide",""],["",""],["","absent"],["",""],["contested",""]]);
+  assert.deepEqual(reads,[["",""],["tool",""],["writing",""],["guide",""],["",""],["guide",""],["",""],["","absent"],["",""],["contested",""]]);
   assert.deepEqual(posts,[]);
   await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
@@ -24440,7 +24440,7 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["repeat fa
    const recovered=await geometry(card);console.log("KNOWLEDGE_FIRST_RETRY_RECOVERED",JSON.stringify({width,recovered}));
    assert.ok(recovered.focus&&recovered.hit&&recovered.top>=0&&recovered.bottom<=height,JSON.stringify(recovered));
  }
- assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","note","",""],["release","note","",""],["release","note","",""],...(mode==="repeat failure then success"?[["release","note","",""]]:[])]);
+ assert.deepEqual(queries.map(q=>[q.search||"",q.kind||"",q.before||"",q.item||""]),[["","","",""],["","writing","",""],["release","writing","",""],["release","writing","",""],...(mode==="repeat failure then success"?[["release","writing","",""]]:[])]);
  assert.deepEqual(posts,[]);
 });
 for(const [width,height,mode] of [[320,220,"result"],[568,220,"result"],[320,220,"failure"],[568,220,"failure"],[568,247,"boundary"],[568,231,"small motion"],[568,220,"compact motion"]])test("Pass26 Knowledge first-page Retry keyboard reader wheel "+mode+" at "+width,async t=>{

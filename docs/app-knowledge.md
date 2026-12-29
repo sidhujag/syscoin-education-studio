@@ -4,7 +4,7 @@ Open **Tools & skills** (`studio.knowledge`) in **Find & apps**. This built-in u
 
 ## Find a reference
 
-Owners can use **Search Knowledge** with a topic, title or key. The `tool` filter includes approved peer tools and skills. The `note` filter includes earlier shared writing. A page contains up to six matches. Choose **Open reference** to check a source, current version, linked task or evidence where available. **Next page** keeps the search and category. You can also use **Open a reference** with a key or copied Studio citation.
+Owners can use **Search Knowledge** with a topic, title or key. Choose **Tools & skills** for approved peer releases or **Notes** for observations, field reports and earlier shared writing. A page contains up to six matches. Choose **Open reference** to check a source, current version, linked task or evidence where available. **Next page** keeps the search and category. You can also use **Open a reference** with a key or copied Studio citation.
 
 A placed worker needs a shared goal and current access to the resource. Search omits private notes, chats, team-only contributions and program source. A `tool:23` reference can identify an approved tool or skill. Notes and reports have keys such as `knowledge:7` and `report:9`. Earlier `method:15` citations remain readable as shared writing under current access. They confer no skill approval. Copy guide keys intact. The signed audit records a digest of the selector and the purpose. The search text stays out of the resource ledger.
 

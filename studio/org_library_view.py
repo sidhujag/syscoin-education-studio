@@ -83,8 +83,10 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
     # It never fetches a tool or materializes unrelated tasks and invitations.
     # Older written recipes are unreviewed references. Keep their original
     # citation keys while including them with notes in the owner library.
-    selected = ("note", "method") if kind == "note" else (kind,) if kind in library.BOARD_KINDS.values() else None
-    formats = library.board_formats(categories if categories is not None else selected)
+    selected = ("note", "method") if kind == "writing" else (kind,)
+    if not kind or kind == "contested":
+        selected = categories
+    formats = library.board_formats(selected)
     if not formats:
         return
     if len(formats)==len(library.BOARD_KINDS):
@@ -94,7 +96,7 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
         if row["kind"]!="contribution" or row["state"]!="active":
             continue
         category = library.BOARD_KINDS.get(row["format"])
-        if not category or selected is not None and category not in selected:
+        if not category or (selected is not None and category not in selected):
             continue
         if kind=="contested" and not row["contested"]:
             continue
@@ -176,7 +178,7 @@ def _entries(db, now, scope, kind, detail, *, categories=None):
     if scope:
         if kind!="guide" and (not detail or family in library.BOARD_KINDS.values()):
             yield from _contributions(scope, kind, detail, ref, categories=categories)
-        if (kind in ("", "note") and (not detail or family in ("knowledge", "report"))
+        if (kind in ("", "note", "writing") and (not detail or family in ("knowledge", "report"))
                 and (categories is None or categories.intersection(("note", "solution")))):
             notes_family = family
             if not detail and categories is not None:
@@ -280,7 +282,7 @@ def _card(row):
 def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
     """A cursor or saved key only selects among references still visible now."""
     limit = store.integer(limit, 1, _PAGE, "library page size")
-    if kind not in ("", "method", "tool", "note", "guide", "contested"):
+    if kind not in ("", "method", "tool", "note", "writing", "guide", "contested"):
         raise ValueError("Choose a library category.")
     query = library.title_key(store.clean(search, 240, "search", optional=True))
     if any(not isinstance(s, str) or len(s)>80 for s in (before, item)):

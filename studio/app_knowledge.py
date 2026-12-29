@@ -31,7 +31,7 @@ def _browse(c, args):
                for i, row in enumerate(page["items"])]
     if page["before"]:
         kind = args.get("kind", "")
-        filters = ("Knowledge", {"method": "Legacy notes", "tool": "Tools & skills"}.get(kind, kind),
+        filters = ("Knowledge", {"method": "Legacy notes", "writing": "Notes", "tool": "Tools & skills"}.get(kind, kind),
                    " ".join(args.get("query", "").split()))
         actions.append(Action("search", "Next page", " · ".join(filter(None, filters)),
                               dict(args, before=page["before"])))
@@ -259,7 +259,8 @@ def offer(c):
                    kind=dict(type="string", title="Category", oneOf=[
                        dict(const="", title="All", deprecated=True),
                        dict(const="method", title="Legacy notes", deprecated=True),
-                       dict(const="tool", title="Tools & skills"), dict(const="note", title="Notes"),
+                       dict(const="note", title="Notes only", deprecated=True),
+                       dict(const="tool", title="Tools & skills"), dict(const="writing", title="Notes"),
                        dict(const="guide", title="Guides"), dict(const="contested", title="Disputed")])), scope=binding)
         yield Tool("open_reference", "Open a reference", "Read a key or copied citation, its source, task and evidence.",
                    _detail, inputs=dict(query=_text(240)), required=("query",), scope=binding)

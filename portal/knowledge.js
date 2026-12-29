@@ -1,6 +1,6 @@
 import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
 
-const kinds=[["","All"],["tool","Tools & skills"],["note","Notes"],["guide","Guides"]];
+const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
 const results={pass:"Check passed",fail:"Check failed",used:"Reused",stopped:"Stopped using",rejected:"Rejected"};
 
@@ -597,7 +597,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
       const handoff=ownsFocus();
       const readingStatus=(append||retryFrom)&&!handoff&&document.activeElement===status;
-      const empty=({tool:"No tools or skills found.",note:"No notes found.",
+      const empty=({tool:"No tools or skills found.",writing:"No notes found.",
         guide:"No guides found.",contested:"No disputed entries."})[kind]||"Nothing shared here yet.";
       status.textContent=list.childElementCount?(readingStatus?(append?
         (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):

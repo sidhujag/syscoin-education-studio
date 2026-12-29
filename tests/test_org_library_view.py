@@ -82,8 +82,8 @@ class Owner(TestCase):
     def test_older_writing_is_a_note_with_its_original_citation_and_no_release(self):
         keys = {f"method:{self.t.post(self.t.bob, dict(recipe(self.t.key), title='Marigold notes'))}",
                 f"note:{self.t.post(self.t.bob, dict(recipe(self.t.key), format='note', title='Marigold report'))}"}
-        page = self.page(kind="note", search="Marigold", limit=1)
-        later = self.page(kind="note", search="Marigold", limit=1, before=page["before"])
+        page = self.page(kind="writing", search="Marigold", limit=1)
+        later = self.page(kind="writing", search="Marigold", limit=1, before=page["before"])
         self.assertEqual(page["total"], 2)
         self.assertEqual({r["key"] for r in page["items"] + later["items"]}, keys)
         self.assertFalse(self.page(kind="tool", search="Marigold")["items"])
@@ -91,7 +91,9 @@ class Owner(TestCase):
             row = self.detail(key)
             self.assertFalse(row["published"])
             self.assertNotIn("skill", row)
-            match, = self.page(kind="note", search=row["citation"])["items"]
+            match, = self.page(kind="writing", search=row["citation"])["items"]
+            selected, = self.page(kind=row["kind"], search="Marigold")["items"]
+            self.assertEqual(selected["key"], key)
             self.assertEqual(match["key"], key)
 
     def test_current_versions_task_links_local_checks_and_contrary_reports(self):

@@ -290,9 +290,14 @@ def _direction(original,source,scope):
 def _item(source,scope,key,original,observed):
     # Bind mail to the stable reference, never to a second body in memory.
     preview=None
-    if source=="personal_mail" and "preview" in original:
-        original=dict(original)
-        preview=original.pop("preview")
+    if source=="personal_mail":
+        # Reopening a retained link after key renewal preserves its original
+        # citation. A current permission only governs new provider actions.
+        if "permission" in original:
+            scope=(*scope[:2],original["permission"])
+        if "preview" in original:
+            original=dict(original)
+            preview=original.pop("preview")
     ident=qualify(source,key,scope,original)
     body=_projection(original,source)
     at=original.get("at",observed)

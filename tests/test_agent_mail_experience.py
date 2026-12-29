@@ -71,6 +71,15 @@ class MailExperience(TestCase):
             agent.mailbox.open(self.ident,purpose=mail.PURPOSE)
         self.assertEqual(agent.mailbox.open(self.ident,purpose=purpose)["text"],mail.BODY)
 
+    def test_search_after_renewal_keeps_the_original_link_without_reply_authority(self):
+        self.replace_key(mail.INBOX)
+        agent=self.assert_remembered()
+        with patch.object(client_agentmail,"_request",side_effect=AssertionError("Offline search")):
+            for query in ("Juniper example",mail.CONTACT):
+                hits=agent.history(query)["personal"]["items"]
+                self.assertIn(self.ident,[item["id"] for item in hits])
+                self.assertNotIn(mail.BODY,str(hits))
+
     def test_replacement_inbox_cannot_open_another_inbox_message(self):
         purpose=self.replace_key("second@agentmail.to")
         agent=self.assert_remembered()

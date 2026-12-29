@@ -110,6 +110,11 @@ def _mailbox(p):
     return store.digest([p["inbox"],p["address"]])
 
 
+def _history(p):
+    """A key renewal can keep an inbox search range without reviving any operation."""
+    return p.get("history",p["permission"])
+
+
 def _receipt_scope(db,p):
     """Stable native inbox identity, separate from address-scoped private content.
 
@@ -149,7 +154,7 @@ def _observe_sent(db,p,key,remote,to,subject,text,at):
     # completes after local policy changes. An existing tombstone stays final.
     source=org_outbound._hash(p["inbox"],"sent",remote)
     body=dict(at=at,redacted=False,sender=p["address"],recipient=to,title=subject,text="",direction="outgoing",
-              locator=remote,content=org_mail.content_digest(text))
+              locator=remote,content=org_mail.content_digest(text),permission=p["permission"])
     if p.get("seat"):
         body["seat"]=p["seat"]
     # A late receipt can settle the operation without creating a new memory
@@ -159,7 +164,7 @@ def _observe_sent(db,p,key,remote,to,subject,text,at):
              and json.loads(active[0])["permission"]==p["permission"] else None)
     db.execute("""INSERT OR IGNORE INTO personal_mail_observations
         (mailbox,source,generation,payload,stamp,pending) VALUES(?,?,?,?,?,0)""",
-        (_mailbox(p),source,p["permission"],payload,store.digest(body)))
+        (_mailbox(p),source,_history(p),payload,store.digest(body)))
 
 
 def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=False,recent=None,chronological=False,count_only=False,exists_only=False):
@@ -168,8 +173,13 @@ def _observations(db,agent,*,pending=False,event=None,retained=False,all_rows=Fa
         p,_,_=_current(db,agent)
     except ValueError:
         return False if exists_only else 0 if count_only else []
-    args=[_mailbox(p),p["permission"]]
+    args=[_mailbox(p),_history(p)]
     where="mailbox=? AND generation=? AND payload IS NOT NULL"
+    if _history(p)!=p["permission"] and not retained:
+        # Only considered links carry over. Pending previews require the
+        # exact grant that admitted them, even on the same native inbox.
+        where+=" AND (pending=0 OR json_extract(payload,'$.permission')=?)"
+        args.append(p["permission"])
     if pending:
         where+=" AND pending=1"
     elif retained:
@@ -208,10 +218,11 @@ def observation(db,agent,event,*,local=False):
     if not row:
         return None
     card=dict(json.loads(row["payload"]),id=event)
+    permission=card.get("permission",row["generation"])
     try:
         if not local or row["pending"]:
             p,_,_=_current(db,agent)
-            if row["generation"]!=p["permission"] or row["mailbox"]!=_mailbox(p):
+            if permission!=p["permission"] or row["mailbox"]!=_mailbox(p):
                 return None
         else:
             _epoch(db)
@@ -221,7 +232,7 @@ def observation(db,agent,event,*,local=False):
         return None
     preview=card.pop("preview",None)
     return dict(payload=store.encode(card),pending=row["pending"],preview=preview,
-                mailbox=row["mailbox"],scope=("local-mail",agent.identity,row["generation"]))
+                mailbox=row["mailbox"],scope=("local-mail",agent.identity,permission))
 
 
 def _retire_reply(db,agent,event):
@@ -310,8 +321,9 @@ def _reply_intent(db,agent,reply):
             raise ValueError(_ERROR)
         old=db.execute("SELECT * FROM personal_mail_observations WHERE id=?",(reply["observation"],)).fetchone()
         _require(old and old["payload"] is not None and old["pending"]==0
-                 and old["generation"]==reply["permission"] and _digest_field(old["mailbox"]))
+                 and _digest_field(old["mailbox"]))
         body=json.loads(old["payload"])
+        _require(body.get("permission",old["generation"])==reply["permission"])
         _require(store.digest(dict(body,id=reply["observation"]))==reply["stamp"]
                  and store.digest({k:v for k,v in body.items() if k!="observed"})==old["stamp"]
                  and body["redacted"] is False)
@@ -541,6 +553,8 @@ def configure(agent,label,*,inbox,key_id=None,address,value,purpose,recipients=(
             before=json.loads(old[0])
             # Capture the old verified address binding before replacing it.
             _receipt_scope(db,before)
+            if _mailbox(before)==_mailbox(p) and before.get("seat")==p["seat"]:
+                p["history"]=_history(before)
             if before["label"]!=label:
                 db.execute("DELETE FROM personal_connections WHERE label=? AND provider=?",
                            (before["label"],_PROVIDER))
@@ -589,6 +603,7 @@ class Tools:
         from . import agent_memory, agent_recall
         body={k:item[k] for k in ("at","redacted","sender","title")}
         body["text"]=""
+        body["permission"]=p["permission"]
         if p.get("seat"):
             body["seat"]=p["seat"]
         if not item["redacted"] and not agent_recall._safe("observation",item["title"],item["text"]):
@@ -620,7 +635,7 @@ class Tools:
                     # observation survives only if its actual source is unchanged.
                     before=json.loads(old["payload"])
                     def evidence(record):
-                        return {k:v for k,v in record.items() if k not in ("origin","reply_purpose","observed")}
+                        return {k:v for k,v in record.items() if k not in ("origin","reply_purpose","observed","permission")}
                     if old["pending"] or projected["redacted"] or evidence(before)!=evidence(projected):
                         _withdraw(db,self.agent,old["id"])
                     else:
@@ -726,7 +741,7 @@ class Tools:
                     continue
                 if not body["redacted"]:
                     body["preview"]=item["text"]
-                fresh.append((mailbox,source,p["permission"],store.encode(dict(body,observed=now)),stamp))
+                fresh.append((mailbox,source,_history(p),store.encode(dict(body,observed=now)),stamp))
             db.executemany("""INSERT INTO personal_mail_observations(mailbox,source,generation,payload,stamp,pending)
                 VALUES(?,?,?,?,?,1)""",fresh)
             latest=max([prior["observed"],*[item["at"] for item in items]])

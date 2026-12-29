@@ -357,6 +357,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(dialog&&!dialog.open){dialog.remove();dialog=null;}
     if(dialog||!ready()||!item)return;
     const amend=decision==="amend",decline=decision==="decline",verify=decision==="verify";
+    // The authoritative list may contain line breaks inside a single subject.
+    // One visible editor line must still stand for one exact original entry.
+    const subjectLines=!decline&&!verify?item.subjects.map(subject=>subject.replace(/[\r\n\u0085\u2028\u2029]+/g," ")):[];
     const caption={confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
     const modal=dialog=node("dialog","learn review-editor research-editor"),form=node("form"),fields=node("fieldset");
     const body=node("div","review-body"),title=node("h2","",caption);
@@ -391,7 +394,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(!decline&&!verify){
       // HTML maxlength counts UTF-16 units. Allow room for eight 60-character
       // subjects even when every character is a supplementary Unicode point.
-      field("Required subjects · one per line, up to eight","subjects",1000,item?.subjects.join("\n"));
+      field("Required subjects · one per line, up to eight","subjects",1000,subjectLines.join("\n"));
       if(amend)fields.append(node("small","","If removing a subject, update the brief or criterion to match."));
     }
     const evidence=!decline&&evidenceEditor(fields,item,amend,benchmarks,registry);
@@ -438,12 +441,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       if(!pending){
         status.textContent="";
         const body=Object.fromEntries(new FormData(form));
-        for(const k in body)body[k]=body[k].trim();
+        for(const k in body)if(k!=="subjects")body[k]=body[k].trim();
         if(verify){
           body.job=item.job;
           if(!evidence.apply(body))return;
         }else if(!decline){
-          body.subjects=body.subjects.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+          body.subjects=body.subjects.split(/\r?\n/).map(v=>{
+            const i=subjectLines.indexOf(v);
+            // Match the exact displayed entry before cleaning a new line.
+            // JavaScript trim also erases U+FEFF, which is not server whitespace.
+            return i<0?v.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,""):item.subjects[i];
+          }).filter(Boolean);
           const names=body.subjects.map(plainSubjectKey),plain=names.filter(name=>name!==null);
           if(!names.length||names.length>8||new Set(body.subjects).size!==names.length||
              new Set(plain).size!==plain.length||body.subjects.some(v=>[...v].length>60)){

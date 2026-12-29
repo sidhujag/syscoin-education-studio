@@ -56,23 +56,23 @@ def _log(db,actor,now,action,ref,reason):
     db.execute("UPDATE org_economy SET revision=revision+1 WHERE id=1")
 
 
-def _approval(db,row):
+def _approval(db,row, *, replay=True):
     decision = db.execute("""SELECT actor FROM org_skill_decisions WHERE skill=%s AND revision=%s
                            AND digest=%s AND decision IN ('promote','promote_studio') ORDER BY id DESC LIMIT 1""",
                           (row["id"],row["revision"],row["digest"])).fetchone()
     tester = skills._reviewer(db,row) if row["studio"] else decision and decision[0]
-    if not decision or not skills._verified(db,row,reviewer=tester):
+    if not decision or not skills._verified(db,row,reviewer=tester,replay=replay):
         raise ValueError("This skill lacks its independent approval.")
     return skills._member(db,decision[0])["id"]
 
 
-def _use(db,actor,trial_id):
+def _use(db,actor,trial_id, *, replay=True):
     """Use a real third-party run, never a proposal, review example or author self-report."""
     trial = skills.trial(db,actor,trial_id)
     if not trial or trial["phase"]!="run" or not trial["active"]:
         raise ValueError("Choose your current independent use of an approved skill.")
-    version = skills._executable(db,actor,trial["id"],trial["revision"])
-    reviewer = _approval(db,version)
+    version = skills._executable(db,actor,trial["id"],trial["revision"],replay=replay)
+    reviewer = _approval(db,version,replay=replay)
     if actor in (version["author"],reviewer) or db.execute("""SELECT 1 FROM org_skill_decisions
             WHERE skill=%s AND revision=%s AND decision='endorse' AND actor=%s""",
             (version["id"],version["revision"],actor)).fetchone() or db.execute("""SELECT 1 FROM org_skill_trials
@@ -99,18 +99,20 @@ def _controls(trial,goal):
     return checks._quality(trial["steps"],goal,cases),len(cases)
 
 
-def _valid(db,row,measurement):
+def _valid(db,row,measurement, *, replay=True):
     if row["withdrawn"] is not None:
         return False
     try:
-        trial,version,reviewer = _use(db,row["consumer"],row["trial"])
+        trial,version,reviewer = _use(db,row["consumer"],row["trial"],replay=replay)
         goal = measurement.get("objective")
         if goal not in checks.OBJECTIVES:
             return False
         if measurement.get("outcome") in _WIN:
-            # Also qualify legacy winners without rewriting their signed evidence.
-            passed,total = _controls(trial,goal)
-            if passed!=total:
+            # Catalog reads require the saved controls bound into the proof.
+            # Credit decisions still independently recheck even legacy winners.
+            passed,total = (_controls(trial,goal) if replay else
+                            (measurement.get("control_passed"),measurement.get("control_checks")))
+            if type(total) is not int or total <= 0 or passed!=total:
                 return False
         return (row["code"]==trial["digest"] and row["artifact"]==trial["artifact_sha256"]
                 and (row["skill"],row["revision"])==(version["id"],version["revision"])
@@ -121,7 +123,7 @@ def _valid(db,row,measurement):
         return False
 
 
-def _winners(db, *, tasks=None):
+def _winners(db, *, tasks=None, replay=True):
     """One live contributor per adopter, field and objective. Rollback restores eligible history."""
     if (tasks is not None and not tasks) or not installed(db):
         return {}
@@ -132,7 +134,7 @@ def _winners(db, *, tasks=None):
         if row["task"] in winners:
             continue
         measurement = json.loads(row["measurement"])
-        if measurement.get("outcome") in _WIN and _valid(db,row,measurement):
+        if measurement.get("outcome") in _WIN and _valid(db,row,measurement,replay=replay):
             winners[row["task"]] = row
     return winners
 

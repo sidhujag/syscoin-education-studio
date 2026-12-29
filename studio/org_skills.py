@@ -169,15 +169,15 @@ def _awaiting(db, row):
     return pending[0] if pending else None
 
 
-def _available(db,who,row):
-    if row["active"]!=row["revision"] or not _approved(db,row):
+def _available(db,who,row, *, replay=False):
+    if row["active"]!=row["revision"] or not _approved(db,row,replay=replay):
         return False
     if row["studio"]:
         return who["sector"]==row["sector"] or not _decision(db,row,"withdraw_studio")
     return _allowed(db,who,row)
 
 
-def _approved(db,row):
+def _approved(db,row, *, replay=True):
     """Restoration depends on the original approval, independent of the operator's audience."""
     if row["state"]!="approved":
         return False
@@ -189,8 +189,8 @@ def _approved(db,row):
         except ValueError:
             return False
         return (_participants(db,row,reviewer) and any(_decision(db,row,"promote_studio",a[0]) for a in db.execute("SELECT id FROM org_members WHERE rank='coordinator'"))
-                and _verified(db,row,reviewer=reviewer))
-    return _verified(db,row)
+                and _verified(db,row,reviewer=reviewer,replay=replay))
+    return _verified(db,row,replay=replay)
 
 
 def _show(db,row, *, shared=False):
@@ -344,17 +344,17 @@ def _test(db, who, now, row, action):
         "passed independent testing. Promotion needs a separate decision." if ok else "failed independent testing.")
 
 
-def _verified(db, row, *, reviewer=None, author_only=False):
-    """Recompute the author's example and, after the first check, the independent test."""
+def _verified(db, row, *, reviewer=None, author_only=False, replay=True):
+    """Check both bound receipts. Catalog reads never run a submitted calculation."""
     results = {}
     for test in db.execute("""SELECT * FROM org_skill_trials WHERE skill=%s AND revision=%s
                           AND phase IN ('author','review') ORDER BY id""",(row["id"],row["revision"])):
         if test["phase"] == "review" and reviewer and test["actor"] != reviewer:
             continue
-        values = json.loads(test["inputs"])
+        values, expected = _example(dict(example=json.loads(test["inputs"]), expected=test["expected"]), row["field"])
         if (not _intact(test,row) or not test["ok"]
-                or test["observed"] != ops.run(json.loads(row["steps"]),values)
-                or not isclose(test["observed"],test["expected"],abs_tol=1e-9,rel_tol=1e-9)):
+                or not isclose(ops.number(test["observed"]),expected,abs_tol=1e-9,rel_tol=1e-9)
+                or replay and test["observed"] != ops.run(json.loads(row["steps"]),values)):
             return False
         results[test["phase"]] = (test["actor"],sorted(values))
     if "author" not in results or results["author"][0] != row["author"]:
@@ -415,10 +415,10 @@ def adopt(db, actor, now, id, revision, decision, reason):
     return f"Skill #{id} v{revision} {outcome}."
 
 
-def _executable(db, actor, id, revision):
+def _executable(db, actor, id, revision, *, replay=True):
     who = _member(db,actor)
     row = _version(db,id,revision)
-    if not _available(db,who,row):
+    if not _available(db,who,row,replay=replay):
         raise ValueError("This version is unavailable to this team.")
     return row
 
@@ -593,14 +593,14 @@ def _team_usage(db, row, now):
             if valid and economy:
                 tasks = {r[0] for r in db.execute("""SELECT task FROM org_contributions
                     WHERE trial=ANY(%s::bigint[]) AND withdrawn IS NULL AND created<=%s""",(list(valid),now))}
-                people.update(w["consumer"] for w in org_economy._winners(db,tasks=tasks).values()
+                people.update(w["consumer"] for w in org_economy._winners(db,tasks=tasks,replay=False).values()
                               if w["trial"] in valid and w["created"]<=now)
     return runs, len(people) if economy else None
 
 
 def _team_release(db, row):
     return (row["studio"] and row["active"]==row["revision"]
-            and not _decision(db,row,"withdraw_studio") and _approved(db,row))
+            and not _decision(db,row,"withdraw_studio") and _approved(db,row,replay=False))
 
 
 def team_usage(db, items, now):
@@ -644,7 +644,8 @@ def team_versions(db, now, *, selection=None, shared=False, artifact=False):
                 else:
                     pending = _remaining(db,row)
                     if (not pending or _decision(db,row,"withdraw_studio") or not _participants(db,row,pending[0])
-                            or not _verified(db,row,reviewer=_reviewer(db,row),author_only=row["state"]=="pending")):
+                            or not _verified(db,row,reviewer=_reviewer(db,row),
+                                             author_only=row["state"]=="pending",replay=False)):
                         continue
             except ValueError:
                 continue

@@ -1853,6 +1853,10 @@ class UnifiedExperience(TestCase):
         pages=self.memory_page()
         isolated=[p for p in pages if p["source"]=="personal_mail"]
         self.assertEqual(len(isolated),2)
+        ids={p["items"][0]["body"]["text"]:p["items"][0]["id"] for p in isolated}
+        senders={EMAIL:mail.CONTACT,EMAIL2:"other@different.example"}
+        self.assertEqual(set(ids),set(senders))
+        self.assertNotEqual(ids[EMAIL],ids[EMAIL2])
         for p in isolated:
             self.assertEqual(len(p["items"]),1)
             body=str(p)
@@ -1868,11 +1872,25 @@ class UnifiedExperience(TestCase):
             self.assertEqual(route,ROUTE)
             row,=packet["local_observations"]
             self.assertTrue(row["reply_allowed"])
-            one=EMAIL in prompt
-            self.assertNotEqual(one,EMAIL2 in prompt)
-            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON,mail.CONTACT,"other@different.example"):
+            # Recalling the other letter privately does not authorize answering it.
+            current=row["text"]
+            self.assertEqual(row["id"],ids[current])
+            other=EMAIL2 if current==EMAIL else EMAIL
+            memory=packet.pop("your_memory")
+            self.assertIn("I keep source-specific private records.",memory["profile"])
+            recalled,=[r for r in memory["reminders"] if r.get("source_kind")=="personal_mail"]
+            self.assertEqual((recalled["source_id"],recalled["audience"],recalled["direction"]),
+                             (ids[other],"mailbox","incoming"))
+            self.assertIn(other,recalled["thought"])
+            self.assertEqual(recalled["who"],"claimed sender: "+senders[other])
+            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
                 self.assertNotIn(private,prompt)
-            answer="Use the Spruce example." if one else "Use the Willow example."
+            fields=kw["schema"]["properties"]
+            self.assertEqual(fields["mail_reply"]["properties"]["id"]["enum"],["",row["id"]])
+            self.assertEqual(fields["consider"]["items"]["properties"]["id"]["enum"],[row["id"]])
+            for private in (other,ids[other],*senders.values()):
+                self.assertNotIn(private,str((packet,fields)))
+            answer="Use the Spruce example." if current==EMAIL else "Use the Willow example."
             seen.append(answer)
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                    consider=[dict(id=row["id"],retain=True)],mail_reply=dict(id=row["id"],text=answer))),(40,12)
@@ -1889,8 +1907,9 @@ class UnifiedExperience(TestCase):
             self.assertEqual(self.agent.mailbox.dispatch_reply(),"accepted")
         self.assertEqual(self.agent.mailbox.dispatch_reply(),"idle")
         self.assertEqual(len(self.mail.sent),2)
-        self.assertEqual({(m["to"][0],m["text"]) for m in self.mail.sent},
-             {(mail.CONTACT,"Use the Spruce example."),("other@different.example","Use the Willow example.")})
+        self.assertCountEqual(self.mail.sent,[
+            dict(to=[senders[EMAIL]],text="Use the Spruce example.",track_opens=False,reply_all=False),
+            dict(to=[senders[EMAIL2]],text="Use the Willow example.",track_opens=False,reply_all=False)])
         self.assertTrue(all(text not in str(self.team.sent) for text in seen))
 
     def authored_channel(self):

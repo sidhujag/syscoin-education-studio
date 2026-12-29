@@ -104,6 +104,27 @@ class MailProgress(TestCase):
         self.assertEqual([m["id"] for m in self.inbox(f.a)], [first])
         self.model.assert_called_once()
 
+    def test_unspent_explicit_route_stays_pinned_but_does_not_hide_an_affordable_request(self):
+        f = self.f
+        self.grant(54)
+        first = f.owner(body="Review the release.\n" + "word " * 210)["event_id"]
+        target = f.owner(body="Which release?")["event_id"]
+        refused = mail.run_one(f.a, self.send, route=routing.FAST)
+        self.assertEqual((refused["event"],refused["state"]), (first,"held"))
+        self.model.assert_not_called()
+        self.assertEqual(self.wake()["event"], target)
+        self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"]=="deliver"], [target])
+        with f.a.store(write=True) as db:
+            agent_inference.grant(db, f.a.actor, route=routing.CHEAP, key_env="TEST_MAIL_PROGRESS",
+                                  private=True, efforts=["low"], calls=10, budget_micros=10000,
+                                  input_rate=1, output_rate=1)
+        f.a.prefer(routing.CHEAP, effort="low")
+        self.assertEqual(self.wake()["state"], "held")
+        self.model.assert_called_once()
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], [first])
+        self.assertEqual(mail.run_one(f.a, self.send, route=routing.CHEAP)["state"], "delivered")
+        self.assertEqual(self.model.call_count, 2)
+
     def test_retired_group_draft_yields_to_affordable_owner_mail_without_releasing_the_slot(self):
         f = self.f
         self.grant(70)
@@ -183,6 +204,57 @@ class MailProgress(TestCase):
 
 
 class StructuredProgress(TestCase):
+    def test_exhausted_followup_leaves_one_owner_call_available_for_the_group(self):
+        from tests.test_agent_peer_allowance import SignedMail
+        from tests.test_agent_mail_context import decision
+        peer = setup_fixture(self, SignedMail())
+        peer.grant(peer_calls=1)
+        peer.f.a.memory(enabled=True)
+        peer.f.a.remember("The Cypress report is ready.")
+        first = peer.ask(1)
+        peer.model.return_value = decision("history", dict(query="Cypress", cursor="", open=[]))
+        self.assertEqual(peer.f.wake(decide=True), "ready")
+        _, target = peer.f.group_question()
+        peer.model.return_value = decision("answer", "Ready.")
+        peer.reopen()
+        self.assertEqual(peer.f.wake(decide=True), "completed")
+        self.assertEqual(peer.f.wake(decide=True), "held")
+        self.assertEqual([m["id"] for m in mail.poll(peer.f.a, peer.send)["result"]["messages"]], [first])
+        self.assertEqual([p["data"]["event"] for p in peer.f.p.sent if p["action"]=="deliver"], [target])
+        self.assertEqual([r["peer_reply"] for r in peer.f.runs()], [1,0])
+        self.assertEqual(peer.model.call_count, 2)
+
+    def changed_route(self, revoke):
+        from tests.test_agent_mail_choice import Recipient, BASE, OTHER
+        from studio import agent_cloud
+        case = setup_fixture(self, Recipient())
+        first = case.ask()
+        def lose(packet):
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return case.transport(packet)
+        lose.studio_origin = case.transport.studio_origin
+        self.assertEqual(case.f.wake(send=lose, mail_policy=case.policy), "check slot")
+        case.f.fleet = agent_cloud.Fleet(case.f.fleet._pool, case.f.fleet._key)
+        if revoke:
+            with case.f.a.store(write=True) as db:
+                agent_inference.revoke(db, case.f.a.actor, OTHER[0])
+        else:
+            case.grant(OTHER[0], payer="different")
+        target = case.f.owner(body="Is the release finished?")["event_id"]
+        self.assertEqual([case.f.wake() for _ in range(3)], ["completed","held","held"])
+        self.assertEqual([p["data"]["event"] for p in case.f.p.sent if p["action"]=="deliver"], [target])
+        self.assertEqual(case.used(), [OTHER,BASE])
+        with case.f.a.store() as db:
+            pending, = db.execute("SELECT event FROM arrival_outgoing WHERE reply IS NULL")
+        self.assertEqual(pending[0], first)
+
+    def test_replaced_draft_grant_cannot_block_an_independent_request(self):
+        self.changed_route(False)
+
+    def test_revoked_draft_grant_cannot_block_an_independent_request(self):
+        self.changed_route(True)
+
     def test_thirteenth_deferred_owner_request_rechecked_outside_first_page(self):
         fixture = setup_fixture(self, routing.Routing())
         f = fixture.f

@@ -498,6 +498,8 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
                                before_send=selected,memory=frame,
                                owner_control="resources" in methods or "apps" in methods,**attachments)
         if receipt["state"]!="completed":
+            if receipt["state"]=="held" and receipt.get("usage_ref") is None:
+                return dict(result("held"), unspent=True)
             return result(receipt["state"],block=receipt["state"]=="failed")
     # A read can inform *whether* to act. The service proposal is generated
     # afresh from the request, never from a private lookup or a reflection.

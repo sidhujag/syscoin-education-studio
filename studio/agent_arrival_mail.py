@@ -161,8 +161,10 @@ def _next(db, reference, messages, mail_tools, fallback, deferred, decide=False)
         if not automatic_reply(msg):
             continue
         if deferred and msg["source"] in deferred:
-            if skipped["state"] == "idle":
-                skipped = deferred[msg["source"]]
+            refused = deferred[msg["source"]]
+            if skipped["state"] == "idle" or ((skipped.get("inactive") or skipped.get("confirmed_wait"))
+                    and not (refused.get("inactive") or refused.get("confirmed_wait"))):
+                skipped = refused
             continue
         # An unfinished tool turn cannot fall through to a second ordinary
         # answer, even after the operator switches flags or routes.
@@ -267,19 +269,6 @@ def _saved(db, goal):
             return tuple(row)
 
 
-def _staged(db):
-    """Only resume the original attempt. Receipt backoff is independent of retrying delivery."""
-    from . import agent_mail_outbox
-    if agent_mail_outbox._has(db, "arrival_outgoing"):
-        row = db.execute("""SELECT o.event,o.source FROM arrival_outgoing o
-            JOIN arrival_link l USING(reference)
-            JOIN arrival_incoming i USING(reference,event,source)
-            WHERE l.state='placed' AND o.reply IS NULL AND i.started=o.source
-            ORDER BY o.retry,o.event LIMIT 1""").fetchone()
-        if row:
-            return dict(row)
-
-
 def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tools=False, resources=False,
             pushed=None, mail_policy=None, apps=False, decide=False):
     """Answer one request. Optional mail_policy(brief, choices, default) selects a local (route, effort) pair."""
@@ -294,7 +283,6 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             return {"state": "paused"}
         lost = agent_mail_outbox.pending(db, agent_local.now()) if automatic else None
         after = mail_position(db) if automatic else None
-        staged = _staged(db) if automatic and not lost else None
         advertise, remember = agent_mail_media.advertising(db,agent.actor,mail_tools,route,effort)
         if advertise is not None:
             target = agent_arrival._link(db)
@@ -302,27 +290,26 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     if lost:
         agent_mail_outbox.reconcile(agent, transport, lost)
         with agent.store() as db:
-            after, staged = mail_position(db), _staged(db)
+            after = mail_position(db)
     if remember:
         agent_mail_media.remember(agent, target)
     notice = {} if advertise is None else dict(media_previews=advertise)
-    # Try one exact draft first. A retired or blocked turn can still have
-    # an unresolved checksum, but must not hide the normal inbox.
     scope = {"mail_after":after} if after else {}
-    if staged:
-        retry = agent_arrival.call(agent,"poll",staged,transport)
-        if retry["state"]!="placed":
-            return {"state":"held"}
-        if any(automatic_reply(m) for m in retry["result"]["messages"]):
-            pushed = None
-        else:
-            staged = None
     fallback = {"state": "idle"}
     deferred = {} if automatic else None
+
+    def defer(msg, result):
+        # Only a pre-dispatch refusal or a receipt-only check can leave
+        # the wake free for another message. Do not unpin or settle anything.
+        if deferred is None or len(deferred) >= _PAGE:
+            return False
+        deferred[msg["source"]] = result
+        return True
+
     while True:
         # Preserve capability announcements and aged or interrupted turns on the
         # normal signed path. Only a fresh message can avoid the first poll.
-        inbox = retry["result"] if staged else None
+        inbox = None
         if automatic and pushed and not (scope or deferred or remember or advertise is False):
             inbox = _pushed(agent, pushed)
         if inbox is None:
@@ -368,10 +355,6 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 messages=captured_messages
             msg, skipped, mode, pending, first_pin = _next(db, reference, messages, mail_tools, fallback, deferred, decide)
             if not msg:
-                if staged:
-                    fallback = dict(state="held", event=staged["event"])
-                    staged = None
-                    continue
                 if automatic and inbox.get("mail_after"):
                     # All actionable rows on this page have been considered.
                     # Never advance a read cursor or discard a held request.
@@ -390,26 +373,20 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 transport = agent_arrival._bound(transport, link)
                 continue
             event = msg["id"]
-            if staged and not pending and mode != "resume":
-                return {"state":"held", "event":event}
 
-            def unavailable(db):
+            def unavailable(db, reason=None):
                 # A fresh refusal consumed no inference. Continue checking
                 # this inbox, but yield to other work only when earlier
                 # attempts have no uncertain receipts.
                 result = {"state": "held", "event": event}
-                if choice.get("reason"):
-                    result["reason"] = choice["reason"]
-                if automatic and pending is None and mode != "resume":
-                    if (not lost and (skipped["state"] == "idle" or skipped.get("inactive")
-                            or skipped.get("confirmed_wait"))
-                            and not (agent_mail_outbox._has(db, "arrival_outgoing") and db.execute(
-                                "SELECT 1 FROM arrival_outgoing WHERE reference=? AND reply IS NULL",
-                                (reference,)).fetchone())):
-                        result["inactive"] = True
-                    if len(deferred) < _PAGE:
-                        deferred[msg["source"]] = result
-                        return None
+                if reason:
+                    result["reason"] = reason
+                if (automatic and pending is None and mode != "resume" and not lost
+                        and (skipped["state"] == "idle" or skipped.get("inactive") or skipped.get("confirmed_wait"))
+                        and not (agent_mail_outbox._has(db, "arrival_outgoing") and db.execute(
+                            "SELECT 1 FROM arrival_outgoing WHERE reference=? AND reply IS NULL",
+                            (reference,)).fetchone())):
+                    result["inactive"] = True
                 return result
 
             if msg["kind"] == "handoff":
@@ -443,14 +420,15 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
             # A signed sender determines funding. An earlier charge can still
             # be reconciled or delivered after the peer allowance runs out.
             peer_reply = msg["sender"] != "owner"
-            if peer_reply and not pending and mode != "resume":
+            unspent = mode != "resume" and (not pending or (
+                pending["phase"] == "answer" and pending["state"] != "completed"
+                and not agent_inference.receipt(db, agent.actor, agent_local._step(agent.identity, pending).key)))
+            if peer_reply and unspent:
                 options["peer_reply"] = True
             saved = _saved(db, pending["id"]) if pending and not mode else None
             # The operator can override a suggestion before the first send.
             # An existing receipt, including an unknown one, is immutable.
-            override = (saved and (route or effort) and pending["phase"] == "answer"
-                        and pending["state"] != "completed" and pending["deadline"] <= agent_local.now()
-                        and not agent_inference.receipt(db, agent.actor, agent_local._step(agent.identity, pending).key))
+            override = saved and (route or effort) and unspent and pending["deadline"] <= agent_local.now()
             if saved and not override:
                 options.update(route=saved[0], effort=saved[1])
             if mode == "resume":
@@ -458,7 +436,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 first = agent_mail_context.original(db, agent.actor, link, msg, epoch)
                 if first:
                     if (route and route != first[0]) or (effort and effort != first[1]):
-                        return dict(state="held", event=event)
+                        result = unavailable(db)
+                        if defer(msg, result):
+                            continue
+                        return result
                     options.update(route=first[0], effort=first[1])
             choice = agent_inference.choose(db, agent.actor, **options, match_structure=mode is not None,
                                              match_provider=mode == "new")
@@ -468,14 +449,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 material = (material + "\n" + agent_mail_media.describe(msg)).strip()
             # Price the complete first decision before pinning the route. An
             # explicit route is still mandatory, even if a cheaper one fits.
-            fresh = choice["available"] and not pending and mode != "resume"
+            fresh = choice["available"] and unspent
             capped = fresh and (choice["budget_micros"] is not None
                                 or choice["input_rate"] and choice["calls"] is not None
                                 or peer_reply and choice["peer_budget_micros"] is not None)
             price = fresh and structured and (capped or "media" in msg)
             if price and not options["route"]:
                 pref = agent_inference.preference_anchor(db, agent.actor, options["objective"])
-            elif capped and not structured and not options["route"]:
+            elif capped and not structured and (automatic or not options["route"]):
                 choice = agent_inference.choose(db, agent.actor, **options, match_structure=True,
                     match_provider="media" in msg,
                     now=agent_local.now(), input_bound=_plain_bound(db, objective, material, note), output_limit=1024)
@@ -485,8 +466,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                     # later grant can still allow a structured read decision.
                     db.execute("UPDATE arrival_incoming SET started=NULL WHERE reference=? AND event=?",
                                (reference,event))
-                result = unavailable(db)
-                if result is None:
+                result = unavailable(db, choice.get("reason"))
+                if defer(msg, result):
                     continue
                 return result
             generation = db.execute("SELECT generation FROM agent_model_grants WHERE actor=? AND route=?",
@@ -496,7 +477,10 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                 db.execute("UPDATE arrival_choices SET route=?,effort=?,generation=? WHERE goal=?",
                            (*saved, pending["id"]))
             elif saved and generation != saved[2]:
-                return {"state": "held", "event": event}
+                result = unavailable(db)
+                if defer(msg, result):
+                    continue
+                return result
             if mode != "resume" and not (mode == "new" and choice["structured"]):
                 break
             from . import agent_mail_context
@@ -537,8 +521,8 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                                   route=previous["route"],
                                                   mail_tools=mail_tools, resources=resources, private_text=private_text, apps=apps)
                 if not choice["available"]:
-                    result = unavailable(db)
-                    if result is None:
+                    result = unavailable(db, choice.get("reason"))
+                    if defer(msg, result):
                         continue
                     return result
                 if (not choice["structured"] or choice["payer"] != previous["payer"]
@@ -560,20 +544,14 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
                                             **({"pushed":pushed} if pushed else {}))
         if pushed and result["state"] == "delivered":
             result["single"] = True
-        if not (automatic and (result.get("disabled_tools") is True
-                              or result["state"] == "waiting" and result.get("confirmed_wait") is True)):
-            return result
-        # A retired optional read or receipt-only check leaves this poll's
-        # inference available. Refresh and skip just this source.
-        if len(deferred) >= _PAGE:
-            return dict(state=result["state"], event=event)
-        deferred[msg["source"]] = result
-        if staged:
-            fallback = dict(state="held", event=event)
-            staged = None
+        if (result.pop("unspent", False) or result.get("disabled_tools") is True
+                or result["state"] == "waiting" and result.get("confirmed_wait") is True):
+            if defer(msg, result):
+                continue
+        return result
 
     operation = _operation(reference, event)
-    suggestion = None
+    suggestion = (choice["route"], choice["effort"], generation) if (route or effort) and not pending else None
     if callable(mail_policy) and not (pending or route or effort or mode):
         with agent.store() as db:
             offers = _offers(db, agent.actor, choice, objective, material, note, peer_reply=peer_reply)
@@ -628,7 +606,7 @@ def run_one(agent, transport, *, route="", effort="", automatic=False, mail_tool
     # A fresh push is checked by Studio's delivery transaction. No extra
     # read is needed between a new answer and that same signed write.
     if not pushed:
-        latest = agent_arrival.call(agent, "poll", staged or scope, transport)["result"]
+        latest = agent_arrival.call(agent, "poll", scope, transport)["result"]
         if not any(item["source"] == msg["source"] and not item.get("reply_deferred") for item in latest["messages"]):
             return dict(receipt, state="held")
     # Send only the answer. The Studio never sees inference receipts, cost or credentials.

@@ -456,6 +456,69 @@ class PublicTasks(TestCase):
             card, = view.overview(db,NOW,self.sam)["tasks"]
             self.assertEqual(card["links"],[dict(thread=self.thread,id=e) for e in reversed(posts[:-1])])
 
+    def test_task_link_pages_batch_held_ancestry_without_reordering_or_reopening_stays(self):
+        from tests.native_pg_metrics import trace_statements
+        with self.t.p.db() as db:
+            other=create(db,"Second invited channel",["coordinator",self.worker])
+            other_thread=f"group:{other}"
+            old=post(db,other,"Before Sam's second stay.")
+            org_task_threads.bind(db,NOW,"owner",self.key,other_thread,old)
+            self.assertEqual(add(db,other),self.sam)
+            visible=[]
+            for room in (self.g,other,self.g,other):
+                ident=post(db,room,f"Valid task link {len(visible)}.")
+                thread=f"group:{room}"
+                org_task_threads.bind(db,NOW,"owner",self.key,thread,ident)
+                visible.append(dict(thread=thread,id=ident))
+            # Bind repeated requests idempotently, then hold the shared
+            # ancestors. Newer linked descendants cannot reopen the root.
+            last=visible[-1]
+            org_task_threads.bind(db,NOW,"owner",self.key,last["thread"],last["id"])
+            parents={room:post(db,room,f"Reviewed root {room}.") for room in (self.g,other)}
+            for n in range(30):
+                room=(self.g,other)[n%2]
+                ident=post(db,room,f"Linked descendant {n}.",parent=parents[room])
+                org_task_threads.bind(db,NOW,"owner",self.key,f"group:{room}",ident)
+            for ident in parents.values():
+                db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(ident,NOW+99))
+
+        def links(*,before=None,measure=False):
+            with store.database(self.t.p.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
+                grants=org_people.channels(db,self.sam)
+                members=view._members(db)
+                names=view._names(members)
+                rooms={f"group:{g['id']}":view._Room(db,NOW,g,names) for g in grants}
+                with trace_statements() as statements:
+                    cards,cursor=view._tasks(db,NOW,rooms,members,before)
+                assert_read_only(statements)
+                if measure:
+                    chain=[q for q in statements if "WITH RECURSIVE chain(event,reply_to)" in q]
+                    seeks=[q for q in statements if "SELECT thread,event FROM org_task_threads" in q]
+                    self.assertGreater(len(chain),0)
+                    self.assertLessEqual(len(chain),10,chain)
+                    self.assertLessEqual(len(seeks),5,seeks)
+                actual=[c["links"] for c in cards if c["key"]==self.key]
+                if before is None:
+                    expected=[c["links"] for c in view.overview(db,NOW,self.sam)["tasks"] if c["key"]==self.key]
+                    self.assertEqual(actual,expected)
+                return actual,cursor
+
+        self.assertEqual(links(measure=True),([list(reversed(visible))[:3]],None))
+        self.assertEqual(links(before=f"{NOW}:{self.t.key}"),([],None))
+        # A new stay is not a continuation of the old channel invitation,
+        # even when all linked events still exist.
+        with self.t.p.db() as db:
+            remove(db,other,self.sam)
+        expected=[visible[2],visible[0],dict(thread=self.thread,id=self.item)]
+        self.assertEqual(links(),([expected],None))
+        with self.t.p.db() as db:
+            self.assertEqual(add(db,other),self.sam)
+            fresh=post(db,other,"Only this newly joined update is visible.")
+            org_task_threads.bind(db,NOW,"owner",self.key,other_thread,fresh)
+        self.assertEqual(links(),([[dict(thread=other_thread,id=fresh),*expected[:2]]],None))
+
     def test_task_cursor_breaks_same_second_ties_and_rechecks_visibility_after_closure(self):
         from tests.test_peer_records import need
         client = self.t.bob

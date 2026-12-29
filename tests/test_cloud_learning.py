@@ -28,7 +28,7 @@ class Fixture(TestCase):
         self.path=seeded_roster.init(self,NOW)
         self.enterContext(patch.dict(os.environ,{"STUDIO_TEST_PG_URL":os.environ["STUDIO_TEST_PG_URL"]},clear=True))
         for method in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen",
-                       "studio.cloud_github._send","studio.org_social._request"):
+                       "studio.cloud_github._send","studio.project_channels._https"):
             guard=self.enterContext(patch(method,side_effect=AssertionError("Desk must stay local")))
             self.addCleanup(guard.assert_not_called)
         self.swarm=SimpleNamespace(db_path=self.path)

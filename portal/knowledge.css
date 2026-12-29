@@ -170,6 +170,9 @@
   .kb-query{padding-top:5px}
   #knowledge-filters button{min-height:36px}
 }
+@media(any-pointer:coarse){
+  #knowledge-filters button{min-width:44px;min-height:44px}
+}
 #detail .kb-link{
   display:inline-flex;align-items:center;vertical-align:top;gap:8px;max-width:100%;text-align:left;white-space:normal;
   font:500 13px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;overflow-wrap:anywhere;min-height:36px;

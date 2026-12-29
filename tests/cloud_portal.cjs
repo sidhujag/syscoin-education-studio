@@ -25823,6 +25823,36 @@ for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,
   assert.equal(await filter("").getAttribute("aria-pressed"),"true");assert.equal(await guides.getAttribute("aria-pressed"),"false");
   assert.equal(reads.filter(op=>op==="knowledge").length,1);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
+for(const [width,height,scale,kind,dx,dy] of [[320,240,1,"",20,0],[390,340,2,"note",0,20]])
+test("Knowledge filter touch · the full target opens the chosen filter at "+width+"x"+height+" text="+scale,async t=>{
+  const {p,box,filter,handlers,reads,posts,scripts}=await passiveKnowledgeFilters(t,width,height,scale);
+  const queries=[],read=handlers.knowledge;
+  handlers.knowledge=(a,b,c,q)=>{queries.push(q.get("kind")||"");return read(a,b,c,q);};
+  await filter("method").tap();
+  await box.locator("[data-item]").waitFor();
+  assert.equal(await filter("method").getAttribute("aria-pressed"),"true");
+  const control=filter(kind);
+  await control.scrollIntoViewIfNeeded();
+  const geometry=await control.evaluate(el=>{
+    const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;
+    const hit=(x,y)=>el.contains(document.elementFromPoint(x,y));
+    window.knowledgeTouch=null;
+    document.addEventListener("pointerdown",e=>{
+      window.knowledgeTouch={trusted:e.isTrusted,pointer:e.pointerType,hit:el.contains(e.target)};
+    },{capture:true,once:true});
+    return {x,y,width:r.width,height:r.height,coarse:matchMedia("(any-pointer:coarse)").matches,
+      full:Array.from({length:44},(_,i)=>i-21.5).every(d=>hit(x+d,y)&&hit(x,y+d))};
+  });
+  await p.touchscreen.tap(geometry.x+dx,geometry.y+dy);
+  assert.deepEqual(await p.evaluate(()=>window.knowledgeTouch),{trusted:true,pointer:"touch",hit:true});
+  assert.ok(geometry.coarse&&geometry.width>=44&&geometry.height>=44&&geometry.full,JSON.stringify(geometry));
+  await p.waitForFunction(kind=>Array.from(document.querySelectorAll("#knowledge-filters button"))
+    .some(b=>b.dataset.kind===kind&&b.getAttribute("aria-pressed")==="true"),kind);
+  await box.locator("[data-item]").waitFor();
+  assert.deepEqual(queries,["method",kind]);
+  assert.equal(reads.filter(op=>op==="knowledge").length,3);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
+});
+
 test("Knowledge filter keyboard · deliberate horizontal wheel stays put until new focus at 320 text=2",async t=>{
   const {p,box,strip,filter,reads,posts,scripts}=await passiveKnowledgeFilters(t,320,340,2);
   const notes=filter("note"),guides=filter("guide"),all=filter("");
@@ -49072,3 +49102,27 @@ test("Archived thread · tab return cannot replay an unresolved restore or a sta
   assert.notEqual(posts[0].body.request_id,posts[2].body.request_id);
   assert.equal(await input.inputValue(),"Keep the original draft.");
 });
+
+for(const width of [320,1180])for(const control of [".shelf-jump",".shelf-save",".preview"])for(const change of ["remove","unchanged","newer"])
+ test("Agent2 main Shared Media passive "+change+" "+control+" width="+width,async t=>{
+  const {p,state,current,queries,reads,posts}=await sharedMediaPage(t,width,1,"success");
+  const row=p.locator('.shelf-entry[data-event="81"]'),target=row.locator(control),tab=p.locator('.shelf-tab[data-category="media"]');
+  await tab.focus();
+  for(let i=0;i<12&&!(await target.evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+  assert.ok(await target.evaluate(el=>el===document.activeElement),"trusted native Tab reaches target");
+  const before=await mediaPagerFocus(p);assert.ok(before.full&&before.hit,JSON.stringify(before));
+  const original=await target.elementHandle(),count=queries.length;
+  const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+  t.after(()=>held.response.resolve(current));
+  const poll=p.clock.fastForward(16000);await held.started.promise;
+  if(change==="newer")await p.locator("#side-close").focus();
+  state.held=null;held.response.resolve(change==="unchanged"?current:{...current,items:current.items.slice(1)});
+  await poll;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  if(change!=="unchanged")await row.waitFor({state:"detached"});
+  const after=await mediaPagerFocus(p);
+  console.log("AGENT2_MEDIA_REMOVAL",JSON.stringify({width,control,change,before,after,connected:await original.evaluate(el=>el.isConnected)}));
+  assert.equal(queries.length,count+1);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);assert.deepEqual(posts,[]);
+  if(change==="unchanged")assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  else if(change==="newer")assert.equal(after.id,"side-close");
+  else assert.ok(after.category==="media"&&after.full&&after.hit,JSON.stringify({before,after}));
+ });

@@ -194,13 +194,32 @@ def _tasks(db, now, rooms, members, before):
         # Rooms with later stays also retain their own exact cutoff.
         floor = min(room.after for room in rooms.values())
         for task in tasks:
-            for thread,event in db.execute("""SELECT thread,event FROM org_task_threads
-                    WHERE task=%s AND event>%s AND thread IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY event DESC""",
-                    (task["key"],floor,allowed)):
-                if event>rooms[thread].after and event in rooms[thread].discussion.visible([event]):
-                    task["links"].append(dict(thread=thread,id=event))
-                    if len(task["links"])==3:
-                        break
+            # Check a bounded page of candidate IDs together, not every
+            # ancestor of every link in its own database round trip.
+            before_event=None
+            size=3
+            while len(task["links"])<3:
+                cutoff=" AND event<%s" if before_event is not None else ""
+                args=(task["key"],floor,allowed)+((before_event,) if before_event is not None else ())
+                candidates=list(db.execute("""SELECT thread,event FROM org_task_threads
+                    WHERE task=%s AND event>%s AND thread IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))"""
+                    +cutoff+" ORDER BY event DESC LIMIT %s",(*args,size)))
+                if not candidates:
+                    break
+                groups={}
+                for thread,event in candidates:
+                    if event>rooms[thread].after:
+                        groups.setdefault(thread,[]).append(event)
+                visible={thread:rooms[thread].discussion.visible(events) for thread,events in groups.items()}
+                for thread,event in candidates:
+                    if event in visible.get(thread,()):
+                        task["links"].append(dict(thread=thread,id=event))
+                        if len(task["links"])==3:
+                            break
+                if len(candidates)<size:
+                    break
+                before_event=candidates[-1][1]
+                size=min(size*2,16)
     return tasks,cursor
 
 

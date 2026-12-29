@@ -9,8 +9,8 @@ const shell=fs.readFileSync(path.join(root,"index.html"),"utf8").match(/<dialog 
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
-for(const [width,height,scale] of [[1180,220,1],[1180,220,2],[1180,240,2],[1180,340,2],[1180,340,3],[1180,700,1],[1180,700,2],[320,340,2],[568,320,2]])
-for(const forced of ["none","active"])test("Knowledge selected · alternate result reading "+width+"x"+height+" text="+scale+" "+forced,async t=>{
+for(const [width,height,scale,missingTitleGeometry=false] of [[1180,220,1],[1180,220,2],[1180,240,2],[1180,340,2],[1180,340,3],[1180,700,1],[1180,700,2],[320,340,2],[568,320,2],[1180,700,1,true]])
+for(const forced of ["none","active"])test("Knowledge selected · alternate result reading "+width+"x"+height+" text="+scale+" "+forced+(missingTitleGeometry?" missing title geometry":""),async t=>{
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
   t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
   await p.emulateMedia({forcedColors:forced});
@@ -44,6 +44,7 @@ for(const forced of ["none","active"])test("Knowledge selected · alternate resu
     assert.ok(await card.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
     const native=await header();
     // Native focus must not scroll the entire dialog/header out of sight.
+    if(missingTitleGeometry)await card.locator("strong").evaluate(el=>el.style.setProperty("font-size","0px","important"));
     const readable=await card.locator("strong").evaluate(el=>{
       const pane=el.closest("#knowledge-results"),browser=pane.closest(".kb-browser"),text=el.firstChild;
       const bounds=e=>{const r=e.getBoundingClientRect(),top=r.top+e.clientTop;return {top,bottom:top+e.clientHeight};};
@@ -52,6 +53,7 @@ for(const forced of ["none","active"])test("Knowledge selected · alternate resu
       for(const m of text.data.matchAll(/\S+/g)){
         const range=document.createRange();range.setStart(text,m.index);range.setEnd(text,m.index+m[0].length);
         const pieces=()=>[...range.getClientRects()].filter(r=>r.width&&r.height);
+        if(!pieces().length)failures.push({word:m[0],missingGeometry:true});
         for(let i=0;i<pieces().length;i++){
           for(const scroller of [pane,browser]){
             const r=pieces()[i],b=bounds(scroller),delta=r.top<b.top?Math.floor(r.top-b.top):r.bottom>b.bottom?Math.ceil(r.bottom-b.bottom):0;
@@ -64,7 +66,8 @@ for(const forced of ["none","active"])test("Knowledge selected · alternate resu
       }
       return {failures,focus:el.parentElement===document.activeElement,horizontal:pane.scrollWidth<=pane.clientWidth&&browser.scrollWidth<=browser.clientWidth};
     });
-    assert.ok(native.hit&&native.top===initial.top&&native.dialog===initial.dialog&&readable.focus&&readable.horizontal&&!readable.failures.length,JSON.stringify({initial,native,readable}));
+    assert.ok(native.hit&&native.top===initial.top&&native.dialog===initial.dialog&&readable.focus&&readable.horizontal,JSON.stringify({initial,native,readable}));
+    assert.deepEqual(readable.failures,missingTitleGeometry?["Fictional","educational","reference","2"].map(word=>({word,missingGeometry:true})):[],JSON.stringify(readable));
     assert.equal((await header()).detail,initial.detail);
     // Return through native navigation without changing the current detail reading.
     for(let i=0;i<16&&!await close.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Shift+Tab");

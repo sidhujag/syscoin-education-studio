@@ -203,19 +203,50 @@ def prepare(service,data,*,authorize=None):
                 raise Conflict("Server settings changed. Refresh and review the server.")
             db.execute("INSERT INTO org_cpu_preparations VALUES(%s,%s) ON CONFLICT(slot) DO UPDATE SET started=excluded.started",(slot,now))
         vault._authorize(authorize)
-    # Neither a workspace lock nor a connection to Postgres spans either call.
-    if authorize is not None and not authorize():
+    sent=False
+    refusal=None
+
+    def abandon(error):
         # No dispatch took place. Clear only our still-current reservation;
         # any intervening probe/replacement keeps the ordinary bounded cooldown.
         with vault._database(service):
             with org_store.database(swarm.db_path,write=True) as db:
                 if org_fleet.current_probe(db,slot,rev,probe):
                     db.execute("DELETE FROM org_cpu_preparations WHERE slot=%s AND started=%s",(slot,now))
-        raise PermissionError("Confirm your current owner session.")
+        raise error
+
+    def before_send():
+        nonlocal sent, refusal
+        if sent or refusal is not None:
+            return False
+        try:
+            # Match pairing's lock order. Recheck after SSH setup, before
+            # the first preparation byte, without holding locks over I/O.
+            with vault._database(service,reporter=True) as (pg,cipher):
+                vault._authorize(authorize)
+                if _select(pg,cipher,slot,rev)!=info:
+                    raise Conflict("The server changed. Refresh before trying again.")
+                with org_store.database(swarm.db_path,write=True) as db:
+                    if (not org_fleet.current_probe(db,slot,rev,probe) or
+                            not db.execute("SELECT 1 FROM org_cpu_preparations WHERE slot=%s AND started=%s",
+                                           (slot,now)).fetchone()):
+                        raise Conflict("The server reading changed. Refresh before preparing CPU jobs.")
+                    vault._authorize(authorize)
+            sent=True
+            return True
+        except (Conflict,VaultError,PermissionError) as error:
+            refusal=error
+            return False
+
+    # Neither a workspace lock nor a connection to Postgres spans either call.
+    if authorize is not None and not authorize():
+        abandon(PermissionError("Confirm your current owner session."))
     try:
-        result=cloud_ssh.prepare(info)
+        result=cloud_ssh.prepare(info,before_send=before_send)
     except (ValueError,OSError):
         result=None
+    if refusal is not None:
+        abandon(refusal)
     for attempt in range(2):
         state="unconfirmed"
         recheck=False

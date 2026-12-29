@@ -258,6 +258,12 @@ class Recovery:
     def test_cancelled_during_terminal_turns_rechecks_original_meter(self):
         self._operator_stopped_meter("cancel",9,11)
 
+    def test_paused_over_cap_during_terminal_turns_rechecks_original_meter(self):
+        self._operator_stopped_meter("pause",9,11)
+
+    def test_cancelled_below_cap_during_terminal_turns_rechecks_original_meter(self):
+        self._operator_stopped_meter("cancel",7,9)
+
     def test_paused_terminal_still_withholds_eligible_report(self):
         self._operator_stopped_meter("pause",7,8)
 

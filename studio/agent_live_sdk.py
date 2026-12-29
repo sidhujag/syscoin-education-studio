@@ -348,6 +348,7 @@ class _Relay:
         self._native_task=None
         self._native_call=None
         self.context_seen={}
+        self._chat_inputs=set()
         self._context_tail=None
         self._context_read=None
         self._opening_context=None
@@ -501,6 +502,23 @@ class _Relay:
             else:
                 raise ValueError("Unsupported Live command.")
             if not self.draining:
+                # A visit-directed DM and the worker's shared context can
+                # name the same signed event. Present it only once. A
+                # reservation, failed claim or receipt is never an input.
+                chat=(kind=="session.thinking.append" and
+                      client_live.CHAT_FRAME.fullmatch(event.get("event_id","")))
+                if chat:
+                    from . import agent_observation_turn as attention
+                    seat=[self.grant._record[k] for k in ("workspace","reference","member")]
+                    ident=attention.qualify("studio_chat",int(chat[1]),seat,{})
+                    if ident in self.context_seen or ident in self._chat_inputs:
+                        continue
+                    if chat[2]=="end":
+                        self._chat_inputs.add(ident)
+                        if self.renderer_context and ident in self.renderer_context[2]:
+                            self.renderer_context=None
+                    await self.live.send(event)
+                    continue
                 sent=await self.live.send(event)
                 if (sent is not False and self.captions is not None and self.grant.context=="meet"
                         and kind=="session.thinking.append"):
@@ -1600,9 +1618,9 @@ class _Relay:
         # This does not acknowledge a source until actual provider dispatch.
         reused=self._context_read is not None
         if not reused:
-            seen={} if renderer else agent_call_memory.ContextPins(self.context_seen)
-            if not renderer:
-                seen.resuming=tail is not None
+            seen=agent_call_memory.ContextPins({} if renderer else self.context_seen)
+            seen.presented=frozenset(self._chat_inputs)
+            seen.resuming=not renderer and tail is not None
             self._context_read=(asyncio.create_task(self._signed(
                 self.grant.live_context,"",seen)),seen)
         task,seen=self._context_read
@@ -1614,6 +1632,9 @@ class _Relay:
             self._context_read=None
             raise
         if not self._can_deliver() or not await asyncio.to_thread(self._current) or not self._can_deliver():
+            self._context_read=None
+            return
+        if self._chat_inputs.intersection(seen):
             self._context_read=None
             return
         if renderer:
@@ -1682,6 +1703,9 @@ class _Relay:
                 self._context_read=None
                 return
             if not attempted:
+                if self._chat_inputs.intersection(pins):
+                    self._context_read=None
+                    return
                 # Commit only at the first actual attempt (even if a later
                 # fragment is withheld). Never replay an ambiguous append.
                 self._context_read=None

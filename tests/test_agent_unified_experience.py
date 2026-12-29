@@ -9,6 +9,7 @@ from unittest.mock import patch
 from studio import agent_inference, agent_live, agent_messages, agent_models
 from studio import agent_observation_turn as attention, organization, org_store, client_agentmail
 from studio.agent import Agent
+from tests import live_source_fixture
 from tests import test_agent_mailbox as mail
 
 ROUTE="llama:unified-experience"
@@ -1990,12 +1991,12 @@ class UnifiedExperience(TestCase):
             self.assertEqual(records[dm]["body"]["audience"],"direct")
             self.assertFalse(item["pending"] or records[dm]["pending"])
             receipt=agent_call_memory._own_replies(db,[item])[item["id"]]
-        self.assertTrue(agent_call_memory._own_reply_visible(self.agent,self.transport,item,receipt))
+        self.assertTrue(live_source_fixture.own_reply_visible(self.agent,self.transport,item,receipt))
         self.catch()
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM arrival_observations WHERE event IN (?,?)",(event,dm)).fetchone()[0],2)
         chat.leave(chat.get(native),operation="leave-authored-card")
-        self.assertFalse(agent_call_memory._own_reply_visible(self.agent,self.transport,item,receipt))
+        self.assertFalse(live_source_fixture.own_reply_visible(self.agent,self.transport,item,receipt))
         self.assertEqual(self.agent.open_observations([item["id"]])["items"][0]["card_data"],card["data"])
         from studio import agent_memory,agent_recall,agent_local
         direct_id=records[dm]["id"]

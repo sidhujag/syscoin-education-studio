@@ -101,10 +101,6 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             raise ValueError("Check the exact local call observation.")
         if forwarded and (start!=0 or end!=0):
             raise ValueError("Forwarded text is not timed speech.")
-        if forwarded and client_live.CHAT_FRAME.fullmatch(event_id):
-            # Retain the signed chat source and its corrections, never a
-            # second, uncorrectable copy of its provider-sized fragments.
-            continue
         if late and kind not in ("session.input_transcript.delta",INPUT_COMPLETE,INPUT_PARTIAL):
             continue  # The actual previously admitted input survives an unknown end.
         if kind in (INPUT_COMPLETE,INPUT_PARTIAL,*RENDERER_OUTPUTS) and not client_live.rendered_id(call["model"]):
@@ -355,47 +351,6 @@ def _own_replies(db,items):
     return {own[key]:receipt for key,receipt in receipts.items()}
 
 
-def _own_reply_visible(agent,transport,item,receipt):
-    """Reopen only the original authored receipt when ambient replay lacks it.
-
-    A signed refusal or different body is false; a lost check is unknown.
-    Neither permits exposure. The existing receipt cannot dispatch a reply.
-    """
-    from . import agent_arrival as wire,agent_observation_turn as attention
-    event,checksum=receipt
-    workspace,reference,member=item["scope"]
-    def current():
-        with agent.store() as db:
-            fresh=attention.open_ids(db,agent,[item["id"]])
-            if (not fresh or fresh[0]["body_stamp"]!=item["body_stamp"]
-                    or _own_replies(db,fresh).get(item["id"])!=receipt):
-                raise ValueError("The original authored source changed.")
-    try:
-        bound=wire._bound(transport,dict(workspace=workspace,reference=reference),before_send=current)
-        if event=="chat-post":
-            result=wire.call(agent,"chat",dict(action="receipt",operation=checksum),bound)["result"]
-            confirmed=(result.get("receipt") or {}).get("event_id")
-        else:
-            result=wire.call(agent,"poll",dict(receipt=event,checksum=checksum),bound)["result"]
-            confirmed=result.get("event")
-        original=result.get("observation")
-        if (confirmed!=item["source_id"] or not isinstance(original,dict)
-                or original.get("id")!=item["source_id"] or event!="chat-post" and original.get("reply_to")!=event
-                or original.get("sender")!=member):
-            return False
-        fresh=attention._item(item["source"],item["scope"],item["source_id"],original,item["observed"])
-        return fresh["body_stamp"]==item["body_stamp"]
-    except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
-        return None
-
-
-def shared_context_current(grant,pins):
-    """Reopen each exact shared source via its existing signed audience page."""
-    shared={key:stamp for key,stamp in pins.items()
-            if key.partition(":")[0] in ("studio_chat","studio_callbacks")}
-    return shared==shared_context_visible(grant,shared)
-
-
 def shared_context_plan(grant,pins):
     """Exact local source and authored receipt pins for one boundary."""
     from . import agent_messages, agent_observation_turn as attention
@@ -426,29 +381,12 @@ def match_shared(expected,events,authored):
             if events.get(str(key))==stamp or authored.get(str(key))==stamp}
 
 
-def shared_context_visible(grant,pins):
-    """Exact shared source pins from one signed current projection snapshot."""
-    from . import agent_arrival as wire, agent_messages
-    visible={}
-    try:
-        expected,own=shared_context_plan(grant,pins)
-        if not expected:
-            return visible
-        transport=wire.https(grant._cfg.origin)
-        stamps=agent_messages.event_stamps(grant._agent,transport,list(expected))
-        for key,(item,stamp) in expected.items():
-            if stamps.get(key)==stamp or item["id"] in own and _own_reply_visible(grant._agent,transport,item,own[item["id"]]):
-                visible[item["id"]]=item["body_stamp"]
-    except (OSError,ValueError,KeyError,TypeError,wire.Superseded):
-        pass
-    return visible
-
-
 class ContextPins(dict):
     """Per-read pins. An interrupted sweep cannot confirm that nothing changed."""
     incomplete=False
     resuming=False
     recent=None
+    presented=frozenset()
 
 
 def live_context(grant,query="",seen=None):
@@ -490,9 +428,13 @@ def live_context(grant,query="",seen=None):
             if approval(db)!=allowed:
                 return ""
             ticket=grant._record.get("ticket")
-            recent,omitted=agent_context.recent(db,agent,approved,exclude_ticket=ticket)
+            # A continuing model already has the events previously put
+            # into its input. Spend the bounded window on unseen items.
+            presented=getattr(seen,"presented",())
+            exclude=set(seen or ()).union(presented)
+            recent,omitted=agent_context.recent(db,agent,approved,exclude_ticket=ticket,exclude=exclude)
             relevant=attention.observations(db,agent,approved,query[:2000],limit=8,exclude_ticket=ticket,literal=False) if query else ()
-            rows={item["id"]:item for item in [*relevant,*recent]}
+            rows={item["id"]:item for item in [*relevant,*recent] if item["id"] not in presented}
             # Rotate the oldest still-exposed keys, not just the newest.
             # Each native refresh rechecks a bounded slice; an exact older
             # discard must not remain in the provider context forever.
@@ -503,105 +445,30 @@ def live_context(grant,query="",seen=None):
             # exact local compartment is itself a withdrawal, not an omission.
             withdrawn=[key for key in prior if seen[key]!="withdrawn" and key not in prior_current]
             rows.update({key:item for key,item in prior_current.items() if key not in rows and seen[key]!="withdrawn"})
-            own=_own_replies(db,rows.values())
+        # Use the same signed snapshot as explicit recall and dispatch. Its
+        # exact event IDs stay valid across unrelated traffic and pagination.
+        # No transport reservation, send or receipt affects this selection.
+        shared={key:item["body_stamp"] for key,item in rows.items()
+                if item["source"] in ("studio_chat","studio_callbacks")
+                and not item["body"].get("withheld") and not item["body"].get("superseded")}
+        visible,_=grant.source_snapshot(shared,[]) if shared else ({},set())
         selected=[]
-        shared=[i["source_id"] for i in rows.values() if i["source"] in ("studio_chat","studio_callbacks")]
-        fresh_by_id={}
-        pages=[]
-        checked={key for key in prior if key not in prior_current or
-                 prior_current[key]["source"] not in ("studio_chat","studio_callbacks") or
-                 prior_current[key]["body"].get("withheld") or prior_current[key]["body"].get("superseded")}
-        def reopen(start):
-            page=agent_messages.events(agent,transport,after=start,limit=20)
-            pages.append(page)
-            events={e["id"]:e for e in page["events"]}
-            # None means signed absence. Outside this page's range the
-            # source remains unknown, even when the page was byte-limited.
-            for key in shared:
-                if key>start and (not page["more"] or key<=page["events"][-1]["id"]):
-                    fresh_by_id[key]=events.get(key)
-        if shared:
-            reopen(max(min(shared)-1,max(shared)-20))
-        # Global IDs also count other members' traffic. Use at most one
-        # more page, giving the rotating withdrawal check first choice.
-        missing=set(shared)-fresh_by_id.keys()
-        if missing:
-            older=next((prior_current[key]["source_id"] for key in prior if key not in checked
-                        and prior_current[key]["source_id"] in missing),min(missing))
-            try:
-                reopen(older-1)
-            except (OSError,ValueError,wire.Superseded):
-                complete=False  # Still consider current items from the newest page.
-        for key in prior:
-            if key not in checked and prior_current[key]["source_id"] in fresh_by_id:
-                checked.add(key)
-        # Reuse the signed visit check to resolve which new direct messages
-        # belong to ambient context. A reserved send owns the other route
-        # from creation, even if the provider has not acknowledged it yet.
-        # Filter before packing so those messages cannot consume the budget.
-        direct={item["id"]:item["body_stamp"] for item in rows.values()
-                if grant.context=="meet" and item["source"]=="studio_chat"
-                and item["body"].get("audience")=="direct"
-                and not item["body"].get("superseded") and not item["body"].get("withheld")
-                and (seen is None or item["id"] not in seen)}
-        if direct:
-            visible,_=grant.source_snapshot(direct,[],ambient=True)
         budget=3600-2
         for item in rows.values():
-            if item["id"] in direct and item["id"] not in visible:
-                continue
             body=item["body"]
             already=seen is not None and item["id"] in seen
-            if body.get("withheld") or body.get("superseded"):
+            if (body.get("withheld") or body.get("superseded")
+                    or item["id"] in shared and visible.get(item["id"])!=item["body_stamp"]):
                 if already and isinstance(seen,dict) and seen[item["id"]]!="withdrawn":
                     withdrawn.append(item["id"])
                 continue
-            # Do not spend receipt roundtrips on unseen candidates that
-            # cannot fit this context update. Previously exposed sources keep
-            # their bounded rotating recheck independent of the output budget.
-            payload=agent_context.payload(item)
-            size=len(encode(payload).encode())+int(bool(selected))
-            if not already and (len(selected)>=8 or size>budget):
-                omitted=True
-                complete=False
-                continue
-            if item["source"] in ("studio_chat","studio_callbacks") and item["id"] not in direct:
-                # Reopen the exact signed event under current audience rules.
-                # A later correction, departure or withdrawal must not leak a
-                # stale local copy into a different inference sub-context.
-                event=fresh_by_id.get(item["source_id"])
-                fresh=(attention._item(item["source"],item["scope"],item["source_id"],event,item["observed"])
-                       if event is not None else None)
-                if not fresh or fresh["body_stamp"]!=item["body_stamp"]:
-                    key=item["id"]
-                    if key in own:
-                        if already and key not in prior and (not isinstance(seen,dict) or seen[key]==item["body_stamp"]):
-                            continue
-                        # A checked/private reply can be absent, and an own
-                        # card can replay as a pointer only. Its exact signed
-                        # receipt, not those ambient omissions, is decisive.
-                        valid=_own_reply_visible(agent,transport,item,own[key])
-                        if valid is None:
-                            checked.discard(key)
-                        elif key in prior:
-                            checked.add(key)
-                    else:
-                        valid=False if item["source_id"] in fresh_by_id else None
-                    if valid is not True:
-                        if valid is None:
-                            complete=False
-                            if not already:
-                                omitted=True
-                        if valid is False and already and isinstance(seen,dict) and seen[key]!="withdrawn":
-                            withdrawn.append(key)
-                        continue
             if already and (not isinstance(seen,dict) or seen[item["id"]]==item["body_stamp"]):
                 continue
-            # A full fresh-input page cannot postpone known-source withdrawal
-            # checks. Continue through the already bounded candidate rows only.
-            if len(selected)>=8:
-                continue
-            if size>budget:
+            payload=agent_context.payload(item)
+            size=len(encode(payload).encode())+int(bool(selected))
+            if len(selected)>=8 or size>budget:
+                omitted=True
+                complete=False
                 continue
             selected.append((item,payload))
             budget-=size
@@ -610,18 +477,17 @@ def live_context(grant,query="",seen=None):
             # Ordering is maintenance only, not a provider acknowledgement.
             # Move precisely rechecked IDs after the unvisited prior IDs.
             for key in prior:
-                if key in checked:
-                    seen[key]=seen.pop(key)
+                seen[key]=seen.pop(key)
         if not (selected or withdrawn):
             if resuming and complete:
-                # A signed page can be ahead of the completed sweep. Leave
-                # arriving input for normal replay, never use it as context here.
-                if pages:
-                    last=max(through or shared)
-                    if pages[0]["more"] or any(event["id"]>last and agent_messages.event_source(event) in approved
-                                             for page in pages for event in page["events"]):
+                # An exact snapshot cannot tell us about later arrivals.
+                # Only a paused append needs a look past the replay cursor.
+                if through:
+                    page=agent_messages.events(agent,transport,after=through[-1],limit=1)
+                    if page["more"] or any(event["id"]>through[-1] and
+                            agent_messages.event_source(event) in approved for event in page["events"]):
                         return ""
-                seen.recent=allowed,{item["id"]:item["body_stamp"] for item in recent}
+                seen.recent=allowed,exclude
             if isinstance(seen,ContextPins):
                 seen.incomplete=not complete
             return ""
@@ -640,7 +506,7 @@ def live_context(grant,query="",seen=None):
                     note="A previously supplied source was corrected or withdrawn. Do not rely on its earlier contents."))
             from . import agent_live
             _,keys=agent_live._source(db,agent,grant._cfg)
-        if bodies and (direct or grant.observer_current()):
+        if bodies and (shared or grant.observer_current()):
             from . import agent_live_sdk
             encoded=encode(bodies)
             if any(key in encoded for key in (*keys,*agent_live_sdk._keys(grant))):

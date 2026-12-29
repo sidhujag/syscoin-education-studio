@@ -1,8 +1,10 @@
 """Select a shared private window from the agent's approved local observations."""
+from collections import Counter
+
 from . import agent_observation_turn as attention
 
 
-HISTORY_HINT = ("Some recent observations were omitted. If you need more context, "
+HISTORY_HINT = ("This view may be incomplete. If you need more context, "
                 "page back in local history when available.")
 
 
@@ -11,8 +13,9 @@ def payload(item):
     return {k:v for k,v in item["body"].items() if k not in ("reply_allowed","reply_purpose")}
 
 
-def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),speech_only=False):
-    """Return original rows in packing priority, and whether eligible rows were left out.
+def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),
+           prompt_ids=(),speech_only=False):
+    """Return original rows in packing priority and whether this view may be incomplete.
 
     Look back one extra page per source so a busy thread cannot consume the
     whole candidate window. Callers pack against their own byte budget and
@@ -20,16 +23,21 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     """
     if type(limit) is not int or not 1<=limit<=128:
         raise ValueError("Choose a bounded history count.")
-    depth=min(128,2*limit+len(exclude_events)+len(exclude))
+    # Reserve space for bounded evidence already in the prompt. A live
+    # session's seen IDs may grow throughout the call and only filter rows.
+    depth=min(128,2*limit+len(exclude_events)+len(prompt_ids))
     rows=attention.observations(db,agent,approved,limit=depth,per_source=True,speech_only=speech_only,
                                 exclude_ticket=exclude_ticket)
-    omitted=False
+    # Each adapter reads its own bounded page. A full page can hide older
+    # observations even when none of its rows can enter the current prompt.
+    counts=Counter(item["source"] for item in rows)
+    omitted=any(count>=depth for count in counts.values())
     seen=set()
     latest=[]
     rest=[]
     for item in sorted(rows,key=attention._chronological,reverse=True):
-        if item["id"] in exclude or (item["source"] in ("studio_chat","studio_callbacks")
-                                      and item["source_id"] in exclude_events):
+        if item["id"] in prompt_ids or (exclude is not None and item["id"] in exclude) or (
+                item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events):
             continue
         body=item["body"]
         if body.get("withheld") or body.get("superseded"):

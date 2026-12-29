@@ -89,6 +89,45 @@ class AgentContextTests(TestCase):
             self.assertIsNone(agent_reflection._recent(self.db,"withdrawn"))
         self.rows.assert_not_called()
 
+    def test_empty_or_short_filtered_pages_give_no_hint(self):
+        with patch.object(agent_call_memory,"natural_authority",return_value=(1,self.sources)), \
+             patch.object(agent_recall,"record_pin") as pin:
+            for rows in ([], [observation(i,source=s,withheld=True) for s in self.sources for i in range(10)]):
+                self.rows.return_value=rows
+                self.assertEqual(agent_context.recent(self.db,self.agent,self.sources),([],False))
+                self.assertIsNone(agent_reflection._recent(self.db,"approved"))
+            pin.assert_not_called()
+
+    def test_full_filtered_page_of_any_source_gives_only_a_history_hint(self):
+        with patch.object(agent_recall,"record_pin") as pin, \
+             patch.object(agent_memory,"settings",return_value={"revision":1}), \
+             patch.object(agent_memory,"compact"), patch.object(agent_memory,"delivery_hint",return_value=""), \
+             patch.object(agent_memory,"conversation") as conversation:
+            original=encode(dict(your_memory=dict(reminders=[])))
+            decision=SimpleNamespace(conversation=True)
+            for source in attention.SOURCES:
+                with self.subTest(source=source), \
+                     patch.object(agent_call_memory,"natural_authority",return_value=(1,[source])):
+                    self.rows.return_value=[observation(i,source=source,withheld=True) for i in range(24)]
+                    self.assertEqual(agent_reflection._recent(self.db,"approved"),((),{},True))
+                    prompt,instructions,_,saved=agent_reflection.augment(
+                        self.db,1,original,"guide",{},goal=None,frame=None,decision=decision,route="approved")
+                    self.assertEqual(prompt,original)
+                    self.assertIn(agent_context.HISTORY_HINT,instructions)
+                    self.assertIsNone(saved)
+            pin.assert_not_called()
+            conversation.assert_not_called()
+
+    def test_seen_ids_filter_the_bounded_page_without_expanding_it(self):
+        rows=[observation(i) for i in range(24)]
+        seen={observation(i)["id"]:"stamp" for i in range(1,2001)}
+        self.rows.return_value=rows
+        self.assertEqual(agent_context.recent(self.db,self.agent,self.sources,exclude=seen),([rows[0]],True))
+        self.assertEqual(self.rows.call_args.kwargs["limit"],24)
+        seen[rows[0]["id"]]="stamp"
+        self.assertEqual(agent_context.recent(self.db,self.agent,self.sources,exclude=seen),([],True))
+        self.assertEqual(self.rows.call_args.kwargs["limit"],24)
+
     def test_inherited_prompt_excludes_exact_reminders_and_receipts_before_selection(self):
         entries=[observation(i) for i in range(1,16)]
         self.rows.return_value=entries
@@ -107,6 +146,7 @@ class AgentContextTests(TestCase):
         self.assertEqual(original,result)
         self.assertEqual(set(saved.recent_pins),{r["id"] for r in entries[:12]})
         self.assertNotIn(agent_context.HISTORY_HINT,instructions)
+        self.assertEqual(self.rows.call_args.kwargs["limit"],27)
 
     def test_oversized_observation_gives_only_a_history_hint(self):
         self.rows.return_value=[observation(1,text="é"*2000)]

@@ -12,6 +12,7 @@ from studio import agent_models, agent_worker, cloud_usage, org_store
 from studio.agent import Agent
 from studio.agent_peers import Client
 from tests.borrowed_fixture import setup_fixture
+from tests import live_source_fixture
 from tests import test_agent_worker_mail as workspace
 from tests.test_peer_records import need
 from tests.native_pg_fixture import reopen_workspace
@@ -381,7 +382,7 @@ class Context(TestCase):
         self.enterContext(patch.object(agent_arrival,"https",return_value=self.p.exchange))
         # Synthetic voice approval; actual combined signed voice/receipt
         # exchange is covered by the actor RTC fixture.
-        grant.source_snapshot=lambda pins,native:(agent_call_memory.shared_context_visible(grant,pins),set())
+        grant.source_snapshot=lambda pins,native:(live_source_fixture.visible(grant,pins),set())
         grant.recall_current=MethodType(agent_live.Grant.recall_current,grant)
         with self.actor.store() as db:
             item,=attention.open_ids(db,self.actor,[ident])
@@ -391,7 +392,7 @@ class Context(TestCase):
         self.assertIn(card["title"],context)
         self.assertIn(card["text"],context)
         self.assertIn('"ready":true',context)
-        self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),pins)
+        self.assertEqual(live_source_fixture.visible(grant,pins),pins)
         self.assertEqual(agent_call_memory.live_context(grant,card["title"],seen),"")
         # The actual local_recall delivery guard uses the same signed source.
         recall=agent_live.Grant.local_recall(grant,json.dumps({"query":"","cursor":"","open":[ident]}))
@@ -405,14 +406,15 @@ class Context(TestCase):
                 raise TimeoutError
             return self.p.exchange(packet)
         with patch.object(agent_arrival,"https",return_value=offline):
-            self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),{})
+            with self.assertRaises(TimeoutError):
+                live_source_fixture.visible(grant,pins)
             self.assertNotIn("corrected or withdrawn",agent_call_memory.live_context(grant,card["title"],seen))
         self.assertEqual(seen[ident],pins[ident])
         if group:
             author.remove(author.get(room),client.member,operation="remove-authored-card-reader")
         else:
             self.f.owner(body="Use the corrected release task.",supersedes=question)
-        self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),{})
+        self.assertEqual(live_source_fixture.visible(grant,pins),{})
         withdrawn=agent_call_memory.live_context(grant,card["title"],seen)
         self.assertIn("corrected or withdrawn",withdrawn)
         self.assertNotIn(card["title"],withdrawn)
@@ -424,7 +426,7 @@ class Context(TestCase):
         self.assertEqual(self.model.call_count,0 if manual else 1 if group else 2)
         # No receipt fallback may resurrect a locally discarded body.
         self.actor.consume_observations([ident],retain=False)
-        self.assertEqual(agent_call_memory.shared_context_visible(grant,pins),{})
+        self.assertEqual(live_source_fixture.visible(grant,pins),{})
         self.assertEqual(self.actor.open_observations([ident]),{"items":[]})
 
     def test_live_own_checked_card_uses_current_signed_receipt(self):

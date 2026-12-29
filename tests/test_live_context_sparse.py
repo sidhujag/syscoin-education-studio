@@ -18,18 +18,18 @@ class SparseContext(TestCase):
         self.assertGreater(latest-self.group,20)
         self.assertEqual(agent_messages.catch_up(self.agent,self.f.team.exchange),"caught_up")
 
-    def read(self,seen,*,lose_older=False):
+    def read(self,seen,*,lose_snapshot=False):
         pages=[]
         def send(request):
             reply=self.f.team.exchange(request)
             if request["action"]=="events":
                 pages.append(request["data"])
-                if lose_older and request["data"]["after"]<self.group:
-                    raise OSError("Lost signed group page")
+                if lose_snapshot and "ids" in request["data"]:
+                    raise OSError("Lost signed snapshot")
             return reply
         with patch.object(agent_arrival,"https",return_value=send):
             text=agent_call_memory.live_context(self.grant,seen=seen)
-        self.assertLessEqual(len(pages),3)  # One replay and at most two rechecks.
+        self.assertLessEqual(len(pages),2)  # One replay, one exact snapshot.
         self.assertNotIn("Another member's schedule",text)
         return text
 
@@ -43,20 +43,20 @@ class SparseContext(TestCase):
         self.assertEqual(len(seen),3)
         self.assertEqual(self.read(seen),"")
 
-    def test_lost_sparse_page_marks_partial_input_then_recovers_without_repeating_dm(self):
+    def test_lost_snapshot_recovers_all_sources_once_and_preserves_prior_until_checked(self):
         seen=agent_call_memory.ContextPins()
-        partial=self.read(seen,lose_older=True)
-        self.assertIn("Please confirm the workshop.",partial)
-        self.assertNotIn("Monday",partial)
-        self.assertIn(agent_context.HISTORY_HINT,partial)
-        self.assertEqual(len(seen),1)
+        partial=self.read(seen,lose_snapshot=True)
+        self.assertEqual(partial,"")
+        self.assertTrue(seen.incomplete)
+        self.assertEqual(len(seen),0)
         recovered=self.read(seen)
         self.assertIn("Move the workshop to Monday.",recovered)
-        self.assertNotIn("Please confirm the workshop.",recovered)
+        self.assertEqual(recovered.count("Please confirm the workshop."),1)
+        self.assertEqual(self.read(seen),"")
         self.assertNotIn(agent_context.HISTORY_HINT,recovered)
 
         self.f.act("remove_group",members=[self.f.actor],group_id=self.room,revision=1)
-        self.assertEqual(self.read(seen,lose_older=True),"")
+        self.assertEqual(self.read(seen,lose_snapshot=True),"")
         self.assertTrue(seen.incomplete)
         self.assertNotIn("withdrawn",seen.values())
         notice=self.read(seen)

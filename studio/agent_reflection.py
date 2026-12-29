@@ -83,7 +83,7 @@ def _recent(db,route,*,exclude_events=(),exclude=()):
     # uncertainty. Forwarded context is already a communication source; an
     # external reply draft keeps its stricter separate contract.
     rows,omitted=agent_context.recent(db,agent,approval[1],limit=memory.RECENT_OBSERVATIONS,
-                                     speech_only=True,exclude_events=exclude_events,exclude=exclude)
+                                     speech_only=True,exclude_events=exclude_events,prompt_ids=exclude)
     remaining=3600-2  # JSON array brackets and one comma per additional item.
     for item in rows:
         size=len(encode(agent_context.payload(item)).encode())+int(bool(selected))
@@ -120,6 +120,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         excluded=set()
         if frame:
             events.update(frame.recall)
+            events.update(line["id"] for line in frame.recent if type(line.get("id")) is int)
             if frame.event:
                 events.add(frame.event)
             excluded.update(card["view"]["source_id"] for card in frame.cards if "source_id" in card["view"])
@@ -182,8 +183,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 records,pins,omitted=recent
                 if omitted:
                     instructions+="\n"+agent_context.HISTORY_HINT
-                inherited=memory.conversation(db,body,now)
-                if inherited and records:
+                if records and (inherited:=memory.conversation(db,body,now)):
                     extra=dict(body["your_memory"],recent_observations=list(records))
                     full=encode(dict(body,your_memory=extra))
                     if len(full.encode())<=64000:

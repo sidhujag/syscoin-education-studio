@@ -62,6 +62,9 @@ class Duplex(TestCase):
     def test_signed_replay_after_explicit_ack_delivers_each_dm_once(self):
         asyncio.run(self.exchange("Which speaker joined Cypress?",replay="after"))
 
+    def test_reserved_messages_do_not_hide_other_input_after_claim_expiry(self):
+        asyncio.run(self.exchange("Read the agenda first.",replay="pending"))
+
     async def exchange(self, question, *, replay=None):
         # Neither a chat refresh nor a manual Guidance.ready signal participates.
         clock, ticks = timers()
@@ -150,11 +153,34 @@ class Duplex(TestCase):
                     answer = "Emma is speaking on Cypress."
                     if replay:
                         worker=await opened
+                        async def room_turn(text,offset):
+                            # Keep the simulated conversation active while
+                            # the worker processes several signed exchanges.
+                            p.ws.put_nowait(dict(type="session.input_transcript.delta",
+                                                event_id=f"turn_{offset}",delta=text,
+                                                start_ms=offset,end_ms=offset+100))
+                            self.assertEqual(await observed.get(),"session.input_transcript.delta")
+                    if replay=="pending":
+                        p.ask(question)
+                        pending=[f"Pending handoff [{i}]" for i in range(12)]
+                        for i,body in enumerate(pending):
+                            p.ask(body,meet_reference=reference)
+                            if i==5:
+                                await room_turn("Which changes are pending?",200)
+                        await room_turn("Let's review those.",400)
+                        # No broker poll, no acknowledged delivery.
+                        p.call.clock+=60
+                        for _ in range(3):
+                            await worker.refresh_context()
+                        for body in [question,*pending]:
+                            self.assertEqual(hints().count(body),1,body)
+                        self.assertTrue(frames.empty())
+                        self.assertEqual(socket.frames,[])
+                        return
                     event = p.ask(question, meet_reference=reference)
                     self.assertTrue(frames.empty())
                     if replay=="before":
-                        # A proved unsent delivery will retry. No second route
-                        # may consume the DM between the two attempts.
+                        # Even a failed delivery cannot suppress the original DM.
                         released=loop.create_future()
                         unsent=guide._unsent
                         def release(message,retry):
@@ -169,25 +195,26 @@ class Duplex(TestCase):
                     for text in (question, answer):
                         if replay=="before":
                             await worker.refresh_context()
-                            self.assertNotIn(text,hints())
+                            self.assertEqual(hints().count(text),1)
                             with p.f.db() as db:
                                 self.assertEqual(tuple(db.execute("""SELECT sent,received FROM org_meet_chat
                                     WHERE sent IS NULL ORDER BY message LIMIT 1""").fetchone()),(None,None))
                         p.call.clock += 1
                         poll.set()
-                        frame = await frames.get()
-                        self.assertTrue(frame["content"].endswith(text))
-                        # CrossProvider.send already returns the provider receipt.
-                        self.assertEqual(await observed.get(), "session.thinking.appended")
-                        await guide.flush()
+                        if replay!="before":
+                            frame = await frames.get()
+                            self.assertTrue(frame["content"].endswith(text))
+                            self.assertEqual(await observed.get(), "session.thinking.appended")
+                            await guide.flush()
                         poll = await ticks[1].get()
                         if replay:
                             await worker.refresh_context()
-                            self.assertNotIn(text,hints())
+                            self.assertEqual(hints().count(text),int(replay=="before"))
                         if text == question:
                             with p.f.db() as db:
-                                self.assertIsNotNone(db.execute(
-                                    "SELECT received FROM org_meet_chat WHERE message=%s", (event,)).fetchone()[0])
+                                receipt=db.execute("SELECT received FROM org_meet_chat WHERE message=%s",
+                                                   (event,)).fetchone()[0]
+                                self.assertEqual(receipt is None,replay=="before")
                             packet = p.reply(answer,action="answer_meet")
                             recent=packet["your_memory"]["recent_observations"]
                             self.assertEqual({(item["source"],item["audience"],item["text"]) for item in recent if item["source"]=="studio_chat"},
@@ -196,12 +223,15 @@ class Duplex(TestCase):
                             self.assertEqual((line["source"],line["channel"],line["speech"],line["audience"],line["text"]),
                                              ("meet_calls","Meet","fragment","meeting",speech))
                             self.assertNotIn(speech,str(p.posts))
+                        if replay and text==question:
+                            await room_turn("And which session follows?",200)
                     if replay:
+                        await room_turn("Let's review the agenda.",400)
                         # A distinct ordinary event may repeat the exact text.
                         # It remains eligible and its correction retires it.
                         repeated=p.ask(question)
                         await worker.refresh_context()
-                        self.assertEqual(hints().count(question),1)
+                        self.assertEqual(hints().count(question),1+int(replay=="before"))
                         corrected="Instead, check the Aspen speaker."
                         p.ask(corrected,supersedes=repeated)
                         await worker.refresh_context()
@@ -209,7 +239,7 @@ class Duplex(TestCase):
                         self.assertIn("corrected or withdrawn",hints())
                         with p.f.db() as db:
                             self.assertEqual(db.execute("""SELECT count(*) FROM org_meet_chat
-                                WHERE received IS NOT NULL""").fetchone()[0],2)
+                                WHERE received IS NOT NULL""").fetchone()[0],0 if replay=="before" else 2)
                         with p.f.agent.store() as db:
                             items=agent_observation_turn.observations(db,p.f.agent,["studio_chat","meet_calls"])
                             originals=[i["body"] for i in items if i["source"]=="studio_chat"
@@ -226,14 +256,6 @@ class Duplex(TestCase):
                     await ticks[1].get()
                     self.assertFalse(guide.ready.is_set())
                     self.assertEqual(socket.frames, [])
-                    if replay=="after":
-                        # Eight newer reservations would consume the entire
-                        # append budget if filtered only after selection.
-                        for i in range(8):
-                            p.ask(f"Pending handoff {i}",meet_reference=reference)
-                        await worker.refresh_context()
-                        self.assertEqual(hints().count(ordinary),1)
-                        self.assertNotIn("Pending handoff",hints())
                 finally:
                     control.cancel()
                     socket.done.set()
@@ -241,7 +263,7 @@ class Duplex(TestCase):
                     await relay
         public=[cmd for cmd in p.commands if not cmd.get("event_id","").startswith("hint-")]
         self.assertEqual([c["type"] for c in public],
-                         ["session.start", "session.thinking.append", "session.thinking.append", "session.close"])
+                         ["session.start"]+["session.thinking.append"]*(0 if replay=="before" else 2)+["session.close"])
         local="".join(c["content"] for c in p.commands if c not in public)
         self.assertIn(workers.QUESTION,local)
         self.assertNotIn(workers.PROFILE,local)

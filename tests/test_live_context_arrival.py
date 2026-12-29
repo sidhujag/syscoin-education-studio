@@ -57,6 +57,7 @@ class ContextArrival(IsolatedAsyncioTestCase):
         grant=SimpleNamespace(context="private",worker_media=True,current=lambda db=None:True,observer_current=lambda:True,
             _cfg=SimpleNamespace(live_route="private",origin="fixture"),_record={},api_key="fixture-key",
             _agent=SimpleNamespace(store=lambda:nullcontext(object())),context_fresh=fresh)
+        grant.source_snapshot=lambda pins,native:(dict(pins),set())
         grant.live_context=MethodType(agent_live.Grant.live_context,grant)
         grant.context_access=MethodType(agent_live.Grant.context_access,grant)
         relay=agent_live_sdk._Relay(grant,SimpleNamespace(send=send),None,set(),"session",worker=object())
@@ -70,7 +71,7 @@ class ContextArrival(IsolatedAsyncioTestCase):
             self.assertEqual(len(frames),1)
             phase="resume"
             await relay.refresh_context()
-            self.assertEqual(reads,["start","resume"])
+            self.assertEqual(reads,["resume"])  # Only the interrupted tail needs lookahead.
             if arrival=="between":
                 self.assertEqual(len(frames),2)
             elif arrival in ("page","stored","proof","more"):

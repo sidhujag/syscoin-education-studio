@@ -12,8 +12,7 @@ OUTPUT_DRAFT = "session.output_draft.delta"
 def source_checks(value):
     """Bound exact identifiers only; no body, arbitrary action or provider request."""
     from . import agent_history, agent_messages, agent_store
-    if (not isinstance(value,dict) or set(value)-{"ambient"}!={"events","authored","native"}
-            or value.get("ambient",True) is not True):
+    if not isinstance(value,dict) or set(value)!={"events","authored","native"}:
         raise ValueError("Choose exact current call sources.")
     events,authored,native=(value[k] for k in ("events","authored","native"))
     if events!=[]:
@@ -63,9 +62,8 @@ def voice_draft(text):
 LENGTH = 24*60*60
 RECEIPT_GRACE = 8
 KEY = re.compile(r"[A-Za-z0-9_-]{1,180}")
-# These frames already have their own signed chat observation. Other keyed
-# context (for example handoffs) still belongs to the call.
-CHAT_FRAME = re.compile(r"chat-[a-f0-9]{32}")
+# The original workspace event, independent of provider acknowledgements.
+CHAT_FRAME = re.compile(r"chat-([1-9][0-9]{0,18})-(more|end)-[a-f0-9]{32}")
 VOICES = ("marin","ash","stone","shimmer","ballad","quartz","cinder","verse",
           "coral","delta","willow","echo","alloy","shida","ripple","beacon","sage","cedar")
 

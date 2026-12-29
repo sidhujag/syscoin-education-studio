@@ -7,6 +7,12 @@ from tests.borrowed_fixture import setup_fixture
 
 
 class DenseContext(TestCase):
+    def test_fresh_agent_has_no_history_hint(self):
+        f=setup_fixture(self,experience.UnifiedExperience())
+        with f.agent.store() as db:
+            self.assertEqual(agent_context.recent(db,f.agent,attention.SOURCES),([],False))
+            self.assertIsNone(agent_reflection._recent(db,experience.ROUTE))
+
     def populate(self, *, callback=False):
         f=setup_fixture(self,experience.UnifiedExperience())
         self.agent=f.agent
@@ -46,6 +52,26 @@ class DenseContext(TestCase):
             restricted,_=agent_context.recent(db,self.agent,sources[:2],exclude_ticket=ticket)
             self.assertEqual([r["source_id"] for r in restricted],events[::-1][:12])
 
+    def test_superseded_page_can_hide_an_older_signed_dm(self):
+        f=setup_fixture(self,experience.UnifiedExperience())
+        older=f.owner("message",member_id="coordinator",body="Move the workshop to Monday.")["event_id"]
+        room=f.owner("create_group",title="Workshop",members=["coordinator"])["group_id"]
+        events=[f.owner("group_message",group_id=room,revision=1,body=f"Earlier schedule {i}.")["event_id"]
+                for i in range(25)]
+        f.catch()
+        with f.agent.store(write=True) as db:
+            # Change only the local eligibility markers on signed receipts.
+            for event in events:
+                db.execute("UPDATE arrival_observations SET payload=json_set(payload,'$.superseded_by',?) WHERE event=?",
+                           (event+1,event))
+            rows=attention.observations(db,f.agent,["studio_chat"],limit=24)
+            self.assertEqual([r["source_id"] for r in rows],events[::-1][:24])
+            self.assertTrue(all(r["body"].get("superseded") for r in rows))
+            match,=attention.observations(db,f.agent,["studio_chat"],query="Monday")
+            self.assertEqual(match["source_id"],older)
+            self.assertEqual(agent_context.recent(db,f.agent,["studio_chat"]),([],True))
+            self.assertEqual(agent_reflection._recent(db,experience.ROUTE),((),{},True))
+
     def test_filtered_group_markers_cannot_erase_the_only_eligible_source(self):
         _,events=self.populate()
         with self.agent.store(write=True) as db:
@@ -59,6 +85,8 @@ class DenseContext(TestCase):
             self.assertEqual(sum(bool(r["body"].get("withheld")) for r in page),12)
             self.assertEqual(sum(bool(r["body"].get("superseded")) for r in page),12)
             meet,=attention.observations(db,self.agent,["meet_calls"])
-            self.assertEqual(agent_context.recent(db,self.agent,sources),([meet],False))
+            # A full chat page still leaves older history uncertain. Only
+            # the eligible Meet observation can supply evidence or a pin.
+            self.assertEqual(agent_context.recent(db,self.agent,sources),([meet],True))
             self.assertEqual(agent_reflection._recent(db,experience.ROUTE),
-                             ((agent_context.payload(meet),),{meet["id"]:agent_recall.record_pin(db,meet["id"],self.agent)},False))
+                             ((agent_context.payload(meet),),{meet["id"]:agent_recall.record_pin(db,meet["id"],self.agent)},True))

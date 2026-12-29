@@ -5,6 +5,7 @@ from unittest import TestCase
 from unittest.mock import patch
 from studio import agent_call_memory,agent_inference,agent_arrival,agent_messages,agent_live,agent_model_pool,client_dialogue
 from tests.borrowed_fixture import setup_fixture
+from tests import live_source_fixture
 from tests import test_reference_events as fixture, test_agent_operator_accounts as accounts
 from tests.test_agent_live import TERMS
 
@@ -35,7 +36,7 @@ class Context(TestCase):
         def source_snapshot(pins,native):
             if not self.grant.observer_current():
                 raise ValueError("Check the current call authority.")
-            visible=agent_call_memory.shared_context_visible(self.grant,pins)
+            visible=live_source_fixture.visible(self.grant,pins)
             if not self.grant.current():
                 raise ValueError("Check the current call authority.")
             return visible,set()
@@ -129,7 +130,7 @@ class Context(TestCase):
             # The same in-flight scratch read continues, not a third replay.
             await relay.refresh_context()
             frames=[call.args[0] for call in provider.send.await_args_list]
-            self.assertEqual(calls,["observer","events","events","observer"]+
+            self.assertEqual(calls,["observer","events","observer","events"]+
                              ["observer","events"]*len(frames))
             self.assertTrue(frames)
             self.assertTrue(all(frame["type"]=="session.thinking.append" for frame in frames))
@@ -435,7 +436,7 @@ class Context(TestCase):
         def snapshot(pins,native):
             if not grant.observer_current():
                 raise ValueError("Check the current call authority.")
-            return agent_call_memory.shared_context_visible(grant,pins),set()
+            return live_source_fixture.visible(grant,pins),set()
         self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot))
         with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
             raw=grant.local_recall(json.dumps(dict(query="Birch",cursor="",open=[])))
@@ -457,7 +458,7 @@ class Context(TestCase):
         def snapshot(pins,native):
             if not grant.observer_current():
                 raise ValueError("Check the current call authority.")
-            return agent_call_memory.shared_context_visible(grant,pins),set()
+            return live_source_fixture.visible(grant,pins),set()
         self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot))
         with patch.object(agent_live.Grant,"observer_current",return_value=True),patch.object(agent_live.Grant,"current",return_value=True):
             raw=grant.local_recall(json.dumps(dict(query="Cedar",cursor="",open=[])))

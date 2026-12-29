@@ -29,10 +29,10 @@ class ContextRefresh(IsolatedAsyncioTestCase):
                 if obstacle in ("off","more"):
                     return obstacle
             return "caught_up"
-        def page(*args,**kwargs):
-            if phase=="resume" and obstacle=="page":
+        def snapshot(pins,native):
+            if not observer() or phase=="resume" and obstacle=="page":
                 raise wire.ResponseRejected()
-            return dict(events=rows,more=False)
+            return dict(pins),set()
         observers=0
         def observer():
             nonlocal observers
@@ -45,6 +45,7 @@ class ContextRefresh(IsolatedAsyncioTestCase):
             frames.append(frame["content"])
 
         grant=SimpleNamespace(context="private",worker_media=True,current=lambda db=None:True,observer_current=observer,
+            source_snapshot=snapshot,
             _cfg=SimpleNamespace(live_route="private",origin="fixture"),_record={},api_key="fixture-key",
             _agent=SimpleNamespace(store=lambda:nullcontext(object())),
             context_fresh=lambda pins:None if frames and phase=="opening" else True)
@@ -54,7 +55,7 @@ class ContextRefresh(IsolatedAsyncioTestCase):
         with (patch.object(memory,"natural_authority",return_value=("private",("studio_chat",))),
               patch.object(memory,"_own_replies",return_value={}),
               patch.object(attention,"observations",items),patch.object(attention,"open_ids",retained),
-              patch.object(agent_messages,"catch_up",sweep),patch.object(agent_messages,"events",page),
+              patch.object(agent_messages,"catch_up",sweep),
               patch.object(wire,"https",return_value=object()),
               patch.object(agent_live,"_source",return_value=(None,[grant.api_key]))):
             await relay.refresh_context()

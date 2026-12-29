@@ -364,11 +364,13 @@ class Worker(TestCase):
                 raise TimeoutError
             return result
         self.assertEqual(self.wake(send=lost),"check slot")
-        self.assertFalse(self.f.a.reflections())
+        learned, = self.f.a.reflections()
+        self.assertEqual((learned["insight"], learned["events"]), (lesson, [event]))
         self.files.remove(event)
         self.f.owner(body="Can we rely on the compiler diagram?")
         self.assertEqual(self.wake(),"completed")
         self.assertNotIn(lesson,str(self.payloads()[-1]))
+        self.assertFalse(self.f.a.reflections())
         self.assertNotIn(encoded(_JPEG),str(self.payloads()[-1]))
         self.assertEqual(len(self.previews()),1)
         self.assertEqual(len(self.requests("deliver")),2)

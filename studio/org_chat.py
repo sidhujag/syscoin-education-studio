@@ -760,15 +760,6 @@ def prepare(db, who, context, *, now, reader=False, media=None, include_history=
     org_groups.attach(db,now,who,context)
 
 
-def current(db, context):
-    # Never start a turn for a removed recipient or let a reply prepared for
-    # an older group appear under a different membership.
-    return all(db.execute("""SELECT 1 FROM org_chat_members c JOIN org_chat_groups g
-                    ON g.id=c.group_id WHERE g.id=%s AND c.member_id=%s AND g.revision=%s""",
-                    (group["id"],context["you"]["id"],group["revision"])).fetchone()
-               for group in context.get("group_chats",()))
-
-
 def mark_received(db, actor, context):
     for group in context.get("group_chats",()):
         posts = group["posts"]

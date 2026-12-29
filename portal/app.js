@@ -2733,8 +2733,12 @@ function calendarTag(value=""){
   // connector health and does not grant admission or start voice.
   const panel=$("calendar-invite"),tag=$("calendar-tag"),button=$("copy-calendar-tag"),status=$("calendar-copy-status"),profile=$("person-more");
   if(typeof value!=="string")value="";
+  const person=selected;
+  // The current private tag is the destination of this press, not just
+  // an unchanged button label. A replacement requires a fresh press.
+  setButtonDestination(button,value?JSON.stringify([person,value]):null);
   if(tag.textContent===value)return;
-  const focused=document.activeElement===status;
+  const focused=document.activeElement===status||!value&&document.activeElement===button;
   calendarCopyReader?.close();calendarCopyReader=null;
   tag.textContent=value;
   panel.hidden=!value;
@@ -2744,7 +2748,6 @@ function calendarTag(value=""){
     const next=value?button:$("side-close");
     if(next.getClientRects().length)next.focus({preventScroll:true});
   }
-  const person=selected;
   button.onclick=!value?null:async function copy(){
     const current=()=>button.onclick===copy&&currentMember()===person&&!document.hidden&&$("detail").open&&
       !profile.hidden&&Date.now()<session.expires_at*1000;

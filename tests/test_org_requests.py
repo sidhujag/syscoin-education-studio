@@ -139,8 +139,9 @@ class CurrentRequests(TestCase):
         from studio import cloud_daemon, cloud_operations, cloud_public, cloud_requests
         service=self.service()
         swarm=service.w.service.swarm
-        with patch.object(cloud_operations,"due",side_effect=AssertionError("No retired rollout lane")) as rollout, \
-             patch.object(cloud_public,"due",side_effect=AssertionError("No retired social lane")) as social:
+        self.assertFalse(hasattr(cloud_public,"due"))
+        self.assertFalse(hasattr(cloud_public,"tick"))
+        with patch.object(cloud_operations,"due",side_effect=AssertionError("No retired rollout lane")) as rollout:
             with service.w.db() as db:
                 self.assertFalse(db.table_exists("org_operations"))
                 self.assertFalse(db.table_exists("org_public_attempts"))
@@ -164,7 +165,6 @@ class CurrentRequests(TestCase):
                 receipt=db.execute("SELECT state,response FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
                 self.assertEqual(tuple(receipt),("unknown",None))
             rollout.assert_not_called()
-            social.assert_not_called()
             self.assertEqual(service.usage(),(0,80,1))
             service.transport.assert_called_once()
 

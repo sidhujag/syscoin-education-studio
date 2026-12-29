@@ -198,6 +198,9 @@ function study(item,people,ask,commit,now){
   if(Number.isSafeInteger(item.id))box.dataset.studyId=String(item.id);
   if(item.simulated)box.append(note("Simulated exercise. Excluded from measured results."));
   const version=item.deployment,work=item.deliverable;
+  // The comparison is rounded for display; the target verdict uses exact counts.
+  const roundedMiss=item.meets_threshold===false&&!item.completion_regressed&&
+    item.change_pp===(item.direction==="down"?-item.threshold:item.threshold);
   box.append(facts([
     ["Lead",lead],["Hypothesis",item.hypothesis],["Cohort",item.subject],
     ["Metric",[label(item.metric),item.unit].filter(Boolean).join(" · ")],["Source",item.source==="owner"?"Owner report":label(item.source)],
@@ -206,7 +209,7 @@ function study(item,people,ask,commit,now){
     ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],["Baseline source",label(item.baseline_source)],
       ["Observed",quantity(item.observed)],
       ["Change",item.change_pp==null?null:(item.change_pp>0?"+":"")+item.change_pp+
-        " percentage points · target "+(item.meets_threshold==null?"not assessed":item.meets_threshold?"met":"missed")],
+        " percentage points"+(roundedMiss?" (rounded)":"")+" · target "+(item.meets_threshold==null?"not assessed":item.meets_threshold?"met":"missed")],
       ["Missing at baseline",item.baseline?.missing],["Missing now",item.observed?.missing],
       ["Evidence",item.verified?"Verified":"Unverified"],["Budget",item.budget_micros==null?null:dollars(item.budget_micros)],
       ["Spent",dollars(item.spend_micros)],
@@ -426,23 +429,37 @@ function outcomeKey(item){
   return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
 }
 const progressKey=projection=>projection?"progress:"+JSON.stringify(projection):null;
-function reportPlan(body,data){
+function costReport(data,people){
+  if(!data.costs||!Object.keys(data.costs).length)return null;
+  const row=costView(data.costs,people);
+  // Cost per outcome is entirely read-only. Compare the complete fresh
+  // rendering, not the reader's open disclosures or selected text.
+  reportKeys.set(row,"cost:"+row.outerHTML);
+  return row;
+}
+function reportPlan(body,data,people){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
-  // Progress is a distinct singleton, not part of the Outcome list identity.
-  // Its updates must not make unchanged duplicate Outcomes ambiguous.
-  const previous=prior[0]&&reportKeys.get(prior[0]).startsWith("progress:")?prior.shift():null;
-  const progress=progressKey(progressProjection(data)),kept=previous&&reportKeys.get(previous)===progress?previous:null;
-  const first=progress?[kept]:[],keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
+  // The two singleton reports are separate from the Outcome list identity.
+  // Their updates must not make unchanged duplicate Outcomes ambiguous.
+  const cost=costReport(data,people),first=[];
+  let sameReports=true;
+  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],["cost:",cost&&reportKeys.get(cost)]]){
+    const previous=prior[0]&&reportKeys.get(prior[0]).startsWith(prefix)?prior.shift():null;
+    const kept=previous&&reportKeys.get(previous)===key?previous:null;
+    if(key)first.push(kept);
+    sameReports&&=key?!!kept:!previous;
+  }
+  const keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
   const same=prior.length===keys.length&&prior.every((row,i)=>reportKeys.get(row)===keys[i]);
-  if(same)return {same:progress?!!kept:!previous,rows:[...first,...prior]};
+  if(same)return {same:sameReports,cost,rows:[...first,...prior]};
   const unique=new Map(),counts=new Map();
   for(const row of prior){const key=reportKeys.get(row);unique.set(key,unique.has(key)?null:row);}
   for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
-  return {same,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
+  return {same,cost,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
 }
 function staticReport(body,data,plan){
   return plan?.same&&plan.rows.length&&!data.studies.length&&!data.objectives?.length&&
-    !(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+Number(!!data.outcomes?.length)&&
+    body.childElementCount===plan.rows.length+Number(!!data.outcomes?.length)&&
     (!data.outcomes?.length||body.querySelector(":scope > h3")?.textContent==="Outcomes");
 }
 // Reconcile the report around exact retained read-only nodes. A unique row
@@ -484,7 +501,7 @@ function reconcileReport(body,plan,next){
   }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
   return true;
 }
-function studies(body,data,people,commit,now,ask,previousRows=[]){
+function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people)){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
@@ -499,7 +516,7 @@ function studies(body,data,people,commit,now,ask,previousRows=[]){
   }
   if(current.length)body.append(node("h3","","Current"),...current);
   if(data.objectives?.length)body.append(objectiveView(data,people,commit));
-  if(data.costs&&Object.keys(data.costs).length)body.append(costView(data.costs,people));
+  if(cost)body.append(previousRows[index++]||cost);
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
     for(const outcome of data.outcomes){
@@ -949,18 +966,18 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const reportRect=focusedReport?focused.getBoundingClientRect():null;
     const revealReport=focused!==scrollOwner&&reportRect&&reportRect.width>0&&reportRect.height>0&&reportRect.top>=0&&
       reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
-    const report=reading?reportPlan(body,data):null;
+    const report=reading?reportPlan(body,data,people):null;
     stale=false;dirty=false;
     let retained=false;
     if(!staticReport(body,data,report)){
       if(report?.rows.some(Boolean)){
         const next=node("div");
-        draw(next,data,people,commit,now,ask);
+        draw(next,data,people,commit,now,ask,[],report.cost);
         retained=reconcileReport(body,report,next);
       }
       if(!retained){
         body.replaceChildren();
-        draw(body,data,people,commit,now,ask,report?.rows);
+        draw(body,data,people,commit,now,ask,report?.rows,report?.cost);
       }
     }
     if(openStudies){

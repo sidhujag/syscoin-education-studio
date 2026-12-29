@@ -303,7 +303,8 @@ class Context(TestCase):
             self.assertEqual(set(items),{"fragment","playback_unconfirmed"})
             item=items["fragment"]
             draft=items["playback_unconfirmed"]["id"]
-            self.assertTrue(agent_recall.record_pin(db,draft,self.agent))
+            draft_pin=agent_recall.record_pin(db,draft,self.agent)
+            self.assertTrue(draft_pin)
             self.assertIn("Real received input",str(item))
             key=item["id"]
             pin=agent_recall.record_pin(db,key,self.agent)
@@ -317,7 +318,9 @@ class Context(TestCase):
             self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
             agent_call_memory.end_direct(db,record,session,closed=False)
             self.assertEqual(agent_recall.record_pin(db,key,self.agent),pin)
-            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role='draft'").fetchone())
+            self.assertEqual(agent_recall.record_pin(db,draft,self.agent),draft_pin)
+            agent_call_memory.consider(db,self.agent,"Studio call",items["playback_unconfirmed"]["source_id"],False)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role='draft' AND body!=''").fetchone())
             self.assertIsNone(agent_recall.record_pin(db,draft,self.agent))
             agent_call_memory.consider(db,self.agent,"Studio call",item["source_id"],False,discard_retained=True)
             self.assertIsNone(agent_recall.record_pin(db,key,self.agent))

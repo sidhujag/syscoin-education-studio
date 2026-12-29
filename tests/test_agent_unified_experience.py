@@ -899,10 +899,11 @@ class UnifiedExperience(TestCase):
         live,=[row for row in self.agent.observations()["items"] if row.get("text")==unknown]
         self.assertEqual((live["direction"],live["speech"]),("outgoing","playback_unconfirmed"))
         call.end_observer(sid,closed=False)
-        self.assertEqual(self.agent.open_observations([live["id"]]),{"items":[]})
+        self.assertEqual(self.agent.open_observations([live["id"]]),{"items":[dict(live,pending=True)]})
         expected={DM:("incoming","direct"),CORRECTION:("incoming","group"),own_dm:("outgoing","direct"),
                   own_group:("outgoing","group"),CAPTION:("incoming","private_call"),own_voice:("outgoing","private_call"),
-                  heard_meet:("incoming","meeting"),own_meet:("outgoing","meeting"),forwarded:("context","meeting")}
+                  heard_meet:("incoming","meeting"),own_meet:("outgoing","meeting"),forwarded:("context","meeting"),
+                  unknown:("outgoing","meeting")}
         with self.agent.store() as db:
             by_text={item["body"].get("text"):item for item in attention.iter_observations(db,self.agent,list(attention.SOURCES))}
             for text,(direction,audience) in expected.items():
@@ -918,7 +919,7 @@ class UnifiedExperience(TestCase):
                 _,pin=agent_recall.capture_page(db,self.agent,selector)
                 self.assertEqual(pin["rows"],[[item["id"],old_stamp]])
                 self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin)["items"][0]["direction"],direction)
-                if text in (own_voice,own_meet):
+                if text in (own_voice,own_meet,unknown):
                     self.assertEqual((body["role"],body["speech"]),("draft","playback_unconfirmed"))
         for text,(direction,audience) in expected.items():
             rows=[item for item in self.agent.history(text)["personal"]["items"] if text in item["text"] and item["source"] in attention.SOURCES]
@@ -927,16 +928,16 @@ class UnifiedExperience(TestCase):
         def decide(route,prompt,**kw):
             recent=json.loads(prompt)["your_memory"]["recent_observations"]
             self.assertNotIn(forwarded,str(recent))
-            for text in (own_dm,own_group,own_voice,own_meet):
+            for text in (own_dm,own_group,own_voice,own_meet,unknown):
                 row,=[item for item in recent if item.get("text")==text]
                 self.assertEqual(row["direction"],"outgoing")
-                if text in (own_voice,own_meet):
+                if text in (own_voice,own_meet,unknown):
                     self.assertEqual(row["speech"],"playback_unconfirmed")
             return json.dumps(dict(action="answer",next="keep",text="I considered the experiences.")),(40,12)
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             self.assertEqual(model.call_count,1)
-        self.assertFalse(any(speech in str(self.team.sent) for speech in (CAPTION,own_voice,heard_meet,own_meet)))
+        self.assertFalse(any(speech in str(self.team.sent) for speech in (CAPTION,own_voice,heard_meet,own_meet,unknown)))
         # Retained source cards and reflections reopening exact original
         # observations use the same direction and unconfirmed speech labels.
         self.agent.consume_observations([by_text[own_voice]["id"]],retain=True)

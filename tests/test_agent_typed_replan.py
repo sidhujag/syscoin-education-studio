@@ -77,11 +77,11 @@ class TypedReplan:
 
     def test_only_local_current_tool_and_unchanged_argument_are_eligible(self):
         goal, good, failed, saved = self.failed()
-        # A new argument, general decision, observation, shared scope or failed
+        # A new argument, general decision, observation, a contact or failed
         # draft itself are not approval to replace this exact failed method.
         bad_id = next(t[0] for t in saved[3] if t[0] != good["id"])
         for options in (dict(tool="auto"), dict(tool=bad_id), dict(tool=good["id"], args=7),
-                        dict(tool=good["id"], observed=failed["usage_ref"]), dict(tool=good["id"], shared=True)):
+                        dict(tool=good["id"], observed=failed["usage_ref"]), dict(tool=good["id"], contacts={})):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.cold().replan(goal, **options)
             self.assertEqual(self.proof(goal), saved)

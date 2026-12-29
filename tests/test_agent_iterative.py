@@ -449,7 +449,7 @@ class Loops(TestCase):
 
     def test_mode_cannot_widen_context(self):
         for options in (dict(context="minimal"), dict(memories=[self.a.remember("Only selected")]),
-                        dict(exact=True),dict(shared=True),dict(local_only=True),dict(tool="auto")):
+                        dict(exact=True),dict(contacts={"coordinator":"Can you help?"}),dict(local_only=True),dict(tool="auto")):
             with self.assertRaises(ValueError):
                 self.goal(**options)
         self.provider.assert_not_called()

@@ -425,7 +425,9 @@ class Recall(TestCase):
         f = test_agent_connector.Connector()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        self.complete("Saffron connected task.", agent=f.a, shared=True)
+        f.host.authorize(f.a, kinds=["relay"], hosted_peers=["coordinator"], expires=f.now + 3600)
+        f.a.connect(f.host)
+        self.complete("Saffron connected task.", agent=f.a, contacts={"coordinator":"Any update?"})
         own = self.complete("Saffron private task.", agent=f.a, operation="operator-case")
         self.assertEqual([i["id"] for i in self.lookup("Saffron", agent=f.a)["items"]], [own])
 

@@ -25,8 +25,8 @@ class VolunteerAllowance(TestCase):
     def reopen(self):
         original = charter(self.root, **self.terms)
         return Challenge(original.board.coordinator, "unused-reservation", objective=OBJECTIVE,
-                         problems={"retired": Problem("oldcheck", "oldcheck", []),
-                                   "remaining": Problem("freshcheck", "freshcheck", [])},
+                         problems={"retired": Problem("oldcheck", "oldcheck"),
+                                   "remaining": Problem("freshcheck", "freshcheck")},
                          volunteers=[Volunteer(original.people["auxpow"].agent, 1)], limit=2)
 
     def reserve(self, challenge):

@@ -275,7 +275,7 @@ class Witness(TestCase):
         original = team.charter(self.root, workspace=self.workspace, include_update=False, **options)
         volunteer = Volunteer(original.people["auxpow"].agent, 1)
         return Challenge(original.board.coordinator, "direct", objective=QUESTION,
-                         problems={"one": Problem(TEXT, ANSWER, [])}, volunteers=[volunteer],
+                         problems={"one": Problem(TEXT, ANSWER)}, volunteers=[volunteer],
                          limit=1, witness=self.witness)
 
     def status(self, award, *, personal="passed", worker=None):

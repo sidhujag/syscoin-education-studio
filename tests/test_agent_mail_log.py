@@ -73,7 +73,7 @@ class PlainMail(TestCase):
                 self.assertTrue(db.execute("SELECT 1 FROM reserved_goals WHERE goal=?", (goal["id"],)).fetchone())
                 for kind in ("result", "publication"):
                     with self.assertRaises(ValueError):
-                        actor._selected(db, kind, goal["id"], 0)
+                        actor._selected(db, kind, goal["id"])
                 markers = ("Amethyst", "Hyacinth", "Violet", "Hibiscus")
                 if actor is self.a:
                     # The signed incoming and outgoing messages have exact local
@@ -206,7 +206,7 @@ class PlainMail(TestCase):
         self.assertEqual(prior["goals"][0], state["goals"][0])
         self.assertEqual(prior["checkpoints"][0], state["checkpoints"][0])
         with self.a.store() as db:
-            self.assertEqual(self.a._selected(db,"result",goal,0)["text"], ANSWER)
+            self.assertEqual(self.a._selected(db,"result",goal)["text"], ANSWER)
 
     def test_only_the_exact_confirmed_operation_can_retire_a_reply(self):
         self.t.private_model()

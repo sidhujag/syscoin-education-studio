@@ -34,7 +34,7 @@ class DiscoveryChecks:
                     tools.discover(db, cold.actor, "fixture"),
                     tools.discover(db, cold.actor, "unrelated-term"),
                     tools.discover(db, cold.actor, shared_only=True),
-                    agent_discovery.ranked(db, cold.actor, row, "first{example}", agent=cold, choosing=True),
+                    agent_discovery.ranked(db, cold.actor, row, "first{example}", choosing=True),
                 )
             finally:
                 db.set_progress_handler(None, 0)

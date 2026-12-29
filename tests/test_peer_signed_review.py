@@ -34,6 +34,21 @@ class ReceiptAccounting(TestCase):
 
 
 class PrivateExamples(TestCase):
+    def test_json_examples_compare_canonical_values_without_the_guest_contract(self):
+        skill = agent_skill.compose(name="Inspect",purpose="Triage a log",instructions="Check its labels.")
+        selected = dict(record=dict(review=dict(state="pending")),artifact=skill)
+        cases = [dict(input={"values":[1,2]},output={"a":1,"b":None},observed={"b":None,"a":1}),
+                 dict(input=["private note",False],output=[True],observed=[1])]
+        with patch.object(agent_wasm,"encode",side_effect=AssertionError("No guest encoding.")), \
+                patch.dict(agent_wasm.LIMITS,cases=1,input_bytes=1,output_bytes=1):
+            summary = reviews.report(selected,cases)
+            self.assertEqual((summary["passed"],summary["total"],summary["ok"]),(1,2,False))
+            self.assertNotIn("private note",json.dumps(summary))
+            self.assertTrue(reviews.report(selected,[cases[0],dict(cases[1],observed=[True])])["ok"])
+            for value in (float("nan"),{1:"number key"},("tuple",),{"password":"no"}):
+                with self.assertRaises(ValueError):
+                    reviews.report(selected,[cases[0],dict(cases[1],input=value)])
+
     def test_instructions_and_descriptive_tool_contracts_require_actual_observations(self):
         skill = agent_skill.compose(name="Inspect",purpose="Triage a log",instructions="Compare its two labels.")
         tool = dict(echo(),abi=agent_peer_tools.TOOL_ABI,runtime="Personal log reader",
@@ -105,12 +120,14 @@ class SignedReview(TestCase):
         bad = (dict(artifact_digest="0"*64),dict(stamp="0"*64),dict(inputs=report["inputs"][:1]*2),
                dict(total=1),dict(passed=True),dict(ok=1),dict(passed=1),dict(module_sha256=""),
                dict(suite_sha256="invalid"),dict(observations_sha256="invalid"),dict(extra="unexpected"))
+        def direct(**fields):
+            return p.b._exchange("board",dict(request,operator=p.b._tag,**fields))
         with patch.object(agent_wasm,"run",side_effect=AssertionError("Studio must never run a review.")):
             for i,change in enumerate(bad):
                 with self.subTest(change=change), self.assertRaises(self.denied):
-                    p.b.write(dict(request,operation=f"invalid-{i}",report=dict(report,**change)))
+                    direct(operation=f"invalid-{i}",report=dict(report,**change))
             with self.assertRaises(self.denied):
-                p.b.write(dict(request,operation="old-wire",cases=[]))
+                direct(operation="old-wire",cases=[])
             with self.assertRaises(ValueError):
                 p.b.review_tool(self.card,grant=p.gb,operation="private-fields",decision="evaluate",
                                 report=dict(report,cases=CASES))
@@ -118,6 +135,28 @@ class SignedReview(TestCase):
                 self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='peer_review'").fetchone())
             self.assertEqual(p.b.review_tool(self.card,grant=p.gb,operation="exact",decision="evaluate",
                                              report=report)["state"],"checked")
+
+    def test_pre_upgrade_outbox_can_reconcile_but_never_send_cases(self):
+        from studio.agent_peers import _outbox
+        from studio.agent_store import encode
+        client = self.peer.b
+        old = dict(action="review_tool",grant=self.peer.gb,operation="old-review",target=self.peer.key,
+                   stamp=digest(self.card["review"]),decision="evaluate",cases=CASES)
+        with client.agent.store(write=True) as db:
+            _outbox(db)
+            db.execute("INSERT INTO peer_outbox VALUES(?,?,?,?,?,?,NULL)",
+                       (*client._key(old["operation"]),client.epoch,digest(old),encode(old)))
+        with patch.object(client,"_exchange",wraps=client._exchange) as exchange:
+            with self.assertRaises(ValueError):
+                client.resume(old["operation"])
+            exchange.assert_called_once()
+            self.assertEqual(exchange.call_args.args[1]["action"],"receipt")
+            self.assertNotIn("private checker",str(exchange.call_args))
+        result = dict(id=self.peer.key,state="checked")
+        with patch.object(client,"_exchange",return_value=dict(committed=True,result=result)) as exchange:
+            self.assertEqual(client.resume(old["operation"]),result)
+            self.assertEqual(client.resume(old["operation"]),result)
+            exchange.assert_called_once()
 
     def test_unavailable_private_runner_cannot_approve_or_reject(self):
         p = self.peer

@@ -357,12 +357,18 @@ def exchange(db, now, request, *, handler=None, deployment="", vector=None, orie
         from .agent_template import STARTER
         from .org_peer_access import Scope
         result = dict(result or {}, starter=STARTER, **Scope.applicant_context(db, now, row))
+    # A restored worker may have missed any number of signed operations.
+    # Status is read-only. It conveys no receipt for those operations.
+    if action == "status" and state == "placed" and row["serial"] > fields["serial"]:
+        return reply(row, state, request_id, signer, result, serial_floor=row["serial"])
     return reply(row, state, request_id, signer, result)
 
 
-def reply(row, state, request_id, signer, result):
+def reply(row, state, request_id, signer, result, *, serial_floor=None):
     reply = dict(request=request_id, id=row["id"], state=state, result=result,
                  member=row["member"] if state == "placed" else "")
+    if serial_floor is not None:
+        reply["serial_floor"] = serial_floor
     signed = wire._signed(signer, b"reply", reply)
     wire._packet(signed, wire._RESPONSE)
     return signed

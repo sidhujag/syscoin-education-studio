@@ -397,8 +397,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
             return ai._hold(route,"Check the approved image credential.")
         ref="personal:"+ai._digest([agent.actor,operation])
         if grant["key_env"].startswith("~"):
-            from .agent_postgres import Postgres
-            if (not isinstance(agent.path,Postgres) or pools.separate(pin)
+            if (not isinstance(agent.path,agent_store.Slot) or pools.separate(pin)
                     or not (key:=pools.select(db,agent.actor,ref,keys))):
                 return ai._hold(route,"Use the approved encrypted same-project credential pool.")
         elif len(keys)==1:

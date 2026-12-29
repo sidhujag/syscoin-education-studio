@@ -26,22 +26,22 @@ def _projects(db, now, page):
     """Page visible cards. A withdrawn source cannot count toward a page or a next link."""
     size = 60
     skip = (page-1)*size
-    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
+    visible = []
+    inputs = org_lineage.Inputs()
+    with db.stream("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
           (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
           FROM org_projects p WHERE NOT EXISTS
           (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=p.id)
-          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC""")
-    visible = []
-    inputs = org_lineage.Inputs()
-    while batch:=rows.fetchmany(size+1):
-        allowed = inputs.projects(db,now,[dict(r) for r in batch],summary=True)
-        if skip>=len(allowed):
-            skip -= len(allowed)
-            continue
-        visible.extend(allowed[skip:])
-        skip = 0
-        if len(visible)>size:
-            break
+          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC""") as rows:
+        while batch:=rows.fetchmany(size+1):
+            allowed = inputs.projects(db,now,[dict(r) for r in batch],summary=True)
+            if skip>=len(allowed):
+                skip -= len(allowed)
+                continue
+            visible.extend(allowed[skip:])
+            skip = 0
+            if len(visible)>size:
+                break
     return visible[:size],len(visible)>size
 
 
@@ -65,21 +65,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                 except (ValueError,TypeError):
                     row["media_revision"]=[]
             cards.append(dict(row,category="Project"))
-        if db.table_exists("org_cloud_jobs"):
-            from . import cloud_engineering
-            repos=cloud_engineering._repositories(db)
-            for data in db.execute("""SELECT j.id FROM org_coding j JOIN org_cloud_jobs h ON h.job_id=j.id
-                WHERE j.id=(SELECT max(n.id) FROM org_coding n WHERE n.case_id=j.case_id)
-                ORDER BY j.status='ready' DESC,j.status IN ('accepted','cancelled'),j.id DESC LIMIT 40"""):
-                rows=cloud_engineering._rows(db,job=data["id"])
-                if not rows:
-                    continue
-                rec=cloud_engineering._job(db,rows[0],repos)
-                cards.append(dict(id=rec["id"],case_id=rec["case_id"],title=rec["title"],lead_id=rows[0]["engineer_id"],
-                    status=rec["status"] if rec["current"] else "historical",category="Patch",
-                    updated_at=rec["updated_at"],review=False))
         cases=db.execute("""SELECT c.id,c.title,c.lead_id,c.status,c.updated_at,c.revision FROM org_cases c
-            WHERE NOT EXISTS(SELECT 1 FROM org_coding j WHERE j.case_id=c.id)
             ORDER BY c.status='answered',c.updated_at DESC,c.id DESC LIMIT 40""")
         cards.extend(dict(r,category="Case") for r in cases)
         from . import org_compute, org_research, org_sessions
@@ -161,8 +147,7 @@ def details(swarm,item,now=None):
                 return decision
         elif kind=="case":
             row = db.execute("""SELECT id,title,lead_id,updated_at,revision,status,criteria,next_action,
-                    due_at,decision,evidence FROM org_cases c WHERE c.id=%s
-                    AND NOT EXISTS (SELECT 1 FROM org_coding j WHERE j.case_id=c.id)""",(key,)).fetchone()
+                    due_at,decision,evidence FROM org_cases c WHERE c.id=%s""",(key,)).fetchone()
             if row:
                 return dict(row)
         else:

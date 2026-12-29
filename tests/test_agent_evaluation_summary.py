@@ -2,23 +2,23 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
+from tests.agent_fixture import operator_directory
 from studio import agent_inference, agent_models, agent_outcomes, agent_store, model
 from studio.agent import Agent
 
 
 class EvaluationSummary(TestCase):
-    def exercise(self, postgres):
+    def exercise(self, hosted):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root/"worker"
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            pool = self.enterContext(pg_pool())
-            path = Postgres(pool,"worker",os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            directory = operator_directory(self)
+            path = Slot(directory,"worker",os.urandom(32))
         agent = Agent.create(path,"Learning summary")
         question = "Which crate failed?"
         text = "The net crate passed. The codec crate failed."
@@ -114,6 +114,5 @@ class EvaluationSummary(TestCase):
     def test_pending_trials_skip_separate_root_fetch(self):
         self.exercise(False)
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-    def test_pending_trials_skip_separate_root_fetch_postgres(self):
+    def test_pending_trials_skip_separate_root_fetch_hosted(self):
         self.exercise(True)

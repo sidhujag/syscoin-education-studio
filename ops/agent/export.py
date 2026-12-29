@@ -8,9 +8,9 @@ from tempfile import TemporaryDirectory
 
 
 ROOT = Path(__file__).resolve().parents[2]
-HOST = ("Dockerfile", "Dockerfile.dockerignore", "compose.yaml", "create-host.sh", "init-store.sh",
+HOST = ("Dockerfile", "Dockerfile.dockerignore", "compose.yaml", "create-host.sh",
         "live.sh", "README.md", "OPENAI.md", "export.py")
-GUIDES = ("agent-startup", "agent-sdk", "agent-decisions", "agent-arrival", "agent-apps", "agent-inference", "agent-postgres", "agent-peers",
+GUIDES = ("agent-startup", "agent-sdk", "agent-decisions", "agent-arrival", "agent-apps", "agent-inference", "agent-storage", "agent-peers",
           "agent-hiring", "agent-voice", "agent-memory", "reference-guides", "email-invites", "agent-mailbox",
           "independent-placement", "independent-agent", "studio-apps", "app-knowledge",
           "resource-apps", "agent-peer-compute", "calendar-meet-app", "correspondence")

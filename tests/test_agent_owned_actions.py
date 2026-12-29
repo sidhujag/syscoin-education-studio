@@ -1,11 +1,12 @@
 """Optional typed private owned actions, exact lease/spend and restart. Offline only."""
 import json
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_image, agent_inference as ai, agent_iterative, agent_models
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_appearance as fixture
 from tests.test_agent_image import PROFILE,KEY,ROUTE
 
@@ -212,8 +213,7 @@ class OwnedActions(TestCase):
         self.assertEqual(self.model.call_count,2)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class EncryptedOwnedActions(TestCase):
+class HostedOwnedActions(TestCase):
     setup=OwnedActions.setup
     place=OwnedActions.place
     approve=OwnedActions.approve
@@ -224,14 +224,13 @@ class EncryptedOwnedActions(TestCase):
     test_local_goal_cap_includes_paid_asset_before_dispatch=OwnedActions.test_local_goal_cap_includes_paid_asset_before_dispatch
 
     def setUp(self):
-        from tests.pg_fixture import pg_pool
         from studio.agent_cloud import Fleet
-        fleet=Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        fleet=Fleet(operator_directory(self),os.urandom(32))
         create=Agent.create
         count=[]
-        # Both separately signed fixture actors have encrypted personal slots.
-        def encrypted(path,name,**kw):
+        # Each signed actor has its own SQLite file.
+        def managed_slot(path,name,**kw):
             count.append(path)
             return create(fleet.slot("owned-"+str(len(count))),name,**kw)
-        with patch.object(Agent,"create",side_effect=encrypted):
+        with patch.object(Agent,"create",side_effect=managed_slot):
             OwnedActions.setUp(self)

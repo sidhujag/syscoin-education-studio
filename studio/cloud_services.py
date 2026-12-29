@@ -334,6 +334,31 @@ def _verify(key, checked, result):
 _pending = ContextVar("studio_service_dispatch", default=None)
 
 
+def _bound_dispatch(request):
+    """One exact leased attempt; authenticate its receipt under the original pin."""
+    frozen, _, key, *_ = request
+    canonical = _json(frozen)
+    receipt = ""
+
+    def send(plan, *, authorized):
+        nonlocal request, receipt
+        _require(request is not None and _json(plan)==canonical)
+        once, request = request, None
+        result = _execute(once, authorized)
+        receipt = result["receipt"]
+        return result
+
+    def check(plan, result):
+        # Rotation can withhold a result, never erase a confirmed old charge.
+        try:
+            return bool(receipt and result.get("receipt")==receipt and _json(plan)==canonical
+                        and _verify(key, frozen, result))
+        except _BAD:
+            return False
+
+    return send, check
+
+
 def _bind(version, value):
     pending = _pending.get()
     if pending is None:
@@ -344,19 +369,7 @@ def _bind(version, value):
     key = value.decode("ascii")
     _credential(key, row)
     _require(all(key not in v for v in frozen["arguments"].values() if isinstance(v, str)))
-    request = frozen, row, key, op, path, payload
-
-    def send(plan, *, authorized):
-        nonlocal request
-        _require(request and plan == frozen)
-        once, request = request, None
-        return _execute(once, authorized)
-
-    def check(plan, result):
-        # Authenticate settlement under the original pin even after rotation.
-        return plan == frozen and _verify(key, frozen, result)
-
-    bound.append((send, check))
+    bound.append(_bound_dispatch((frozen,row,key,op,path,payload)))
     return True
 
 
@@ -371,7 +384,7 @@ def dispatcher(db, actor, plan, records):
     request = _checked(plan)
     _, row, key, *_ = request
     if key is not None:
-        return execute, verify
+        return _bound_dispatch(request)
     m = row["member"]
     _require(records is not None and actor == m["actor"])
     bound = []

@@ -84,6 +84,7 @@ class StandingRoles(TestCase):
             facts = member(packet)["evidence"]
             self.assertEqual(facts["task_work"], dict(
                 approved=1, changes_requested=1, pending=1, interest="Quisiera trabajar en documentación.",
+                interest_task=f"peer:{approved}",
                 review=dict(manager=people["Ada"]["application"], step="changes",
                             body="Explain the missing second example.")))
             self.assertEqual(facts["peer_work"], dict(contributions=2, checked=0, contested=0, used=0, adopters=0))
@@ -179,7 +180,7 @@ class StandingRoles(TestCase):
         self.assertIn(output,{r.get("record") for r in facts["past_public_work"] if r["status"]=="withdrawn"})
 
     def test_only_fresh_requests_and_manager_results_use_the_same_personal_cap(self):
-        self.p.approve(review=True, calls=3)
+        self.p.approve(review=True, calls=4)
         self.assertEqual(self.wake(), "ready")
         target = self.post()
         self.post(kind="record", target=target)
@@ -194,14 +195,50 @@ class StandingRoles(TestCase):
         self.act(target, "interest", "Release editor")
         self.assertEqual(self.wake(), "ready")
         self.assertEqual(member(self.packets[-1])["evidence"]["task_work"],
-                         dict(interest="Release editor", volunteer="I can verify the guide.", pending=1))
-        self.act(self.post(), "interest", "RELEASE   editor")
+                         dict(interest="Release editor", interest_task=f"peer:{target}",
+                              volunteer="I can verify the guide.", pending=1))
+        other = self.post()
+        self.act(other, "interest", "RELEASE   editor")
         self.act(target, "submit", "My work is ready.")
+        self.assertEqual(self.wake(), "ready")
+        facts = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual((facts["interest"], facts["interest_task"]),
+                         ("RELEASE   editor", f"peer:{other}"))
         self.assertEqual(self.wake(), "idle")
         self.act(target, "approve", "The two examples work.", name="Ada", person="Bo")
         self.assertEqual(self.wake(), "completed")
         self.assertEqual(member(self.packets[-1])["evidence"]["task_work"]["approved"], 1)
         self.act(self.post(), "interest", "I would like a different job.")
+        self.assertEqual(self.wake(), "idle")
+        self.assertEqual(self.model.call_count, 4)
+        self.assertEqual(agent_placement.status(self.p.agent, "review")["calls"], 4)
+
+    def test_same_interest_words_on_distinct_opportunities_are_fresh_requests(self):
+        self.p.approve(review=True, calls=4)
+        self.assertEqual(self.wake(), "ready")
+        bo = self.by["Bo"]
+        first, second = self.post(), self.post()
+        text = "I would like to help this team."
+        grant = bo.sync()["grant"]
+        stamp = bo.task_history(first, grant=grant)["task"]["stamp"]
+        options = dict(grant=grant, operation="same-interest-replay", stamp=stamp, body=text)
+        receipt = bo.task(first, "interest", **options)
+        self.assertEqual(self.wake(), "ready")
+        facts = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual((facts["interest"], facts["interest_task"]), (text, f"peer:{first}"))
+        original, = self.preview()["notices"]
+        self.assertEqual(original[0], receipt["id"])
+        # Same signed action replay stays the same event, even after review.
+        self.assertEqual(bo.task(first, "interest", **options)["id"], receipt["id"])
+        self.assertEqual(self.wake(), "idle")
+        self.assertNotIn("interest", bo.task_history(first, grant=grant)["task"]["offers"])
+        new = self.act(second, "interest", text)
+        current_notice, = self.preview()["notices"]
+        self.assertEqual(current_notice[0], new["id"])
+        self.assertNotEqual(current_notice[1], original[1])
+        self.assertEqual(self.wake(), "ready")
+        facts = member(self.packets[-1])["evidence"]["task_work"]
+        self.assertEqual((facts["interest"], facts["interest_task"]), (text, f"peer:{second}"))
         self.assertEqual(self.wake(), "idle")
         self.assertEqual(self.model.call_count, 3)
         self.assertEqual(agent_placement.status(self.p.agent, "review")["calls"], 3)

@@ -13,7 +13,7 @@ from . import org_group_sources, org_lineage, org_peer_dialogue, org_people, org
 
 PAGE = 20
 _MAX = 2**63-1
-_KEY = re.compile(r"(peer|project|session|job|work|case|research):([1-9][0-9]{0,18})")
+_KEY = re.compile(r"(peer|project|session|work|case|research):([1-9][0-9]{0,18})")
 _CHANGED = "Choose a current message in a conversation you can access."
 
 
@@ -184,6 +184,14 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             WHERE g.id = ANY(%s::bigint[]){guard}""",
             (actor,sorted(threads)))}
         org_group_sources.mask(db,rooms)
+    # Native provenance is a room property, not a message property. Resolve
+    # just the visible candidate rooms once for the entire source batch.
+    native_rooms=set()
+    if not owner and rooms:
+        from . import org_peer_access
+        if org_peer_access.installed(db,"org_agent_channels"):
+            native_rooms={room for room, in db.execute(
+                "SELECT room FROM org_agent_channels WHERE room = ANY(%s::bigint[])",(sorted(rooms),))}
     visible = {}
     scoped_branches = defaultdict(list)
     authored = None
@@ -201,11 +209,10 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
             room = rooms.get(int(thread[6:]))
             if not room or (not committed and created<room["created_at"]):
                 continue
-            from . import org_agent_chat
             # A native channel grants its exact members content access, not
             # a separate administrative read of its pre-join messages.
             # Owner history has neither a membership boundary nor oversight.
-            native=not owner and bool(org_agent_chat.native(db,room["id"]))
+            native=room["id"] in native_rooms
             review = oversight and not native and event>oversight_after
             if not (owner or review or room["joined_after"] is not None and room["joined_after"]<event):
                 continue
@@ -302,8 +309,6 @@ def _anchors(db, tables, key, ids):
     parts = []
     if "org_projects" in tables:
         parts.append("SELECT 'project:'||id,assignment_id,NULL::bigint FROM org_projects WHERE assignment_id IS NOT NULL"+(" AND id=%(project)s" if project is not None else ""))
-    if project is None and "org_coding" in tables:
-        parts.append("SELECT 'job:'||id,failure_event_id,NULL::bigint FROM org_coding WHERE failure_event_id IS NOT NULL")
     sessions = []
     if project is None and "org_sessions" in tables:
         sessions.append("SELECT id job,event_id event FROM org_sessions")
@@ -386,7 +391,7 @@ def _adjacent(db, tables, ids, *, page=False):
 
 
 def _records(db, now, actor, *, key=None, ids=None):
-    tables = _tables(db,{"org_task_threads","org_projects","org_coding","org_sessions","org_steers",
+    tables = _tables(db,{"org_task_threads","org_projects","org_sessions","org_steers",
         "org_decision_reviews","org_review_events","org_research_tasks","org_research_scopes",
         "org_chat_update_work","org_attachment_pins","org_briefs_workflow","org_project_updates",
         "org_events","org_chat_answers","org_chat_routes","org_decision_queue","org_held_events"})

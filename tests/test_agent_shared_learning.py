@@ -3,7 +3,7 @@ import json
 from unittest import TestCase
 
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_messages, agent_store
-from studio import agent_observation_turn as attention, agent_recall
+from studio import agent_observation_turn as attention, agent_recall, agent_mail_context, agent_local
 from tests import test_agent_owner_unified as owner
 from tests.borrowed_fixture import setup_fixture
 
@@ -51,12 +51,13 @@ class SharedLearning(TestCase):
                       dict(enabled=True, busy=False, contacts=[], messages=[] if self.sent else [w.msg]))
         else:
             self.assertEqual(req["action"], "deliver")
-            self.assertEqual(data, dict(event=25, source=w.msg["source"],
+            self.assertEqual(data, dict(event=w.msg["id"], source=w.msg["source"],
                                         body="" if self.action == "read" else "I will check."))
             if self.drop:
                 raise OSError("outward transport unavailable")
             self.sent.append(data)
-            result = dict(state="delivered", event=26) if data["body"] else dict(state="read", event=25)
+            result = (dict(state="delivered", event=w.msg["id"]+1) if data["body"]
+                      else dict(state="read", event=w.msg["id"]))
         return wire._signed(w.signer, b"reply", dict(request=agent_store.digest(packet), id=1,
                             state="placed", member=w.scope[2], result=result))
 
@@ -92,6 +93,63 @@ class SharedLearning(TestCase):
         self.assertEqual(len(self.offers), 1)
         self.assertCountEqual(self.offers[0]["action"]["enum"], ["answer", "history", "read"])
         self.lesson()
+
+    def test_conversation_only_keeps_the_speakers_own_message_without_authorizing_lookups(self):
+        w = self.w
+        w.msg["conversation_only"] = True
+        self.source = attention.qualify("studio_chat", w.msg["id"], w.scope, {})
+        self.assertEqual(self.run_mail(), "completed")
+        self.assertEqual(len(self.offers), 1)
+        self.assertCountEqual(self.offers[0]["action"]["enum"], ["answer", "history"])
+        self.lesson()
+
+    def test_optional_quote_is_context_and_removing_it_preserves_the_current_source(self):
+        self.message(True)
+        w = self.w
+        w.msg["body"] = "A separate earlier suggestion."
+        agent_messages.poll(w.agent, self.send, observe=True)
+        quote = self.source
+        w.msg.update(id=26, body=w.question, source="d"*64, reply_to=25,
+                     quote=dict(sender="colleague", text=w.msg["body"]))
+        w.msg["observation"]["at"] += 1
+        agent_messages.poll(w.agent, self.send, observe=True)
+
+        def read(**fields):
+            msg = dict(w.msg, **fields)
+            prompt = agent_mail_context._question(msg)
+            with w.agent.store() as db:
+                frame = agent_mail_context._draft(db, w.agent, msg, prompt, agent_local.now())
+            self.assertIsNotNone(frame)
+            self.assertEqual(frame.event, 26)
+            return prompt, json.loads(frame.source)
+
+        prompt, sources = read()
+        self.assertEqual(prompt["quote"], w.msg["quote"])
+        self.assertIn(quote, sources["local_records"])
+        w.agent.consume_observations([quote], retain=False)
+        prompt, sources = read()
+        self.assertNotIn("quote", prompt)
+        self.assertNotIn(quote, str(sources))
+        self.assertNotIn("earlier suggestion", str(prompt))
+        self.assertEqual(read(media=[dict(name="optional.png")])[1], sources)
+        self.source = attention.qualify("studio_chat", 26, w.scope, {})
+        self.assertEqual(self.run_mail(), "completed")
+        self.assertEqual(w.model.call_count, 1)
+        self.assertNotIn("earlier suggestion", w.model.call_args.args[1])
+        self.lesson()
+        self.assertFalse(w.agent.open_observations([quote])["items"])
+
+    def test_media_metadata_does_not_disqualify_an_observed_message(self):
+        self.message(False)
+        w = self.w
+        agent_messages.poll(w.agent, self.send, observe=True)
+        with w.agent.store() as db:
+            prompt = agent_mail_context._question(w.msg)
+            plain = agent_mail_context._draft(db, w.agent, w.msg, prompt, agent_local.now())
+            media = agent_mail_context._draft(db, w.agent, dict(w.msg, media=[]), prompt, agent_local.now())
+        self.assertIsNotNone(plain)
+        self.assertIsNotNone(media)
+        self.assertEqual(json.loads(media.source), json.loads(plain.source))
 
     def test_group_delivery_failure_and_recovery_do_not_repeat_learning(self):
         self.message(True)

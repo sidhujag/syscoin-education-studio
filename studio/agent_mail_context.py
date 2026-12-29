@@ -256,32 +256,40 @@ def _draft(db, agent, msg, prompt, now):
     """Use only observations already held by this worker, never an owner lookup."""
     from dataclasses import replace
     from . import agent_memory as memory, agent_messages, agent_observation_turn as attention, agent_recall
-    if msg["kind"] not in ("group", "handoff") or "media" in msg or not memory.settings(db):
+    if not memory.settings(db):
         return
     scope = agent_messages._scope(db)
     event = msg["id"]
     if not scope or not agent_messages.captured(db, agent_arrival._link(db), event, msg["source"]):
         return
-    ids = [attention.qualify("studio_chat", event, scope, {})]
-    if quote := prompt.get("quote"):
-        ids.append(attention.qualify("studio_chat", msg["reply_to"], scope, {}))
-    rows = attention.open_ids(db, agent, ids)
-    if len(rows) != len(ids) or any(r["body"].get("withheld") or attention.stale(r["body"]) for r in rows):
+
+    def observed(key):
+        rows = attention.open_ids(db, agent, [key])
+        if rows and not rows[0]["body"].get("withheld") and not attention.stale(rows[0]["body"]):
+            return rows[0]
+
+    current = observed(attention.qualify("studio_chat", event, scope, {}))
+    if (not current or current["body"].get("sender") != msg["sender"]
+            or current["body"].get("text") != msg["body"]):
         return
-    current = rows[0]["body"]
-    if current.get("sender") != msg["sender"] or current.get("text") != msg["body"]:
-        return
-    # Only the current delivery is a direct experience. A quoted message or
-    # a selected private history page contributes context, not another witness.
-    if quote and any(rows[1]["body"].get(k) != quote[k] for k in ("sender", "text")):
-        return
-    page = attention.pin(dict(source="mixed", scope=list(scope), items=rows[:1]))
+    # The actual message stands on its own. Its quote and any local history
+    # are context, never additional independent witnesses.
+    page = attention.pin(dict(source="mixed", scope=list(scope), items=[current]))
     origins = dict(observations={digest(page):page})
-    records = [*ids[1:], *(r["id"] for r in prompt.get("local_history", {}).get("items", ()))]
-    if records:
-        pins = {key:agent_recall.record_pin(db,key,agent) for key in records}
-        if not all(pins.values()):
-            return
+    pins = {r["id"]:agent_recall.record_pin(db,r["id"],agent)
+            for r in prompt.get("local_history", {}).get("items", ())}
+    if not all(pins.values()):
+        return
+    if quote := prompt.get("quote"):
+        parent = msg.get("reply_to")
+        item = parent and observed(attention.qualify("studio_chat", parent, scope, {}))
+        if (item and item["body"].get("thread") == current["body"].get("thread")
+                and all(item["body"].get(k) == quote.get(k) for k in ("sender", "text"))
+                and (pin := agent_recall.record_pin(db,item["id"],agent))):
+            pins[item["id"]] = pin
+        else:
+            prompt.pop("quote")
+    if pins:
         origins["local_records"] = pins
     frame = memory.conversation(db, prompt, now, exclude_events=(event,))
     return replace(frame, scope=memory.owner(db), event=event, source=encode(origins))

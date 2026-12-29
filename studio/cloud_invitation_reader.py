@@ -191,7 +191,6 @@ def _changes(events,previous,current,now):
         # A different meeting already sharing the slot is not a replacement.
         replacements={tuple(visit[:2]) for token,visit in active.items()
                       if token not in old or old[token][:2]!=visit[:2]}
-        listed={tuple(visit) for visit in current[key]}
         notices=[]
         for token in missing:
             item=prior.get(token)
@@ -205,7 +204,7 @@ def _changes(events,previous,current,now):
                 start,end,title=old[token]
                 if end<=now:
                     continue
-            if (start,end) in replacements or (start,end,title) in listed:
+            if (start,end) in replacements:
                 continue
             ident=seen.get(token)
             cancelled=ident in current.cancelled

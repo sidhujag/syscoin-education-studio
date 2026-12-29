@@ -379,9 +379,16 @@ def _step(agent, job, *, brief=None, current=None):
                 if stop or not matched:
                     receipt["state"] = "failed"
                     return
+                # An exact overrun cannot release a result. Settle its known
+                # terminal charge independently of result page availability.
+                overrun = usage["spent"] is not None and usage["spent"]>job["cents"]
+                if overrun:
+                    receipt["state"] = "failed"
                 if cooling:
                     return
                 expected = controls.expected(agent,job)
+                if overrun and not expected:
+                    return  # Only submitted directions may still have a receipt to confirm.
                 interrupted = False
 
                 def result_current():
@@ -409,7 +416,7 @@ def _step(agent, job, *, brief=None, current=None):
                     receipt["state"] = "failed"
                     private = (*keys,session,job["nonce"],settings.get("memory"),
                                settings.get("history"),settings.get("root"))
-                    if report["state"]=="completed" and not any(k and k in answer for k in private):
+                    if not overrun and report["state"]=="completed" and not any(k and k in answer for k in private):
                         receipt["answer"] = agent_store.text(answer,16000)
                         receipt["state"] = "completed"
                 return

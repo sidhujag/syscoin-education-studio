@@ -1,4 +1,4 @@
-"""Signed deliveries and lost receipts on cold, separately encrypted worker slots."""
+"""Signed deliveries and lost receipts on cold, separate worker files."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory

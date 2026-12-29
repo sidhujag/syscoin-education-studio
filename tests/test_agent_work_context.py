@@ -48,7 +48,7 @@ class WorkChecks:
                 ("UPDATE agent_model_runs SET request_id=request_id||'-other'", ()),
                 ("UPDATE agent_model_steps SET goal='different' WHERE goal=?", (goal,)),
                 ("UPDATE arrival_link SET reference='different'", ()),
-                ("INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)", (goal,)),
+                ("INSERT INTO selected VALUES('op','result',?,'d','w',1,'withdrawing','',1)", (goal,)),
             ):
                 with self.subTest(statement=statement):
                     db.execute("SAVEPOINT change")
@@ -127,7 +127,7 @@ class WorkChecks:
                 "UPDATE goals SET objective='password=x' WHERE id=?",
                 "UPDATE goals SET state='held' WHERE id=?",
                 "DELETE FROM originated WHERE goal=?",
-                "INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)",
+                "INSERT INTO selected VALUES('op','result',?,'d','w',1,'withdrawing','',1)",
                 "INSERT INTO agent_model_trials VALUES((SELECT actor FROM person),?,'check','case')",
             ):
                 with self.subTest(statement=statement):
@@ -148,7 +148,7 @@ class WorkChecks:
         with self.a.store(write=True) as db:
             agent_store.reserve_goal(db, reserved)
             agent_discovery._install(db)
-            db.execute("INSERT INTO goal_collaboration VALUES(?,'other','actor',1,1,'[]',0)", (foreign,))
+            db.execute("INSERT INTO goal_collaboration VALUES(?,'other','actor',1,'[]',0)", (foreign,))
             self.assertEqual([r["id"] for r, _ in agent_recall.recent_work(db)], [own])
 
     def test_long_decision_uses_existing_excerpt_and_full_source_stamp(self):
@@ -240,9 +240,9 @@ class LocalWork(WorkChecks, TestCase):
             db.executemany("INSERT INTO goal_operations VALUES(?,'signature',?)", ((key,key) for key in ids))
             db.executemany("INSERT INTO agent_model_steps VALUES(?,?,?,'answer','')",
                            ((self.a.actor,key,key) for key in ids))
-            db.executemany("INSERT INTO goal_collaboration VALUES(?,'other','actor',1,1,'[]',0)",
+            db.executemany("INSERT INTO goal_collaboration VALUES(?,'other','actor',1,'[]',0)",
                            ((key,) for key in ids))
-            db.executemany("INSERT INTO selected VALUES(?,'result',?,1,'d','w',1,'withdrawn','',1)",
+            db.executemany("INSERT INTO selected VALUES(?,'result',?,'d','w',1,'withdrawn','',1)",
                            ((key,key) for key in ids))
             db.executemany("INSERT INTO agent_tools VALUES(?,?,?,1,0)", ((key,self.a.actor,key) for key in ids))
             db.executemany("""INSERT INTO agent_tool_versions(tool,version,parent,manifest,digest,origin,

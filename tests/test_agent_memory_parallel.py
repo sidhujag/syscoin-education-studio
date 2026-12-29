@@ -1,4 +1,4 @@
-"""Cold encrypted slots, private reminders and scripted provider receipts only."""
+"""Cold operator slots, private reminders and scripted provider receipts only."""
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
 import json

@@ -129,7 +129,7 @@ class ContextEvidence(TestCase):
             self.assertFalse(agent_recall.recent_work(db, self.agent, authored=True))
             db.execute("ROLLBACK TO unpin")
             db.execute("RELEASE unpin")
-            db.execute("INSERT INTO selected VALUES('op','memory',?,0,'d','w',1,'withdrawing','',1)", (note,))
+            db.execute("INSERT INTO selected VALUES('op','memory',?,'d','w',1,'withdrawing','',1)", (note,))
             self.assertFalse(agent_recall.recent_work(db, self.agent, authored=True))
             for goal in goals:
                 self.assertIsNone(agent_recall.work_pin(db, goal, self.agent, authored=True))
@@ -211,7 +211,7 @@ class ContextEvidence(TestCase):
             self.assertTrue(agent_recall.iteration_receipt(db, goal))
             for index, available in ((0, True), (1, False)):
                 db.execute("SAVEPOINT withdrawal")
-                db.execute("INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)",
+                db.execute("INSERT INTO selected VALUES('op','result',?,'d','w',1,'withdrawing','',1)",
                            (goals[index],))
                 self.assertEqual(bool(agent_recall.iteration_receipt(db, goal)), available)
                 db.execute("ROLLBACK TO withdrawal")
@@ -617,5 +617,5 @@ class ContextEvidence(TestCase):
             db.execute("ROLLBACK TO correction")
             db.execute("RELEASE correction")
             self.assertTrue(agent_recall.work_pin(db, goal, self.agent, authored=True))
-            db.execute("INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)", (previous,))
+            db.execute("INSERT INTO selected VALUES('op','result',?,'d','w',1,'withdrawing','',1)", (previous,))
             self.assertIsNone(agent_recall.work_pin(db, goal, self.agent, authored=True))

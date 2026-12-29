@@ -621,22 +621,16 @@ class Tools:
             _require(type(item["at"]) is int and 0<item["at"]<=agent_local.now())
             if hint:=item.get("_optout"):
                 db.execute("INSERT OR IGNORE INTO personal_mail_optouts VALUES(?)",(hint,))
-            # A later screened projection can withdraw the original source
-            # from consideration (including a newly detected private code or
-            # changed routing evidence). Keep a tombstone, never expose the
-            # replacement or resurrect a considered/discarded observation.
+            # Stop replying to changed sources and withhold changed pending
+            # or newly restricted ones. A safe historical reference is what
+            # the actor already saw; a fresh reopen still checks the original.
             source=item.get("source")
             if isinstance(source,str) and len(source)==64:
                 old=db.execute("SELECT id,stamp,payload,pending FROM personal_mail_observations WHERE mailbox=? AND source=?",
                                (_mailbox(p),source)).fetchone()
                 projected=self._projection(p,item)
                 if old and old["payload"] is not None and old["stamp"]!=store.digest(projected):
-                    # Changing reply eligibility retires the draft. A retained
-                    # observation survives only if its actual source is unchanged.
-                    before=json.loads(old["payload"])
-                    def evidence(record):
-                        return {k:v for k,v in record.items() if k not in ("origin","reply_purpose","observed","permission")}
-                    if old["pending"] or projected["redacted"] or evidence(before)!=evidence(projected):
+                    if old["pending"] or projected["redacted"]:
                         _withdraw(db,self.agent,old["id"])
                     else:
                         _retire_reply(db,self.agent,old["id"])

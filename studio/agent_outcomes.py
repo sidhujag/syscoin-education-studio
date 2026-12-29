@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
+import re
 
 from . import client_expenses
 
@@ -16,6 +17,71 @@ CONTEXT_WITHDRAWN = "Personal context was withdrawn."
 NO_ANSWER = "No final answer."
 APP_STATUS = '{"status_only":true}'
 DISCARDED = (GRANT_CHANGED, CONTEXT_WITHDRAWN)
+
+
+def mail_stamp(value):
+    return isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) is not None
+
+
+_MAIL_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
+def _mail_part(digest):
+    # Full 256 bits, fixed-width base62. Alphanumeric IDs cannot introduce
+    # credential-shaped separators into the general private text guard.
+    number=int(digest,16)
+    chars=[]
+    for _ in range(43):
+        number,index=divmod(number,62)
+        chars.append(_MAIL_ALPHABET[index])
+    return "".join(reversed(chars))
+
+
+_MAIL_MAX = _mail_part("f"*64)
+
+
+def mail_request(stamp, step):
+    return f"mail-memory:{_mail_part(stamp)}:{_mail_part(step)}"
+
+
+def mail_link(request, stamp):
+    # A portable child explicitly binds its canonical root even after all
+    # private proposal content has been compacted.
+    if not mail_stamp(stamp) or not isinstance(request,str):
+        return False
+    prefix=f"mail-memory:{_mail_part(stamp)}:"
+    step=request[len(prefix):]
+    # The alphabet is ASCII-ordered, so a fixed-width lexical comparison
+    # enforces the 256-bit range and exactly one canonical representation.
+    return (request.startswith(prefix) and re.fullmatch(r"[A-Za-z0-9]{43}",step) is not None
+            and step<=_MAIL_MAX)
+
+
+def mail_parent(db, actor, objective, route, effort, payer, stamp):
+    """Original completed private decision for a local-memory continuation."""
+    return bool(mail_stamp(stamp) and db.execute("""SELECT 1 FROM agent_model_runs WHERE actor=?
+        AND request_id=? AND objective=? AND route=? AND effort=? AND payer=?
+        AND scope='private' AND kind='ordinary' AND check_id IS NULL
+        AND state='completed' AND mail_turn IS NULL
+        AND typeof(started)='integer' AND typeof(ended)='integer' AND ended>=started""",
+        (actor,"mail-choose:"+stamp,objective,route,effort,payer)).fetchone())
+
+
+# Indexed exact parent, independent of mutable proposals and delivery state.
+_MAIL_PARENT = """LEFT JOIN agent_model_runs parent ON parent.actor=r.actor
+        AND parent.request_id='mail-choose:'||r.mail_turn AND parent.rowid<r.rowid
+        AND length(r.mail_turn)=64 AND r.mail_turn NOT GLOB '*[^0-9a-f]*'
+        AND r.scope='private' AND r.kind='ordinary' AND r.check_id IS NULL
+        AND parent.objective=r.objective AND parent.route=r.route AND parent.effort=r.effort
+        AND parent.payer=r.payer AND parent.scope='private' AND parent.kind='ordinary'
+        AND parent.check_id IS NULL AND parent.state='completed' AND parent.mail_turn IS NULL
+        AND typeof(parent.started)='integer' AND typeof(parent.ended)='integer' AND parent.ended>=parent.started"""
+
+def mail_children(db, actor, stamp):
+    """Only continuations reserved for this signed receipt's original turn."""
+    return [row[0] for row in db.execute(f"""SELECT r.request_id FROM agent_model_runs r {_MAIL_PARENT}
+        WHERE r.actor=? AND r.mail_turn=? AND parent.request_id IS NOT NULL""",(actor,stamp))
+            if mail_link(row[0],stamp)]
 
 
 def installed(db):
@@ -308,7 +374,11 @@ def _mail_turns(rows):
             stamp = row["sample"].removeprefix("turn:")
             if turn := pending.get(stamp):
                 from . import agent_mail_archive
-                if (request in agent_mail_archive.requests(stamp)
+                local = (row["mail_turn"]==stamp and mail_link(request,stamp)
+                         and turn[0]["state"]=="completed" and turn[0]["mail_turn"] is None
+                         and type(turn[0]["started"]) is int and type(turn[0]["ended"]) is int
+                         and turn[0]["ended"]>=turn[0]["started"])
+                if ((local or request in agent_mail_archive.requests(stamp))
                         and all(row[k] == turn[0][k] for k in ("route", "effort", "payer"))):
                     turn.append(row)
                     continue
@@ -316,7 +386,9 @@ def _mail_turns(rows):
     for turn in pending.values():
         # Only compact() after the exact signed receipt clears every draft.
         # It can retain an operation pointer on the resource step.
-        delivered = all(r["state"] == "completed" and not r["text"] for r in turn)
+        local=any(r["mail_turn"] is not None for r in turn)
+        delivered = all(r["state"] == "completed" and not r["text"] and (not local or not r["proposed"])
+                        for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
         # A status-only reply is a delivery. The app couldn't provide a
         # usable result, so it gives no evidence for choosing between models.
@@ -359,7 +431,15 @@ def attempts(db, actor, objective, now=None):
     registration = "coalesce(t.check_id,r.check_id)" if linked else "r.check_id"
     primary = "AND (s.root IS NULL OR s.root=r.usage_ref)" if linked else ""
     reports = _mail_reports(db, actor, objective)
-    fallback = """CASE WHEN r.scope='private' AND (r.request_id GLOB 'mail-choose:*'
+    # The explicit portable link was validated at reservation and restore.
+    # Group its sample before the limit, then match the actual root and scope
+    # in _mail_turns. No historical proposal or receipt search is needed.
+    fallback = """CASE WHEN r.mail_turn IS NOT NULL AND r.scope='private'
+        AND r.kind='ordinary' AND r.check_id IS NULL AND length(r.mail_turn)=64
+        AND r.mail_turn NOT GLOB '*[^0-9a-f]*' AND length(r.request_id)=99
+        AND r.request_id GLOB 'mail-memory:*:*'
+        THEN 'turn:'||r.mail_turn
+        WHEN r.scope='private' AND (r.request_id GLOB 'mail-choose:*'
         OR r.request_id GLOB 'mail-app-*:*' OR r.request_id GLOB 'mail-answer:*'
         OR r.request_id GLOB 'mail-tool:*') THEN 'turn:' || substr(r.request_id,-64)
         WHEN r.rowid>=? AND r.scope='private' AND r.request_id GLOB 'mail-result-*'
@@ -392,6 +472,10 @@ def attempts(db, actor, objective, now=None):
                 task = "decision"
         elif row["kind"]=="asset":
             task,attempt="asset",Attempt([_cost(row)],row["state"]=="completed",False)
+        elif row["request_id"].startswith("mail-memory:"):
+            # A missing or mismatched explicit parent cannot be an independent
+            # delivery. Retain the original attempt and cost without ranking.
+            task,attempt="answer",Attempt([_cost(row)],False,False)
         else:
             task = "helper" if row["kind"] == "helper" else "answer"
             delivered = row["state"] == "completed" and not row["proposed"]

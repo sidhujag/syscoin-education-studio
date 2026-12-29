@@ -34,6 +34,18 @@ class ReceiptAccounting(TestCase):
 
 
 class PrivateExamples(TestCase):
+    def test_text_limits_count_utf8_without_json_quotes_or_escapes(self):
+        skill = agent_skill.compose(name="Inspect",purpose="Triage a log",instructions="Check the labels.")
+        selected = dict(record=dict(review=dict(state="pending")),artifact=skill)
+        cases = [dict(input="é"*16384,output='"'*4096,observed='"'*4096),
+                 dict(input="other",output=1,observed=1)]
+        self.assertTrue(reviews.report(selected,cases)["ok"])
+        for key in cases[0]:
+            larger = dict(cases[0])
+            larger[key] += "x"
+            with self.assertRaises(ValueError):
+                reviews.report(selected,[larger,cases[1]])
+
     def test_json_examples_compare_canonical_values_without_the_guest_contract(self):
         skill = agent_skill.compose(name="Inspect",purpose="Triage a log",instructions="Check its labels.")
         selected = dict(record=dict(review=dict(state="pending")),artifact=skill)

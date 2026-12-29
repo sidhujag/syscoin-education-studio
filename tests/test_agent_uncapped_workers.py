@@ -17,10 +17,9 @@ class Workers(TestCase):
         case.setUp()
         return case
 
-    # Each finite mail grant includes one additional call reserved for the owner.
     def test_signed_mail_choice_cannot_raise_a_finite_default(self):
         f = self.fixture(mail.Recipient)
-        f.grant(mail.BASE[0], provider_managed=True, budget_micros=None, calls=2)
+        f.grant(mail.BASE[0], provider_managed=True, budget_micros=None, calls=1)
         f.grant(mail.OTHER[0], **UNCAPPED)
         f.ask()
         self.assertEqual(f.f.wake(mail_policy=f.policy), "completed")
@@ -30,7 +29,7 @@ class Workers(TestCase):
         f.ask("second")
         self.assertEqual(f.f.wake(mail_policy=f.policy), "completed")
         self.assertEqual(f.used(), [mail.BASE, mail.OTHER])
-        f.grant(mail.OTHER[0], provider_managed=True, budget_micros=None, calls=4)
+        f.grant(mail.OTHER[0], provider_managed=True, budget_micros=None, calls=3)
         f.ask("third")
         self.assertEqual(f.f.wake(mail_policy=f.policy), "completed")
         self.assertIn(mail.OTHER, f.policy.call_args.args[1])
@@ -42,7 +41,7 @@ class Workers(TestCase):
     def test_mail_economy_preselection_preserves_original_payer_ceiling(self):
         f = self.fixture(mail.Recipient)
         f.grant(mail.BASE[0], payer="builds", provider_managed=True, budget_micros=None,
-                calls=2, output_rate=100)
+                calls=1, output_rate=100)
         f.grant(mail.OTHER[0], payer="builds", output_rate=1, **UNCAPPED)
         f.f.a.prefer(mail.BASE[0], policy="economy")
         f.ask()
@@ -55,7 +54,7 @@ class Workers(TestCase):
         f = self.fixture(mail.Recipient)
         f.grant(mail.BASE[0], payer="builds", output_rate=100, **UNCAPPED)
         f.grant(mail.OTHER[0], payer="builds", provider_managed=True, budget_micros=None,
-                calls=2, output_rate=1)
+                calls=1, output_rate=1)
         f.f.a.prefer(mail.BASE[0], policy="economy")
         for op in ("first","second"):
             f.ask(op)

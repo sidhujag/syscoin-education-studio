@@ -90,7 +90,10 @@ def iteration_receipt(db, goal, memo=None):
     from . import agent_history
     memo = {} if memo is None else memo
     if goal not in memo:
-        if len(memo) >= agent_history.MAX_REFERENCES:
+        # Goal IDs are strings. Tuple keys cache the value and source of
+        # an already counted record and are not additional goal references.
+        if len(memo) >= agent_history.MAX_REFERENCES and sum(
+                isinstance(key, str) for key in memo) >= agent_history.MAX_REFERENCES:
             return None
         memo[goal] = None  # Reject cycles and share validation of repeated sources.
         memo[goal] = _iteration_receipt(db,goal,memo)
@@ -525,9 +528,12 @@ class _ContextMemo(dict):
         self.records = {}
         self.checked_work = set()
 
+    def references(self, *extra):
+        return self.observations.union(self.notes, self.records, *extra)
+
     def over_limit(self, *extra):
         from . import agent_history
-        return len(self.observations.union(self.notes, self.records, *extra)) > agent_history.MAX_REFERENCES
+        return len(self.references(*extra)) > agent_history.MAX_REFERENCES
 
 
 def record_pin(db,ident,agent=None,memo=None):
@@ -672,7 +678,7 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     return pin if memo.get(("local-record-source", ident)) == "work" else None
 
 
-def context_evidence(db, ident, agent, *, authored=False):
+def context_evidence(db, ident, agent, *, authored=False, origins=None):
     """One exact local pin and all qualified observations the caller must reauthorize."""
     current = _actor(db)
     if not isinstance(ident, str) or (agent.identity, agent.actor) != (current.identity, current.actor):
@@ -682,6 +688,9 @@ def context_evidence(db, ident, agent, *, authored=False):
            else record_pin(db, ident, agent, memo))
     if not pin or memo.over_limit():
         return None, ()
+    if origins is not None:
+        # Local planning only. Never put private note IDs on a shared read.
+        origins[ident] = memo.references()
     return pin, tuple(sorted(memo.observations))
 
 

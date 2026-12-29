@@ -234,6 +234,90 @@ class ContextEvidence(TestCase):
             db.execute("UPDATE memories SET text='Revised.' WHERE id=?", (notes[-1],))
             self.assertIsNone(agent_recall.iteration_receipt(db, goal))
 
+    def test_automatic_sources_share_one_limit_before_the_model_is_called(self):
+        from studio import agent_context
+        notes = [self.agent.remember(f"Schedule entry {i}.") for i in range(129)]
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=3)
+            pins = {note:agent_recall.record_pin(db, note) for note in notes}
+            first = self.save(db, "agenda", dict(local_records={note:pins[note] for note in notes[:65]}))
+            second = self.save(db, "timetable", dict(local_records={note:pins[note] for note in notes[65:]}))
+            candidates, partial = agent_context.recent(db, self.agent, ["reflection"])
+            self.assertTrue(partial)
+            self.assertEqual(len(candidates), 1)
+            selected = candidates[0]["id"]
+            self.assertIn(selected, (first, second))
+            omitted = second if selected == first else first
+        goal = self.agent.goal("Plan the next workshop.",
+                               loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
+        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Ready.")) as model:
+            result = self.agent.run(goal=goal)
+            self.assertEqual(result["state"], "completed")
+            self.assertEqual(Agent(self.agent.path).run(goal=goal), result)
+            model.assert_called_once()
+            self.assertIn(agent_context.HISTORY_HINT, str(model.call_args))
+            recent = json.loads(model.call_args.args[1])["your_memory"]["recent_observations"]
+            self.assertIn(selected, {row["id"] for row in recent})
+            self.assertNotIn(omitted, {row["id"] for row in recent})
+        with self.agent.store(write=True) as db:
+            self.assertTrue(agent_recall.iteration_receipt(db, goal))
+            self.assertTrue(agent_recall.context_evidence(db, goal, self.agent, authored=True)[0])
+            saved = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
+            self.assertNotIn(omitted, json.loads(saved[0])["recent"])
+            self.assertTrue(agent_recall.record_pin(db, omitted))
+
+    def test_shared_original_inputs_are_counted_once(self):
+        from studio import agent_context
+        notes = [self.agent.remember(f"Workshop detail {n}.") for n in range(80)]
+        with self.agent.store(write=True) as db:
+            origins = dict(local_records={key:agent_recall.record_pin(db, key) for key in notes})
+            ids = {self.save(db, key, origins) for key in ("schedule", "budget")}
+            candidates, partial = agent_context.recent(db, self.agent, ["reflection"])
+            self.assertFalse(partial)
+            self.assertEqual({row["id"] for row in candidates}, ids)
+
+    def test_cached_record_metadata_does_not_use_goal_slots(self):
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
+        goal = self.agent.goal("Archive a workshop.",
+                               loop=dict(route=practice.ROUTE, effort="low", steps=1, budget_micros=0))
+        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Ready.")):
+            self.assertEqual(self.agent.run(goal=goal)["state"], "completed")
+        with self.agent.store() as db:
+            expected = agent_recall.iteration_receipt(db, goal)
+            self.assertTrue(expected)
+            memo = {}
+            for key in (self.received, self.sent):
+                self.assertTrue(agent_recall.record_pin(db, key, memo=memo))
+            with patch.object(agent_history, "MAX_REFERENCES", 4):
+                self.assertEqual(agent_recall.iteration_receipt(db, goal, memo), expected)
+                full = {str(i): None for i in range(4)}
+                self.assertIsNone(agent_recall.iteration_receipt(db, goal, full))
+
+    def test_a_full_recent_summary_cannot_displace_original_input_or_pinned_notes(self):
+        from studio import agent_context
+        # Two original messages and this note already need three slots.
+        core = self.agent.remember("Open each workshop with a discussion.")
+        self.agent.memory(core=[core])
+        notes = [self.agent.remember(f"Earlier workshop on day {n}.") for n in range(6)]
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=3)
+            summary = self.save(db, "archive", dict(local_records={
+                key:agent_recall.record_pin(db, key) for key in notes}))
+            with patch.object(agent_history, "MAX_REFERENCES", 6):
+                rows, partial = agent_context.recent(db, self.agent, ["studio_chat", "reflection"])
+                self.assertTrue(partial)
+                self.assertCountEqual([row["id"] for row in rows], [self.received, self.sent])
+        with patch.object(agent_history, "MAX_REFERENCES", 8):
+            goal = self.answer()
+            with self.agent.store() as db:
+                raw, = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
+                sources = json.loads(raw)
+                self.assertIn(core, sources["notes"])
+                self.assertCountEqual(sources["local_records"], [self.received, self.sent])
+                self.assertNotIn(summary, sources.get("recent", {}))
+                self.assertTrue(agent_recall.context_evidence(db, goal, self.agent, authored=True)[0])
+
     def test_context_rejects_an_overfull_selection_before_reopening_it(self):
         with self.agent.store(write=True) as db:
             oversized = {self.received:agent_recall.record_pin(db, self.received),

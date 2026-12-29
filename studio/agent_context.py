@@ -54,10 +54,10 @@ def visible(key,pin,verified):
     return shared({key:pin}).items()<=verified.items()
 
 
-def private_pin(db,agent,approved,ident,*,authored=False):
+def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
     """Reopen a local result and its sources in the same private snapshot."""
     from . import agent_recall
-    stamp,parents=agent_recall.context_evidence(db,ident,agent,authored=authored)
+    stamp,parents=agent_recall.context_evidence(db,ident,agent,authored=authored,origins=origins)
     if not stamp:
         return None
     evidence=attention.open_ids(db,agent,parents) if parents else ()
@@ -80,20 +80,20 @@ def open_ids(db,agent,approved,ids):
     return rows
 
 
-def _personal(db,agent,approved,exclude):
+def _personal(db,agent,approved,exclude,origins):
     from . import agent_memory, agent_recall
     if "work" in approved:
         for record,stamp in agent_recall.recent_work(db,agent,authored=True):
             key=record["id"]
             if key not in exclude:
-                pin=private_pin(db,agent,approved,key,authored=True)
+                pin=private_pin(db,agent,approved,key,authored=True,origins=origins)
                 if pin and pin.stamp==stamp:
                     yield record,pin
     if "reflection" in approved:
         for card in agent_memory.recent_reflections(db):
             view=card["view"]
             key=view["source_id"]
-            if key not in exclude and (pin:=private_pin(db,agent,approved,key)):
+            if key not in exclude and (pin:=private_pin(db,agent,approved,key,origins=origins)):
                 yield dict(id=key,source="reflection",audience=view["audience"],at=view["at"],
                            text=view["topic"]+"\n"+view["thought"],tentative=True,
                            provenance=view["provenance"]),pin
@@ -192,7 +192,7 @@ def pack(entries,*,budget=3600,limit=None,keep_first=False):
 
 
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),
-           prompt_ids=()):
+           prompt_ids=(), reserved=()):
     """Return original rows in packing priority and whether this view may be incomplete.
 
     Look back one extra page per source so a busy thread cannot consume the
@@ -206,7 +206,8 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     depth=min(128,2*limit+len(exclude_events)+len(prompt_ids))
     ordinary=[kind for kind in approved if kind in attention.SOURCES]
     rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
-    for record,pin in _personal(db,agent,approved,set(prompt_ids).union(exclude or ())):
+    origins={}
+    for record,pin in _personal(db,agent,approved,set(prompt_ids).union(exclude or ()),origins):
         rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],
                          observed=record["at"],body=record,body_stamp=pin))
     # Each adapter reads its own bounded page. A full page can hide older
@@ -235,5 +236,26 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
         else:
             seen.add(key)
             latest.append(item)
-    ordered=latest+rest
-    return ordered[:limit],omitted or len(ordered)>limit
+    # A short summary may need many original records to be reopened.
+    # Budget distinct inputs before inference, while a skipped item can
+    # still be offered through ordinary history. Never trim its evidence.
+    from . import agent_history
+    ordered = latest + rest
+    selected, used = [], set(reserved)
+    # Leave space for the observations themselves. In a busy second a
+    # previous summary can sort before the new messages it never saw.
+    for item in ordered[:limit]:
+        if item["id"] not in origins and len(used) < agent_history.MAX_REFERENCES:
+            used.add(item["id"])
+    for item in ordered:
+        if len(selected) == limit:
+            omitted = True
+            break
+        key = item["id"]
+        needed = origins.get(key, (key,))
+        if len(used.union(needed)) > agent_history.MAX_REFERENCES:
+            omitted = True
+            continue
+        selected.append(item)
+        used.update(needed)
+    return selected, omitted

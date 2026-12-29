@@ -6,18 +6,15 @@ from .client_dialogue import REFERENCE
 
 
 def _item(db, actor, key):
-    row = db.execute("""SELECT w.id,w.member_id,w.title,w.kind,w.body,w.output,w.ok,w.version,
-                        w.sources,w.story,w.source_code,w.input_data,w.reader,w.id IN (SELECT id FROM org_simulated_work) AS simulated
+    row = db.execute("""SELECT w.id,w.member_id,w.title,w.kind,w.body,w.ok,w.version,
+                        w.sources,w.story,w.source_code,w.reader,w.id IN (SELECT id FROM org_simulated_work) AS simulated
                         FROM org_work w JOIN org_members m ON m.id=w.member_id WHERE w.id=%s""", (key,)).fetchone()
     if not row:
         return None
     item = dict(row)
     code = item.pop("source_code")
-    raw_input = item.pop("input_data")
     if actor == row["member_id"] and code:
         item["code"] = code
-        if raw_input:
-            item["input"] = json.loads(raw_input)
     item["sources"] = json.loads(row["sources"])
     item["simulated"] = bool(row["simulated"])
     if row["story"]:

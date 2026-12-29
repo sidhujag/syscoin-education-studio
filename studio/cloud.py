@@ -33,7 +33,7 @@ READS = {"meet-host","session", "snapshot", "settings", "messages", "engineering
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "batch", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
-           "role-brief", "research-scope","research-preview","assembly","task-link","calculation-check","apps","portrait"}
+           "role-brief", "research-scope","research-preview","assembly","task-link","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -171,10 +171,6 @@ class Service:
                     shared_work=shared_work,independent=True,founder_pending=founder_pending)
 
     def owner_action(self, op, data, member, *, session_end=None, session_scope=None, authorize=None):
-        if op=="calculation-check":
-            if "action" in data:
-                raise ValueError("Choose the calculation to check.")
-            return response(organization.act(self.swarm, dict(data, action="calculation_check")))
         if op=="thread_files":
             from . import cloud_thread_files
             before=organization._cursor(data,"before") or 0
@@ -570,7 +566,7 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 if op=="member-standing":
                     from . import org_standing
-                    details=org_standing.view(db,member,int(time.time()),before=organization._cursor(data,"before"))
+                    details=org_standing.view(db,member,int(time.time()))
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
@@ -763,12 +759,12 @@ def routes(service=None):
                     "tool_reviews","approved_tools"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
-                   {"op","member","before"} if op in ("messages","member-standing") else
+                   {"op","member","before"} if op=="messages" else
                    {"op","search","kind","before","item"} if op=="knowledge" else
                    {"op","before","resource"} if op=="peers" else
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
-                   {"op","member"} if op=="member-inspection" else
+                   {"op","member"} if op in ("member-inspection","member-standing") else
                    {"op","job","before"} if op=="engineering" else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})

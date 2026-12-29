@@ -8,7 +8,7 @@ from tests import historical_delivery_fixture as historical_delivery
 from datetime import datetime, timezone
 import json
 
-from studio import org_lab, org_roster as roster, org_work as work
+from studio import org_roster as roster
 from studio import org_chat
 from studio.org_store import DAY, settings
 from studio.org_brain import _object, _choice, _contacts
@@ -57,7 +57,7 @@ def schema(manager, reads):
         signal=_choice("progress","waiting","blocked","owner"), revisit_minutes=_agenda_schema(),
         messages={"type":"array","items":_object(to=text, subject=text, body=text)},
         read=_choice("", *reads), reference=text,
-        deliverable=_object(kind=_choice("",*work.KINDS), title=text, body=text, code=text, fixture=text,
+        deliverable=_object(kind=_choice("", "brief", "proposal", "design", "program", "chart", "storyboard", "funding"), title=text, body=text, code=text, fixture=text,
                             revision_of={"type":"integer"}))
     if manager:
         ids = {"type":"array","items":text}
@@ -164,7 +164,6 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
         "messages":incoming, "contacts":list(contacts.values()), "memory":[],
         "my_work":attachments,
         "last_read":_last_read(db,who,now), "available_readings":reads,
-        "analysis_language":org_lab.LANGUAGE,
     }
     if include_history:
         context["earlier_owner_messages"] = [dict(m) for m in db.execute("""SELECT id,kind,title,body,created_at

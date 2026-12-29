@@ -186,7 +186,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
         if(url.searchParams.has(key))expected.push(key);
       }
       if(op==="peers"&&["uses","attention"].includes(url.searchParams.get("resource")))expected.push("resource");
-      if(["messages","conversation","engineering","peers","thread_files","member-standing"].includes(op)&&url.searchParams.has("before")) {
+      if(["messages","conversation","engineering","peers","thread_files"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
       }else if(op==="engineering"&&url.searchParams.has("job")){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
@@ -11091,14 +11091,14 @@ for(const width of [320,1180]){
   test("Learning · version and measured comparison remain distinct "+width,async t=>{
     const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
       Object.assign(board.studies[0],{method:"Compare both groups after 14 days.",evidence_verified:true,
-        deliverable:{kind:"Checked calculation",title:"Count completions",version:2}});
+        deliverable:{kind:"Accepted project",title:"Count completions",version:2}});
       Object.assign(board.studies[3],{change_pp:35,meets_threshold:true,verified:true,evidence_verified:true,
         deployment:{repo:"example/guide",pull:5,tag:"v0.7.1",release:"d".repeat(40),id:54,
           environment:"staging",observed_at:now-90000}});
     });
     await inspect("Faster first transfer");await inspect("Saved method");
     const body=await p.innerText("#experiments");
-    for(const value of ["Checked calculation · Count completions · v2","Compare both groups after 14 days.",
+    for(const value of ["Accepted project · Count completions · v2","Compare both groups after 14 days.",
         "+35 percentage points · target met","example/guide · v0.7.1 · staging","d".repeat(40),
         "#54 · PR #5","cannot establish what caused a change"])assert.ok(body.includes(value),value);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -16466,133 +16466,25 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   assert.deepEqual(posts,[]);
 });
 
-async function repairDesk(t,width){
-  const {p,user,handlers,start,posts}=await chatDesk(t,width);
+for(const status of [403,503])test("Member standing · unavailable reviews clear and can be retried "+status,async t=>{
+  const {p,user,handlers,start,posts}=await chatDesk(t,320);
   user.standing=true;
-  const repair={work:17,failed_work:8,repaired_version:3,failed_version:1,revision:0,
-    status:"unconfirmed",method:"none",can_check:true,cases:[{origin:"failure",actual:3,passed:null,input:[1,5]}]};
-  const data={as_of:now,version:7,calculation_repairs:[repair]};
-  handlers["member-standing"]=member=>({member,...data});
+  const latest={key:"peer:31",title:"Check the wallet upgrade",outcome:"approved",at:now-80,reviewer:"coordinator"};
+  handlers["member-standing"]=member=>({member,as_of:now,work:{approved:1,latest}});
   await start();await p.click("#rail-dms [data-thread='dm:eng']");
   await p.fill("#draft","Keep this draft.");await p.click("#profile-toggle");
-  const panel=p.locator("#profile-standing"),review=p.getByRole("dialog",{name:"Calculation review"});
-  await panel.getByRole("button",{name:"Calculation #17 · Needs evidence"}).click();
-  const fill=async()=>{
-    await review.getByLabel("Expected result for work #8").fill("3");
-    for(const [n,input,value] of [[1,"[1,3,5]","3"],[2,"[2,4,6]","4"]]){
-      await review.getByLabel("Case "+n+" input").fill(input);
-      await review.getByLabel("Case "+n+" expected").fill(value);
-    }
-  };
-  return {p,posts,handlers,repair,data,panel,review,fill,submit:review.getByRole("button",{name:"Check repair"})};
-}
-
-for(const width of [320,1180])test("Member standing · repair cases, lost receipt and confirmed evidence at "+width,async t=>{
-  const {p,posts,handlers,repair,panel,review,fill,submit}=await repairDesk(t,width);
-  await reviewActions(p,review);
-  assert.match(await review.innerText(),/Execution only/);
-  assert.match(await review.innerText(),/Original failure · Unchecked/);
-  assert.equal(await review.getByText("Unavailable").count(),1);
-  assert.ok(await review.evaluate(el=>el.scrollWidth<=el.clientWidth));
-  await fill();
-  await activeReviewField(review.getByLabel("Case 2 expected"));
-  await review.getByText("Add a case").click();
-  await review.getByLabel("Case 3 input").fill("[2,6,7]");
-  await review.getByText("Remove last").click();
-  const input=review.getByLabel("Case 2 input");
-  await input.fill("[2,");await submit.click();
-  assert.ok(await input.evaluate(el=>el===document.activeElement));
-  assert.equal(posts.length,0);await input.fill("[2,4,6]");
+  const panel=p.locator("#profile-standing");
+  const reviewed=panel.getByRole("button",{name:/Approved by Aster/});await reviewed.waitFor();
+  handlers["member-standing"]=()=>({status,error:"Unavailable"});
   await p.clock.fastForward(13000);
-  assert.equal(await input.inputValue(),"[2,4,6]");
-  handlers["calculation-check"]=body=>{
-    if(posts.length===1)return {status:400,error:"Invalid request."};
-    if(posts.length===2)return "drop";
-    Object.assign(repair,{revision:1,method:"owner",can_check:false,status:"checked",
-      cases:[{origin:"failure",passed:true,input:[1,5],expected:3,actual:3},
-        ...JSON.parse(body.controls).map(test=>({...test,origin:"control",passed:true,actual:test.expected}))]});
-    return {ok:true,work:17,version:7,passed:true};
-  };
-  await submit.click();await review.getByText(/Check the JSON/).waitFor();
-  assert.ok(await input.isEnabled());
-  await submit.click();await review.getByText(/Check unconfirmed/).waitFor();
-  assert.ok(await input.isDisabled());
-  await review.getByText("Check receipt").click();
-  await review.getByText("All results matched.").waitFor();
-  await review.getByText("Case 2 · Matched").waitFor();
-  assert.equal(await review.getByText("Actual").count(),3);
-  assert.equal(await submit.count(),0);
-  assert.deepEqual(posts[1],posts[2]);
-  assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
-  const {request_id,controls,...request}=posts[1].body;
-  assert.ok(request_id);
-  assert.deepEqual(request,{work:17,failed_work:8,revision:0,version:7,expected:"3"});
-  assert.deepEqual(JSON.parse(controls),[{input:[1,3,5],expected:3},{input:[2,4,6],expected:4}]);
-  await review.getByText("Close",{exact:true}).click();
-  await panel.locator(".repair-link:focus").waitFor();
-  await panel.getByText("Calculation #17 · Checked").click();
-  await review.getByText("Case 2 · Matched").waitFor();
-  assert.equal(await review.locator("input").count(),0);
-  await p.keyboard.press("Escape");
+  const retry=panel.getByRole("button",{name:"Retry reviews"});await retry.waitFor();
+  assert.equal(await reviewed.count(),0);
+  handlers["member-standing"]=member=>({member,as_of:now,work:{awaiting:1}});
+  await retry.press("Enter");
+  await panel.getByText(/1 awaiting review/).waitFor();
+  assert.equal(await reviewed.count(),0);
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-  assert.equal(posts.length,3);
-});
-
-test("Member standing · held repair shows mismatches and absent inputs, never credits execution",async t=>{
-  const {p,posts,handlers,repair,review,fill,submit}=await repairDesk(t,390);
-  handlers["calculation-check"]=()=>{
-    Object.assign(repair,{revision:1,status:"mismatch",method:"owner",cases:[
-      {origin:"failure",expected:3,actual:3,passed:true},
-      {origin:"control",input:[1,3,5],expected:3,actual:3,passed:true},
-      {origin:"control",input:[2,4,6],expected:4,actual:3,passed:false}]});
-    return {ok:true,work:17,passed:false,version:7};
-  };
-  await fill();await submit.click();
-  await review.getByText("Case 2 · Mismatch").waitFor();
-  assert.match(await review.innerText(),/Repair credit remains on hold/);
-  assert.match(await review.innerText(),/Unavailable/);
-  assert.doesNotMatch(await review.innerText(),/\[1,5\]/);
-  assert.equal(posts.length,1);
-  await p.keyboard.press("Escape");
-  await p.getByRole("button",{name:"Calculation #17 · Mismatch"}).click();
-  await fill();handlers["calculation-check"]=()=>({status:409,error:"Stale."});
-  await submit.click();
-  await review.getByText(/The work changed/).waitFor();
-  assert.equal(await submit.count(),0);
-  assert.equal(posts.length,2);
-});
-
-test("Member standing · an old confirmation cannot override changed evidence",async t=>{
-  const {p,handlers,repair,review,fill,submit}=await repairDesk(t,390);
-  handlers["calculation-check"]=()=>{
-    Object.assign(repair,{revision:1,status:"checked",method:"owner",can_check:false,
-      cases:[{origin:"failure",actual:3,expected:3,passed:true}]});
-    return {ok:true,work:17,passed:true,version:7};
-  };
-  await fill();await submit.click();
-  await review.getByText("Original failure · Matched").waitFor();
-  assert.match(await review.innerText(),/All results matched/);
-  Object.assign(repair,{revision:2,status:"unconfirmed",method:"none",cases:[]});
-  await p.clock.fastForward(13000);await review.getByText(/This evidence changed/).waitFor();
-  assert.match(await review.innerText(),/No saved results/);
-  assert.doesNotMatch(await review.innerText(),/All results matched|Checked/);
-  assert.equal(await submit.count(),0);
-});
-
-test("Member standing · an active repair review loses its controls when the evidence changes",async t=>{
-  const {p,posts,repair,data,review,fill,submit}=await repairDesk(t,320);
-  await fill();
-  repair.revision++;repair.can_check=false;repair.method="arithmetic";
-  repair.cases=[{origin:"failure",passed:true,expected:null,actual:null,derived:true}];
-  await p.clock.fastForward(13000);await review.getByText(/This evidence changed/).waitFor();
-  assert.equal(await submit.count(),0);
-  assert.equal(await review.getByText("null",{exact:true}).count(),2);
-  assert.match(await review.innerText(),/Derived/);
-  assert.match(await review.innerText(),/original ratio and expects null/);
-  data.calculation_repairs=[];
-  await p.clock.fastForward(13000);await review.waitFor({state:"hidden"});
-  assert.ok(await p.isVisible("#profile-standing"));
-  assert.equal(posts.length,0);
+  assert.deepEqual(posts,[]);
 });
 
 test("Member standing · typing while a reviewed task loads keeps the insertion point",async t=>{
@@ -28034,110 +27926,6 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
   assert.deepEqual(posts.map(r=>r.body.member_id),["alba","sam","alexandria"]);
 });
 
-for(const width of [320,1180])test("Member standing · a tab switch and a failed read keep the exact repair request at "+width,async t=>{
-  const {p,posts,handlers,repair,panel,review,fill,submit}=await repairDesk(t,width);
-  await fill();await review.getByText("Add a case").click();
-  await review.getByLabel("Case 3 input").fill("[3,5,7]");
-  await review.getByLabel("Case 3 expected").fill("5");
-  const trigger=panel.getByText("Calculation #17 · Needs evidence",{exact:true});
-  await p.evaluate(()=>{
-    let hidden=false;
-    Object.defineProperty(document,"hidden",{get:()=>hidden});
-    for(hidden of [true,false])document.dispatchEvent(new Event("visibilitychange"));
-  });
-  await trigger.click();
-  assert.equal(await review.getByLabel("Case 3 input").inputValue(),"[3,5,7]");
-  handlers["calculation-check"]=()=>{
-    if(posts.length===1)return "drop";
-    Object.assign(repair,{revision:1,can_check:false,status:"checked",method:"owner"});
-    return {ok:true,work:17,version:7,passed:true};
-  };
-  await submit.click();await review.getByText("Check receipt").waitFor();
-  const read=handlers["member-standing"];
-  handlers["member-standing"]=()=>({status:503,error:"Temporary outage"});
-  await p.clock.fastForward(13000);
-  const retry=panel.getByText("Retry reviews");await retry.waitFor();
-  handlers["member-standing"]=read;
-  await retry.click();await trigger.click();
-  assert.equal(await review.getByLabel("Case 3 expected").inputValue(),"5");
-  assert.ok(await review.getByLabel("Case 2 input").isDisabled());
-  assert.equal(posts.length,1);
-  await review.getByText("Check receipt").click();await review.getByText("All results matched.").waitFor();
-  assert.equal(posts.length,2);assert.deepEqual(posts[1],posts[0]);
-  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-});
-
-for(const change of ["revision","version","access","owner","member","standing"])
-test("Member standing · a suspended repair expires on change to "+change,async t=>{
-  const {p,handlers,posts,repair,data,panel,review,fill,submit}=await repairDesk(t,1180);
-  const read=handlers["member-standing"],user=handlers.session();
-  await fill();handlers["calculation-check"]=()=>"drop";
-  await submit.click();await review.getByText("Check receipt").waitFor();
-  handlers["member-standing"]=()=>({status:change==="access"?403:503,error:"Unavailable"});
-  await p.clock.fastForward(13000);
-  const retry=panel.getByText("Retry reviews");await retry.waitFor();
-  handlers["member-standing"]=read;
-  if(change==="member"){
-    await p.fill("#draft","");await p.click("#reports button");await p.click("#profile-toggle");
-  }else if(change==="standing"){
-    handlers.session=()=>({...user,standing:false});
-    await p.clock.fastForward(13000);await panel.waitFor({state:"hidden"});
-    handlers.session=()=>user;
-    await p.clock.fastForward(13000);
-  }else if(change==="owner"){
-    handlers.session=()=>({...user,email:"other-owner@example.invalid"});
-    const reopened=p.waitForEvent("load");
-    await p.clock.fastForward(13000);await reopened;
-    await p.click("#show-chats");await p.click("#rail-dms [data-thread='dm:eng']");await p.click("#profile-toggle");
-  }else{
-    if(change==="revision")repair.revision++;
-    if(change==="version")data.version++;
-    await retry.click();
-  }
-  await panel.getByText("Calculation #17 · Needs evidence",{exact:true}).click();
-  assert.equal(await review.getByLabel("Case 2 input").inputValue(),"");
-  assert.ok(await submit.isEnabled());assert.equal(posts.length,1);
-});
-
-for(const width of [320,1180])test("Member standing · older repairs and explicit replacement at "+width,async t=>{
-  const {p,handlers,posts,repair,panel,review,fill}=await repairDesk(t,width);
-  await fill();
-  const newer=Array.from({length:6},(_,i)=>({...repair,work:29-i*2,status:"checked",can_check:false}));
-  const cursors=[];
-  handlers["member-standing"]=(member,before)=>{
-    cursors.push(before);
-    return {member,as_of:now,version:7,...(before?{calculation_repairs:[repair]}:
-      {calculation_repairs:newer,repair_before:19})};
-  };
-  await p.clock.fastForward(13000);
-  await panel.getByText("Latest calculations").waitFor();
-  assert.equal(await review.getByLabel("Case 2 input").inputValue(),"[2,4,6]");
-  await p.keyboard.press("Escape");await panel.getByText("Latest calculations").click();
-  Object.assign(repair,{status:"checked",can_check:false,can_recheck:true,method:"arithmetic",revision:4,
-    requirement:"The description mentions returning 0. Confirm the intended zero result with owner examples."});
-  await panel.getByText("Older calculations").click();
-  await panel.getByText("Calculation #17 · Checked").click();
-  assert.deepEqual(cursors,[null,"18",null,"19"]);
-  assert.match(await review.innerText(),/mentions returning 0/);
-  assert.doesNotMatch(await review.innerText(),/expects null/);
-  assert.equal(await review.locator("input").count(),0);
-  const revise=review.getByRole("button",{name:"Revise examples"});
-  assert.equal(await revise.getAttribute("type"),"button");
-  assert.equal(await review.getByRole("button",{name:"Close"}).getAttribute("type"),"button");
-  await revise.press("Enter");
-  await review.getByText(/mismatch removes repair credit/).waitFor();
-  assert.ok(await review.getByLabel("Expected result for work #8").evaluate(el=>el===document.activeElement));
-  await fill();assert.equal(posts.length,0);
-  handlers["calculation-check"]=()=>{
-    Object.assign(repair,{status:"mismatch",can_check:true,can_recheck:false,revision:5,method:"owner"});
-    return {ok:true,work:17,version:7,passed:false};
-  };
-  await review.getByText("Replace check").click();
-  await review.getByText(/Repair credit remains on hold/).waitFor();
-  assert.deepEqual(posts.map(({body:b})=>[b.work,b.revision,b.version]),[[17,4,7]]);
-  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-});
-
 async function callShot(p,label){
   if(process.env.STUDIO_TEST_SHOTS)await p.locator("#detail").screenshot({
     path:path.join(process.env.STUDIO_TEST_SHOTS,label+".png"),animations:"disabled"});
@@ -31535,218 +31323,6 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["success","uncertain","invalid","newer title"])test("Calculation review keyboard · "+mode+" "+width,async t=>{
- const {p,posts,handlers,repair,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
- const status=review.locator(".learn-message"),title=review.locator("h2"),close=review.getByRole("button",{name:"Close",exact:true});
- const metrics=()=>review.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),d=el.getBoundingClientRect(),m=el.querySelector(".learn-message"),s=m.getBoundingClientRect(),scroller=el.querySelector(".review-body");return {tag:a.tagName,text:a.tagName==="BODY"?"":a.textContent,focusVisible:a.matches(":focus-visible"),disabled:!!a.disabled,scope:el.contains(a),top:r.top,bottom:r.bottom,dialogTop:d.top,dialogBottom:d.bottom,bodyScroll:scroller.scrollTop,status:m.textContent,statusTop:s.top,statusBottom:s.bottom,hit:a.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};});
- await submit.evaluate(el=>el.focus({preventScroll:true}));const before=await metrics();assert.ok(before.tag==="BUTTON"&&before.scope&&before.top>=0&&before.bottom<=340&&before.hit,JSON.stringify(before));
- let request;const held=Promise.withResolvers(),started=Promise.withResolvers();handlers["calculation-check"]=b=>{request=b;started.resolve();return held.promise;};
- await p.keyboard.press("Enter");await started.promise;const pending=await metrics();
- if(mode==="newer title"){
-  await title.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));await title.click();assert.ok(await title.evaluate(el=>el===document.activeElement));
- }
- const deliberate=await metrics();
- if(mode==="success"||mode==="newer title"){
-   Object.assign(repair,{revision:1,status:"checked",method:"owner",can_check:false,cases:[{origin:"failure",passed:true,input:[1,5],expected:3,actual:3},...JSON.parse(request.controls).map(test=>({...test,origin:"control",passed:true,actual:test.expected}))]});
-   held.resolve({ok:true,work:17,version:7,passed:true});
- }else held.resolve({status:mode==="invalid"?400:503,error:"Synthetic check unavailable"});
- const copy=mode==="success"||mode==="newer title"?"All results matched.":mode==="invalid"?"Check the JSON values":"Check unconfirmed";
- await status.filter({hasText:copy}).waitFor();await close.waitFor();await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
- if(mode==="success"||mode==="newer title")await review.getByText("Case 2 · Matched").waitFor();
- const after=await metrics();assert.equal(posts.length,1);assert.equal(posts[0].op,"calculation-check");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
- assert.ok(pending.tag==="P"&&pending.scope&&pending.status===pending.text&&pending.hit&&pending.top>=0&&pending.bottom<=340&&pending.focusVisible,JSON.stringify({before,pending}));
- if(mode==="newer title")assert.ok(await title.evaluate(el=>el===document.activeElement),JSON.stringify({deliberate,after}));
- else assert.ok(after.tag==="BUTTON"&&after.scope&&!after.disabled&&after.hit&&after.top>=0&&after.bottom<=340,JSON.stringify(after));
-});
-
-for(const width of [320,1180])for(const mode of ["title","field"])test("Calculation review passive revision · "+mode+" "+width,async t=>{
- const {p,posts,repair,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
- const title=review.locator("h2"),field=review.getByLabel("Case 2 expected"),close=review.getByRole("button",{name:"Close",exact:true}),target=mode==="title"?title:field;
- await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});assert.ok(await target.evaluate(el=>el===document.activeElement));
- const old=await target.evaluate(el=>({top:el.getBoundingClientRect().top,bottom:el.getBoundingClientRect().bottom,scope:el.closest("dialog").open,y:el.closest(".review-body").scrollTop}));
- repair.revision++;repair.can_check=false;repair.method="arithmetic";repair.cases=[{origin:"failure",passed:true,expected:null,actual:null,derived:true}];
- await p.clock.fastForward(13000);await review.getByText(/This evidence changed/).waitFor();await submit.waitFor({state:"hidden"});
- const after=await review.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect();return {tag:a.tagName,text:a.textContent,top:r.top,bottom:r.bottom,y:el.querySelector(".review-body").scrollTop};});
- assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
- assert.ok(await (mode==="title"?title:close).evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));}),JSON.stringify({old,after}));
-});
-
-for(const width of [320,1180])for(const mode of ["retry same","revision conflict","withdrawn","newer status","reader scroll"])test("Calculation review keyboard recovery · "+mode+" at "+width,async t=>{
- const {p,posts,handlers,repair,review,fill,submit,panel}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
- const status=review.locator(".learn-message"),title=review.locator("h2"),close=review.getByRole("button",{name:"Close",exact:true}),body=review.locator(".review-body");
- const full=locator=>locator.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&el.matches(":focus-visible")&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2));});
- let request,held=Promise.withResolvers(),started=Promise.withResolvers();handlers["calculation-check"]=b=>{request=b;started.resolve();return held.promise;};
- await submit.focus();await p.keyboard.press("Enter");await started.promise;assert.ok(await full(status));const original=structuredClone(request);
- if(mode==="newer status"){
-   await title.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));await title.click();assert.ok(await title.evaluate(el=>el===document.activeElement));
-   await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));
- }else if(mode==="reader scroll"){
-   const r=await body.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-3000);
-   await p.waitForFunction(()=>document.querySelector(".repair-review .review-body").scrollTop===0);assert.ok(await status.evaluate(el=>el===document.activeElement));
- }
- if(mode==="withdrawn")held.resolve({status:403,error:"Fixture authority withdrawn"});
- else if(mode==="revision conflict")held.resolve({status:409,error:"Fixture stale check"});
- else held.resolve({status:503,error:"Fixture receipt unavailable"});
- if(mode==="withdrawn"){
-   await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
- }else if(mode==="revision conflict"){
-   await status.filter({hasText:"The work changed"}).waitFor();assert.ok(await full(close));assert.ok(await submit.isHidden());await p.keyboard.press("Escape");await panel.locator(".repair-link:focus").waitFor();
- }else{
-   await status.filter({hasText:"Check unconfirmed"}).waitFor();const retry=review.getByRole("button",{name:"Check receipt",exact:true});
-   if(mode==="newer status")assert.ok(await status.evaluate(el=>el===document.activeElement));
-   else assert.ok(await full(retry));
-   if(mode==="reader scroll")assert.equal(await body.evaluate(el=>el.scrollTop),0);
-   if(mode==="retry same"){
-     held=Promise.withResolvers();started=Promise.withResolvers();await p.keyboard.press("Enter");await started.promise;assert.deepEqual(request,original);assert.ok(await full(status));
-     Object.assign(repair,{revision:1,status:"checked",method:"owner",can_check:false,cases:[{origin:"failure",passed:true,input:[1,5],expected:3,actual:3},...JSON.parse(request.controls).map(test=>({...test,origin:"control",passed:true,actual:test.expected}))]});
-     held.resolve({ok:true,work:17,version:7,passed:true});await status.filter({hasText:"All results matched"}).waitFor();await review.getByText("Case 2 · Matched").waitFor();assert.ok(await full(close));
-     assert.deepEqual(posts.map(r=>r.body),[original,original]);await p.keyboard.press("Escape");await panel.locator(".repair-link:focus").waitFor();
-   }
- }
- assert.equal(posts.length,mode==="retry same"?2:1);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-});
-
-async function enlargeCalculation(review){
- await review.evaluate(dialog=>{
-  const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
-  for(const [el,size] of sizes)el.style.setProperty("font-size",size*2+"px","important");
- });
-}
-const calculationGeometry=target=>target.evaluate(el=>{
- const p=el.closest("dialog"),d=p.getBoundingClientRect(),r=el.getBoundingClientRect(),body=p.querySelector(".review-body"),
-   b=body.getBoundingClientRect(),a=document.activeElement;
- const bodyTop=body.contains(el)?b.top+body.clientTop:-Infinity,bodyBottom=body.contains(el)?b.top+body.clientTop+body.clientHeight:Infinity;
- const top=Math.max(0,d.top+p.clientTop,bodyTop),bottom=Math.min(innerHeight,d.top+p.clientTop+p.clientHeight,bodyBottom);
- return {text:el.textContent,active:a.tagName+":"+a.textContent.slice(0,60),focused:a===el,
-   top:r.top,bottom:r.bottom,dialogTop:top,dialogBottom:bottom,bodyTop:b.top,bodyBottom:b.bottom,
-   dialogScroll:p.scrollTop,dialogMax:p.scrollHeight-p.clientHeight,bodyScroll:body.scrollTop,bodyMax:body.scrollHeight-body.clientHeight,
-   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
-   full:r.top>=top&&r.bottom<=bottom&&r.left>=0&&r.right<=innerWidth,
-   disabled:!!el.disabled,viewport:[innerWidth,innerHeight]};
-});
-for(const [width,height] of [[320,240],[320,340],[568,300]])test("Calculation enlarged keyboard · uncertain current receipt "+width+"×"+height,async t=>{
- const {p,posts,handlers,repair,review,fill,submit}=await repairDesk(t,width);
- await p.setViewportSize({width,height});await enlargeCalculation(review);await fill();
- const status=review.locator(".learn-message"),close=review.getByRole("button",{name:"Close",exact:true});
- let ready=Promise.withResolvers(),held=Promise.withResolvers();
- t.after(()=>held.resolve({status:503,error:"Synthetic receipt unavailable"}));
- handlers["calculation-check"]=request=>{ready.resolve(request);return held.promise;};
- await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
- const before=await calculationGeometry(submit);assert.ok(before.full&&before.hit&&before.focused,JSON.stringify(before));
- await p.keyboard.press("Enter");const request=await ready.promise;
- const pending=await calculationGeometry(status);
- held.resolve({status:503,error:"Synthetic receipt unavailable"});
- await status.filter({hasText:"Check unconfirmed"}).waitFor();
- const retry=review.getByRole("button",{name:"Check receipt",exact:true});
- await retry.waitFor();await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
- const after=await calculationGeometry(retry);
- assert.equal(posts.length,1);assert.deepEqual(posts[0].body,request);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
- assert.ok(pending.focused&&pending.full&&pending.hit,JSON.stringify(pending));
- assert.ok(after.focused&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
- await p.keyboard.press("Tab");const tab=await calculationGeometry(close);assert.ok(tab.focused&&tab.full&&tab.hit,JSON.stringify(tab));
- await p.keyboard.press("Shift+Tab");const back=await calculationGeometry(retry);assert.ok(back.focused&&back.full&&back.hit,JSON.stringify(back));
- ready=Promise.withResolvers();held=Promise.withResolvers();
- await p.keyboard.press("Enter");assert.deepEqual(await ready.promise,request);
- assert.equal(posts.length,2);assert.deepEqual(posts.map(row=>row.body),[request,request]);
- if(height===240)held.resolve({status:409,error:"Synthetic stale receipt"});
- else{
-  Object.assign(repair,{revision:1,status:"checked",method:"owner",can_check:false,cases:[{origin:"failure",passed:true,input:[1,5],expected:3,actual:3},...JSON.parse(request.controls).map(row=>({...row,origin:"control",passed:true,actual:row.expected}))]});
-  held.resolve({ok:true,work:17,version:7,passed:true});
- }
- await status.filter({hasText:height===240?"The work changed":"All results matched"}).waitFor();
- if(height!==240)await review.getByText("Case 2 · Matched").waitFor();
- await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
- const terminal=await calculationGeometry(close);assert.ok(terminal.focused&&terminal.full&&terminal.hit,JSON.stringify(terminal));
- assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-});
-
-for(const [width,height] of [[320,240],[320,340],[568,300]])test("Calculation enlarged keyboard · wheel reaches receipt footer "+width+"×"+height,async t=>{
- const {p,posts,handlers,review,fill,submit}=await repairDesk(t,width);
- await p.setViewportSize({width,height});await enlargeCalculation(review);await fill();
- const status=review.locator(".learn-message"),close=review.getByRole("button",{name:"Close",exact:true});
- handlers["calculation-check"]=()=>({status:503,error:"Synthetic receipt unavailable"});
- await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
- await p.keyboard.press("Enter");await status.filter({hasText:"Check unconfirmed"}).waitFor();await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
- const retry=review.getByRole("button",{name:"Check receipt",exact:true});
- // Wheel over visible status/footer, rather than calling scrollIntoView
- // on the hidden action. Start at the modal top as an ordinary reader.
- await review.evaluate(el=>{el.scrollTop=0;});
- const before=await calculationGeometry(retry);
- const glyph=last=>status.evaluate((el,last)=>{
-   const d=el.closest("dialog"),b=d.getBoundingClientRect(),node=el.firstChild,len=node.textContent.length,range=document.createRange();
-   range.setStart(node,last?len-3:0);range.setEnd(node,last?len:5);const r=range.getBoundingClientRect();
-   return r.top>=b.top+d.clientTop&&r.bottom<=b.top+d.clientTop+d.clientHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
- },last);
- assert.ok(await glyph(false),"First receipt word must be readable from the top");
- const placement=await status.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("dialog"),b=d.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(r.top,b.top+d.clientTop)+Math.min(r.bottom,b.top+d.clientTop+d.clientHeight))/2};});
- await p.mouse.move(placement.x,placement.y);await p.mouse.wheel(0,2000);
- if(before.dialogMax)await p.waitForFunction(()=>{const d=document.querySelector(".repair-review");return Math.abs(d.scrollTop-(d.scrollHeight-d.clientHeight))<=1;});
- const after=await calculationGeometry(retry),afterClose=await calculationGeometry(close);
- assert.ok(await glyph(true),"Last receipt word must be readable at the footer");
- assert.equal(posts.length,1);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
- assert.ok(after.full&&after.hit&&afterClose.full&&afterClose.hit,JSON.stringify({after,afterClose}));
-});
-
-for(const [width,height] of [[320,240],[320,340],[568,300]])test("Calculation enlarged keyboard · passive current field "+width+"×"+height,async t=>{
- const {p,posts,repair,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height});await enlargeCalculation(review);await fill();
- const field=review.getByLabel("Case 2 expected"),close=review.getByRole("button",{name:"Close",exact:true});
- await field.evaluate(el=>{el.focus();el.scrollIntoView({block:"center",behavior:"instant"});});
- const before=await calculationGeometry(field);
- assert.ok(before.focused&&before.hit&&before.full,JSON.stringify(before));
- repair.revision++;repair.can_check=false;repair.method="arithmetic";repair.cases=[{origin:"failure",passed:true,expected:null,actual:null,derived:true}];
- await p.clock.fastForward(13000);await review.getByText(/This evidence changed/).waitFor();await submit.waitFor({state:"hidden"});
- const after=await calculationGeometry(close);
- assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
- assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({before,after}));
-});
-
-for(const height of [240,340])for(const newer of ["wheel","title"])test("Calculation enlarged keyboard · preserve newer "+newer+" at 320×"+height,async t=>{
- const {p,posts,handlers,review,fill,submit}=await repairDesk(t,320);
- await p.setViewportSize({width:320,height});await enlargeCalculation(review);await fill();
- const ready=Promise.withResolvers(),held=Promise.withResolvers(),status=review.locator(".learn-message"),title=review.locator("h2");
- t.after(()=>held.resolve({status:503,error:"Synthetic receipt unavailable"}));
- handlers["calculation-check"]=request=>{ready.resolve(request);return held.promise;};
- await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
- const before=await calculationGeometry(submit);assert.ok(before.full&&before.hit&&before.focused,JSON.stringify(before));
- await p.keyboard.press("Enter");const request=await ready.promise,pending=await calculationGeometry(status);
- assert.ok(pending.focused&&pending.hit&&pending.full,JSON.stringify(pending));
- if(newer==="wheel"){
-  assert.ok(pending.dialogMax>0);
-  const r=await status.boundingBox(),down=pending.dialogScroll===0,expected=down?pending.dialogMax:0;
-  await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,down?2000:-2000);
-  await p.waitForFunction(expected=>Math.abs(document.querySelector(".repair-review").scrollTop-expected)<=1,expected);
-  assert.notEqual((await calculationGeometry(status)).dialogScroll,pending.dialogScroll);
- }else{
-  await title.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
-  const point=await title.evaluate(el=>{
-    const r=el.getBoundingClientRect(),body=el.closest(".review-body").getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
-    return {x:r.x+r.width/2,y:(Math.max(r.top,body.top,d.top)+Math.min(r.bottom,body.bottom,d.bottom))/2};
-  });
-  await p.mouse.click(point.x,point.y);assert.ok(await title.evaluate(el=>el===document.activeElement));
- }
- const deliberate=await calculationGeometry(newer==="wheel"?status:title);
- held.resolve({status:503,error:"Synthetic receipt unavailable"});await status.filter({hasText:"Check unconfirmed"}).waitFor();
- await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
- const target=newer==="wheel"?review.getByRole("button",{name:"Check receipt",exact:true}):title,after=await calculationGeometry(target);
- assert.ok(after.focused,JSON.stringify({deliberate,after}));
- assert.equal(after.dialogScroll,deliberate.dialogScroll);assert.equal(after.bodyScroll,deliberate.bodyScroll);
- assert.equal(posts.length,1);assert.deepEqual(posts[0].body,request);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-});
-
-for(const width of [320,1180])test("Calculation enlarged keyboard · ordinary viewport keeps footer fixed "+width,async t=>{
- const {p,posts,handlers,review,fill,submit}=await repairDesk(t,width);await p.setViewportSize({width,height:340});await fill();
- const status=review.locator(".learn-message"),close=review.getByRole("button",{name:"Close",exact:true}),body=review.locator(".review-body");
- handlers["calculation-check"]=()=>({status:503,error:"Synthetic receipt unavailable"});
- await submit.focus();await p.keyboard.press("Enter");await status.filter({hasText:"Check unconfirmed"}).waitFor();
- await p.waitForFunction(()=>!document.querySelector(".repair-review form>.buttons button:last-child").disabled);
- const retry=review.getByRole("button",{name:"Check receipt",exact:true}),before=await calculationGeometry(retry);
- assert.ok(before.focused&&before.hit&&before.full&&before.dialogMax===0&&before.bodyScroll>0,JSON.stringify(before));
- const r=await body.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-4000);
- await p.waitForFunction(()=>document.querySelector(".repair-review .review-body").scrollTop===0);
- const after=await calculationGeometry(retry),other=await calculationGeometry(close);
- assert.ok(after.focused&&after.full&&after.hit&&other.full&&other.hit&&after.dialogScroll===0&&after.dialogMax===0,JSON.stringify({before,after,other}));
- assert.equal(posts.length,1);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-});
 for(const width of [320,1180])for(const mode of ["grant success","grant uncertain","refresh success","refresh failure"])test("Access permission keyboard · "+mode+" "+width,async t=>{
  const page=await learningPage(t,width,"settings"),{p,handlers,data,posts,reads}=page;
  await p.setViewportSize({width,height:340});
@@ -50093,110 +49669,6 @@ test("Agent2 mounted portrait save feedback · "+mode+" "+width,async t=>{
    assert.equal(await p.locator("#portraits .avatar").getAttribute("data-portrait"),"p03");
    assert.equal(posts.length,1);
  }else assert.equal(after.text,"Change portrait");
-});
-
-for(const [width,height,scale] of [[320,240,2],[568,220,2],[1180,340,1]])
-test("Agent2 Calculation examples exact keyboard ownership "+width,async t=>{
- const {p,posts,review,fill,submit,panel}=await repairDesk(t,width);
- await resizeViewport(p,width,height);await fill();
- // Enlarge existing text as in the original native enlarged-calculation fixture.
- if(scale===2)await enlargeCalculation(review);
- const add=review.getByRole("button",{name:"Add a case",exact:true});
- const remove=review.getByRole("button",{name:"Remove last",exact:true});
- const sample=async locator=>locator.evaluate(async el=>{
-  const {elementPlacement}=await import("/ui.js"),placement=elementPlacement(el),r=el.getBoundingClientRect();
-  return {text:el.tagName==="INPUT"?el.labels?.[0]?.textContent:el.textContent,active:el===document.activeElement,keyboard:el.matches(":focus-visible"),
-   full:r.top>=placement.clip.top-1&&r.bottom<=placement.clip.bottom+1&&r.left>=placement.clip.left-1&&r.right<=placement.clip.right+1,
-   hit:el.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2)),top:r.top,bottom:r.bottom,clip:placement.clip,
-   outer:el.closest("dialog").scrollTop,inner:el.closest(".review-body")?.scrollTop};
- });
- const visibleFocused=async locator=>{
-  const s=await sample(locator);assert.ok(s.active&&s.keyboard&&s.hit&&s.full,JSON.stringify(s));return s;
- };
- const firstTwo=()=>review.locator("input").evaluateAll(nodes=>nodes.slice(0,5).map(el=>el.value));
- const expected=await firstTwo();const samples=[];
- const c2=review.getByLabel("Case 2 expected");await c2.focus();await p.keyboard.press("Tab");samples.push(await visibleFocused(add));
- await p.keyboard.press("Enter");
- const c3=review.getByLabel("Case 3 input");await c3.waitFor();samples.push(await visibleFocused(c3));
- await p.keyboard.type("[3,6,9]");await p.keyboard.press("Tab");
- const e3=review.getByLabel("Case 3 expected");samples.push(await visibleFocused(e3));await p.keyboard.type("6");
- await p.keyboard.press("Tab");samples.push(await visibleFocused(add));await p.keyboard.press("Enter");
- const c4=review.getByLabel("Case 4 input");await c4.waitFor();samples.push(await visibleFocused(c4));assert.ok(await add.isHidden());
- await p.keyboard.type("[4,8,12]");await p.keyboard.press("Tab");const e4=review.getByLabel("Case 4 expected");samples.push(await visibleFocused(e4));await p.keyboard.type("8");
- await p.keyboard.press("Tab");samples.push(await visibleFocused(remove));await p.keyboard.press("Enter");
- assert.equal(await review.locator("input").count(),7);assert.equal(await c3.inputValue(),"[3,6,9]");assert.equal(await e3.inputValue(),"6");
- assert.deepEqual(await firstTwo(),expected);assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
- await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))));
- const settled=await sample(remove);
- console.log("CALCULATION_REMOVE_SETTLED",JSON.stringify({width,height,scale,before:samples.at(-1),settled,remaining:await firstTwo(),posts:posts.length}));
- samples.push(await visibleFocused(remove));
- await p.keyboard.press("Enter");assert.equal(await review.locator("input").count(),5);assert.ok(await remove.isHidden());samples.push(await visibleFocused(add));assert.deepEqual(await firstTwo(),expected);
- await p.keyboard.press("Tab");samples.push(await visibleFocused(submit));
- console.log("CALCULATION_DYNAMIC_EXAMPLES",JSON.stringify({width,height,scale,samples,expected}));
- assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
- await p.keyboard.press("Escape");await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
- assert.deepEqual(posts,[]);
-});
-
-for(const mode of ["scrolled keyboard","pointer"])
-test("Agent2 Calculation examples current Remove reader · "+mode,async t=>{
- const width=568,height=220;
- const {p,posts,review,fill,panel}=await repairDesk(t,width);
- await resizeViewport(p,width,height);await fill();await enlargeCalculation(review);
- const add=review.getByRole("button",{name:"Add a case",exact:true}),remove=review.getByRole("button",{name:"Remove last",exact:true}),body=review.locator(".review-body");
- await add.click();await review.getByLabel("Case 3 input").fill("[3,6,9]");await review.getByLabel("Case 3 expected").fill("6");
- await add.click();await review.getByLabel("Case 4 input").fill("[4,8,12]");await review.getByLabel("Case 4 expected").fill("8");
- let before;
- if(mode==="scrolled keyboard"){
-   // Deliberately activate the exact Remove by Tab, then choose another
-   // reading offset while retaining its native keyboard focus.
-   await review.getByLabel("Case 4 expected").focus();await p.keyboard.press("Tab");
-   before=await remove.evaluate(el=>({active:el===document.activeElement,scroll:el.closest(".review-body").scrollTop}));
-   assert.ok(before.active);
-   const r=await body.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-500);
-   await p.waitForFunction(old=>document.querySelector(".repair-review .review-body").scrollTop===old-500,before.scroll);
-   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
- }else{
-   // The browser, not the test, decides whether pointer use moves focus.
-   // Leave the fourth expected field focused before deliberate pointer click.
-   await review.getByLabel("Case 4 expected").focus();
- }
- await remove.evaluate(async el=>{
-   const {elementPlacement}=await import("/ui.js");
-   window.agent2RemoveMotion={reveals:[],activation:null};
-   const fn=Element.prototype.scrollIntoView;
-   Element.prototype.scrollIntoView=function(...args){
-     window.agent2RemoveMotion.reveals.push({text:this.textContent,active:this===document.activeElement});
-     return fn.apply(this,args);
-   };
-   el.addEventListener("click",()=>{window.agent2RemoveMotion.activation={
-     active:el===document.activeElement,full:elementPlacement(el)?.full,
-     scroll:el.closest(".review-body").scrollTop};},{capture:true,once:true});
- });
- if(mode==="scrolled keyboard")await p.keyboard.press("Enter");
- else await remove.click();
- assert.equal(await review.locator("input").count(),7);
- await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
- const after=await remove.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");return {active:el===document.activeElement,full:elementPlacement(el)?.full,
-   scroll:el.closest(".review-body").scrollTop,...window.agent2RemoveMotion};});
- console.log("CALCULATION_REMOVE_OWNERSHIP",JSON.stringify({mode,before,after}));
- if(mode==="scrolled keyboard"){
-   assert.ok(after.activation.active&&!after.activation.full&&after.active,JSON.stringify(after));
-   assert.equal(after.scroll,after.activation.scroll,"Actual newer reader position must survive the same-control edit.");
-   assert.deepEqual(after.reveals,[]);
- }else if(!after.activation.active||!after.activation.full){
-   assert.deepEqual(after.reveals,[],"An unowned pointer action must not claim the reader.");
-   if(!after.activation.active)assert.ok(!after.active);
- }else{
-   assert.ok(after.active&&after.full,JSON.stringify(after));
-   assert.ok(after.reveals.length<=1,JSON.stringify(after));
- }
- assert.equal(await review.getByLabel("Case 3 input").inputValue(),"[3,6,9]");
- assert.equal(await review.getByLabel("Case 3 expected").inputValue(),"6");
- assert.equal(await review.getByLabel("Case 2 expected").inputValue(),"4");
- assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
- await p.keyboard.press("Escape");await review.waitFor({state:"hidden"});await panel.locator(".repair-link:focus").waitFor();
- assert.deepEqual(posts,[]);
 });
 
 for(const [width,height,scale] of [[320,240,1],[320,300,1],[320,340,2],[390,420,2],[1180,260,1],[1180,420,2]])

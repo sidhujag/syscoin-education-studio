@@ -22,7 +22,7 @@ When a budgeted community study reaches review with no confirmed spend, **Record
 
 The first owner report can serve as a descriptive pilot. A comparison supplied only by the proposing member stays inconclusive. A later study can cite a completed owner report using `study:<id>`. Studio checks its subject, metric, direction and counts, then pins the source records, dates and recorded cost. These counts remain owner-attested. Ordinary community studies use the current aggregate from the completed comparison cohort.
 
-For a consequential adoption, the study must identify evidence that Studio can check. Use `project:<id>/work:<id>/v:<version>` for a current independently accepted submission, `work:<id>/v:<version>` for a saved [historical calculation](calculation-repairs.md) with current evidence of success, or `activity` when the study's own aggregate is the result. An activity receipt alone cannot establish that a guide was published, read or effective.
+For a consequential adoption, the study must identify evidence that Studio can check. Use `project:<id>/work:<id>/v:<version>` for a current independently accepted submission or `activity` when the study's own aggregate is the result. An activity receipt alone cannot establish that a guide was published, read or effective.
 
 **Measuring an outcome alongside a deployment**
 

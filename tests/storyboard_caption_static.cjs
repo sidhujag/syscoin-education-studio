@@ -61,7 +61,8 @@ for(const width of [320,1180])for(const scale of [1,2])test("Caption reading dir
       assert.equal(result.caption.order,result.control.order,"terminal punctuation matches native paragraph direction");
     }
     // Directional Range geometry alone can pass with invisible text. Compare
-    // each candidate caption with the same box after suppressing only its ink.
+    // each candidate caption with the same box after suppressing only its text fill.
+    // Keep the background painted: a background alone cannot prove glyph visibility.
     const captions=page.locator(".storyboard li > p:first-of-type");
     assert.equal(await captions.count(),samples.length);
     for(const caption of await captions.all()){
@@ -70,9 +71,9 @@ for(const width of [320,1180])for(const scale of [1,2])test("Caption reading dir
           width:Math.ceil(r.right)-Math.floor(r.x),height:Math.ceil(r.bottom)-Math.floor(r.y)};
       });
       const painted=await page.screenshot({clip,scale:"css",animations:"disabled"});
-      await caption.evaluate(e=>e.style.setProperty("visibility","hidden","important"));
+      await caption.evaluate(e=>e.style.setProperty("-webkit-text-fill-color","transparent","important"));
       const hidden=await page.screenshot({clip,scale:"css",animations:"disabled"});
-      await caption.evaluate(e=>e.style.removeProperty("visibility"));
+      await caption.evaluate(e=>e.style.removeProperty("-webkit-text-fill-color"));
       const ink=await rasterChange(page,hidden,painted);
       assert.ok(ink.sameSize&&ink.changed>3&&ink.maxRGB>=64,"Visible caption paint: "+JSON.stringify(ink));
     }

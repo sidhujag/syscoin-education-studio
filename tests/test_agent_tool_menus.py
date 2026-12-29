@@ -116,7 +116,22 @@ class ResourceContracts(TestCase):
                 self.assertEqual(contract(server="Host", method=method), generic)
                 self.assertIn("anyOf", contract(method=method)[1])
         self.assertIn("paid sandbox", contract(method="managed_sandbox", paid=True)[0])
-        self.assertIn("people", contract(method="launch_workers", server="Host")[1]["anyOf"][1]["properties"])
+        host, _ = agent_shared._offer("launch_workers", "Workers", dict(kind="host"), server="Host")
+        self.assertIn("people", contract(**host)[1]["anyOf"][1]["properties"])
+        for method in ("launch_workers", "plan_departments", "invite", "managed_sandbox",
+                       "sandbox_status", "sandbox_steer", "sandbox_cancel", "reference_guides", "calculate"):
+            service, _ = agent_shared._offer(method, "Read", dict(kind="service"), server="Host")
+            with self.subTest(operation=method):
+                self.assertEqual(contract(**service), generic)
+                self.assertIsNone(agent_initiative._knowledge_key([service]))
+
+    def test_saved_untyped_entries_retain_only_their_original_checks(self):
+        self.assertEqual(agent_shared.capability(dict(method="invite")), agent_shared.INVITE)
+        legacy = dict(method="reference_guides", server="Studio knowledge", key="legacy", public_guides=True)
+        self.assertEqual(agent_initiative._knowledge_key([legacy]), "legacy")
+        self.assertIsNone(agent_initiative._knowledge_key([dict(legacy, kind="service")]))
+        self.assertNotEqual(agent_shared.capability(dict(method="launch_workers", server="Host")),
+                            agent_shared.LAUNCH_WORKERS)
 
     def test_local_sandbox_and_same_named_host_check_their_own_grants(self):
         from pathlib import Path

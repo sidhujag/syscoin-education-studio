@@ -121,6 +121,36 @@ class SignedServices(TestCase):
         with self.w.db() as db:
             return tuple(org_grants._usage(db, self.w.now, self.approved["id"]))
 
+    def test_service_named_launch_workers_keeps_its_own_form_and_receipt(self):
+        from studio import agent_resource_turn, agent_shared
+        service = profile("service_read")
+        service["spec"]["paths"]["/items/{id}"]["get"]["operationId"] = "launch_workers"
+        service["allow"]["launch_workers"] = service["allow"].pop("check")
+        self.connection(**service)
+        self.share()
+        self.approve()
+        entries = agent_shared.menu(self.w.reopen(0), self.w.transport, public=False, owner=True)
+        entry, = (e for e in entries if e["method"] == "launch_workers")
+        guide, schema = agent_resource_turn._Use({entry["key"]: entry}, {}, {}, 0, 0, "scope").contract()
+        self.assertNotIn("request workers", guide)
+        self.assertEqual(schema["properties"]["arguments"], {"type": "string"})
+
+        def submit(offer):
+            return agent_shared.use(self.w.reopen(0), self.w.transport, offer, "Review the release.",
+                                    dict(id="sample"), "release", current=lambda db: True, owner=True)
+
+        self.assertEqual(submit(dict(entry, kind="host"))["state"], "held")
+        self.assertFalse(self.tick())
+        queued = submit(entry)
+        self.assertEqual(queued["state"], "waiting")
+        self.assertTrue(self.tick())
+        receipt = submit(entry)
+        self.assertEqual(receipt["job"], queued["job"])
+        self.assertEqual(receipt["response"], {"state": "worker-only"})
+        self.assertNotIn("owner_report", receipt)
+        self.assertEqual(submit(entry), receipt)
+        self.transport.assert_called_once()
+
     def test_lost_receipt_reopens_without_a_repeat_or_model_call(self):
         self.prepare()
 

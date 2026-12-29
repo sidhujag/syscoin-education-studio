@@ -15,8 +15,9 @@ from .agent_store import digest, encode, identifier, text
 
 
 def _knowledge_key(entries):
+    from . import agent_shared
     return next((item["key"] for item in entries if isinstance(item,dict)
-                 and item.get("public_guides") is True),None)
+                 and agent_shared.capability(item) == agent_shared.GUIDES),None)
 
 
 @dataclass(frozen=True)

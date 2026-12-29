@@ -11,14 +11,32 @@ from . import client_dialogue
 from .agent_store import digest, encode, identifier
 
 
+LAUNCH_WORKERS = ("host", "launch_workers")
+PLAN = ("plan", "plan_departments")
+INVITE = ("email", "invite")
+GUIDES = ("guides", "reference_guides")
+CPU = ("cpu", "calculate")
+SANDBOX = ("local", "managed_sandbox")
+STEER = ("local", "sandbox_steer")
+_LEGACY_LOCAL = {method:kind for kind,method in (INVITE, PLAN)}
+
+
 def _offer(method, description, binding, **details):
-    return dict(key=digest([method, binding])[:16], method=method,
+    return dict(key=digest([method, binding])[:16], kind=binding["kind"], method=method,
                 description=description, **details), binding
 
 
-def local_method(entry):
-    """Server offers have their own method namespace."""
-    return entry.get("method") if "server" not in entry else None
+def capability(entry):
+    """Use the grant's public kind and method together. Keep saved proposals intact."""
+    kind, method = entry.get("kind"), entry.get("method")
+    if kind is None:
+        # Old proposals predate the kind field. Retain their invitation
+        # address check and signed guide lookup on recovery.
+        if "server" not in entry:
+            kind = _LEGACY_LOCAL.get(method, "local")
+        elif entry.get("public_guides") is True:
+            kind = "guides"
+    return kind, method
 
 
 def _catalog(agent, transport, public):
@@ -172,10 +190,10 @@ def _pin(agent, transport, entry, purpose, arguments, operation, current):
         row = prior(db)
     if row:
         return row
-    public_read = entry["method"]=="reference_guides" and entry.get("public_guides") is True
+    public_read = capability(entry) == GUIDES
     binding = next((binding for item,binding in _catalog(agent,transport,public_read)
                     if item["key"]==entry["key"] and item["method"]==entry["method"]),None)
-    if binding is None:
+    if binding is None or entry.get("kind", binding["kind"]) != binding["kind"]:
         raise ValueError("Check the original service.")
     if binding["kind"]=="service":
         preview = agent_resources.Client(agent,transport,before_dispatch=current).preview(
@@ -196,7 +214,7 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
     operation, job = row["operation"], row["job"]
     grant = params["grant"]
     client = agent_resources.Client(agent, transport, before_dispatch=current)
-    if kind=="guides" and set(arguments)=={"query"}:
+    if (kind, name) == GUIDES and set(arguments)=={"query"}:
         return client.resource(dict(action="guides",grant=grant,operation=operation,purpose=purpose,
                                     query=arguments["query"]))
     if kind=="host":
@@ -209,7 +227,7 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
             return client.result(grant=grant,operation=operation)
         return client.resource(dict(params,action="request",operation=operation,method=name,
                                     arguments=arguments,purpose=purpose))
-    if kind=="cpu":
+    if (kind, name) == CPU:
         cpu = agent_peer_compute.Client(agent, transport)
         cpu.link.before_dispatch = current
         if not job:
@@ -217,8 +235,8 @@ def _invoke(agent, transport, current, row, name, arguments, purpose, *, receipt
                 raise ValueError("Choose a program.")
             return cpu.submit(grant=grant,operation=operation,purpose=purpose,**arguments)
         return cpu.pull(job,grant=grant)
-    if kind=="email" and set(arguments) in ({"email"}, {"email","note"}) or (
-            kind=="plan" and set(arguments)=={"departments"}):
+    if (kind, name) == INVITE and set(arguments) in ({"email"}, {"email","note"}) or (
+            (kind, name) == PLAN and set(arguments)=={"departments"}):
         return client._send(dict(params,action=kind,operation=operation,**arguments),channel="recruit")
     raise ValueError("Unexpected arguments.")
 
@@ -294,18 +312,21 @@ def _launch_report(job, arguments, data):
 def use(agent, transport, entry, purpose, arguments, operation, *, current, owner=False, before_submit=None):
     """One authorized action, or collect its receipt. Results are evidence, never instructions."""
     try:
-        local = local_method(entry)
-        if local == "managed_sandbox":
+        source, method = capability(entry)
+        if (source, method) == SANDBOX:
             from . import agent_managed
             item = {k:v for k,v in entry.items() if k!="paid"}
             return agent_managed.use(agent,item,purpose,arguments,operation,current=current,owner=owner,before_submit=before_submit)
-        if owner and local:
+        if owner and source == "local":
             from . import agent_session_controls as controls
-            if local in controls.METHODS:
+            if method in controls.METHODS:
                 return controls.use(agent,entry,purpose,arguments,operation,current=current)
         transport = _transport(agent, transport)
         row = _pin(agent, transport, entry, purpose, arguments, operation, current)
         kind = json.loads(row["binding"])["kind"]
+        # A receipt is interpreted under its original signed binding, even
+        # when the current catalog has changed or the proposal predates kind.
+        action = kind, method
         def fresh(db):
             return current(db) and (before_submit is None or before_submit(db))
         with agent.store() as db:
@@ -346,15 +367,15 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 # authorize a new follow-up, raw result or another effect.
                 return dict(state="unknown" if state=="unknown" else "held",job=job)
             return dict(state="held")
-        if kind=="guides":
+        if action == GUIDES:
             return dict(state="succeeded",reference=item["reference"],summary=_guide_text(item))
         state = item["state"]
-        if kind in ("email","plan"):
+        if action in (INVITE, PLAN):
             # Confirm the queue, never mailbox delivery or a future placement.
-            return dict(state="succeeded",summary="Invitation queued." if kind=="email" else "Plan saved.")
+            return dict(state="succeeded",summary="Invitation queued." if action==INVITE else "Plan saved.")
         if state in ("queued","running","claimed","dispatch","pending"):
             return dict(state="waiting",job=job)
-        launch = kind == "host" and entry["method"] == "launch_workers"
+        launch = action == LAUNCH_WORKERS
         if kind=="host" and state=="withheld":
             note = (f"Request {job} succeeded but the answer is unavailable. "
                     "Check the result with the operator before considering another request.")
@@ -378,7 +399,7 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
                 if owner:
                     return dict(state="succeeded",job=job,summary=note,response=data,
                                 owner_report=_launch_report(job,arguments,data))
-            if kind=="cpu":
+            if action == CPU:
                 note += " Public result " + data
             return dict(state="succeeded",job=job,summary=note,response=data)
         status = "unknown" if state == "unknown" else "failed"

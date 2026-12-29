@@ -27021,6 +27021,50 @@ for(const width of [320,1180])for(const mode of ["same","changed URL","same URL 
   const target=mode==="same"?link:root.locator(".task-refresh");
   assert.ok(await target.evaluate(el=>el===document.activeElement)&&after.top>=0&&after.bottom<=after.h,JSON.stringify(after));
 });
+// Native selection in an unchanged exact read-only Worklog submission.
+// No service, no private data, no mutations.
+for(const width of [320,1180])for(const mode of ["clock only","unrelated result","unrelated prepend","selected revised","selected removed","selected content changed","ambiguous identity"])test("Work passive · exact output text selection "+mode+" "+width,async t=>{
+ const {p,root,outputs,state,posts,reads}=await passiveCurrentWorklog(t,width,{evidence:true,extras:2,height:460});
+ outputs[0].body="Fictional observed result remains unchanged for the reader.";
+ await currentWorklogTick(p);
+ const selected=root.locator("article.task-update").filter({hasText:"Checked Android output"}).locator(".task-copy");
+ await selected.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const geo=await selected.evaluate(el=>{
+   const node=el.firstChild,r=document.createRange();r.setStart(node,0);r.setEnd(node,"Fictional".length);
+   const b=r.getBoundingClientRect();return {x:(b.left+b.right)/2,y:(b.top+b.bottom)/2,hit:el.contains(document.elementFromPoint((b.left+b.right)/2,(b.top+b.bottom)/2))};
+ });
+ assert.ok(geo.hit,JSON.stringify(geo));
+ await p.mouse.dblclick(geo.x,geo.y);
+ const old=await selected.elementHandle(),before=await selected.evaluate(el=>{
+    const s=getSelection();return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),active:document.activeElement.id,scroll:scrollY};
+ });
+ assert.ok(before.owned&&before.text==="Fictional",JSON.stringify(before));
+ const count=reads.filter(op=>op==="worklog").length;
+ if(mode==="clock only")state.now+=10;
+ else if(mode==="unrelated result")outputs[1].body="Different result, exact unrelated evidence changed.";
+ else if(mode==="unrelated prepend")outputs.unshift({id:99,version:1,title:"New independent output",name:"Sam",body:"Other evidence was added.",checks:0,uses:0});
+ else if(mode==="selected content changed")outputs[0].body="Different displayed text on the original output.";
+ else if(mode==="ambiguous identity")outputs.unshift({...outputs[0]});
+ else if(mode==="selected revised"){outputs[0].version++;outputs[0].body="Revised original result.";}
+ else outputs.shift();
+ await currentWorklogTick(p);
+ const after=await old.evaluate(el=>{const s=getSelection();return {text:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),connected:el.isConnected,active:document.activeElement.id,scroll:scrollY};});
+ console.log("WORK_SELECTION",JSON.stringify({width,mode,before,after}));
+ assert.equal(reads.filter(op=>op==="worklog").length,count+1);assert.deepEqual(posts,[]);
+ if(mode==="clock only")assert.ok(after.text===before.text&&after.owned&&after.connected);
+ if(mode==="unrelated result"){
+   await root.getByText("Different result, exact unrelated evidence changed.",{exact:true}).waitFor();
+   assert.ok(after.text===before.text&&after.owned&&after.connected,JSON.stringify({before,after}));
+ }
+ if(mode==="unrelated prepend"){
+   await root.getByText("New independent output",{exact:true}).waitFor();
+   assert.ok(after.text===before.text&&after.owned&&after.connected,JSON.stringify({before,after}));
+ }
+ if(["selected revised","selected removed","selected content changed","ambiguous identity"].includes(mode)){
+   assert.equal(after.text,"");assert.equal(after.connected,false);
+ }
+});
+
 for(const width of [320,1180])test("Work passive · keyboard-entered Worklog title focus survives passive evidence update at "+width,async t=>{
   const {p,root,outputs,posts}=await passiveCurrentWorklog(t,width,{evidence:true}),title=root.locator(".task-title");
   assert.ok(await title.evaluate(el=>el===document.activeElement),await p.evaluate(()=>document.activeElement.tagName));
@@ -49393,6 +49437,90 @@ for (const width of [320,1180])for(const mode of ["focus","selection","adjacent 
       assert.ok(await study.evaluate(e=>e!==window.agent2StudyReader&&!window.agent2StudyReader.isConnected),
         "Interactive Study row must remain fresh rather than being reused");
       assert.match(await study.textContent(),/Updated hypothesis/);
+    }
+  }
+});
+
+for(const width of [320,1180])for(const mode of ["adjacent card","reordered","roster changed","separate report","current changed","withdrawn"])
+test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
+  const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.briefing=true;
+  await p.setViewportSize({width,height:420});await pauseBeforeOpen(p,2);
+  const project={id:7,category:"Project",lead_id:"eng",title:"Earlier public notes",status:"active",updated_at:now,revision:3};
+  const adjacent={id:8,category:"Project",lead_id:"dev-1",title:"Adjacent release progress",status:"active",updated_at:now,revision:4};
+  let source="Distinct educational reference notes stay readable.";
+  const owner_wait={open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,
+    history:[{id:9,status:"answered",route:"direct",title:"Earlier decision",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+  let detailLoads=0,boardLoads=0,heldGate;
+  handlers.briefing=(_a,_b,_c,q)=>{
+    if(q.has("item")){
+      assert.equal(q.get("item"),"project:7");detailLoads++;
+      return {...project,body:source,latest:"An independent update.",blocker:"Still waiting on layout.",manager_id:"coordinator",
+        ...(mode==="roster changed"?{reconfirmation:{stage:"submit",actor:"dev-1",notice:"Credit needs an explicit submission.",
+          draft:"Check the original work receipt."}}:{})};
+    }
+    boardLoads++;
+    if(heldGate)return heldGate();
+    return {items:[project,adjacent],threads:[],retired:[],owner_wait};
+  };
+  await open("/#activity");const card=p.locator('#initiatives [data-key="Project-7"]'),detail=card.locator("details"),
+    summary=detail.locator("summary");await summary.press("Enter");
+  const passage=detail.getByText(source,{exact:true});await passage.waitFor();
+  assert.equal(detailLoads,1);
+  if(mode==="roster changed")await card.getByRole("button",{name:"Draft resubmission request"}).waitFor();
+  const initialBoard=boardLoads;
+  const started=Promise.withResolvers(),held=Promise.withResolvers();
+  heldGate=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve({items:[project,adjacent],threads:[],retired:[],owner_wait}));
+  if(mode!=="roster changed"){await p.clock.fastForward(31000);await started.promise;}
+  // The legitimate user makes a current native selection. For the roster
+  // change it exists before the passive snapshot; otherwise the read is held.
+  await passage.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const word=await passage.evaluate(e=>{const r=document.createRange();r.setStart(e.firstChild,0);r.setEnd(e.firstChild,8);return r.getBoundingClientRect().toJSON();});
+  assert.ok(word.width>0&&word.top>=0&&word.bottom<=420,JSON.stringify(word));
+  await p.mouse.dblclick(word.left+word.width/2,word.top+word.height/2);
+  const selected=await passage.evaluate(e=>{const s=getSelection();window.agent2WorkPassage=e;window.agent2WorkDetail=e.closest("details");
+    return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),scrollY};});
+  assert.ok(selected.owns&&selected.text.includes("Distinct"),JSON.stringify(selected));
+  if(mode==="roster changed"){
+    const snapshot=handlers.snapshot;
+    handlers.snapshot=()=>{const data=snapshot();return {...data,members:data.members.filter(m=>m.id!=="dev-1")
+      .map(m=>m.id==="eng"?{...m,name:"Sam North"}:m)};};
+    await p.clock.fastForward(31000);await started.promise;
+  }
+  let current={items:[project,adjacent],threads:[],retired:[],owner_wait};
+  if(["adjacent card","reordered","roster changed"].includes(mode)){
+    adjacent.title="Updated adjacent release progress";adjacent.revision++;
+    if(mode==="reordered")current={...current,items:[adjacent,project]};
+  }else if(mode==="current changed"){
+    project.revision++;project.title="Updated current notes";source="Current replacement evidence.";
+  }else if(mode==="withdrawn"){
+    project.held_fields=["body"];source="";
+  }else{
+    owner_wait.answered_30d=2;owner_wait.history[0].title="Updated independent decision";
+  }
+  held.resolve(current);heldGate=null;
+  if(["adjacent card","reordered","roster changed"].includes(mode))await p.getByText("Updated adjacent release progress",{exact:true}).waitFor();
+  else if(mode==="current changed")await card.getByText(source,{exact:true}).waitFor();
+  else if(mode==="withdrawn"){
+    await passage.waitFor({state:"detached"});
+    await detail.getByText("An independent update.",{exact:true}).waitFor();
+  }else await p.waitForFunction(()=>document.querySelector("#owner-wait").textContent.includes("2 answered"));
+  const currentPassage=detail.getByText(source||"An independent update.",{exact:true});
+  const after=await currentPassage.evaluate(el=>{const s=getSelection();return {same:el===window.agent2WorkPassage,
+    detailSame:el.closest("details")===window.agent2WorkDetail,open:el.closest("details").open,
+    selected:s.toString(),owns:el.contains(s.anchorNode)&&el.contains(s.focusNode),scrollY,
+    text:el.textContent};});
+  console.log("AGENT2_WORK_BRIEF",JSON.stringify({width,mode,selected,after,detailLoads,boardLoads:boardLoads-initialBoard}));
+  assert.equal(boardLoads-initialBoard,1);assert.deepEqual(posts,[]);
+  if(mode==="current changed"||mode==="withdrawn"){
+    assert.equal(detailLoads,2);assert.ok(!after.same&&!after.detailSame&&after.open&&!after.selected.includes("Distinct"));
+  }else{
+    assert.equal(detailLoads,1);assert.ok(after.same&&after.detailSame&&after.open);
+    assert.ok(after.owns&&after.selected===selected.text,"Unchanged, selected brief must retain native text selection");
+    if(mode==="reordered")assert.deepEqual(await p.locator("#initiatives > article").evaluateAll(rows=>rows.map(row=>row.dataset.key)),["Project-8","Project-7"]);
+    if(mode==="roster changed"){
+      assert.match(await card.textContent(),/Sam North/);
+      assert.equal(await card.getByRole("button",{name:"Draft resubmission request"}).count(),0);
+      assert.equal(await card.getByRole("button",{name:"Ask lead"}).count(),1);
     }
   }
 });

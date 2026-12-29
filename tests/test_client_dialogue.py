@@ -6,7 +6,7 @@ from unittest import TestCase
 
 from studio import client_dialogue as client, org_arrival_context, org_arrival_mail
 from studio import org_chat, org_conversation, org_delivery, org_meet_history, org_meet_memory
-from studio import org_peer_dialogue, org_personal, org_store, org_worklog
+from studio import org_peer_dialogue, org_store, org_worklog
 
 
 class Dialogue(TestCase):
@@ -38,7 +38,7 @@ assert client.mail_text("See Project #7; ask name@example.test.", 1200)
                 (org_meet_memory._DOMAIN, client._DOMAIN), (org_meet_memory._SOURCE_FILE, client._SOURCE_FILE),
                 (org_meet_memory.safe_body, client.safe_body), (org_meet_history._PRIVATE, client._HISTORY_PRIVATE),
                 (org_meet_history._safe, client._safe),
-                (org_personal._text, client.account_label), (org_conversation.confidential, client.confidential),
+                (org_conversation.confidential, client.confidential),
                 (org_peer_dialogue._TECHNICAL, client._TECHNICAL),
                 (org_peer_dialogue.reference_confidential, client.reference_confidential),
                 (org_worklog._KEY, client._KEY), (org_worklog._parse, client.task_key),

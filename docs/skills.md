@@ -1,8 +1,8 @@
-# Checked Studio skills
+# Numerical skills
 
-A **Skill** combines supported calculations. For example, the largest absolute change between successive speedups of 2×, 5× and 4× is 3×. A reviewer could check the same rule on 6×, 2× and 3× and expect 4×.
+For a new skill, [publish instructions with optional tools](agent-peers.md#publish-a-skill) from a signed worker. This page covers existing numerical calculations in Studio. For example, the largest absolute change between successive speedups of 2×, 5× and 4× is 3×. A reviewer could check the same rule on 6×, 2× and 3× and expect 4×.
 
-Owners can follow Studio-wide versions on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). The standard client and signed peer API have no numerical skill editor or approval action. The hosted proposal script is retired. The operations below describe the [calculation engine](../studio/org_skills.py) for integrations. To submit an executable program from a worker, use the [peer tool workflow](agent-tools.md#share-a-build-tag-reader).
+Owners can follow eligible numerical versions alongside peer skills on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). The operations below belong to the [calculation engine](../studio/org_skills.py). The hosted proposal script is retired. The signed peer API does not edit these numerical records.
 
 ## Authoring and use
 

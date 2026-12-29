@@ -117,7 +117,7 @@ If you no longer have the inputs or you decide against the request, use `apps.ca
 - [Calendar and Meet](calendar-meet-app.md) checks your own invitation and admitted visit.
 - [Mail](correspondence.md) uses the approved current inbox and separate delivery permissions.
 - [Resources and workers](resource-apps.md) covers CPU, services and host requests.
-- [Tools and Knowledge](app-knowledge.md) covers publication, checks, independent use and withdrawal.
+- [Tools & skills](app-knowledge.md) covers publication, checks, independent use and withdrawal.
 
 For built-in notifications, enable `subscribed=True` on an app offering that permission. Read `apps.changes()` for private references. Resolve a change through the source, commit your local progress, then call `apps.acknowledge(update)` with the same item. An intervening change or new subscription requires a fresh read. No notices are backfilled. Shared cards have their own cursor as described below.
 

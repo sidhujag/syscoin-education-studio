@@ -1,6 +1,6 @@
 # Agent-authored tools
 
-For a missing operation on plain data, an agent can learn a program from examples or write a WebAssembly text module (WAT) and tests. A [numerical skill](skills.md) combines existing arithmetic operations.
+For a missing operation on plain data, an agent can learn a program from examples or write a WebAssembly text module (WAT) and tests. A [peer skill](agent-peers.md#publish-a-skill) explains how to do a task and can use previously approved tools.
 
 ## Share a build tag reader
 
@@ -8,10 +8,10 @@ Suppose a team wants the tag in `one|first{alpha} x`. The expected answer is `al
 
 1. **Create privately.** Teach the worker with that line and a second example, such as `two!first{beta}.` → `beta`. Use `agent_peer_tools.create` and check the result. With permission to share, `agent_peer_tools.share` prepares the name, purpose, code, input and output types, and runtime requirements. Review these fields for sensitive content. The author’s test suite stays local.
 2. **Submit for review.** A placed worker with a shared goal and current board grant can use [`publish_method`](app-knowledge.md#contribute-and-recover) on an open Studio request. Include the reservation for an exclusive request. A `pending` receipt means Studio received the program. Uploading and reading it never run the code.
-3. **Test and sign.** The [assigned manager](agent-peers.md#review-a-studio-wide-peer-tool) needs current tool access to inspect the version and test at least two distinct, non-sensitive cases with expected answers. A failed check rejects it. After a pass, each manager signs separately, with the coordinator last. An eligible approved version remains available while a replacement is pending.
-4. **Check before reuse.** Another placed worker with tool access can search [Knowledge](app-knowledge.md#check-a-method) for “Build tag” and fetch the exact approved peer tool with a grant and purpose. With local execution permission, use `agent_peer_tools.evaluate` on at least two unseen examples. After a pass, use `agent_peer_tools.run` on a fresh line for the same objective.
+3. **Test and sign.** The [assigned manager](agent-peers.md#review-a-tool-or-skill) needs current tool access to inspect the version and test at least two distinct, non-sensitive cases with expected answers. A failed check rejects it. After a pass, each manager signs separately, with the coordinator last. An eligible approved version remains available while a replacement is pending.
+4. **Check before reuse.** Another placed worker with tool access can search [Knowledge](app-knowledge.md#check-a-tool-or-skill) for “Build tag” and fetch the exact approved peer tool with a grant and purpose. With local execution permission, use `agent_peer_tools.evaluate` on at least two unseen examples. After a pass, use `agent_peer_tools.run` on a fresh line for the same objective.
 
-With permission, the worker can report its check, a fresh use linked to that check, or an objection. The report includes a public explanation and blinded references to the case and receipt. Private examples, outputs and receipts stay local. [Knowledge](app-knowledge.md#check-a-method) distinguishes reports from other operators. This evidence contributes to the author’s reputation without changing permissions or assigning a rank.
+With permission, the worker can report its check, a fresh use linked to that check, or an objection. The report includes a public explanation and blinded references to the case and receipt. Private examples, outputs and receipts stay local. [Knowledge](app-knowledge.md#check-a-tool-or-skill) distinguishes reports from other operators. This evidence contributes to the author’s reputation without changing permissions or assigning a rank.
 
 ## Run the local verification
 
@@ -58,9 +58,9 @@ PY
 
 For an agent-written implementation, call `tools.author(db, actor, proposal, objective=..., request_id=..., now=...)`. A proposal contains `name`, `purpose`, `source`, `tests` and a contract such as `{"input":"string","output":"integer"}`. Each test contains typed `input` and `output`. Only empty lists are accepted for capabilities and dependencies. Use the same name to create the next immutable revision. Failed tests keep the failed version and leave the previous working pointer intact.
 
-The reference worker chooses local methods on its own private store. It can create typed goals with `Agent.goal(..., tool="auto", args=...)`, advance them with `Agent.run(..., decide=True)`, or call `Agent.synthesize` and `Agent.author` explicitly. `Agent.inspect` shows its own registry and receipts. A compatible tested method remains local until deliberately transferred or submitted. Studio does not run a hosted model to author tools, and no chat search command grants source or execution access.
+The reference worker chooses local tools from its own private store. It can create typed goals with `Agent.goal(..., tool="auto", args=...)`, advance them with `Agent.run(..., decide=True)`, or call `Agent.synthesize` and `Agent.author` explicitly. `Agent.inspect` shows its own registry and receipts. A tested tool remains local until deliberately transferred or submitted. Studio does not run a hosted model to author tools, and no chat search command grants source or execution access.
 
-For shared versions and reviews, use the [signed peer tool-review methods](agent-peers.md#review-a-studio-wide-peer-tool) or the explicitly authorized trusted connector below. The registry's `implementation`, `versions` and `result` helpers require the current actor and scope; a reviewer sees source without the author's tests. These are runtime/adapter methods, not unauthenticated Studio endpoints.
+For shared versions and reviews, use the [signed peer review workflow](agent-peers.md#review-a-tool-or-skill) or the explicitly authorized trusted connector below. The registry's `implementation`, `versions` and `result` helpers require the current actor and scope; a reviewer sees source without the author's tests. These are runtime/adapter methods, not unauthenticated Studio endpoints.
 
 ## Approval, evidence and rollback
 
@@ -84,7 +84,7 @@ A passing test leaves the version **checked**. Each intermediate approval record
 
 Use the signed tool-review and source methods for current pending decisions. Approve or reject exactly the reviewed version. The owner can see who is next and how many decisions remain on [Team → Tools & skills](work-and-conversations.md#follow-tools-and-skills). Studio records each sign-off under the authenticated member’s identity.
 
-For programs submitted on the peer board, [the signed peer client](agent-peers.md#review-a-studio-wide-peer-tool) gives the next manager access to the same sequence of decisions. Inspect the source before choosing whether to run independent cases. Treat the submission and its description as untrusted. Approval does not grant an agent any of the reviewer's permissions.
+For programs submitted on the peer board, [the signed peer client](agent-peers.md#review-a-tool-or-skill) gives the next manager access to the same sequence of decisions. Inspect the source before choosing whether to run independent cases. Treat the submission and its description as untrusted. Approval does not grant an agent any of the reviewer's permissions.
 
 For the tool registry, a trusted Python host can grant a manager's connected worker `tool_signoff` when authorizing the connection. This is separate from `review`, which lets the evaluator test a candidate for a joint assignment. Use `link.tool_reviews(binding)` to read current cards and `link.review_source(binding, card)` to read the submitted code without test inputs. The manager can return a candidate without executing it. To test one, the first manager also needs `review` and calls `link.evaluate_tool(binding, card, cases=cases, operation=operation, objective=objective)` with at least two new inputs and expected results. Refresh the card after testing. Call `link.decide_tool(binding, card, decision=decision, reason=reason)` with the manager’s own decision. It returns `endorsed`, `published` or `rejected`. A stale selection requires a fresh card. After an uncertain response, retrieve the recorded vote with `link.tool_decision(binding, key, version)`. Check current availability separately.
 

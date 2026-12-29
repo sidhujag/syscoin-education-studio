@@ -39195,12 +39195,18 @@ async function teamToolsDesk(t,width){
   const reviews=action("tool_reviews-toggle"),published=action("approved_tools-toggle");
   const details=entry=>row(entry).getByRole("button",{name:/^View details/});
   const lookups=[],releases=[pending,checked,approved];
-  const record=entry=>({key:entry.key,kind:"tool",skill:entry.kind==="skill",title:entry.title,version:entry.version,
-    scope:"Studio",author:entry.author,byline:data.names[entry.author],timestamp:entry.updated,
-    status:entry.state==="approved"?"checked":"untested",body:"Evidence for "+entry.key,
-    checks:entry.checks??0,uses:entry.uses??0,evidence:[]});
+  const record=entry=>({key:entry.key,release:entry.key,state:entry.state,kind:"tool",skill:entry.kind==="skill",
+    title:entry.title,version:entry.version,scope:"Studio",author:entry.author,byline:data.names[entry.author],
+    reviewer:entry.reviewer,reviewer_name:data.names[entry.reviewer],reviews_left:entry.reviews_left,
+    citation:entry.state==="approved"?entry.key+" · "+entry.title:"",timestamp:entry.updated,
+    status:entry.state!=="approved"?"untested":entry.runs!=null?"reference":"checked",body:"Evidence for "+entry.key,
+    runs:entry.runs,reusers:entry.reusers,checks:entry.checks??0,uses:entry.uses??0,evidence:[]});
   f.handlers.knowledge=(_m,_b,_j,q)=>{
-    if(!q.has("item"))return {items:releases.map(record),before:"",total:releases.length,disputed:0};
+    if(!q.has("item")){
+      // A review is available to the owner by exact key only.
+      const items=releases.filter(entry=>entry.state==="approved").map(record);
+      return {items,before:"",total:items.length,disputed:0};
+    }
     const key=q.get("item");lookups.push(key);
     const entry=releases.find(entry=>entry.key===key);
     return entry?{item:record(entry)}:{status:404,error:"Unavailable"};
@@ -39221,7 +39227,7 @@ async function teamToolsDesk(t,width){
     await p.locator("#knowledge-detail").getByText(record(entry).body,{exact:true}).waitFor();
     assert.equal(lookups.at(-1),entry.key);
     assert.ok(!await p.locator("#detail").isVisible());
-    await back(entry,true);
+    await back(entry,entry.state==="approved");
   };
   await pauseBeforeOpen(p,2);
   return {...f,tools,action,row,reviews,published,pending,checked,approved,author,details,lookups,releases,inspect,back};

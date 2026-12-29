@@ -195,20 +195,6 @@ def context_current(db,call,reference,message,now):
             and _exposure_unchanged(db,dict(call=call,reference=reference),message,now))
 
 
-def offer(db,actor,now,sources,info):
-    """Let the text answer know which messages the current voice session got."""
-    if not sources or not _installed(db):
-        return
-    rows=db.execute("""SELECT message FROM org_meet_chat WHERE reference=%s
-        AND message IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb)) ORDER BY message""",
-        (info["reference"],store.compact(sources)))
-    items=[dict(id=r[0],member_id="owner") for r in rows]
-    if items:
-        annotate(db,now,actor,items)
-        info["live_messages"]=[dict(id=m["id"],delivery=m["meet_delivery"]) for m in items
-                               if "meet_delivery" in m]
-
-
 def _stamp(db, row, now, anchor):
     grant=org_peer_access.Scope(db,now,row["member_id"]).grant
     return digest([row["call"],row["reference"],row["body"],grant,anchor])

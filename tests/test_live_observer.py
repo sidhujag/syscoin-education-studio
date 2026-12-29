@@ -95,7 +95,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
                              (self.grant.ticket,digest("s1"),state))
             self.assertEqual(agent_live._revoked(db,db.execute("SELECT * FROM agent_live_calls").fetchone()),revoked)
             rows=db.execute("SELECT role,body FROM agent_private_captions ORDER BY rowid")
-            self.assertEqual(list(map(tuple,rows)),[("user","Question")]+([] if revoked else [("draft","Answer")]))
+            self.assertEqual(list(map(tuple,rows)),[("user","Question"),("draft","Answer")])
 
     async def test_ordinary(self):
         await self.finish(lambda reply:None,[10],closed=True)

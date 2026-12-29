@@ -187,13 +187,15 @@ class CallMemory(IsolatedAsyncioTestCase):
                 self.assertEqual(len(extra),int(revoked))
                 self.assertTrue(any(e["type"]=="session.closed" for e in sent))
                 if revoked:
-                    # A delayed writer cannot put the withdrawn draft back.
+                    # A delayed replay of admitted output must stay idempotent.
                     grant.remember_captions(sid,[vars(output)],admitted=True)
+                    with self.assertRaises(ValueError):
+                        grant.remember_captions(sid,[dict(vars(output),event_id="late")])
                 with self.agent.store() as db:
                     self.assertEqual(tuple(db.execute("SELECT state,seconds,final FROM agent_live_calls WHERE ticket=?",(grant.ticket,)).fetchone()),("ended",3,1))
                     self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(grant.ticket,)).fetchone()[0],"unknown" if revoked else "closed")
                     rows=db.execute("SELECT role,body FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(grant.ticket,))
-                    expected=[("user",speech.delta)]+([] if revoked else [("draft",output.delta)])
+                    expected=[("user",speech.delta),("draft",output.delta)]
                     self.assertEqual([tuple(r) for r in rows],expected)
                 self.assertNotIn(speech.delta,str(self.f.f.sent))
                 self.assertNotIn(output.delta,str(self.f.f.sent))

@@ -250,10 +250,10 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await self.hangup()
         await asyncio.wait_for(self.runner,4)
 
-    def text_turn(self,check):
+    def text_turn(self,check,*,route=None):
         from studio import agent_arrival_mail
         self.catch()
-        route=self.live_fixture.cfg.live_route
+        route=route or self.live_fixture.cfg.live_route
         self.agent.prefer(route)
         def transport(packet): return self.exchange(packet)
         transport.studio_origin=self.hiring.send.studio_origin
@@ -383,7 +383,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
             # Query the exact original source after its admission expiry,
             # without changing the live external session or other receipts.
             db.execute("UPDATE agent_live_calls SET expires=? WHERE ticket=?",(self.live_fixture.now,self.grant.ticket))
-            self.assertIsNone(agent_recall.record_pin(db,output,self.agent))
+            self.assertFalse(self.grant.current(db))
+            self.assertEqual(agent_recall.record_pin(db,output,self.agent),pin)
             self.assertTrue(agent_recall.record_pin(db,source,self.agent))
             db.execute("UPDATE agent_live_calls SET expires=? WHERE ticket=?",(expiry,self.grant.ticket))
         self.assertNotIn(CONTEXT_ECHO,str(self.agent.history("Maple")))
@@ -434,7 +435,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
         source=self.speech(USER)
         await self.provider.draft()
         await until(self.draft,duration=6)
-        self.assertIsNotNone(self.draft())
+        output=self.draft()
+        self.assertIsNotNone(output)
         for attempt in range(3):
             try:
                 decision=agent_arrival.voice(self.agent,self.hiring.send,enabled=False)
@@ -443,19 +445,25 @@ class ActorAudio(IsolatedAsyncioTestCase):
                 if attempt==2: raise
                 await asyncio.sleep(.05)
         self.assertFalse(decision["enabled"])
-        self.assertIsNone(self.draft())  # Exact local withdrawal fences active output immediately.
+        self.assertFalse(self.grant.current())
+        self.assertEqual(self.draft(),output)
         # This is the same local signer, which has now received an exact
         # acknowledged withdrawal. It must fence capture before heartbeat.
         await self.provider.transcript("after-revoke","Alder late unqualified speech.")
+        await self.provider.incoming.put(NS(type="session.output_transcript.delta",event_id="late-output",
+            start_ms=500,end_ms=625,delta="Alder late unqualified output."))
         async with asyncio.timeout(8):
             while self.provider.close_count==0:
                 await asyncio.sleep(.02)
         await self.browser.close()
         await asyncio.wait_for(self.runner,4)
         with self.agent.store() as db:
-            self.assertEqual([tuple(row) for row in db.execute("SELECT event FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,))],[("before-revoke",)])
+            rows=db.execute("SELECT event FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(self.grant.ticket,))
+            self.assertEqual([row[0] for row in rows],["before-revoke","spoken-output"])
         self.assertEqual(self.speech(USER),source)
+        self.assertEqual(self.draft(),output)
         self.assertNotIn("Alder late unqualified speech.",str(self.agent.history("Alder")))
+        self.assertNotIn("Alder late unqualified output.",str(self.agent.history("Alder")))
         self.assertEqual(self.calls,1)
 
     async def test_known_local_pause_cannot_capture_later_input(self):
@@ -1016,6 +1024,69 @@ class ActorAudio(IsolatedAsyncioTestCase):
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
 class PostgresActorAudio(ActorAudio):
+    def test_hard_stop_without_a_terminal_keeps_speech_for_the_next_dm(self):
+        self.check_saved_speech(withdraw=False)
+
+    def test_voice_withdrawal_after_unknown_close_keeps_speech_for_the_next_dm(self):
+        self.check_saved_speech(withdraw=True)
+
+    def check_saved_speech(self,*,withdraw):
+        from tests.test_agent_anam_transport import cold_renderer
+        from studio import agent_recall
+        worker=self.live_fixture
+        grant=worker.reserve()
+        grant.dispatch()
+        grant.settle({"session_id":SID},final=False)
+        grant.begin_observer(SID)
+        heard=dict(type="session.input_transcript.delta",event_id="in",start_ms=10,end_ms=50,delta=USER)
+        draft=dict(type="session.output_transcript.delta",event_id="out",start_ms=100,end_ms=340,delta=HEARD)
+        grant.remember_captions(SID,[heard,draft])
+        ids=[self.speech(USER),self.draft()]
+        def pins():
+            with self.agent.store() as db:
+                return [agent_recall.record_pin(db,key,self.agent) for key in ids]
+        original=pins()
+        self.assertTrue(all(original))
+        worker.outside(grant.ticket,remote=SID)
+        if withdraw:
+            # Accounting still has an open call when the owner disables voice.
+            grant.end_observer(SID,closed=False)
+            self.assertFalse(agent_arrival.voice(self.agent,self.hiring.send,enabled=False)["enabled"])
+            self.assertEqual(pins(),original)
+            self.assertTrue(agent_arrival.voice(self.agent,self.hiring.send,enabled=True)["enabled"])
+            self.assertFalse(grant.current())
+            self.assertEqual(pins(),original)
+        # A stopped worker may never record a terminal or run observer cleanup.
+        worker.now=grant._record["expires"]+agent_live._GRACE+1
+        with self.assertRaises(ValueError):
+            grant.remember_captions(SID,[dict(draft,event_id="new")])
+        self.enterContext(patch.dict(os.environ,{key:"" for key in live_fixture.accounts.NAMES}))
+        cold_renderer(self,worker,grant._record["member"])
+        self.agent=worker.agent
+        self.assertEqual(worker.rows()[0]["state"],"open")
+        self.assertEqual(pins(),original)
+        self.assertEqual(agent_live.reconcile(self.agent,self.hiring.send),1)
+        self.assertEqual(pins(),original)
+        route="llama:local"
+        with self.agent.store(write=True) as db:
+            self.assertFalse(agent_live.funding(db,self.agent,worker.cfg))
+            call=db.execute("""SELECT c.state,c.seconds,c.final,d.state FROM agent_live_calls c
+                JOIN agent_direct_observers d ON d.ticket=c.ticket WHERE c.ticket=?""",(grant.ticket,)).fetchone()
+            self.assertEqual(tuple(call),("ended",None,0,"unknown" if withdraw else "attached"))
+            self.assertEqual([r[0] for r in db.execute("SELECT dispatches FROM agent_model_runs")],[1])
+            agent_inference.grant(db,self.agent.actor,route=route,payer="local",private=True)
+        self.assertFalse(any(packet["action"]=="deliver" for packet in self.hiring.sent))
+        event=self.owner("What were you saying when we got cut off?")
+        def check(visible,recent):
+            items=[r for r in recent if r["source"]=="studio_calls"]
+            self.assertEqual([r["id"] for r in items],ids)
+            self.assertEqual([(r["text"],r["direction"],r["speech"]) for r in items],
+                [(USER,"incoming","fragment"),(HEARD,"outgoing","playback_unconfirmed")])
+        self.assertEqual(self.text_turn(check,route=route),event)
+        self.assertFalse(any(text in str(self.hiring.sent) for text in (USER,HEARD)))
+        self.agent.consume_observations([ids[1]],retain=False)
+        self.assertEqual(pins(),[original[0],None])
+
     async def test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal(self):
         await self.check_queued_withdrawal(supersede=False)
 

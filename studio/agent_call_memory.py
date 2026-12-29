@@ -61,15 +61,12 @@ def end_direct(db,record,session,*,closed):
     changed=db.execute("""UPDATE agent_direct_observers SET state=? WHERE ticket=? AND session=? AND state='attached'""",
                ("closed" if closed else "unknown",record["ticket"],digest(session))).rowcount
     if changed and not closed and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_private_captions'").fetchone():
-        # A missing receipt leaves already observed speech intact. Forwarded
-        # meeting context still needs a qualified close, and withdrawal wins.
-        from . import agent_live
-        drafts="" if agent_live._revoked(db,call) else f" OR role IN {OUTPUT_ROLES}"
-        db.execute(f"""DELETE FROM agent_private_captions WHERE ticket=? AND NOT
-            (role IN ('user_complete','user_partial') OR (role='user' AND end>start){drafts})""",(record["ticket"],))
+        # Only forwarded meeting context still needs a qualified close.
+        db.execute("DELETE FROM agent_private_captions WHERE ticket=? AND role='context'",(record["ticket"],))
 
 
 def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=None):
+    from . import agent_live
     channel=record["channel"]
     if channel not in _CHANNELS or not isinstance(events,list) or len(events)>16:
         raise ValueError("Check the original local call.")
@@ -81,7 +78,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             or call["channel"]!=channel
             or not (client_live.rendered_id(call["model"]) or call["model"]==client_live.MODEL)
             or (channel=="Studio call" or observer) and not direct
-            or late and not admitted
+            or not admitted and (late or now>=call["expires"] or agent_live._revoked(db,call))
             or call["state"] not in ("open","ended")):
         raise ValueError("Check the original local call receipt.")
     db.execute("""CREATE TABLE IF NOT EXISTS agent_private_captions(
@@ -92,8 +89,6 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
     if observed_times is not None and (not admitted or len(observed_times)!=len(events)
             or any(type(t) is not int or t<0 for t in observed_times)):
         raise ValueError("Check the original local capture times.")
-    from . import agent_live
-    revoked=agent_live._revoked(db,call)
     for event,observed in zip(events,observed_times if observed_times is not None else [now]*len(events)):
         kind=event.get("type")
         forwarded=kind==MEET_TEXT and channel=="Meet"
@@ -113,8 +108,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             raise ValueError("Renderer stream fragments have no provider timing.")
         if kind=="session.input_transcript.delta" and start==end:
             continue  # A zero-duration native provider echo is not received audio.
-        role="context" if forwarded else _ROLES[kind]
-        if (late and forwarded) or (revoked and role in OUTPUT_ROLES):
+        if late and forwarded:
             continue
         try:
             body=text(event["delta"],2000 if forwarded else 8192)
@@ -127,7 +121,7 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
         # provider caption IDs and forwarded client event IDs cannot collide.
         if forwarded:
             event_id="text:"+event_id
-        values=(scope(record),role,start,end,body)
+        values=(scope(record),"context" if forwarded else _ROLES[kind],start,end,body)
         if _has_dispositions(db) and (prior:=db.execute(
                 "SELECT stamp,retained FROM agent_caption_dispositions WHERE ticket=? AND event=?",
                 (record["ticket"],event_id)).fetchone()) and not prior["retained"]:
@@ -199,21 +193,15 @@ def _receipt_filter(db):
     received="(o.role IN ('user_complete','user_partial') OR (o.role='user' AND o.end>o.start))"
     valid=" AND (o.role!='user' OR o.end>o.start)"
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_direct_observers'").fetchone():
-        observed="EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session)"
-        closed="EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket AND d.session=c.session AND d.state='closed')"
-        # A missing terminal changes neither the words nor their playback status.
-        from . import agent_live
-        now=int(agent_live.time.time())
-        drafts=f"""(o.role IN {OUTPUT_ROLES} AND EXISTS (SELECT 1 FROM agent_direct_observers d
+        # A worker can stop before writing a terminal. Expiry and voice
+        # withdrawal govern new captures, not the agent's existing speech.
+        observed=f"""EXISTS (SELECT 1 FROM agent_direct_observers d
             WHERE d.ticket=c.ticket AND d.session=c.session AND
-              (d.state='unknown' OR (d.state='attached' AND c.expires>{now})))"""
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_live_revoked'").fetchone():
-            drafts+=" AND NOT EXISTS (SELECT 1 FROM agent_live_revoked r WHERE r.ticket=c.ticket AND r.binding=c.binding)"
-        drafts+=")"
+            ({received} OR o.role IN {OUTPUT_ROLES} OR (d.state='closed' AND c.state='ended')))"""
         # Meet rows written before local observer attachment keep their
         # previous receipt rule; no retroactive active-output authorization.
         prior_meet="(c.channel='Meet' AND NOT EXISTS (SELECT 1 FROM agent_direct_observers d WHERE d.ticket=c.ticket))"
-        return valid+f" AND (({received} AND ({prior_meet} OR {observed})) OR {drafts} OR (c.state='ended' AND ({prior_meet} OR {closed})))"
+        return valid+f" AND ({observed} OR ({prior_meet} AND ({received} OR c.state='ended')))"
     return valid+f" AND c.channel!='Studio call' AND ({received} OR c.state='ended')"
 
 

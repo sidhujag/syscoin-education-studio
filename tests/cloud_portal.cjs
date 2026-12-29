@@ -49739,6 +49739,44 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
   }
 });
 
+// A cleanup focus change can leave an earlier scrollend in flight. Arm on
+// the real Page key, require its directional motion, then sample the native
+// settled offset before allowing a held response to replace the reader.
+async function cleanupReaderPage(p,key,before){
+ const direction=key==="PageUp"?-1:1;
+ const motion=await p.evaluateHandle(({key,direction})=>{
+   const d=document.querySelector("#chat-inbox"),guard=new AbortController();
+   let start=null,end=null,version=0;
+   const options={capture:true,signal:guard.signal};
+   document.addEventListener("keydown",event=>{
+     if(event.isTrusted&&event.key===key&&d.contains(document.activeElement))start=d.scrollTop;
+   },options);
+   d.addEventListener("scroll",()=>{if(start!==null){end=null;version++;}},options);
+   d.addEventListener("scrollend",()=>{
+     if(start!==null&&(d.scrollTop-start)*direction>40)end=d.scrollTop;
+   },options);
+   return {settled:()=>end!==null&&d.scrollTop===end?{end,version}:null,clear:()=>guard.abort()};
+ },{key,direction});
+ try{
+   await p.keyboard.press(key);
+   await p.clock.runFor(400);
+   // Host timers sample real compositor motion even with the app clock paused.
+   for(let attempt=0;attempt<4;attempt++){
+     await p.waitForFunction(state=>state.settled()!==null,motion);
+     const at=await motion.evaluate(state=>state.settled());
+     await new Promise(resolve=>setTimeout(resolve,100));
+     const next=await motion.evaluate(state=>state.settled());
+     if(at&&next&&at.end===next.end&&at.version===next.version){
+       assert.ok((next.end-before)*direction>40,JSON.stringify({key,before,settled:next.end}));
+       return;
+     }
+   }
+   assert.fail("The native cleanup reader did not settle after "+key);
+ }finally{
+   await motion.evaluate(state=>state.clear());await motion.dispose();
+ }
+}
+
 for(const width of [320,1180])for(const mode of ["restored","refused","newer focus","reader scroll"])
 test("Agent2 cleanup actual keyboard restore "+mode+" "+width,async t=>{
  const {p,open,handlers,posts}=await inboxFixture(t,width);
@@ -49773,10 +49811,7 @@ test("Agent2 cleanup actual keyboard restore "+mode+" "+width,async t=>{
  }else if(mode==="reader scroll"){
    // The focused busy receipt is not a command. A deliberate native reader
    // gesture must win over its pending focus reveal.
-   await p.evaluate(()=>{const d=document.querySelector("#chat-inbox");window.cleanupSettled=false; d.addEventListener("scrollend",()=>window.cleanupSettled=true,{once:true});});
-   await p.keyboard.press(during.scroll>200?"PageUp":"PageDown");
-   await p.clock.runFor(400);
-   await p.waitForFunction(y=>Math.abs(document.querySelector("#chat-inbox").scrollTop-y)>40&&window.cleanupSettled,during.scroll);
+   await cleanupReaderPage(p,during.scroll>200?"PageUp":"PageDown",during.scroll);
  }
  const reader=await read();
  held.resolve();
@@ -49880,9 +49915,7 @@ test("Agent2 cleanup newer disclosure "+mode+" "+width,async t=>{
  });
  const before=await geometry();assert.ok(before.full&&before.hit,JSON.stringify(before));
  if(mode==="reader scroll"){
-   await p.evaluate(()=>{const d=document.querySelector("#chat-inbox");window.summarySettled=false;d.addEventListener("scrollend",()=>window.summarySettled=true,{once:true});});
-   await p.keyboard.press("PageDown");await p.clock.runFor(400);
-   await p.waitForFunction(y=>document.querySelector("#chat-inbox").scrollTop>y+40&&window.summarySettled,before.scroll);
+   await cleanupReaderPage(p,"PageDown",before.scroll);
  }
  const chosen=await geometry();
  finish.resolve();await p.waitForFunction(el=>!el.isConnected,original);

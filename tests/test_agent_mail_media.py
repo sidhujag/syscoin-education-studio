@@ -54,7 +54,7 @@ class Worker(TestCase):
         f.p.path = f.p.service.swarm.db_path = reopen_workspace(self,f.p.path)
         if hasattr(f.p.service,"pool"):
             f.p.service.pool = f.p.path.pool
-        fleet = agent_cloud.Fleet(f.fleet._pool, f.fleet._key)
+        fleet = agent_cloud.Fleet(f.fleet.directory, f.fleet._key)
         f.a = Agent(fleet.slot("agent"))
         return fleet.tick(["agent"],peers={"agent":send or f.p.exchange},mail=not tools,
                           mail_tools=tools, owner_resources=resources)["agent"]

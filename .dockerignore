@@ -1,10 +1,7 @@
-# The daemon needs only Python, its dependencies and the source catalog.
+# The daemon needs only Python and its dependencies.
 **
 !Dockerfile
 !LICENSE
 !requirements.txt
 !studio/*.py
 !scripts/setup_org_models.py
-!sources/catalog.json
-!sources/*.md
-!sources/licenses/syscoin-core.txt

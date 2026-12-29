@@ -108,7 +108,7 @@ class IndependentVoice(TestCase):
         s.swarm.org_index = SimpleNamespace(query=lambda q:None)
         self.configured = True
         s.vault = SimpleNamespace(metadata=lambda:dict(configured=self.configured, revision=1),
-                                  for_sector=Mock(return_value="test-shared-route"))
+                                  read=Mock(return_value="test-shared-route"))
         s.pool = t.path.pool
         if paired:
             self.enterContext(patch.dict(os.environ,STUDIO_LIVE_OPERATOR="synthetic"))
@@ -186,7 +186,7 @@ class IndependentVoice(TestCase):
         binding=voice.credential(self.service,PRIVATE)
         self.assertIsInstance(binding,cloud_operator_live.Binding)
         self.assertEqual((binding.actor,binding.route),(ACTOR,cloud_operator_live.WORKER))
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
 
     def test_owner_call_presence_skips_expired_history(self):
         from studio import cloud_presence, cloud_view
@@ -321,7 +321,7 @@ class IndependentVoice(TestCase):
         binding=voice.credential(self.service,PRIVATE)
         self.assertIsInstance(binding,cloud_operator_live.Binding)
         self.assertEqual((binding.actor,binding.route),(actor,cloud_operator_live.WORKER))
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
         with t.db() as db:
             self.assertEqual(db.execute("SELECT sector FROM org_calls").fetchone()[0],store.member(db,actor)["sector"])
             self.assertFalse(store.settings(db)["enabled"])
@@ -329,7 +329,7 @@ class IndependentVoice(TestCase):
         # The retired hosted admission cannot be reached through the current
         # owner action boundary. Voice's paired route grants no model work.
         self.assertEqual(cloud.Service.owner_action(self.service,"sessions",{},actor).status_code,404)
-        self.service.vault.for_sector.assert_not_called()
+        self.service.vault.read.assert_not_called()
 
     def test_private_call_and_owner_text_work_without_opening_shared_work(self):
         self.team.share(False)

@@ -1,51 +1,16 @@
 """Independent simulated readers use only local fixture inputs."""
 from tests import historical_delivery_fixture as historical_delivery
 import json
-from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 from tests import historical_brain_fixture as org_brain
-from studio import model, org_readers as readers, org_work
+from studio import org_work
 from studio import org_delivery, org_projects, org_store
 from tests import seeded_roster
 
 
 NOW = 1_800_000_000
-ACTOR = {"id": "reader-a", "rank": "staff", "sector": "community"}
-PEER = {**ACTOR, "id": "reader-b"}
-
-
-def message(key, sender, kind, body, **extra):
-    return {"id": key, "sender": sender, "kind": kind, "title": "A question", "body": body, **extra}
-
-
-def context(actor=ACTOR, **extra):
-    return {
-        "purpose": "Hidden purpose", "charter": ["Hidden charter"], "direction": "Hidden goal",
-        "project": {"status": "Hidden results"}, "staffing": {}, "analysis_language": "Hidden prompt",
-        "you": {**actor, "role": "Hidden staff title", "focus": "Hidden target", "last_at": NOW,
-                "interests": "Puzzles and football", "personality": "Likes examples",
-                "outlook": "I care about how much I need to download."},
-        "memory": [{"body": "Hidden shared lesson", "scope": "shared"},
-                   {"body": "Hidden supervisor note", "scope": "personal", "source": "Owner"},
-                   {"body": "A timestamp would help", "scope": "personal", "source": "Personal reflection"}],
-        "contacts": [{"id": "fac", "relation": "manager", "role": "Hidden position"},
-                     {"id": "peer", "relation": "peer", "name": "Hidden alias"},
-                     {"id": "other", "sector": "marketing", "relation": "peer"}],
-        "last_moves": [{"title": "Hidden updates"}], "last_read": {"items": ["Hidden team activity"]},
-        "available_readings": org_brain.READS, "reading_list": ["zksys", "thesis", "owner-note"],
-        "messages": [], **extra,
-    }
-
-
-def answer(outcome="curious", **extra):
-    return {"title": "Sample receipt", "report": "The receipt shows execution only.",
-            "signal": "waiting", "focus": "", "outlook": "I want to see a worked example.",
-            "memory": "", "revisit_minutes": 60, "messages": [], "read": "", "reference": "",
-            "deliverable": dict(kind="", title="", body="", code="", fixture="", revision_of=0),
-            "reaction": {"outcome": outcome, "why": "I could only see an execution receipt.",
-                         "question": "Which record shows settlement?", "changed": ""}, **extra}
 
 
 def start_panel(target):

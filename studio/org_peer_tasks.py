@@ -12,6 +12,7 @@ from .agent_store import digest, encode
 
 
 _ASSIGNMENT_STEPS = ("accept", "decline", "submit", "update")
+_PUBLICATION_STEPS = ("release", "withdraw")
 
 
 def lease_event(board,entry,lease,until):
@@ -65,13 +66,13 @@ def install(db):
         ON org_peer_task_events(actor,target) WHERE step='submit'""")
 
 
-def release(db, output, now):
-    """Place a reviewed delivery at publication, even if its draft predates a task update."""
+def publication_event(db, output, now, step):
+    """Order a delivery's release or withdrawal against tasks and other publications."""
     db.execute("""INSERT INTO org_peer_task_events(
             target,actor,seat,name,at,step,member,recipient,body,through,output,submission,reservation)
-        SELECT target,actor,seat,name,%s,'release','','','',
+        SELECT target,actor,seat,name,%s,%s,'','','',
                (SELECT MAX(id) FROM org_peer_entries),id,0,''
-        FROM org_peer_entries WHERE id=%s""",(now,output))
+        FROM org_peer_entries WHERE id=%s""",(now,step,output))
 
 
 def _event(row):
@@ -106,7 +107,7 @@ def attach(board, *, opportunities=None, actions=True):
             rows = scope.db.execute("""SELECT * FROM org_peer_task_events
                 WHERE target = ANY(%s::bigint[]) ORDER BY id""", (roots,))
     for row in rows:
-        if row["step"]=="release" and row["output"] not in board.records:
+        if row["step"] in _PUBLICATION_STEPS and row["output"] not in board.records:
             continue
         if row["target"] in board.records:
             board.task_log[row["target"]].append(row)
@@ -196,7 +197,14 @@ def _project(board,entry,*,actions=True):
     log, outputs = board.task_log[key], board.outputs[key]
     lease = digest(board.claims[key]) if key in board.claims else ""
     work, interests, last, curation = {}, {}, None, None
-    invitations, acceptance = {}, {}
+    invitations, acceptance, before_approval = {}, {}, {}
+    # Reports belong to the current commitment. Replay them in task order,
+    # independently of which publication is displayed or under review.
+    reports = {}
+    # A withdrawn publication was a submission until its withdrawal, which
+    # may come after a different output took its place in the same second.
+    withdrawals = {row["output"] for row in log
+                   if row["step"]=="withdraw" and scope.current(row["actor"],row["seat"])}
     receipts = board.task_receipts
 
     def touch(member, row):
@@ -204,13 +212,19 @@ def _project(board,entry,*,actions=True):
             receipts[key,member] = ("task",row["id"]) if row["id"] else ("output",row["output"])
             board.task_steps[key,member] = order, row["step"]
 
-    def retire(member):
+    def retire(member, *, superseded=False):
+        if not superseded:
+            reports.pop(member,None)
+            if member==scope.actor:
+                acceptance.clear()
         work.pop(member,None)
         if receipts is not None:
             receipts.pop((key,member),None)
             board.task_steps.pop((key,member),None)
 
     def put(member, status, row, **extra):
+        if status not in ("working","submitted") or row["step"] in ("accept","volunteer"):
+            reports.pop(member,None)
         # Revisions and replacement outputs belong to the same accepted work.
         # Only project this continuity to the current assignee, regardless
         # of the task's audience. A public commitment has the same self-work
@@ -236,14 +250,8 @@ def _project(board,entry,*,actions=True):
                 acceptance.clear()
             extra.update(acceptance)
         if status in ("working","submitted"):
-            prior=work.get(member,{})
-            # A new acceptance is a new commitment, not a continuation of a
-            # declined offer, previous submission, or different worker.
-            if row["step"] in ("accept","volunteer") or prior.get("state") not in ("working","changes","submitted"):
-                prior={}
-            progress=prior.get("progress",participation.unknown_progress())
-            source=prior.get("progress_source")
-            help_id=prior.get("help_id")
+            progress,source=reports.get(member,(participation.unknown_progress(),None))
+            help_id=work.get(member,{}).get("help_id") if row["step"]=="update" else None
             if "progress" in row.keys() and row["progress"] is not None:
                 report=json.loads(row["progress"])
                 # Repeating the same requested help doesn't create a new
@@ -251,6 +259,7 @@ def _project(board,entry,*,actions=True):
                 if participation.reported_help(report)!=participation.reported_help(progress):
                     help_id=row["id"] if participation.reported_help(report) and scope.oversees(member) else None
                 progress,source=report,dict(id=row["id"],at=row["at"])
+                reports[member]=progress,source
             extra["progress"]=progress
             if source:
                 extra["progress_source"]=source
@@ -269,21 +278,24 @@ def _project(board,entry,*,actions=True):
         actor = row["actor"]
         if "kind" in row.keys():  # Board contribution, no duplicate entry in the task log.
             cancel_transfer(actor)
-            if row["state"]=="active":
+            if row["state"]=="active" or row["state"]=="withdrawn" and row["id"] in withdrawals:
                 last = dict(id=0,target=key,actor=actor,name=row["name"],step="submit",member="",
                             at=row["created"],body=row["body"][:300],output=row["id"],submission=0)
                 put(actor,"submitted",last,contested=row["contested"],truncated=len(row["body"])>300)
                 if receipts is not None and row.get("_release_id"):
                     receipts[key,actor] = ("task",row["_release_id"])
             else:
-                retire(actor)
-                # Supersession changes the published version, not the
-                # acceptance. A withdrawal ends that continuity.
-                if actor==scope.actor and row["state"]!="superseded":
-                    acceptance.clear()
+                # Supersession retires just the publication and its review.
+                retire(actor,superseded=row["state"]=="superseded")
                 last = None
             continue
         step, member = row["step"],row["member"]
+        if step=="withdraw":
+            if work.get(actor,{}).get("output")==row["output"]:
+                retire(actor)
+                if last and last["output"]==row["output"]:
+                    last = None
+            continue
         current = scope.current(actor,row["seat"])
         # A valid acceptance ends the sender's commitment permanently. Pair it
         # with the last invitation to that exact seat before applying today's
@@ -303,11 +315,11 @@ def _project(board,entry,*,actions=True):
         if step in ("duplicate","revise"):
             # A challenge invalidates the old judgment even if the reviewer
             # later leaves. Reopening needs a fresh evaluation of the output.
-            for item in work.values():
+            for contributor, item in work.items():
                 if item["state"]=="approved":
-                    item.update(state="submitted")
-                    item.pop("reviewer",None)
-                    item.pop("review_id",None)
+                    work[contributor], position = before_approval.pop(contributor)
+                    if position:
+                        receipts[key,contributor], board.task_steps[key,contributor] = position
         if not current or member and not scope.current(member,row["recipient"]):
             continue
         if row["reservation"] and row["reservation"]!=lease:
@@ -315,17 +327,12 @@ def _project(board,entry,*,actions=True):
             # not count as current work or revive the original invitation.
             # A subsequent submission stands on its own delivery receipt.
             retire(actor)
-            if actor==scope.actor:
-                acceptance.clear()
             continue
         if step in ("question","revise","duplicate","useful","answer"):
             curation = _event(row)
         elif step=="interest":
             interests[actor] = order, row
         elif step in ("offer","transfer"):
-            if step=="transfer" and entry["audience"]!="team":
-                work.get(actor,{}).pop("start_id",None)
-                work.get(actor,{}).pop("progress_id",None)
             put(member,"offered",row,offer_id=row["id"],
                 **({"from_member":actor} if step=="transfer" else {}))
         elif step in ("approve","changes"):
@@ -334,6 +341,11 @@ def _project(board,entry,*,actions=True):
                     or item.get("submission",0)!=row["submission"] or actor==member
                     or step=="approve" and item.get("contested")):
                 continue
+            if step=="approve":
+                # A revoked approval must reveal the submission's own clock
+                # and merged receipt order, including a delayed publication.
+                position = (receipts[key,member],board.task_steps[key,member]) if receipts is not None else None
+                before_approval[member] = item.copy(),position
             item.update(state="approved" if step=="approve" else "changes",reviewer=actor,
                         review_id=row["id"],at=row["at"])
             touch(member,row)
@@ -378,6 +390,13 @@ def _project(board,entry,*,actions=True):
         state = "held"
     offers = {} if not actions or closed or entry.get("historical") else _choices(board,entry,work,status)
     recipients = {m:scope.seat(m).key for ids in offers.values() for m in ids if m}
+    # An offered handoff suspends the sender's existing wake, not the
+    # accepted commitment. A refusal restores the same unconsumed marker.
+    transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
+                       for item in work.values())
+    if transferring:
+        work.get(scope.actor,{}).pop("start_id",None)
+        work.get(scope.actor,{}).pop("progress_id",None)
     version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
                [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]
     stamp = digest([scope.grant,version,work,offers,recipients,curation]) if offers else ""
@@ -387,8 +406,6 @@ def _project(board,entry,*,actions=True):
     # commitments. Bind that narrower action to the same current authority
     # for either audience. An unrelated peer update need not invalidate it.
     own = {k:v for k,v in offers.items() if k in _ASSIGNMENT_STEPS and v==[""]}
-    transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
-                       for item in work.values())
     if own and not transferring and (mine:=work.get(scope.actor)):
         source = {k:entry[k] for k in ("id","actor","audience","state","title","body","expected",
                                       "exclusive","claimant")}
@@ -433,7 +450,7 @@ def history(board,key,before=0):
     task = summary(board,key)
     before = store.integer(before,0,2**63-1,"event")
     rows = [row for row in reversed(board.task_log[key])
-            if row["step"]!="release" and (not before or row["id"]<before)]
+            if row["step"] not in _PUBLICATION_STEPS and (not before or row["id"]<before)]
     events = [_event(row) for row in rows[:16]]
     return dict(target=key,task=task,events=events,before=events[-1]["id"] if len(rows)>16 else 0,
                 people=board.people([board.records[key]]))

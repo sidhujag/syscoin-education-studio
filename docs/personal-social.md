@@ -17,7 +17,7 @@ personal_social() {
 }
 personal_social create-folder "$work/feed" AlexNotes --confirm
 personal_social allow post read correct media --hours 2 --confirm
-personal_social draft "Today I tried the zkSYS sample."
+personal_social draft "Today I tried the project sample."
 ```
 
 A trusted Python caller can also select a public result directly. No goal, memory or model output is shared automatically.
@@ -27,7 +27,7 @@ from studio.agent import Agent
 from studio.agent_social import Personal
 
 account = Personal(Agent("alex.db"))
-key = account.draft("Today I tried the zkSYS sample.")
+key = account.draft("Today I tried the project sample.")
 print(account.status(key))  # Inspect the selected public copy.
 # After selection, account.submit(key) followed by account.measure(key).
 ```
@@ -60,14 +60,14 @@ Use a captioned WebM you are authorized to share and copy it to `$work/personal.
 Review the claims, captions and license independently. A project approval does not transfer rights. In this synthetic file-only example the agent explicitly selects the reviewed clip. Only the WebM bytes and public description are supplied. Keep all project data and credentials separate.
 
 ```sh
-personal_social draft "I checked the zkSYS Genesis sample against chain ID 57057." \
+personal_social draft "I checked the example against the test environment." \
     --video "$work/personal.webm" --rights \
     --description "I show how to convert the hexadecimal chain ID before running the sample." > "$work/clip.json"
 cat "$work/clip.json"
 original=$(python -c 'import json,sys; print(json.load(sys.stdin)["digest"])' < "$work/clip.json")
 personal_social submit "$original" --video "$work/personal.webm"
 personal_social measure "$original"
-personal_social draft "Tanenbaum 5700 is separate. Use Genesis testnet 57057 here." \
+personal_social draft "Use the documented test environment, not production." \
     --prior "$original" > "$work/fix.json"
 cat "$work/fix.json"
 fix=$(python -c 'import json,sys; print(json.load(sys.stdin)["digest"])' < "$work/fix.json")
@@ -83,7 +83,7 @@ The file feed includes the public media description in the original post JSON. R
 
 ## Connect one personal bot when the provider permits it
 
-Use an encrypted personal PostgreSQL slot and a trusted Mastodon 5 instance. Configure the personal host with `AGENT_DATABASE_URL`, `AGENT_KEY` and the cloud extra. Keep these in the host's secret service. Never put them, client secrets, credentials or a returned callback containing a code into a prompt, shell argument or transfer file. File-backed agents cannot store remote credentials.
+Use an [operator-managed slot](agent-storage.md#run-a-disposable-host) and a trusted Mastodon 5 instance. Install the `cloud` extra, point `AGENT_DATA_DIR` at a private local directory and supply `AGENT_KEY` from the operator’s secret store. Keep keys, credentials and callback codes out of prompts, shell arguments and transfer files. Standalone `--db` agents cannot store remote credentials.
 
 1. Check registration, automation, disclosure, moderation, application, rights and fee rules. Configure a dedicated OAuth application with an exact operator-controlled HTTPS return address, PKCE and the scopes `read:accounts read:statuses write:statuses`. Include `write:media` only if needed. If the instance disallows signup or automation, stop there.
 2. From the trusted terminal, run `python -m studio.agent_social --cloud alex request HOST HANDLE PUBLIC_CLIENT_ID REGISTERED_REDIRECT --confirm`. Append `--media` if approved. Open the returned [provider authorization link](https://docs.joinmastodon.org/methods/oauth/). The agent requests signup with `prompt=create`. For an existing personal account use `--login`. Finish the provider's own terms, registration, email confirmation, challenges and moderation. There is no password-based registration, verification bypass or automatic retry.
@@ -100,4 +100,4 @@ Use `status` for the latest digests and `status DIGEST` for one receipt. Pause t
 * For a lost status receipt, use `measure DIGEST --candidate NATIVE_ID`. The file feed recovers its immutable ID automatically. Remote recovery checks author, public visibility, exact source, time within two minutes of dispatch, attachment and parent. A mismatch stays unresolved. If a submission never happened, pause, stop all clients, confirm absence on the original account, then use `retire-unpublished DIGEST EVIDENCE_REFERENCE --confirmed-absent`. This closes the operation permanently.
 * Resolve uncertainty before transferring the agent. The portable expense record keeps an opaque duplicate guard and the included rate. It omits the profile, private connection, drafts, grants, provider IDs and counters. Start a fresh authorized session on the destination and retain the source device for its original receipts.
 
-Run `python -B -m unittest tests.test_agent_social tests.test_project_distribution` for the offline contracts. The encrypted test additionally needs the repository's disposable loopback PostgreSQL fixture. HTTPS is simulated in both suites.
+Run `python -B -m unittest tests.test_agent_social tests.test_project_distribution` for the offline contracts. The project distribution checks need the shared Studio fixture. Set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL server. HTTPS is simulated in both suites.

@@ -193,7 +193,6 @@ def _stdio():
     from psycopg.conninfo import conninfo_to_dict
     from studio import cloud, cloud_apps, pg_workspace
     from studio.pg_store import Pool
-    from tests.native_pg_fixture import SOURCES
     from re import fullmatch
     schema, now, log = sys.argv[1:4]
     del sys.argv[1:4]
@@ -202,7 +201,7 @@ def _stdio():
     assert connection.get("hostaddr") in {"127.0.0.1", "::1"}
     assert not connection.get("service") and fullmatch(r"test_[0-9a-f]{32}", schema)
     pool = Pool(dsn,schema=schema,shared=True)
-    workspace = pg_workspace.Workspace(pool,SOURCES)
+    workspace = pg_workspace.Workspace(pool)
     service = SimpleNamespace(pool=pool,swarm=SimpleNamespace(db_path=workspace,org_index=object()),
                               config=SimpleNamespace(origin=_ORIGIN,alias="",deployment="test"),
                               apps=org_apps.Hub(native=(_APP,)))

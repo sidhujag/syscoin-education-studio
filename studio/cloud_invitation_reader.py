@@ -343,11 +343,18 @@ class Reader:
         # One round trip. The aggregate Follow projection uses the same
         # connector health, but only current invitations display or hash it.
         with self.pool.connection() as pg:
-            row=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,state,matches,
-                CASE WHEN state='checked' AND (%s OR matches->%s::text->0 IS NOT NULL)
+            row=pg.execute(f"""SELECT floor(extract(epoch FROM seen))::bigint,state,
+                CASE WHEN mailbox IS NULL THEN matches
+                     WHEN matches ? mailbox THEN jsonb_build_object(mailbox,matches->mailbox,
+                        '_local',jsonb_build_object(mailbox,coalesce(matches->'_local'->mailbox,'{{}}'::jsonb)),
+                        '_changes',jsonb_build_object(mailbox,coalesce(matches->'_changes'->mailbox,'{{}}'::jsonb)),
+                        '_changes_limited',jsonb_build_object(mailbox,coalesce(matches->'_changes_limited'->mailbox,'0'::jsonb)))
+                     ELSE '{{}}'::jsonb END,
+                CASE WHEN state='checked' AND (%s OR matches->mailbox->0 IS NOT NULL)
                   THEN (SELECT {MEET_STATE_SQL} FROM studio_calendar_check WHERE id=1) END
-                FROM studio_invitation_check WHERE binding=%s""",
-                (following,mailbox,self.deployment,self.binding)).fetchone()
+                FROM studio_invitation_check CROSS JOIN (VALUES (%s::text)) AS selected(mailbox)
+                WHERE binding=%s""",
+                (following,self.deployment,mailbox,self.binding)).fetchone()
         if not row or row[0] is None:
             return {"state":"waiting","seen":None},{}
         seen,state,matches,connector=row

@@ -7,14 +7,14 @@ import sqlite3
 import sys
 
 from .agent_store import encode
-from .agent_postgres import StoreError
+from .agent_store import StoreError
 
 
 def _parser():
     parser = argparse.ArgumentParser(prog="studio-agent", description="Run one independent agent.")
     backend = parser.add_mutually_exclusive_group(required=True)
     backend.add_argument("--db", type=Path, help="Personal SQLite file")
-    backend.add_argument("--cloud", metavar="SLOT", help="Encrypted personal PostgreSQL slot")
+    backend.add_argument("--cloud", metavar="SLOT", help="Personal SQLite slot in AGENT_DATA_DIR")
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="Create a new agent with two offline models")
     init.add_argument("name")
@@ -304,6 +304,9 @@ def main(factory, argv):
         if args.cloud is not None:
             from .agent_cloud import deployment
             with deployment() as fleet:
+                if find_spec("cryptography") is None:
+                    raise ValueError("Managed slots require cryptography. Run python -m pip install '.[cloud]' "
+                                     "from the exported worker directory.")
                 args.db = fleet.slot(args.cloud)
                 result = _dispatch(factory, args)
         else:

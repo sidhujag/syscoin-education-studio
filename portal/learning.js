@@ -48,21 +48,6 @@ function quantity(data){
     percent<100&&percent>99.99?">"+format(99.99):format(percent);
   return data.numerator+" of "+data.denominator+" ("+rate+"%)";
 }
-function comparison(box,data){
-  const result=value=>!value?"Inconclusive":value.missing?
-    value.numerator+" of "+value.denominator+" · "+value.missing+" missing · inconclusive":quantity(value);
-  const pair=(key,format=result)=>[data.baseline,data.observed].map(row=>format(row[key])).join(" → ");
-  const changed=data.differences;
-  box.append(brief("Baseline → current cohort",data.baseline_study?"Baseline study #"+data.baseline_study:
-    "Earlier study design unknown"),facts([
-    ["Reported attempts",pair("attempts",n=>n??"Inconclusive")],
-    ["Completed setup",pair("onboarding_completion")],["Reopened questions",pair("repeat_questions")],
-    ["Returned in week two",pair("return_7d")],["Reported study cost",pair("cost_micros",dollars)]
-  ]));
-  if(changed.length)box.append(note("Recorded differences include "+changed.join(", ")+"."));
-  box.append(note(changed.length>1?"Several inputs differ. This comparison cannot isolate their effects.":
-    "This comparison cannot establish what caused a change."));
-}
 function micros(field){
   const raw=field.value.trim();
   if(!raw&&!field.required)return null;
@@ -116,7 +101,7 @@ function aggregateField(area,name,title){
 const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
 function referenceField(area,name="source_ref"){
   const ref=aggregateField(area,name,"Report reference");
-  ref.placeholder="e.g. onboarding-es-07";
+  ref.placeholder="e.g. study-report-07";
   return ()=>{
     const value=ref.value.trim();
     return validReference(value)?value:null;
@@ -199,7 +184,7 @@ function study(item,people,ask,commit,now){
   if(item.simulated)box.append(note("Simulated exercise. Excluded from measured results."));
   const version=item.deployment,work=item.deliverable;
   // The comparison is rounded for display; the target verdict uses exact counts.
-  const roundedMiss=item.meets_threshold===false&&!item.completion_regressed&&
+  const roundedMiss=item.meets_threshold===false&&
     item.change_pp===(item.direction==="down"?-item.threshold:item.threshold);
   box.append(facts([
     ["Lead",lead],["Hypothesis",item.hypothesis],["Cohort",item.subject],
@@ -227,35 +212,8 @@ function study(item,people,ask,commit,now){
     ["Stop rule",item.stop_rule],["Decision",label(item.decision)],["Reason",item.reason],["Lesson",item.lesson]
   ]));
   if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the study. The comparison alone cannot establish what caused a change."));
-  if(!item.simulated&&item.comparison)comparison(box,item.comparison);
-  if(!item.simulated&&item.developer){
-    const d=item.developer,p=d.protocol;
-    const counts=group=>group.enrolled==null?"No sample":
-      group.attempts+"/"+group.enrolled+" witnessed · "+group.builds+" built · "+group.recorded+" returned";
-    box.append(brief("Verified local exercises",p.sample),facts([
-      ["Earlier cohort",counts(d.baseline)],["Current cohort",counts(d.observed)],
-      ["Elapsed",Math.floor(d.elapsed_seconds/3600)+" hours"],["Owner study actions",d.owner_study_actions],
-      ["Build requirement",p.coverage_percent+"% observed · at least "+p.completion_floor_percent+"% built"],
-      ["Return task","Diagnose a new transaction batch on the same build after 24 hours and before day seven"]
-    ]));
-    if(d.observed.reason)box.append(note(d.observed.reason));
-    if(d.retired)box.append(note("A later verified repeat retired this recommendation. The original decision stays in the history."));
-    if(item.completion_regressed)box.append(note("The number or share of successful builders fell. Higher retention alone cannot support adoption."));
-    box.append(note("Local exercises use offline data. They do not establish testnet activity or causation."));
-  }else if(item.metric==="return_7d"){
-    box.append(note("A community follow-up records a voluntary visit. It does not verify a build or developer retention."));
-  }
-  const reading=item.exposure;
-  if(reading){
-    const measure=reading.metric==="return_7d"?"returned in week two":"reported completing setup";
-    box.append(brief("Tutorial v"+reading.revision+" · optional reading confirmations",
-      reading.status==="observed"?reading.confirmed+" people confirmed reading. "+reading.numerator+" of "+
-        reading.denominator+" readers who started "+measure+". This comparison cannot establish cause.":
-        reading.status==="pending"?"Waiting for the study to close.":"Too few complete observations for a reader comparison."));
-    if(reading.prior)box.append(note("Earlier experiment #"+reading.prior.study+" · method v"+reading.prior.method_version+
-      " · "+reading.prior.numerator+" of "+reading.prior.denominator+" "+measure+"."));
-    if(reading.rpc)box.append(note("Operations observed zkSYS testnet block "+reading.rpc.head+" on "+
-      date(reading.rpc.checked_at)+". This sample does not verify participant activity."));
+  if(!item.simulated&&item.metric==="return_7d"){
+    box.append(note("A community follow-up records a voluntary visit."));
   }
   for(const r of item.reviewers||[])box.append(brief(r.name,[label(r.decision),r.reason].filter(Boolean).join(" · ")));
   const others=includes.map(id=>"#"+id).join(", ");

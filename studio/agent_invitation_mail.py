@@ -209,6 +209,17 @@ def _fetch(client, ids):
     return found
 
 
+def _uidvalidity(client, *, optional=False):
+    # UIDs are ordered only within the selected mailbox's UIDVALIDITY.
+    _, values = client.response("UIDVALIDITY")
+    if optional and values == [None]:
+        return None
+    if (not values or not all(type(v) is bytes and re.fullmatch(rb"[1-9][0-9]{0,9}", v)
+                              and int(v) < 2**32 for v in values) or len(set(values)) != 1):
+        raise OSError(_UNAVAILABLE)
+    return int(values[0])
+
+
 def _read(config, origin, now, connect):
     user,password = (os.environ[config[k]] for k in ("user_env","password_env"))
     if (not re.fullmatch(r'[^\s(){}%*"\\\]]{1,254}',user)
@@ -219,6 +230,7 @@ def _read(config, origin, now, connect):
     try:
         _ok(client.login(user,password))
         _ok(client.select("INBOX",readonly=True))
+        generation = _uidvalidity(client)
         ids = _search(client,config,origin,now)
         records = []
         for start in range(0,len(ids),16):
@@ -228,7 +240,9 @@ def _read(config, origin, now, connect):
                 record = parse(messages.get(uid),address=config["address"],sender=config["sender"],
                                origin=origin,now=now,sequence=uid)
                 if record:
-                    records.append(record)
+                    records.append(dict(record, uidvalidity=generation))
+        if _uidvalidity(client, optional=True) not in (None, generation):
+            raise OSError(_UNAVAILABLE)
         return records
     finally:
         try:
@@ -238,7 +252,10 @@ def _read(config, origin, now, connect):
 
 
 def read(config, *, origin, now, connect=None):
-    """Read both stages, newest first. No mailbox flags or messages change."""
+    """Read both stages, newest first. IMAP records include the UID namespace.
+
+    No mailbox flags or messages change.
+    """
     config = validate(config)
     origin = _origin(origin)
     try:

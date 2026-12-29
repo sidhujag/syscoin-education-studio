@@ -527,12 +527,20 @@ class _Relay:
                     if chat[2]=="more":
                         continue
                     pending=None
-                    self._chat_inputs.add(ident)
                     for index,part in enumerate(parts):
-                        if index:
+                        if not self.grant.media:
+                            if not await self._direct_current(int(chat[1]),ident):
+                                break
+                        elif index:
                             _require(await asyncio.to_thread(self.grant.current))
-                        if self.draining:
+                        if not self._can_deliver():
                             return
+                        if not index:
+                            # A signed replay may have won the input while the
+                            # exact message was being checked. No double append.
+                            if ident in self.context_seen or ident in self._chat_inputs:
+                                break
+                            self._chat_inputs.add(ident)
                         if await self.live.send(part) is False:
                             if not index:
                                 self._chat_inputs.discard(ident)
@@ -1297,7 +1305,7 @@ class _Relay:
         return self._probe(self._renderer_context,_query,ids)
 
     def _pending_chat(self,db,events):
-        """Reopen only inputs routed to this visit in the current agent placement."""
+        """Reopen exact visit inputs in the current agent placement."""
         from . import agent_observation_turn as attention
         actor=self.grant._agent
         seat=attention._source_scope(db,actor,"studio_chat")
@@ -1306,15 +1314,28 @@ class _Relay:
         keys={attention.qualify("studio_chat",event,seat,{}):event for event in events}
         pins={item["source_id"]:(item["id"],item["body_stamp"])
               for item in attention.open_ids(db,actor,list(keys))
-              if item["id"] in self._chat_inputs and not item["body"].get("withheld")
-              and not attention.stale(item["body"])}
+              if not item["body"].get("withheld") and not attention.stale(item["body"])}
         # A routed message can precede its history copy. A discard leaves
         # a record and must never fall back to the original routed text.
         for ident,event in keys.items():
-            if event not in pins and ident in self._chat_inputs and not attention._row(
+            if event not in pins and not attention._row(
                     db,actor,dict(scope=seat,source="studio_chat",source_id=event)):
                 pins[event]=(ident,None)
         return pins
+
+    async def _direct_current(self,event,ident):
+        """A native append is the request boundary for this part of a routed message."""
+        def current():
+            with self.grant._agent.store() as db:
+                if self._current(self.grant.current,db):
+                    return self._pending_chat(db,{event}).get(event)
+        pin=await asyncio.to_thread(current)
+        if not pin or pin[0]!=ident or not self._can_deliver():
+            return False
+        if pin[1] and not await asyncio.to_thread(self._probe,self.grant.context_fresh,{ident:pin[1]}):
+            return False
+        # A local discard or correction can race the signed read.
+        return self._can_deliver() and current()==pin
 
     def _renderer_context(self,_query,ids):
         from .agent_studio_turn import read_current
@@ -1366,7 +1387,7 @@ class _Relay:
                 if direct:
                     now=self._pending_chat(db,events)
                     allowed.update(event for event,(key,stamp) in direct.items() & now.items()
-                                   if stamp is None or visible.get(key)==stamp)
+                                   if key in self._chat_inputs and (stamp is None or visible.get(key)==stamp))
                 for (page,pins,shared_pins,_),calls in groups.values():
                     current=self.grant.recall_current(page,pins,
                          {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp},db=db)

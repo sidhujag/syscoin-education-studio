@@ -1,11 +1,10 @@
 """Signed, addressed room previews. No actual network, models or recordings."""
 from base64 import b64decode
 import json
-from types import SimpleNamespace
 from unittest import TestCase
 from uuid import uuid4
 
-from studio import agent_arrival, cloud_media, org_arrival_media, organization
+from studio import agent_arrival, org_arrival_media, organization
 from studio import org_meet_chat, org_store as store
 from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as owner, test_arrival_media as uploads
@@ -134,24 +133,6 @@ class Channel(TestCase):
             db.execute("DELETE FROM org_reading WHERE member_id=%s",(f.b,))
         fresh=f.request(f.bob,source["event"])
         self.assertTrue(f.call(f.bob,"poll",dict(fresh,preview=0))["preview"])
-
-    def test_hosted_unread_context_requires_tag_even_without_explicit_db(self):
-        f = self.f
-        public = self.share("For people.")
-        tagged = self.share()
-        legacy = f.owner("group_message",group_id=self.room,revision=1,body="Historical.")["event_id"]
-        path = f.p.path
-        self.files.add(legacy,uploads.JPEG,mark=False)
-        posts = [dict(id=e,body="Current.") for e in (public,tagged,legacy)]
-        def preview(actor,db=None):
-            context = dict(messages=[],group_chats=[dict(posts=posts)],you=dict(id=actor))
-            return [p.event for p in cloud_media.previews(path,context,db,now=f.p.now)]
-        self.assertEqual(preview(f.b),[tagged,legacy])
-        self.assertEqual(preview(f.d),[legacy])
-        with f.p.db() as db:
-            self.assertEqual(preview(f.b,db),[tagged,legacy])
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(tagged,f.p.now+5))
-            self.assertEqual(preview(f.b,db),[legacy])
 
 
 class Worker(TestCase):

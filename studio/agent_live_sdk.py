@@ -1273,10 +1273,12 @@ class _Relay:
         for call in sorted(ids & recall.keys()):
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
-        required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
+        # A local recall is already received actor-owned experience. Only
+        # fresh ambient/native reads need their actual source authorization.
+        required=[shared if context else {}]
         records=self.native.selected_results(native) if self.native and native else {}
         visible,valid=({},set())
-        if (self.native and native) or any(required) or (self.grant.context=="meet" and groups):
+        if (self.native and native) or any(required) or groups:
             checks=self.native.source_checks(records) if self.native else []
             visible,valid=read_current(lambda:self.grant.source_snapshot(required,checks),self._current)
         def local():
@@ -1285,9 +1287,8 @@ class _Relay:
             # complete; no provider or workspace I/O occurs in this read.
             with self.grant._agent.store() as db:
                 allowed=set()
-                for (page,pins,shared_pins,_),calls in groups.values():
-                    current=self.grant.recall_current(page,pins,
-                         {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp},db=db)
+                for (page,pins,_,_),calls in groups.values():
+                    current=self.grant.recall_current(page,pins,{},db=db)
                     _require(current is not None)
                     if current==page:
                         allowed.update(calls)

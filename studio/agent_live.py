@@ -467,10 +467,10 @@ class Grant:
             _,keys=_source(db,self._agent,self._cfg)
             _require(not any(key in encode(result) for key in (*keys,*((self._anam.key,) if self._anam else ()))))
             pins={item["id"]:agent_recall.record_pin(db,item["id"],self._agent) for item in result["items"]}
-            shared_ids=[key for key in pins if key.partition(":")[0] in ("studio_chat","studio_callbacks")]
-            shared={item["id"]:item["body_stamp"] for item in (attention.open_ids(db,self._agent,shared_ids) if shared_ids else ())}
-        # Local metadata stays in the relay; only the selected result travels.
-        return {"result":result,"pins":pins,"shared":shared}
+        # Already received local experience is not a new shared-resource
+        # read. The private reasoning grant and exact local pins still gate
+        # admission; current signed visit authority is checked separately.
+        return {"result":result,"pins":pins,"shared":{}}
 
     def source_snapshot(self,shared,native):
         """One signed voice/selected-source proof; all raw content and turn pins remain local."""
@@ -505,12 +505,12 @@ class Grant:
             return None
         try:
             from .agent_studio_turn import read_current
-            # A Meet may have no shared source pins (e.g. a personal note),
-            # but its current signed visit still gates private recall.
-            visible=read_current(lambda:self.source_snapshot(shared,[]),self.current)[0] if shared or self.context=="meet" else {}
+            # Verify the actual current visit, not remote access to a
+            # historical local memory. A fresh group fetch remains signed.
+            read_current(lambda:self.source_snapshot({},[]),self.current)
         except (OSError,ValueError,TypeError,KeyError):
             return None
-        return self.recall_current(value,pins,visible)
+        return self.recall_current(value,pins,{})
 
     def recall_current(self,value,pins,visible,*,db=None):
         """Final local proof, optionally in the caller's coherent read snapshot."""
@@ -525,8 +525,6 @@ class Grant:
             def allowed(item):
                 ident,source=item["id"],item["source"]
                 if source in attention.SOURCES and source not in authority[1]:
-                    return False
-                if source in ("studio_chat","studio_callbacks") and ident not in visible:
                     return False
                 return bool(pins.get(ident) and agent_recall.record_pin(db,ident,self._agent)==pins[ident])
             return dict(value,items=[item for item in value["items"] if allowed(item)])

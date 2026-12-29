@@ -97,25 +97,63 @@ class RecallSources(TestCase):
             ids={i["source_id"]:i["id"] for i in attention.observations(db,self.agent,["studio_chat"])}
         return room,event,ids[event],ids[other]
 
-    def test_removed_shared_source_withheld_only_at_live_provider_boundary(self):
+    def test_removed_group_retains_prior_local_memory_but_not_fresh_access(self):
+        from studio import agent_recall,agent_iterative
         room,event,key,other=self.shared()
+        self.agent.consume_observations([key,other],retain=True)
         self.assertIn("Original private group source.",str(self.recall(ids=[key,other])))
+        self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
+        hidden=self.f.act("group_message",group_id=room,revision=2,
+                          body="New text only for remaining participants.")["event_id"]
+        self.assertEqual(agent_messages.catch_up(self.agent,self.f.team.exchange),"caught_up")
+        fresh=agent_messages.events(self.agent,self.f.team.exchange,after=event-1)
+        self.assertNotIn(event,[item["id"] for item in fresh["events"]])
+        self.assertNotIn(hidden,[item["id"] for item in fresh["events"]])
+        selector=dict(query="",cursor="",open=[key,other])
+        with self.agent.store() as db:
+            ordinary=agent_recall.model_page(db,self.agent,selector)
+        self.assertIn("Original private group source.",str(ordinary))
+        self.assertNotIn("New text only for remaining participants.",str(self.agent.history("New text")))
+        # The actual ordinary private model route uses the same actor-local
+        # historical page, not a fresh read of the group.
+        prompts=[]
+        def choose(route,prompt,**kw):
+            self.assertEqual(route,self.route)
+            data=json.loads(prompt)
+            prompts.append(data)
+            value=(dict(action="reconsider",text=selector,next="keep") if len(prompts)==1 else
+                   dict(action="answer",text="I remember the prior source.",next="keep"))
+            props=kw.get("schema",{}).get("properties",{})
+            if "reflection" in props:
+                fields=props["reflection"]["properties"]
+                blank=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
+                           feeling="",performance=None,replaces=0,parents=[],used=[])
+                value["reflection"]={k:blank[k] for k in fields if k in blank}
+            return json.dumps(value),(30,8)
+        with patch.object(agent_models,"complete",side_effect=choose):
+            goal=self.agent.goal("Review the prior local observation.",loop=dict(
+                route=self.route,effort="low",steps=2,budget_micros=5000))
+            self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
+        self.assertEqual(prompts[-1]["local_history"],ordinary)
         self.signed.clear()
-        result=self.recall(ids=[key,other],after=lambda:self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1))
-        self.assertNotIn("Original private group source.",str(result))
-        self.assertIn("Independent current private owner source.",str(result))
-        self.assertEqual([p["action"] for p in self.signed],["events"])
-        # Agent's historical local copy is not silently deleted.
-        self.assertIn("Original private group source.",str(self.agent.history("Original private")))
-        self.assertNotIn("Original private group source.",str(self.recall(ids=[key])))
+        self.assertEqual(self.recall(ids=[key,other]),ordinary)
+        self.assertEqual(self.signed,[])  # No historical group re-fetch.
+        # A real local disregard still invalidates the original source.
+        self.agent.consume_observations([key],retain=False)
+        self.assertEqual([r["id"] for r in self.recall(ids=[key,other])["items"]],[other])
+        with self.agent.store(write=True) as db:
+            agent_inference.revoke(db,self.agent.actor,self.route)
+        self.assertFalse(self.grant.local_recall_allowed())
 
-    def test_corrected_shared_source_withheld_preserves_unrelated_current(self):
+    def test_corrected_local_source_withheld_preserves_unrelated_current(self):
         room,event,key,other=self.shared()
-        result=self.recall(ids=[key,other],after=lambda:self.f.act("group_message",group_id=room,revision=1,
-                                    body="Amended shared source.",supersedes=event))
+        def correction():
+            self.f.act("group_message",group_id=room,revision=1,
+                       body="Amended shared source.",supersedes=event)
+            agent_messages.catch_up(self.agent,self.f.team.exchange)
+        result=self.recall(ids=[key,other],after=correction)
         self.assertNotIn("Original private group source.",str(result))
         self.assertIn("Independent current private owner source.",str(result))
-        agent_messages.catch_up(self.agent,self.f.team.exchange)
         self.assertIn("Amended shared source.",str(self.recall(query="Amended shared")))
 
     def test_explicit_live_local_recall_keeps_lowercase_words_and_current_pins(self):
@@ -135,14 +173,10 @@ class RecallSources(TestCase):
         self.assertEqual(self.recall(query="HTTPS")["items"],[])
         self.assertEqual([x["id"] for x in self.recall(ids=[key,shared])["items"]],[key,shared])
 
-    def test_voice_revoke_during_shared_read_never_delivers(self):
+    def test_voice_revoke_before_local_recall_admission_never_delivers(self):
         _,_,key,other=self.shared()
-        def revoke(packet):
-            result=self.f.team.exchange(packet)
-            self.grant.current=lambda db=None:False
-            return result
-        with patch.object(agent_arrival,"https",return_value=revoke):
-            self.recall(ids=[key,other],expect_none=True)
+        self.recall(ids=[key,other],after=lambda:setattr(
+            self.grant,"current",lambda db=None:False),expect_none=True)
         self.assertFalse(self.grant.current())
 
     def test_renderer_cache_rechecks_group_at_each_actual_provider_turn(self):
@@ -255,7 +289,13 @@ class RemoteConsent(TestCase):
         original=agent_call_memory.shared_context_plan
         def after(call,pins):
             plan=original(call,pins)
-            self.assertTrue(plan[0])
+            # A historical local recall checks the signed visit without
+            # any group event IDs; ambient fresh selection still has them.
+            has_sources=any(pins) if isinstance(pins,list) else bool(pins)
+            if has_sources:
+                self.assertTrue(plan[0])
+            else:
+                self.assertEqual(plan,({},{}))
             def lost(packet):
                 reply=send(packet)
                 if packet["action"]=="voice" and packet["data"].get("enabled") is False:
@@ -292,6 +332,7 @@ class RemoteConsent(TestCase):
         self.assertEqual(continuation,{"type":"response.create"})
         self.assertEqual([set(p["data"]) for p in self.requests],
                          [{"ticket","observer"},{"ticket","observer","sources"}])
+        self.assertEqual(self.requests[1]["data"]["sources"],dict(events=[],authored=[],native=[]))
         for packet in self.requests:
             self.assertTrue(agent_arrival.host_probe(packet["action"],packet["data"]))
             self.assertEqual(packet["data"]["ticket"],grant.ticket)
@@ -307,6 +348,7 @@ class RemoteConsent(TestCase):
         self.assertEqual(continuation,{"type":"response.create"})
         self.assertEqual([set(p["data"]) for p in self.requests],
                          [{"ticket","observer"},{"ticket","observer","sources"}])
+        self.assertEqual(self.requests[1]["data"]["sources"],dict(events=[],authored=[],native=[]))
         for p in self.requests:
             self.assertTrue(agent_arrival.host_probe(p["action"],p["data"]))
             self.assertEqual(p["data"]["ticket"],grant.ticket)

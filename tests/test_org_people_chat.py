@@ -38,6 +38,43 @@ class HumanChat(TestCase):
     def poll(self):
         return mail.poll(self.t.a, self.p.exchange)["result"]["messages"]
 
+    def test_exact_room_projection_does_not_load_other_joined_rooms(self):
+        foreign=self.create("Foreign room")
+        with self.p.db() as db:
+            db.execute("""WITH rooms AS (
+                INSERT INTO org_chat_groups(title,creator,created_at)
+                SELECT 'Unrelated room '||i,'owner',%s FROM generate_series(1,1000) i
+                RETURNING id)
+                INSERT INTO org_people_channels(group_id,person,joined_after)
+                SELECT id,%s,0 FROM rooms""",(self.p.now,self.actor))
+            all_rooms=org_people.channels(db,self.actor)
+            self.assertEqual(len(all_rooms),1001)
+            expected=next(r for r in all_rooms if r["id"]==self.room)
+            fetched=[]
+            execute=db.execute
+            def measure(query,params=None):
+                result=execute(query,params)
+                if "FROM org_people_channels c JOIN org_chat_groups g" in query:
+                    rows=result.fetchall()
+                    fetched.append((params,len(rows)))
+                    return rows
+                return result
+            with patch.object(db,"execute",side_effect=measure):
+                self.assertEqual(org_people.channels(db,self.actor,room=self.room),[expected])
+                self.assertEqual(org_people.channels(db,self.actor,room=foreign),[])
+                self.assertEqual(org_people_view._channel(db,self.actor,self.room),expected)
+                self.assertRaises(PermissionError,org_people_view._channel,db,self.actor,foreign)
+                sent=chat.post(db,self.p.now,self.actor,dict(group_id=self.room,revision=2,
+                    body="@Leo Grey Check the report?",request_id="scoped-room"))
+                self.assertEqual(sent["responders"],[self.t.member])
+                self.assertEqual(org_people_view.verify_reply(db,self.p.now,self.actor,self.room,
+                    sent["event_id"]),sent["event_id"])
+            self.assertEqual(fetched,[((self.actor,self.room),1),((self.actor,foreign),0),
+                ((self.actor,self.room),1),((self.actor,foreign),0),
+                ((self.actor,self.room),1),((self.actor,self.room),1)])
+            self.assertEqual(org_people.channels(db,self.actor),all_rooms)
+        self.assertEqual([m["id"] for m in self.poll()],[sent["event_id"]])
+
     def test_signed_answer_to_verified_person_in_thread(self):
         root = self.post("Build log")["event_id"]
         sent = self.post("@Leo Grey Did the release pass?", "check", reply_to=root)

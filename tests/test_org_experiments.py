@@ -72,13 +72,24 @@ class AgentStudies(TestCase):
         # No fabricated historical offers. An unassigned outside reviewer
         # cannot obtain a private study merely by being next in a rotation.
         self.assertFalse(self.db.table_exists("org_study_offers"))
-        # Ordinary public report remains readable. Apply the actual current
-        # private deployment-source ACL to the same report's exact role fields.
         actor="community-spanish"
         self.assertEqual(studies.get(self.db,self.now,row["id"],actor)["id"],row["id"])
-        private=dict(row,artifact="deployment:fixture",shared=False,assigned_reviewers=[])
-        self.assertFalse(studies._access(self.db,actor)(private))
-        self.assertTrue(studies._access(self.db,actor)(dict(private,assigned_reviewers=[actor])))
+
+        # A real team guide limits its study audience to the team. An outside
+        # reviewer only gets access to the review they were assigned.
+        from tests.test_org_guide_methods import GuideMethods
+        guide=GuideMethods()
+        self.addCleanup(guide.doCleanups)
+        guide.setUp()
+        private=guide.measured(1)
+        self.assertEqual(private["assigned_reviewers"],[])
+        self.assertRaises(store.Conflict,studies.get,guide.db,guide.t.now,private["id"],actor)
+        visible=studies._access(guide.db,actor)
+        self.assertFalse(visible(private))
+        assigned=dict(private,assigned_reviewers=[actor])
+        self.assertTrue(visible(assigned))
+        self.assertFalse(visible(dict(assigned,status="stopped")))
+        self.assertFalse(guide.db.execute("SELECT 1 FROM org_turns").fetchone())
         self.assertFalse(self.db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_negative_verification_can_share_but_never_adopt(self):

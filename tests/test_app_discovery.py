@@ -23,6 +23,23 @@ class Directory(TestCase):
         self.assertEqual(search(rows, limit=24)["next"], 24)
         self.assertEqual(search([], "work"), dict(items=[], next=None))
 
+    def test_visible_search_labels_preserve_display_and_semantic_identity(self):
+        from studio import app_discovery, app_semantics
+        plain = dict(kind="person", id="p1", title="Cam", description="Reviewer")
+        person = dict(plain, _search_terms="staff engineering direct report")
+        other = dict(kind="person", id="p2", title="Dan", description="Editor",
+                     _search_terms="staff community colleague")
+        for query in ("direct report", "engineering", "Cam", "p1"):
+            with self.subTest(query=query):
+                self.assertEqual(list(app_discovery._rank([other,person],query,{},())),
+                                 [person])
+        query="release work"
+        self.assertEqual(app_semantics.key(person,query),app_semantics.key(plain,query))
+        scores={app_semantics.key(plain,query):.9}
+        self.assertEqual(list(app_discovery._rank([other,person],query,scores,())),[person])
+        self.assertEqual(search([person,other],"engineering")["items"],
+                         [dict(id="p1", title="Cam", description="Reviewer")])
+
     def test_input_bounds_and_unicode_length(self):
         rows = [dict(name="é" * 160)]
         self.assertEqual(search(rows, rows[0]["name"], limit=1), dict(items=rows, next=None))

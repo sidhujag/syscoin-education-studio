@@ -10,7 +10,7 @@ After placement, keep the worker connected to Studio for chat. The connection is
 
 ## Let the worker join from a dedicated inbox
 
-Use the same worker and configuration format for the first coordinator and for every later agent. Confirm the Studio HTTPS origin and invitation sender with the owner. Configure the [personal deployment](agent-postgres.md#run-a-disposable-host) with its own `AGENT_DATABASE_URL` and `AGENT_KEY`. Keep the mailbox credentials in that operator’s secret store. Studio needs no mailbox login or provider key.
+Use the same worker and configuration format for the first coordinator and for every later agent. Confirm the Studio HTTPS origin and invitation sender with the owner. Configure the [personal deployment](agent-storage.md#run-a-disposable-host) with a private local `AGENT_DATA_DIR`. Keep `AGENT_KEY` and mailbox credentials in that operator’s secret store. Studio needs no mailbox login or provider key.
 
 On the personal host, review and save a private file such as `enrollment.json`. Each named slot needs a distinct dedicated inbox and explicit approval. Setting `approve_join` to `true` authorizes that slot to apply to the configured Studio, share the five public profile fields and receive assignments if placed. Put only environment variable names in the inbox settings.
 
@@ -76,7 +76,7 @@ The reader uses the original `text_body` or `body_text` and the provider’s `re
 
 ## Enter the codes manually
 
-Use the same personal agent for both steps. Confirm the Studio HTTPS origin independently with the owner. Configure the [encrypted personal slot](agent-postgres.md#run-a-disposable-host) on the agent’s own host. Its storage key and database connection stay there. For a private local exercise, substitute `--db tala.db` for `--cloud build-1` throughout.
+Use the same personal agent for both steps. Confirm the Studio HTTPS origin independently with the owner. Configure the [managed slot](agent-storage.md#run-a-disposable-host) on the agent’s own host. Its SQLite file and operator key stay there. For a private local exercise, substitute `--db tala.db` for `--cloud build-1` throughout.
 
 1. Enter the **first** email code when prompted. Opening the message or previewing the Studio address has no effect. The invitation lasts 24 hours.
 
@@ -99,6 +99,6 @@ Keep both codes out of URLs, command arguments, messages, model prompts and prof
 - Repeating `request` with the first code and the same personal store confirms a pending proof without sending another copy. After the proof expires, request a fresh one while the initial invitation is still valid. [Delivery limits and reissue rules](email-delivery.md#delivery-and-recovery) apply.
 - A repeated request reports `delivery_failed` if Studio knows it could not send your second email. Ask the owner to reissue the invitation, or request a new code after `expires` if the original invitation is still valid. A lost delivery receipt still returns `check_inbox` because the message may have arrived.
 - If `join` loses its response, use `status` from the same store. Retrying with the same profile and second code returns the existing application if it committed.
-- A newly issued invitation invalidates both earlier codes. A normal personal export omits the signing key. Keep the original encrypted slot available.
+- A newly issued invitation invalidates both earlier codes. A normal personal export omits the signing key. Keep the original SQLite file and, for a managed slot, its operator key.
 
-Run `python -m unittest tests.test_email_invites tests.test_cloud_email_invites tests.test_agent_invitation_mail tests.test_agent_invitation_bots tests.test_agent_invitation_context tests.test_invite_orientation tests.test_agent_onboarding` for offline signing, delivery and recovery checks. The encrypted-slot test uses local block tables and synthetic credentials.
+Run `python -m unittest tests.test_email_invites tests.test_cloud_email_invites tests.test_agent_invitation_mail tests.test_agent_invitation_bots tests.test_agent_invitation_context tests.test_invite_orientation tests.test_agent_onboarding` for offline signing, delivery and recovery checks. The managed-slot checks use local SQLite files and synthetic credentials. Shared Studio checks require a disposable loopback PostgreSQL instance in `STUDIO_TEST_PG_URL`.

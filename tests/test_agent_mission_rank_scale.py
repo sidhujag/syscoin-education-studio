@@ -4,9 +4,10 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_mission as missions
 from studio.agent import Agent
 from studio.agent_store import digest, encode
@@ -23,10 +24,9 @@ def offer(need, method, *, peak=1, **flags):
 class RankChecks:
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
-        if self.postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "coordinator", os.urandom(32))
+        if self.hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "coordinator", os.urandom(32))
         else:
             path = self.root / "coordinator"
         self.agent = Agent.create(path, "Synthetic coordinator")
@@ -151,9 +151,8 @@ class RankChecks:
 
 
 class SQLiteRank(RankChecks,TestCase):
-    postgres=False
+    hosted=False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresRank(RankChecks,TestCase):
-    postgres=True
+class HostedRank(RankChecks,TestCase):
+    hosted=True

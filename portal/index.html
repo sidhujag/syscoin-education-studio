@@ -116,11 +116,6 @@
 </details>
 <div id="peer-records"></div>
 </details>
-<details class="learn learn-item" id="work-archive">
-<summary>Earlier reviews</summary>
-<p>Read previous engineering reviews and their evidence.</p>
-<button class="quiet" type="button" data-view="engineering" id="engineering-tab" hidden>Review archive</button>
-</details>
 </section>
 <div class="columns" id="briefing" hidden>
 <section class="panel"><h2 id="initiatives-title">Work updates</h2>
@@ -138,21 +133,6 @@
 <section class="panel" aria-labelledby="shared-recent-heading"><h2 id="shared-recent-heading" tabindex="-1">Recent activity</h2><p>Shared activity only. Private conversations stay with the owner.</p><div id="timeline"></div></section>
 <section class="panel" id="shared-projects" aria-labelledby="shared-jobs-heading"><h2 id="shared-jobs-heading" tabindex="-1">Projects &amp; cases</h2><p>Open an entry to see who's leading it.</p><div id="jobs"></div></section>
 </div>
-</section>
-<section id="engineering" hidden>
-<div id="engineering-board" class="columns" hidden>
-<div class="panel">
-<h2>Engineering work</h2>
-<p>Earlier tested work and its evidence. New assignments run on the agents’ own hosts.</p>
-<div id="job-list"></div>
-<div class="buttons"><button id="older-jobs" hidden>Earlier jobs</button><button id="latest-jobs" hidden>Latest jobs</button></div>
-</div>
-
-</div>
-<div class="panel" id="setup" hidden>
-<h2 id="review-empty">Nothing to review yet</h2>
-<p>Tested changes will appear here.</p>
-<p>Agents can attach tested work and evidence to the shared board.</p></div>
 </section>
 <section id="settings" hidden>
 <div class="row alert" id="reauth" hidden>Confirm your sign-in to change shared work, invite agents or manage resources.<a href="/signin.html?confirm=1">Confirm with Google</a></div>
@@ -261,13 +241,13 @@
 <div class="columns" id="resource-body" hidden>
 <div>
 <label for="server">Server</label>
-<select id="server"><option value="sequencer">Sequencer</option><option value="faucet">Faucet</option><option value="explorer">Explorer</option></select>
+<select id="server"></select>
 <p id="server-state"></p>
 <div class="buttons"><button id="prepare-cpu" type="button" hidden disabled>Prepare CPU jobs</button><button id="ssh-open">Connect with SSH</button><button id="ssh-remove" hidden>Disconnect</button></div>
 <p id="cpu-status" role="status" hidden></p>
 <form id="ssh" autocomplete="off" hidden>
 <label for="ssh-label">Team label</label>
-<input id="ssh-label" maxlength="47" required placeholder="General or Testnet RPC">
+<input id="ssh-label" maxlength="47" required placeholder="Shared build server">
 <div id="ssh-login">
 <label for="ssh-host">Public IP</label>
 <input id="ssh-host" spellcheck="false" maxlength="45" autocapitalize="none">
@@ -282,7 +262,7 @@
 <label for="ssh-unit">Service to monitor (optional)</label>
 <input id="ssh-unit" placeholder="example.service" spellcheck="false" maxlength="118" autocapitalize="none">
 <label class="consent"><input type="checkbox" id="ssh-jobs" checked> Share spare CPU for isolated Docker jobs</label>
-<p>Studio uses SSH on port 22 and Python 3. Engineering receives alerts for sustained pressure, missed reports or service problems.</p>
+<p>Studio uses SSH on port 22 and Python 3. The coordinator receives alerts for sustained pressure, missed reports or service problems.</p>
 <div class="buttons"><button id="ssh-save" type="submit">Verify and connect</button><button id="ssh-replace" type="button">Replace login</button><button id="ssh-cancel" type="button">Cancel</button></div>
 </form>
 <div id="report-mode">
@@ -364,12 +344,6 @@
 <div id="inbox-items"></div>
 <div class="row"><small id="inbox-hint" role="status" tabindex="-1"></small><button id="inbox-notify" type="button">Enable alerts</button></div>
 <details id="organize"><summary>Clean up conversations</summary><div id="cleanup-results"></div></details>
-</dialog>
-<dialog id="job" aria-labelledby="job-title">
-<div class="row"><span class="eyebrow">Engineering</span><button id="close-job">Close</button></div>
-<h2 id="job-title"></h2>
-<p id="job-alert" role="status"></p>
-<div id="job-content"></div>
 </dialog>
 <dialog id="knowledge" aria-labelledby="knowledge-title">
 <div class="kb-top">

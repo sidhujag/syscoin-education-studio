@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 import os
 
+from tests.agent_fixture import operator_directory
 from studio import agent_cloud, agent_store
 from studio.agent import Agent
 
@@ -171,7 +172,6 @@ class SQLiteQueue(QueueChecks, TestCase):
         self.setup_agent(Path(self.enterContext(TemporaryDirectory())) / "personal")
 
 
-class PostgresQueue(QueueChecks, TestCase):
+class HostedQueue(QueueChecks, TestCase):
     def setUp(self):
-        from tests.native_pg_fixture import native_pool
-        self.setup_agent(agent_cloud.Fleet(native_pool(self), os.urandom(32)).slot("personal"))
+        self.setup_agent(agent_cloud.Fleet(operator_directory(self), os.urandom(32)).slot("personal"))

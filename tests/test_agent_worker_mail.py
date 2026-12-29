@@ -1,7 +1,6 @@
 """Personal worker mail against signed independent placements with no hosted turns."""
 from tests.activity_fixture import track_activity_reporters
 from tests.borrowed_fixture import setup_fixture
-from tests.native_pg_fixture import reopen_workspace
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, redirect_stdout
 from io import StringIO
@@ -15,9 +14,11 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_cloud, agent
 from studio import agent_initiative, agent_models, agent_worker, org_arrivals, org_chat, org_store as store
 from studio import organization
 from studio.agent import Agent
+from studio.agent_store import Slot
 from tests import test_peer_placement as setup
 from tests.test_arrival_mail import QUESTION
-from tests.native_pg_fixture import native_pool
+from tests.agent_fixture import operator_directory
+from tests.native_pg_fixture import reopen_workspace
 
 
 class IndependentMail(TestCase):
@@ -25,10 +26,9 @@ class IndependentMail(TestCase):
         # Signed founder, no hosted inference, explicit shared work approval.
         p = self.p = setup_fixture(self,setup.Placement())
         p.service.swarm.model_provider = "local"
-        pool = native_pool(self)
-        self.fleet = agent_cloud.Fleet(pool,token_bytes(32))
+        self.fleet = agent_cloud.Fleet(operator_directory(self),token_bytes(32))
         self.activity = track_activity_reporters(
-            self,owns=lambda agent:getattr(agent.path,"_pool",None) is pool)
+            self, owns=lambda a: isinstance(a.path, Slot) and a.path.file.parent == self.fleet.directory)
 
     def place(self, origin="", *, name="Leo Grey"):
         p = self.p
@@ -244,7 +244,7 @@ class IndependentMail(TestCase):
         self.p.path = self.p.service.swarm.db_path = reopen_workspace(self,self.p.path)
         if hasattr(self.p.service,"pool"):
             self.p.service.pool = self.p.path.pool
-        self.fleet = agent_cloud.Fleet(self.fleet._pool, self.fleet._key)
+        self.fleet = agent_cloud.Fleet(self.fleet.directory, self.fleet._key)
         self.a = Agent(self.fleet.slot("agent"))
         return self.wake()
 

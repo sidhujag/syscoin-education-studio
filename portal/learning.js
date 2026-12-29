@@ -48,21 +48,6 @@ function quantity(data){
     percent<100&&percent>99.99?">"+format(99.99):format(percent);
   return data.numerator+" of "+data.denominator+" ("+rate+"%)";
 }
-function comparison(box,data){
-  const result=value=>!value?"Inconclusive":value.missing?
-    value.numerator+" of "+value.denominator+" · "+value.missing+" missing · inconclusive":quantity(value);
-  const pair=(key,format=result)=>[data.baseline,data.observed].map(row=>format(row[key])).join(" → ");
-  const changed=data.differences;
-  box.append(brief("Baseline → current cohort",data.baseline_study?"Baseline study #"+data.baseline_study:
-    "Earlier study design unknown"),facts([
-    ["Reported attempts",pair("attempts",n=>n??"Inconclusive")],
-    ["Completed setup",pair("onboarding_completion")],["Reopened questions",pair("repeat_questions")],
-    ["Returned in week two",pair("return_7d")],["Reported study cost",pair("cost_micros",dollars)]
-  ]));
-  if(changed.length)box.append(note("Recorded differences include "+changed.join(", ")+"."));
-  box.append(note(changed.length>1?"Several inputs differ. This comparison cannot isolate their effects.":
-    "This comparison cannot establish what caused a change."));
-}
 function micros(field){
   const raw=field.value.trim();
   if(!raw&&!field.required)return null;
@@ -116,7 +101,7 @@ function aggregateField(area,name,title){
 const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
 function referenceField(area,name="source_ref"){
   const ref=aggregateField(area,name,"Report reference");
-  ref.placeholder="e.g. onboarding-es-07";
+  ref.placeholder="e.g. study-report-07";
   return ()=>{
     const value=ref.value.trim();
     return validReference(value)?value:null;
@@ -199,7 +184,7 @@ function study(item,people,ask,commit,now){
   if(item.simulated)box.append(note("Simulated exercise. Excluded from measured results."));
   const version=item.deployment,work=item.deliverable;
   // The comparison is rounded for display; the target verdict uses exact counts.
-  const roundedMiss=item.meets_threshold===false&&!item.completion_regressed&&
+  const roundedMiss=item.meets_threshold===false&&
     item.change_pp===(item.direction==="down"?-item.threshold:item.threshold);
   box.append(facts([
     ["Lead",lead],["Hypothesis",item.hypothesis],["Cohort",item.subject],
@@ -227,35 +212,8 @@ function study(item,people,ask,commit,now){
     ["Stop rule",item.stop_rule],["Decision",label(item.decision)],["Reason",item.reason],["Lesson",item.lesson]
   ]));
   if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the study. The comparison alone cannot establish what caused a change."));
-  if(!item.simulated&&item.comparison)comparison(box,item.comparison);
-  if(!item.simulated&&item.developer){
-    const d=item.developer,p=d.protocol;
-    const counts=group=>group.enrolled==null?"No sample":
-      group.attempts+"/"+group.enrolled+" witnessed · "+group.builds+" built · "+group.recorded+" returned";
-    box.append(brief("Verified local exercises",p.sample),facts([
-      ["Earlier cohort",counts(d.baseline)],["Current cohort",counts(d.observed)],
-      ["Elapsed",Math.floor(d.elapsed_seconds/3600)+" hours"],["Owner study actions",d.owner_study_actions],
-      ["Build requirement",p.coverage_percent+"% observed · at least "+p.completion_floor_percent+"% built"],
-      ["Return task","Diagnose a new transaction batch on the same build after 24 hours and before day seven"]
-    ]));
-    if(d.observed.reason)box.append(note(d.observed.reason));
-    if(d.retired)box.append(note("A later verified repeat retired this recommendation. The original decision stays in the history."));
-    if(item.completion_regressed)box.append(note("The number or share of successful builders fell. Higher retention alone cannot support adoption."));
-    box.append(note("Local exercises use offline data. They do not establish testnet activity or causation."));
-  }else if(item.metric==="return_7d"){
-    box.append(note("A community follow-up records a voluntary visit. It does not verify a build or developer retention."));
-  }
-  const reading=item.exposure;
-  if(reading){
-    const measure=reading.metric==="return_7d"?"returned in week two":"reported completing setup";
-    box.append(brief("Tutorial v"+reading.revision+" · optional reading confirmations",
-      reading.status==="observed"?reading.confirmed+" people confirmed reading. "+reading.numerator+" of "+
-        reading.denominator+" readers who started "+measure+". This comparison cannot establish cause.":
-        reading.status==="pending"?"Waiting for the study to close.":"Too few complete observations for a reader comparison."));
-    if(reading.prior)box.append(note("Earlier experiment #"+reading.prior.study+" · method v"+reading.prior.method_version+
-      " · "+reading.prior.numerator+" of "+reading.prior.denominator+" "+measure+"."));
-    if(reading.rpc)box.append(note("Operations observed zkSYS testnet block "+reading.rpc.head+" on "+
-      date(reading.rpc.checked_at)+". This sample does not verify participant activity."));
+  if(!item.simulated&&item.metric==="return_7d"){
+    box.append(note("A community follow-up records a voluntary visit."));
   }
   for(const r of item.reviewers||[])box.append(brief(r.name,[label(r.decision),r.reason].filter(Boolean).join(" · ")));
   const others=includes.map(id=>"#"+id).join(", ");
@@ -429,21 +387,27 @@ function outcomeKey(item){
   return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
 }
 const progressKey=projection=>projection?"progress:"+JSON.stringify(projection):null;
-function costReport(data,people){
-  if(!data.costs||!Object.keys(data.costs).length)return null;
-  const row=costView(data.costs,people);
-  // Cost per outcome is entirely read-only. Compare the complete fresh
-  // rendering, not the reader's open disclosures or selected text.
-  reportKeys.set(row,"cost:"+row.outerHTML);
+function renderedReport(row,kind){
+  // Compare the complete fresh rendering, not the reader's open
+  // disclosures or selected text. Never register interactive editors.
+  reportKeys.set(row,kind+":"+row.outerHTML);
   return row;
+}
+function costReport(data,people){
+  return data.costs&&Object.keys(data.costs).length?renderedReport(costView(data.costs,people),"cost"):null;
+}
+function objectiveReport(data,people){
+  return data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
+    renderedReport(objectiveView(data,people),"objective"):null;
 }
 function reportPlan(body,data,people){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
-  // The two singleton reports are separate from the Outcome list identity.
+  // Singleton reports are separate from the Outcome list identity.
   // Their updates must not make unchanged duplicate Outcomes ambiguous.
-  const cost=costReport(data,people),first=[];
+  const cost=costReport(data,people),objective=objectiveReport(data,people),first=[];
   let sameReports=true;
-  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],["cost:",cost&&reportKeys.get(cost)]]){
+  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],
+      ["objective:",objective&&reportKeys.get(objective)],["cost:",cost&&reportKeys.get(cost)]]){
     const previous=prior[0]&&reportKeys.get(prior[0]).startsWith(prefix)?prior.shift():null;
     const kept=previous&&reportKeys.get(previous)===key?previous:null;
     if(key)first.push(kept);
@@ -451,14 +415,14 @@ function reportPlan(body,data,people){
   }
   const keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
   const same=prior.length===keys.length&&prior.every((row,i)=>reportKeys.get(row)===keys[i]);
-  if(same)return {same:sameReports,cost,rows:[...first,...prior]};
+  if(same)return {same:sameReports,cost,objective,rows:[...first,...prior]};
   const unique=new Map(),counts=new Map();
   for(const row of prior){const key=reportKeys.get(row);unique.set(key,unique.has(key)?null:row);}
   for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
-  return {same,cost,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
+  return {same,cost,objective,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
 }
 function staticReport(body,data,plan){
-  return plan?.same&&plan.rows.length&&!data.studies.length&&!data.objectives?.length&&
+  return plan?.same&&plan.rows.length&&!data.studies.length&&(!data.objectives?.length||plan.objective)&&
     body.childElementCount===plan.rows.length+Number(!!data.outcomes?.length)&&
     (!data.outcomes?.length||body.querySelector(":scope > h3")?.textContent==="Outcomes");
 }
@@ -501,7 +465,7 @@ function reconcileReport(body,plan,next){
   }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
   return true;
 }
-function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people)){
+function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people),objective=objectiveReport(data,people)){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
@@ -515,7 +479,8 @@ function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport
     body.append(row);
   }
   if(current.length)body.append(node("h3","","Current"),...current);
-  if(data.objectives?.length)body.append(objectiveView(data,people,commit));
+  if(objective)body.append(previousRows[index++]||objective);
+  else if(data.objectives?.length)body.append(objectiveView(data,people,commit));
   if(cost)body.append(previousRows[index++]||cost);
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
@@ -941,6 +906,14 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const row=control?.tagName==="SUMMARY"?control.closest("details[data-study-id]"):null;
     return row?.parentElement===body?row:null;
   }
+  function reportControl(){
+    const active=document.activeElement;
+    if(active?.tagName!=="SUMMARY"||!body.contains(active))return null;
+    // Only exact read-only reports participate, at any disclosure depth.
+    for(let row=active.parentElement;row!==body;row=row.parentElement)
+      if(reportKeys.has(row))return active;
+    return null;
+  }
   function show(data,saved=null,scrollOwner=null,nestedReveal=false){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
@@ -963,8 +936,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const focused=document.activeElement;
     const focusedStudyRow=reading?studyDisclosure(focused):null;
     const focusedStudy=focusedStudyRow?.dataset.studyId;
-    const focusedReport=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body&&
-      reportKeys.has(focused.parentElement)?focused.parentElement:null;
+    const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight&&
       (focused.parentElement===focusedStudyRow||nestedReveal);
@@ -988,12 +960,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(!staticReport(body,data,report)){
       if(report?.rows.some(Boolean)){
         const next=node("div");
-        draw(next,data,people,commit,now,ask,[],report.cost);
+        draw(next,data,people,commit,now,ask,[],report.cost,report.objective);
         retained=reconcileReport(body,report,next);
       }
       if(!retained){
         body.replaceChildren();
-        draw(body,data,people,commit,now,ask,report?.rows,report?.cost);
+        draw(body,data,people,commit,now,ask,report?.rows,report?.cost,report?.objective);
       }
     }
     if(openStudies){
@@ -1028,7 +1000,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     }
     if(focusedReport&&(document.activeElement===document.body||document.activeElement===focused)){
-      const target=focusedReport.isConnected?focusedReport.querySelector(":scope > summary"):box.querySelector(":scope > summary");
+      const target=focusedReport.isConnected?focusedReport:box.querySelector(":scope > summary");
       if(document.activeElement!==target)target.focus({preventScroll:true});
       if(revealReport&&document.activeElement===target){
         const prior=target.getBoundingClientRect();
@@ -1087,11 +1059,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const seq=++serial;
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
-    const reportControl=()=>{
-      const active=document.activeElement;
-      return active?.tagName==="SUMMARY"&&active.parentElement?.parentElement===body&&
-        reportKeys.has(active.parentElement)?active:null;
-    };
     const rememberMotion=()=>{
       if(readerMotion&&reportControl()===readerMotion.control&&scrollY!==readerMotion.y)
         scrollOwner=readerMotion.control;

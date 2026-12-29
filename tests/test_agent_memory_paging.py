@@ -3,22 +3,21 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference, agent_iterative, agent_memory, agent_local, agent_models, agent_recall
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.borrowed_fixture import setup_fixture
-from tests import test_agent_mail_context as conversations
-from tests import test_agent_unified_experience as experiences
 from tests import test_agent_personal_reflections as reflections
-from tests.test_agent_mail_context import decision
 from tests.test_agent_personal_reflections import lesson
 
 
 class Paging(TestCase):
     def test_unified_history_pages_restart_exact_sources_and_current_withdrawal(self):
-        fixture=experiences.UnifiedExperience()
+        from tests.test_agent_unified_experience import UnifiedExperience
+        fixture=UnifiedExperience()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         fixture.seed_shared()
@@ -58,7 +57,8 @@ class Paging(TestCase):
             agent.history("different topic",limit=1,cursor=first["cursor"])
 
     def test_model_page_whitespace_uses_one_canonical_cursor_binding(self):
-        fixture=experiences.UnifiedExperience()
+        from tests.test_agent_unified_experience import UnifiedExperience
+        fixture=UnifiedExperience()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         for i in range(10):
@@ -81,7 +81,8 @@ class Paging(TestCase):
 
     def test_exact_selected_page_reopens_only_sources_across_history_growth(self):
         from studio import agent_observation_turn as attention
-        fixture=experiences.UnifiedExperience()
+        from tests.test_agent_unified_experience import UnifiedExperience
+        fixture=UnifiedExperience()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         call,sid=fixture.seed_call()
@@ -135,7 +136,8 @@ class Paging(TestCase):
 
 class ConversationPaging(TestCase):
     def test_model_can_recurse_pages_and_exact_open_in_a_group(self):
-        c=setup_fixture(self,conversations.Context())
+        from tests.test_agent_mail_context import Context, decision
+        c=setup_fixture(self,Context())
         c.actor.memory(enabled=True)
         for i in range(15):
             c.actor.remember(f"Cypress private record {i}.")
@@ -169,7 +171,8 @@ class ConversationPaging(TestCase):
         self.assertEqual(c.f.history(thread)[-1]["body"],"I have considered that.")
 
     def test_owner_lookup_uses_same_pages_and_no_shared_search(self):
-        c=setup_fixture(self,conversations.Context())
+        from tests.test_agent_mail_context import Context, decision
+        c=setup_fixture(self,Context())
         c.actor.memory(enabled=True)
         note=c.actor.remember("Mint private record.")
         event=c.f.owner(body="What did I mean by the earlier note?")["event_id"]
@@ -190,7 +193,8 @@ class ConversationPaging(TestCase):
         self.assertEqual(c.f.history()[-1]["body"],"I found the corresponding note.")
 
     def test_new_matching_record_does_not_replace_selected_page(self):
-        c=setup_fixture(self,conversations.Context())
+        from tests.test_agent_mail_context import Context, decision
+        c=setup_fixture(self,Context())
         c.actor.memory(enabled=True)
         old=c.actor.remember("Cypress original observation.")
         c.f.group_question()
@@ -206,7 +210,8 @@ class ConversationPaging(TestCase):
         self.assertEqual(c.model.call_count,2)
 
     def test_discarded_source_holds_current_conversation_page(self):
-        c=setup_fixture(self,conversations.Context())
+        from tests.test_agent_mail_context import Context, decision
+        c=setup_fixture(self,Context())
         c.actor.memory(enabled=True)
         note=c.actor.remember("Cypress private note.")
         c.f.group_question()
@@ -222,10 +227,11 @@ class ConversationPaging(TestCase):
 
 class CardPagingCases:
     def context(self):
-        c=setup_fixture(self,conversations.Context())
-        return c
+        from tests.test_agent_mail_context import Context
+        return setup_fixture(self,Context())
 
     def card_page(self, *, group=False, stale=False, lost=False):
+        from tests.test_agent_mail_context import decision
         c=self.context()
         c.actor.memory(enabled=True)
         note=c.actor.remember("Private original note. Three test checks passed.")
@@ -281,6 +287,7 @@ class CardPagingCases:
     def plain_group_reply(self, *, lost=False, withdraw=False):
         from studio import agent_arrival, agent_messages
         from studio.agent_store import digest
+        from tests.test_agent_mail_context import decision
         c=self.context()
         c.actor.memory(enabled=True)
         room,event,author,client=c.native_question()
@@ -410,20 +417,14 @@ class IterativePageRecoveryCases:
     route="llama:private-history"
 
     def setUp(self):
-        if self.postgres:
+        if self.hosted:
             from secrets import token_bytes
-            from studio.agent_postgres import Postgres
-            from studio.pg_store import Pool
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
-            with pool.connection() as db:
-                schema=db.execute("SELECT current_schema()").fetchone()[0]
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=token_bytes(32)
-            path=Postgres(pool,"private-history",key)
+            path=Slot(directory,"private-history",key)
             def cold():
-                fresh=Pool(pool.fixture_dsn,schema=schema)
-                self.addCleanup(fresh.close)
-                return Agent(Postgres(fresh,"private-history",key))
+                return Agent(Slot(directory,"private-history",key))
             self.cold=cold
         else:
             for method in ("socket.socket.connect","socket.getaddrinfo"):
@@ -813,9 +814,8 @@ class IterativePageRecoveryCases:
 
 
 class LocalIterativePageRecovery(IterativePageRecoveryCases,TestCase):
-    postgres=False
+    hosted=False
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class PostgresIterativePageRecovery(IterativePageRecoveryCases,TestCase):
-    postgres=True
+class HostedIterativePageRecovery(IterativePageRecoveryCases,TestCase):
+    hosted=True

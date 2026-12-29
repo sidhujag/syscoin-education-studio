@@ -11,7 +11,7 @@ from io import BytesIO
 
 from studio.agent import Agent
 from studio import agent_image, agent_inference as ai, agent_local, agent_outcomes
-from tests.test_appearance import png
+from tests.png_fixture import png
 
 ROUTE="openai:synthetic-visual"
 KEY="synthetic-test-model-secret"

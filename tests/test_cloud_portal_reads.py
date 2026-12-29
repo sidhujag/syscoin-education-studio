@@ -212,7 +212,7 @@ class PortalReads(TestCase):
             self.assertTrue(reply.json()["independent"])
             self.assertNotIn("key",reply.json())
             self.assertNotIn("routes",reply.json())
-            self.service.vault.routes.assert_not_called()
+            self.service.vault.read.assert_not_called()
             self.assertEqual(self.checkouts,[["auth","shared"],["media","calendar","presence"]])
 
     def test_session_missing_or_viewer_cannot_open_owner_messages(self):

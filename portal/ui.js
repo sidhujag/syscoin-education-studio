@@ -142,14 +142,13 @@ export const evidenceLabels = {contested:"Disputed",proven:"Used by another oper
 export const evidenceLabel=({status,published})=>published&&status==="untested"?"Tests passed":evidenceLabels[status];
 // Tie feedback to this particular placeholder. A newer read, a view switch
 // or an error can replace it without an old timer changing the new status.
-export function showProgress(target,initial,slow,{announce=true}={}){
+export function showProgress(target,initial,slow,{announce=true,updateSlow=update=>update()}={}){
   const status=node("span","",initial);
   if(announce)status.setAttribute("role","status");
   target.replaceChildren(status);
   setTimeout(()=>{
     if(!status.isConnected||target.firstChild!==status)return;
-    status.className="still-loading";
-    status.textContent=slow;
+    updateSlow(()=>{status.className="still-loading";status.textContent=slow;});
   },2000);
   return target;
 }
@@ -263,6 +262,23 @@ export function pageListOption(list,option,direction,label){
   const next=list.scrollTop+(step*direction>0?step:direction*Math.max(1,Math.floor(list.clientHeight*.8)));
   const target=r&&r.height>list.clientHeight?Math.max(top,Math.min(next,top+r.height-list.clientHeight)):next;
   list.scrollTo({top:target,behavior:"instant"});
+}
+
+// A temporarily disabled or replaced control can lose focus to the body.
+// An actual newer interaction cancels the original operation's handoff.
+export function followFocus(prior,wheel=false){
+  let moved=false;
+  const interact=()=>{moved=true;};
+  const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
+  const events=wheel?["pointerdown","keydown","wheel"]:["pointerdown","keydown"];
+  for(const type of events)document.addEventListener(type,interact,true);
+  document.addEventListener("focusin",focused,true);
+  const finish=()=>{
+    for(const type of events)document.removeEventListener(type,interact,true);
+    document.removeEventListener("focusin",focused,true);
+    return !moved;
+  };
+  return Object.assign(finish,{owns:()=>!moved});
 }
 
 // Actual trusted reader motion, scoped to the currently focused control.
@@ -474,6 +490,10 @@ export function ownedReader(origin,{port=document.scrollingElement,current=()=>t
   return {
     resize:settle,
     follow(){
+      // Restoring deliberately offscreen focus can trigger a native reveal
+      // after focusin. Carry the reader's position through the first paint,
+      // with the same release on fresh input as a dock transfer.
+      if(revealOrigin===false)readingPosition=position();
       settle();
       follow(origin);
       origin.addEventListener("input",event=>{
@@ -562,8 +582,7 @@ export function avatarHue(id){
   return Array.from(String(id)).reduce((n,c)=>(n*3+c.codePointAt(0))%4,0);
 }
 // Roster labels are display text. They never select provider keys or spending limits.
-const departments={studio:"Coordination",engineering:"Engineering",marketing:"Marketing",community:"Community",developers:"Developers"};
-export const departmentName=key=>Object.hasOwn(departments,key)?departments[key]:key;
+export const departmentName=key=>key==="studio"?"Coordination":key;
 export const memberRole=p=>[p.role,departmentName(p.sector)].filter(Boolean).join(" · ");
 // Current roster presentation only: use role for a name collision, then
 // preserve the exact ID wherever a complete display label would collide.

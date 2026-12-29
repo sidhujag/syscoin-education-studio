@@ -618,8 +618,8 @@ def _retire_settled_assignment(db, actor, usage_ref):
 @contextmanager
 def _write(db):
     if not isinstance(db, sqlite3.Connection):
-        from .agent_postgres import Postgres
-        if not isinstance(db, Postgres):
+        from .agent_store import Slot
+        if not isinstance(db, Slot):
             raise ValueError("Choose a personal inference store.")
         with db.transaction(write=True) as current:
             yield current

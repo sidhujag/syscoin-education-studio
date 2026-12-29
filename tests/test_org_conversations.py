@@ -1,5 +1,6 @@
 """The owner rail preserves the existing index's ordering and title authority."""
 from unittest import TestCase
+from unittest.mock import patch
 import re
 
 from studio import org_chat as chat, org_conversations as rail, org_store as store
@@ -30,11 +31,25 @@ class Conversations(TestCase):
         with store.database(self.path) as db:
             rows = [r for page in (1,2) for r in chat.index(db, self.now, kind="group", page=page)["items"]]
             expected = [dict(id=r["id"], title=r["title"], updated_at=r["created_at"]) for r in rows]
-            result = rail.page(db)
+            def page(before=None):
+                returned = []
+                execute = type(db).execute
+                def observe(scope, query, params=None):
+                    result = execute(scope, query, params)
+                    if isinstance(query, str) and query.startswith("WITH heads AS ("):
+                        returned.append(result.rowcount)
+                    return result
+                with patch.object(type(db), "execute", observe):
+                    result = rail.page(db, before=before)
+                # The native client cursor receives only this page and one
+                # lookahead, rather than all unseen channel heads.
+                self.assertEqual(returned, [len(result["channels"])+int(bool(result["before"]))])
+                return result
+            result = page()
             seen = list(result["channels"])
             while result["before"]:
                 self.assertEqual(len(result["channels"]), 48)
-                result = rail.page(db, before=result["before"])
+                result = page(result["before"])
                 seen.extend(result["channels"])
                 self.assertLessEqual(len(seen), len(expected))
             self.assertEqual(seen, expected)
@@ -203,3 +218,4 @@ class NavigationVisibility(TestCase):
             self.assertEqual(rail.page(db, search="Result")["channels"], [])
             item, = rail.page(db, search="source on hold")["channels"]
             self.assertEqual(item["title"], "Group #1 · source on hold")
+            self.assertEqual(rail.page(db)["channels"], [item])

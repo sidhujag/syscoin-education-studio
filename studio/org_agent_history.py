@@ -407,13 +407,10 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
         # A label cannot qualify an excerpt. It can still be part of its
         # subject, so retain all literal words for ranking qualified speech.
         labels = {agent_history.speaker_label(label) for label in speakers}
-        parts = tuple(_subject_parts(query, speakers))
-        spans = [tuple(_archive_words(part)) for part in parts]
-        terms = set().union(*spans)
-        literal_terms = set(_archive_words(query)) - org_conversation._EXCHANGE if terms else set()
-        query = " ".join(parts).strip()
-        if len(parts) > 1 and not terms:
-            query = ""  # Only selected labels and connecting words.
+        spans = [tuple(_archive_words(part)) for part in _subject_parts(query, speakers)]
+        topics = set().union(*spans)
+        phrases = {pair for span in spans for pair in pairwise(span)}
+        literal_terms = set(_archive_words(query)) - org_conversation._EXCHANGE if topics else set()
         channel = scope = ""
     else:
         channel = org_conversation.reference_source(query)
@@ -426,16 +423,11 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     if not rows:
         return []
 
-    # Keep the archive's normal topic ranking for every speaker. In an
-    # explicitly scoped archive, literal words can break ties (e.g. a
-    # channel name) or supply the entire query when no topic remains.
-    topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
-    words=client_terms._words(query)
-    if speakers:
-        phrases = {pair for span in spans for pair in pairwise(span) if not topics or topics.intersection(pair)}
-        eligible = topics or terms or set(words)
+    if not speakers:
+        topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
+        words = client_terms._words(query)
     ids=set()
-    if topics or speakers and words:
+    if topics:
         sector = store.member(db, actor)["sector"]
         ids.update(r["id"] for r in org_knowledge.search(db, query, sector=sector, member_id=actor,
                                                          member_only=True, limit=12))
@@ -481,17 +473,16 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             delayed = row["via"] == "Meet" and row["at"] < question["at"]
             if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
                 continue
-        body_topics = org_episodes._topics(row["text"])
         if speakers:
             body = tuple(_archive_words(row["text"]))
-            if eligible and eligible.isdisjoint(body_topics if topics else body):
+            if topics and topics.isdisjoint(body):
                 continue
-            hits = len(phrases.intersection(pairwise(body)))
-            # Resolve equal topic coverage by phrasing, subject words, and
-            # finally the original spelling of the subject (including names).
-            rank = (hits, len(terms.intersection(body)), len(literal_terms.intersection(body)))
-            ranked.append((rank, row, body_topics))
+            # Resolve equal coverage by adjacent terms, then original words
+            # that may double as speaker names.
+            rank = (len(phrases.intersection(pairwise(body))), len(literal_terms.intersection(body)))
+            ranked.append((rank, row, set(body)))
             continue
+        body_topics = org_episodes._topics(row["text"])
         name_topics = org_episodes._topics(name)
         score = len(topics & (body_topics | name_topics))
         # Treat the actual displayed speaker's name as literal text, even

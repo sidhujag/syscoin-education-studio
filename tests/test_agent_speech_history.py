@@ -281,8 +281,10 @@ class Speech(TestCase):
              ("May orchid timetable", "What was the orchid timetable in May?", "The orchid timetable in May",
               "What did May say about the May orchid timetable?"), "June orchid timetable"),
             ("May", "Our budget for May is approved.", "What did we say about the budget for June?",
-             ("What did we say about the budget for May?", "What was our budget in May?",
+             ("budget May", "What did we say about the budget for May?", "What was our budget in May?",
               "What's the budget for May?"), "June budget"),
+            ("HTTP", "HTTP maintenance starts Sunday.", "Invoice maintenance starts Wednesday.",
+             ("HTTP maintenance", "maintenance HTTP"), "invoice maintenance"),
             ("Pat", "The system tracks both Pat’s and Nia’s invoices.", "The system tracks Nia’s invoices.",
              ("Pat invoices", "What about Pat’s invoices?"), "Nia’s invoices"),
         ):
@@ -293,6 +295,16 @@ class Speech(TestCase):
                     row, = self.history(query, speakers=[name], limit=1)["speech"]
                     self.assertEqual(row["text"], first if query in queries else second)
             self.assertNotIn("speech", self.history(f"{name} gazebo", speakers=[name]))
+
+    def test_explicit_subject_can_consist_entirely_of_conversation_words(self):
+        expected = "Los mensajes directos llegan mañana."
+        rival = "¿Qué dijo Alex sobre las facturas?"
+        for line in (expected, rival):
+            self.say(("user", line), meeting=True, label="Alex")
+        for query in ("mensajes directos", "¿Qué dijo Alex sobre los mensajes directos?", "facturas"):
+            with self.subTest(query=query):
+                row, = self.history(query, speakers=["Alex"], limit=1)["speech"]
+                self.assertEqual(row["text"], rival if query == "facturas" else expected)
 
     def test_selected_marked_label_and_long_subject_use_whole_tokens(self):
         label = "عَلِيّ"

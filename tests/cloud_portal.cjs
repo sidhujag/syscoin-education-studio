@@ -49755,6 +49755,7 @@ for(const width of [320,1180])for(const mode of ["stationary","newer resources d
  const count=reads.filter(r=>r==="settings").length;
  await p.locator("#team-sharing").press("Enter");await started.promise;await p.waitForSelector("#settings:visible");
  const geometry=()=>p.evaluate(()=>({active:document.activeElement?.id,tag:document.activeElement?.tagName,scrollY,
+   viewport:[innerWidth,innerHeight],
    resourceFocus:document.activeElement===document.querySelector("#resources > summary"),
    resourceRect:document.querySelector("#resources > summary").getBoundingClientRect().toJSON(),
    resourceOpen:document.querySelector("#resources").open,manageOpen:document.querySelector("#hosting").open,
@@ -49782,6 +49783,7 @@ for(const width of [320,1180])for(const mode of ["stationary","newer resources d
    });
  }
  const chosen=await geometry();await p.waitForSelector("#settings:not([data-ready])");
+ const readerAnchor=mode==="reader wheel"?await p.locator("#resources > summary").elementHandle():null;
  const assemblyCount=reads.filter(r=>r==="assembly").length;
  held.resolve(config);await p.waitForSelector("#settings[data-ready=true]");
  if(mode==="stationary")await p.waitForSelector("#shared-goal");
@@ -49795,6 +49797,16 @@ for(const width of [320,1180])for(const mode of ["stationary","newer resources d
    assert.ok(!after.manageOpen);assert.equal(reads.filter(r=>r==="assembly").length,assemblyCount);
    assert.equal(after.resourceOpen,chosen.resourceOpen);assert.equal(after.active,chosen.active);
    assert.equal(after.resourceFocus,chosen.resourceFocus);
-   if(mode==="reader wheel")assert.equal(after.scrollY,chosen.scrollY);
+   if(mode==="reader wheel"){
+     assert.ok(chosen.scrollY>pending.scrollY+20);
+     // Some engines anchor the same visible disclosure as current Settings
+     // controls arrive above it; others keep the same numeric scroll offset.
+     const visible=({resourceRect:r,viewport:[w,h]})=>r.width>0&&r.height>0&&
+       r.left>=-.5&&r.right<=w+.5&&r.top>=-.5&&r.bottom<=h+.5;
+     const anchored=await readerAnchor.evaluate(el=>el.isConnected&&el===document.querySelector("#resources > summary"))&&
+       visible(chosen)&&visible(after)&&Math.abs(chosen.resourceRect.top-after.resourceRect.top)<=1&&
+       Math.abs(chosen.resourceRect.bottom-after.resourceRect.bottom)<=1;
+     assert.ok(after.scrollY===chosen.scrollY||anchored,JSON.stringify({chosen,after,anchored}));
+   }
  }
 });

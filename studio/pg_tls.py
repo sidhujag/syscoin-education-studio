@@ -74,13 +74,11 @@ def _client(raw):
         raise ValueError("Invalid Postgres client certificate configuration.") from None
 
 
-def settings(env, *, personal=False):
+def settings(env):
     """An invalid explicit selection must never reopen an older workspace."""
-    name = "AGENT_DATABASE_MTLS" if personal else "STUDIO_DATABASE_MTLS"
+    name = "STUDIO_DATABASE_MTLS"
     if name in env:
         return _client(env[name])
-    if personal:
-        return env.get("AGENT_DATABASE_URL")
     from psycopg.conninfo import conninfo_to_dict
     url = env["DATABASE_URL"]
     if conninfo_to_dict(url).get("sslmode") not in ("require", "verify-ca", "verify-full"):

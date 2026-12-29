@@ -157,7 +157,7 @@ def _past_public_work(board, offer):
 def _signals(scope, offer, standing):
     """Count visible contributions, not messages. Never send posts or operator identities."""
     counts, evidence, adopters = {}, [], {}
-    board = org_peers.Board(scope, defer_tasks=True)
+    board = org_peers.Board(scope, defer_tasks=True, collect_adopters=True)
     # The chart consumes complete commitments and historical evidence, not
     # the per-task action menus or their authority stamps.
     org_peer_tasks.attach(board, actions=False)

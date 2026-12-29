@@ -2,11 +2,12 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail, agent_cloud, agent_local, agent_memory_mail, agent_models
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.activity_fixture import track_activity_reporters
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_worker_mail, test_agent_memory_mail
@@ -26,9 +27,9 @@ class ReceiptChecks:
         # This fixture deliberately replaces IndependentMail's personal
         # store. Own the actual replacement slot, including cold reopens.
         slot=f.a.path
-        pool=getattr(slot,"_pool",None)
+        file=getattr(slot,"file",slot)
         f.activity=track_activity_reporters(self,owns=lambda agent:
-            getattr(agent.path,"_pool",None) is pool if pool is not None else agent.path==slot)
+            getattr(agent.path,"file",agent.path)==file)
         f.private_model()
         agent_arrival.call(f.a, "status", {}, f.p.exchange)
         self.model = self.enterContext(patch.object(agent_models, "complete",
@@ -282,12 +283,10 @@ class SQLiteReceipts(ReceiptChecks,TestCase):
         return fleet
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use disposable loopback PostgreSQL")
-class PostgresReceipts(ReceiptChecks,TestCase):
+class HostedReceipts(ReceiptChecks,TestCase):
     def backend(self):
-        from tests.pg_fixture import pg_pool
-        self.pool=self.enterContext(pg_pool())
+        self.directory=operator_directory(self)
         self.key=os.urandom(32)
 
     def fleet(self):
-        return agent_cloud.Fleet(self.pool,self.key)
+        return agent_cloud.Fleet(self.directory,self.key)

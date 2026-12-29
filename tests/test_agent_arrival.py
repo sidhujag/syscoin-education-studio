@@ -218,6 +218,75 @@ class Arrival(TestCase):
         self.assertNotEqual(self.calls[0]["nonce"], self.calls[1]["nonce"])
         self.assertEqual(self.invoke("status")["state"], "placed")
 
+    def _restored_worker(self):
+        from contextlib import closing
+        import sqlite3
+        self.apply()
+        self.place()
+        for _ in range(4):
+            self.invoke("poll")
+        backup = self.root / "saved"
+        with self.agent.store() as current, closing(sqlite3.connect(backup)) as copy:
+            current.backup(copy)
+        # A restored copy can be many operations behind. Use the real
+        # placement and a lost result receipt for the last one.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_link SET serial=99")
+        with self.assertRaises(TimeoutError):
+            self.invoke("result", dict(operation="job-previous", text="Already sent."), self.lost)
+        self.assertEqual(self.calls[-1]["serial"], 100)
+        self.agent = Agent(backup)
+        self.assertEqual(self._counter(), 5)
+
+    def _counter(self):
+        with self.agent.store() as db:
+            return client._link(db)["serial"]
+
+    def test_signed_status_resumes_restored_counter_without_replaying_work(self):
+        self._restored_worker()
+        start = len(self.calls)
+        before = self.invoke("status")
+        self.assertEqual(set(before), {"id", "state", "member", "result"})
+        self.assertEqual(before["member"], "independent-1")
+        self.restart()
+        self.assertEqual(self._counter(), 100)
+        self.assertEqual(self.invoke("poll")["result"], {"current": self.now})
+        self.assertEqual([(x["action"], x["serial"]) for x in self.calls[start:]],
+                         [("status", 5), ("poll", 101)])
+        with self.db(read=True) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM effects WHERE action='result'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT serial FROM org_arrivals").fetchone()[0], 101)
+
+    def test_delayed_status_cannot_lower_a_newer_local_counter(self):
+        self._restored_worker()
+        def delayed(request):
+            old = self.send(request)
+            self.invoke("status")
+            self.invoke("poll")
+            return old
+        with self.assertRaises(client.Superseded):
+            self.invoke("status", send=delayed)
+        self.assertEqual(self._counter(), 101)
+        def offline(_):
+            raise TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.invoke("poll", send=offline)
+        self.invoke("status")
+        self.assertEqual(self._counter(), 102)
+
+    def test_only_the_current_signed_status_can_advance_a_restored_counter(self):
+        self._restored_worker()
+        def altered(request):
+            return dict(self.send(request), serial_floor=500)
+        with self.assertRaises(ValueError):
+            self.invoke("status", send=altered)
+        previous = self.replies[-1]
+        with self.assertRaises(ValueError):
+            self.invoke("status", send=lambda _: previous)
+        self.assertEqual(self._counter(), 5)
+        self.invoke("status")
+        self.assertEqual(self._counter(), 100)
+
     def test_inflight_status_cannot_undo_newer_departure(self):
         self.apply()
         self.place()

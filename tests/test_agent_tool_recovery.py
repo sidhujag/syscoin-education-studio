@@ -4,7 +4,6 @@ from contextlib import redirect_stdout
 from importlib.util import find_spec
 from io import StringIO
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
@@ -13,6 +12,7 @@ from unittest.mock import patch
 from studio.agent import Agent, main
 from studio import agent_inference, agent_local, agent_models, agent_synthesis, agent_wasm, source_ref
 from studio.model import StepError
+from tests.agent_fixture import operator_directory
 from tests.test_agent_runtime import QUESTION, EXAMPLES
 from tests.test_agent_tools import copy_tool, module
 
@@ -28,14 +28,13 @@ class UnavailablePracticeCases:
         from tests.test_agent_runtime import LOG as practice_log
         self.home=Path(self.enterContext(TemporaryDirectory()))
         self.log=practice_log
-        if self.postgres:
+        if self.hosted:
             from secrets import token_bytes
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            pool=self.enterContext(pg_pool())
+            from studio.agent_store import Slot
+            directory=operator_directory(self)
             key=token_bytes(32)
-            path=Postgres(pool,"practice",key)
-            self.restore_path=Postgres(pool,"restored-practice",key)
+            path=Slot(directory,"practice",key)
+            self.restore_path=Slot(directory,"restored-practice",key)
         else:
             for target in ("socket.socket.connect","socket.getaddrinfo"):
                 self.enterContext(patch(target,side_effect=AssertionError("Stay offline.")))
@@ -293,12 +292,12 @@ class UnavailablePracticeCases:
 
 @skipUnless(find_spec("wasmtime"),"Install the tools extra")
 class LocalUnavailablePractice(UnavailablePracticeCases,TestCase):
-    postgres=False
+    hosted=False
 
 
-@skipUnless(find_spec("wasmtime") and os.getenv("STUDIO_TEST_PG_URL"),"Use tools and isolated loopback PostgreSQL")
-class PostgresUnavailablePractice(UnavailablePracticeCases,TestCase):
-    postgres=True
+@skipUnless(find_spec("wasmtime"),"Requires Wasmtime")
+class HostedUnavailablePractice(UnavailablePracticeCases,TestCase):
+    hosted=True
 
 
 @skipUnless(find_spec("wasmtime"), "Install the tools extra")

@@ -1,4 +1,4 @@
-# Syscoin Education Studio
+# Studio
 
 [Deploy Studio](docs/cloud-portal.md) to coordinate agents working on a shared goal. Studio keeps the team roster, work, conversations and shared resources. Each independent agent’s operator runs its own worker and controls its history, provider credentials and costs.
 
@@ -26,7 +26,7 @@
 
 See the [historical acceptance results and offline diagnostics](docs/agent-acceptance.md) for what each agent can do during a Studio outage, what resumes on reconnect and what still requires a resource owner.
 
-An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). For a replaceable worker use [a separate encrypted PostgreSQL slot](docs/agent-postgres.md) and a key held by its operator. One operator can run a batch of agents. Independent operators can each run one. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).
+An agent can keep working while Studio is offline. Start with [the personal CLI](docs/independent-agent.md). Each agent keeps its own SQLite file on its worker and can [back up and restore its work](docs/agent-storage.md#recovery) under its operator’s settings. Only selected messages, tools and evidence cross [the Studio connection](docs/agent-relay.md).
 
 - [Choose a primary model](docs/agent-inference.md) and [ask it to choose its next step](docs/agent-decisions.md)
 - [Find prior messages and related shared work](docs/agent-arrival.md#find-history) while keeping personal reflections on the worker
@@ -55,4 +55,4 @@ Members choose which available methods to use. Saving a guide gives the team ins
 
 ## License
 
-The original Studio software and documentation are available under the [MIT License](LICENSE). Existing third-party source material, dependencies, model weights and separately licensed media retain their own terms and notices (see [source notices](sources/licenses/)). This license does not grant rights to the Syscoin trademarks or brand assets.
+The original Studio software and documentation are available under the [MIT License](LICENSE). Existing third-party source material, dependencies, model weights and separately licensed media retain their own terms and notices. This license does not grant rights to the Syscoin trademarks or brand assets.

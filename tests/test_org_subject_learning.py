@@ -140,7 +140,7 @@ class CommunitySubjects(TestCase):
         old.setUp()
         f=old.f
         unrelated=f.invite(f.b)
-        old.trial.period(f.viewers[:6],unrelated,completions=4,resolved=4,returns=3)
+        old.trial.period(f.viewers[:6],unrelated,resolved=4,returns=3)
         f.now+=7*store.DAY
         sibling=f.invite(f.b,baseline=old.control)
         for viewer in f.viewers[1:8]:

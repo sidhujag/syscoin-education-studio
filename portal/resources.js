@@ -447,7 +447,10 @@ export function resourcePanel({api,visible,expires,members}){
     $("report-mode").hidden=ssh||target==="new"||!$("ssh").hidden;
     $("ssh-remove").hidden=!ssh||!$("ssh").hidden;
     text("ssh-open",ssh?"Edit server":target==="new"?"Connect a server":"Connect with SSH");
-    const label=s.hostname?s.hostname+" · ":"", m=s.metrics||{};
+    // A native select can clip a long team label at narrow or enlarged
+    // layouts. Keep the selected identity readable beside the server actions.
+    const label=target==="new"?"":$("server").selectedOptions[0]?.textContent||"";
+    const identity=[label,s.hostname!==label?s.hostname:""].filter(Boolean),m=s.metrics||{};
     const detail=[];
     if(s.online){
       if(m.cores)detail.push(m.cores+" CPUs");
@@ -464,7 +467,7 @@ export function resourcePanel({api,visible,expires,members}){
     }
     const badge=target==="new"?"Add a labeled machine for monitoring or shared compute.":!s.configured?"Unpaired":!s.last_seen?"Waiting for first report":
       (s.online?"Reporting":"Report overdue")+" · "+new Date(s.last_seen*1000).toLocaleTimeString();
-    text("server-state",label+[badge,...detail].join(" · "));
+    text("server-state",[...identity,badge,...detail].join(" · "));
     text("pair",s.configured?"Replace code":"Pair server");
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);

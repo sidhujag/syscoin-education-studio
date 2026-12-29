@@ -159,6 +159,16 @@ def _card_events(board, roots):
     (handoff, lease, curation, output, changed seat, etc.) keeps the full log.
     """
     scope = board.scope
+    # A volunteer, submission and decision fit in three receipts. If the
+    # batch fits that average, use the complete history without expanding
+    # the roster. One extra receipt selects the full projection instead.
+    budget = 3 * len(roots)
+    rows = scope.db.execute("""
+        SELECT *, NULL AS workers FROM (
+            SELECT * FROM org_peer_task_events WHERE target=ANY(%s::bigint[]) LIMIT %s
+        ) batch ORDER BY id""", (roots, budget + 1))
+    if rows.rowcount <= budget:
+        return rows
     actors = {m: seat.key for m in scope._members if (seat := scope.seat(m)) and scope.current(m, seat.key)}
     direct = [k not in board.outputs and k not in board.claims for k in roots]
     closed = [board.records[k]["state"] == "closed" for k in roots]

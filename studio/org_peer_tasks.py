@@ -84,7 +84,7 @@ def _event(row):
 
 
 def attach(board, *, opportunities=None, actions=True, owner_rows=None):
-    """One read for the entire board. The parent already enforced its audience."""
+    """Read all roots together. The parent already enforced their audience."""
     board.task_log, board.outputs = defaultdict(list), defaultdict(list)
     if board.task_receipts is not None:
         # Owner Work needs the order *within* each merged branch. Keep it

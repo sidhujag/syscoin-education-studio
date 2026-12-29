@@ -307,6 +307,7 @@ class SignedServices(TestCase):
             self.w.transport(packet)
             raise TimeoutError
 
+        lost.studio_origin=self.w.transport.studio_origin
         with self.assertRaises(TimeoutError):
             self.call(self.request, transport=lost)
         queued = self.call(self.request)

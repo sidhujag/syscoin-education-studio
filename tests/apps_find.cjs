@@ -151,6 +151,40 @@ for(const width of [320,1180])test("Find · tools and skills share a filter and 
   assert.ok(calls.every(d=>["catalog","knowledge","discover"].includes(d.action)));
 });
 
+for(const width of [320,1180])test("Find · current tools and skills retain exact release and usage at "+width,async t=>{
+  const {panel,directory,find,pick,button,rows,calls,state,shot}=await mount(t,width);
+  const peer=rows.find(row=>row.id==="tool:1");
+  Object.assign(peer,{skill:true,status:"untested",state:"approved",release:"peer:1:3",checks:0,uses:0});
+  const cases=[["wasm:"+"a".repeat(32)+":3","Portable formatter",false,"Tool","2 other users"],
+    ["skill:4:3","Monthly totals",true,"Skill","2 adopters"]];
+  for(const [id,title,skill] of cases)
+    rows.push({...peer,id,reference:id,release:id,title,skill,status:"reference",runs:5,reusers:2});
+  state.knowledgeDetails={"tool:1":{published:true,status:"contested",checks:1}};
+  await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});await find();
+  const row=pick(peer.title);await row.waitFor();
+  assert.match(await row.innerText(),/Skill.*Independent check passed/);
+  assert.match(await row.innerText(),/Other operator groups: 0 checked · 0 used/);
+  await shot("current-releases");
+  await row.click();await panel.getByText("Current text for tool:1").waitFor();
+  assert.match(await panel.locator(".ap-kind").innerText(),/Skill.*Disputed/);
+  assert.match(await panel.innerText(),/peer:1:3 · Other operator groups: 1 checked · 0 used/);
+  for(const [id,title,,kind,users] of cases){
+    await button("Back").click();
+    const current=pick(title);await current.waitFor();
+    const check=async box=>{
+      assert.match(await box.locator(".ap-kind").innerText(),new RegExp(kind+" · Approved"));
+      assert.ok((await box.innerText()).includes("5 runs · "+users));
+      assert.doesNotMatch(await box.innerText(),/Other operator groups|No reported checks/);
+    };
+    await check(current);assert.match(await current.innerText(),/Revision 3/);
+    await current.click();await panel.getByText("Current text for "+id).waitFor();
+    await check(panel);assert.ok((await panel.innerText()).includes(id+" · 5 runs"));
+    await shot("current-"+kind);
+  }
+  assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1",...cases.map(row=>row[0])]);
+  assert.ok(calls.every(d=>["catalog","knowledge","discover"].includes(d.action)));
+});
+
 for(const width of [320,1180])test("Find · exact published tool detail distinguishes release tests and later evidence at "+width,async t=>{
   const {panel,directory,find,pick,button,rows,calls,state}=await mount(t,width);
   const tool=rows.find(row=>row.id==="tool:1");

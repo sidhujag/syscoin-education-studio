@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -83,8 +83,7 @@ const findKinds={people:["person"],tools:["tool"],knowledge:["note","guide","met
 const findLabel=key=>key==="tools"?"Tools & skills":label(key);
 const sourceKind=item=>item.kind==="tool"&&item.skill?"Skill":findKind[item.kind];
 function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
-  // Only the exact Knowledge detail includes release publication evidence.
-  const evidence=exactKnowledge?evidenceLabel(item):evidenceLabels[item.status];
+  const evidence=exactKnowledge||item.kind==="tool"?evidenceLabel(item):evidenceLabels[item.status];
   return line(opening?"Open "+sourceKind(item).toLowerCase():sourceKind(item),item.kind==="solution"?"Unverified":evidence,
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
     item.kind==="app"?appPreference(item):"");
@@ -1581,8 +1580,9 @@ export function createApps(host){
         ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit,{opening:openNative})));
-      if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
-        node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
+      const counts=hit.kind==="tool"&&hit.release?line(hit.version&&"Revision "+hit.version,releaseUsage(hit)):
+        Number.isInteger(hit.checks)&&Number.isInteger(hit.uses)&&operatorGroupEvidence(hit.checks,hit.uses);
+      if(counts)result.querySelector(".ap-copy").append(node("small","",counts));
       if(kind!=="person")return result;
       const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;
@@ -1825,6 +1825,7 @@ export function createApps(host){
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
       main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title),
         node("p","ap-reading",item.body));
+      if(item.release)main.append(hint(line(item.release,reviewProgress(item)||releaseUsage(item))));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);

@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -16,7 +16,7 @@ const icon=name=>pathIcon(icons[name]);
 // a shortcut. The caller still opens the exact current, permitted record.
 export function linkReferences(body,open){
   // The title bound counts codepoints, just like the source title.
-  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/gmu;
+  const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|(?:(?:guide|peer|skill):[1-9]\d{0,18}|wasm:[a-f0-9]{32}):[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/gmu;
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;
@@ -38,25 +38,35 @@ export function linkReferences(body,open){
 
 function badge(item){
   const tags=node("span","kb-tags");
-  // Release tests and subsequent reports are separate kinds of evidence.
-  const release=item.published&&item.status==="untested";
-  const state=release?"checked":item.status;
+  const passed=item.published&&item.status==="untested"||
+    item.release&&item.state==="approved"&&["untested","reference"].includes(item.status);
+  const state=inReview(item)?"untested":passed?"checked":item.status;
   const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
   status.prepend(icon(["contested","untested","local"].includes(state)?"question":state==="reference"?"book":"check"));
   tags.append(status,node("span","kb-kind",item.skill?"Skill":kindName[item.kind]));
   return tags;
 }
-function facts(item){
+function facts(item,extra=""){
   const official=item.scope==="Public guide";
   const date=calendarDate(item.timestamp,official);
-  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date));
+  const box=node("span","kb-meta",line(item.byline&&memberDisplayName(item.byline),official?(date?"Checked "+date:"Check date unknown"):date,extra));
   if(item.timestamp&&!official)box.title=new Date(item.timestamp*1000).toLocaleString();
   return box;
 }
 function evidence(item){
   const panel=node("section","kb-evidence");
   panel.append(node("h4","","Evidence"));
-  if(item.published)panel.append(node("p","kb-meta","Release tests passed. The coordinator approved this revision."));
+  const check=item.skill?"Independent check passed.":"Release tests passed.";
+  if(inReview(item)){
+    if(item.state==="checked")panel.append(node("p","kb-meta",check));
+    panel.append(node("p","kb-meta",reviewProgress(item)));
+    return panel;
+  }
+  if(item.release&&item.status==="reference"){
+    if(item.state==="approved")panel.append(node("p","kb-meta",check),node("p","kb-meta",releaseUsage(item)));
+    return panel;
+  }
+  if(item.published||item.release&&item.state==="approved")panel.append(node("p","kb-meta",check+" The coordinator approved this revision."));
   const tally=(name,summary)=>{
     const row=node("div","kb-tally");
     row.append(node("span","",name),node("strong","",summary));
@@ -156,7 +166,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     if(!item){b.closest(".kb-entry")?.remove();return;}
     b.dataset.status=item.status;
-    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item)];
+    const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
     // A fresh detail read can leave the displayed card exactly unchanged.
     // Keep those text nodes attached so a reader's selection survives.
     if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i])))
@@ -249,7 +259,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     return {kind,term:search.value,key,offset:start?0:scroll.scrollTop,anchor:offsetOf(from)??anchor,
       path:cursors.slice(start,i+1)};
   }
-  const revision=item=>item.revision?"Revision "+item.revision:item.version;
+  const revision=item=>item.revision||item.release?"Revision "+(item.revision||item.version):item.version;
   const reference=item=>item.citation||line(item.key,item.title,revision(item)).replaceAll("@","＠");
   function source(item,showChecked=true){
     const box=node("div","kb-source");
@@ -282,7 +292,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   function draw(item,sourceVersion){
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
-    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.key)));
+    intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.release||item.key)));
     const actions=node("div","kb-actions"),feedback=node("small","kb-feedback");
     feedback.setAttribute("role","status");
     const act=(label,run)=>actions.append(button(label,()=>{
@@ -362,14 +372,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       };
       actions.append(message);
     }
-    if(session)act("Cite in draft",cite);
-    act("Copy reference",copy);
+    if(!inReview(item)){
+      if(session)act("Cite in draft",cite);
+      act("Copy reference",copy);
+    }
     detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
     if(item.example)detail.append(node("pre","kb-example",item.example));
     // For a public guide the introductory UTC date is the source check date.
     const showSourceDate=item.scope!=="Public guide";
     if(item.source||(showSourceDate&&item.checked))detail.append(source(item,showSourceDate));
-    if(item.status!=="reference")detail.append(evidence(item));
+    if(item.release||item.status!=="reference")detail.append(evidence(item));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   async function inspect(id,from,top){
@@ -420,7 +432,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           if(resolved(b,current))return;
           const changed=b.dataset.status!==current.status;
           inline.replaceChildren();present(b,current);
-          if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
+          if((mode==="cite"||mode==="copy")&&inReview(current))inline.textContent="This revision is awaiting approval.";
+          else if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
           else if(mode==="cite")cite(current,inline);
           else if(mode==="copy")copy(current,inline);
           else if(mode==="evidence")inline.append(evidence(current));
@@ -449,10 +462,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       },symbol==="cite"?"kb-cite":"");
       control.prepend(icon(symbol));row.append(control);
     }
-    if(item.status!=="reference")action("Evidence","down","evidence");
+    if(item.release||item.status!=="reference")action("Evidence","down","evidence");
     action(item.scope==="Field report"?(item.source?"Topic":"Details"):
       item.task_key||item.source?"Source":"Details","source","source");
-    action(session?"Cite":"Copy","cite",session?"cite":"copy");
+    if(!inReview(item))action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }
   async function load(append=false,saved=null,retryFrom=null){

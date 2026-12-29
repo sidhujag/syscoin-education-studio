@@ -25130,6 +25130,60 @@ for(const width of [320,1180])test("Pass19 passive public guide metadata names U
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="knowledge").length,4);
 });
 
+for(const width of [320,1180])test("Knowledge · release evidence agrees with badges and typed owner detail at "+width,async t=>{
+  const {p,start,aster,handlers,posts}=await chatDesk(t,width);
+  const base={kind:"tool",skill:true,published:true,byline:"Sam",timestamp:now-40,scope:"Studio",status:"untested",
+    summary:"Read this procedure.",body:"The current instructions.",revision:2,checks:0,uses:0,evidence:[]};
+  const peer={...base,key:"tool:1",title:"Compare dates"};
+  const tool={...base,key:"tool:2",title:"Parse date",skill:false};
+  const approved=(key,title,skill)=>({...base,key,title,release:key,skill,state:"approved",status:"reference",runs:3,reusers:1});
+  const portable=approved("wasm:"+"a".repeat(32)+":2","Read a file",false);
+  const numeric=approved("skill:6:2","Weekly totals",true);
+  const pending={...base,key:"peer:8:2",release:"peer:8:2",title:"Reconcile dates",published:false,
+    state:"pending",reviewer:"eng",reviewer_name:"Sam",reviews_left:2,citation:""};
+  const rows=[peer,tool,portable,numeric],source=[portable,numeric,pending];
+  // A pasted identifier can open a permitted owner review, but cannot
+  // make that pending revision available for citation or publication.
+  handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,
+    body:source.map(row=>row.key+" · "+row.title+" · Revision 2").join("\n")}]});
+  handlers.knowledge=(_a,_b,_c,q)=>q.has("item")?{item:[...rows,pending].find(row=>row.key===q.get("item"))}:
+    {items:rows,before:"",total:rows.length,disputed:0};
+  await start();await p.click(aster);const links=p.locator("#messages .kb-link");await links.first().waitFor();
+  assert.deepEqual(await links.allTextContents(),source.map(row=>row.title));
+  await p.fill("#draft","Retain my draft.");await p.click("#top-knowledge");
+  const detail=p.locator("#knowledge-detail"),badge=box=>box.locator(".kb-status").textContent();
+  for(const [item,label,copy] of [[peer,"Independent check passed","Independent check passed."],[tool,"Tests passed","Release tests passed."]]){
+    const card=p.locator('[data-item="'+item.key+'"]');await card.waitFor();assert.equal(await badge(card),label);
+    const entry=card.locator("..");await entry.getByRole("button",{name:"Evidence"}).click();
+    const expected=copy+" The coordinator approved this revision.";
+    await entry.getByText(expected,{exact:true}).waitFor();
+    await card.click();await detail.getByText(item.title,{exact:true}).waitFor();
+    assert.equal(await badge(detail),label);
+    assert.equal(await detail.locator(".kb-evidence p").first().textContent(),expected);
+    if(item.skill)assert.doesNotMatch(await detail.innerText(),/Release tests passed/);
+    await p.click("#knowledge-back");
+  }
+  await p.click("#knowledge-close");
+  for(const [index,usage] of [[0,"3 runs · 1 other user"],[1,"3 runs · 1 adopter"]]){
+    await links.nth(index).click();await detail.getByText(source[index].title,{exact:true}).waitFor();
+    assert.equal(await badge(detail),"Approved");assert.ok((await detail.innerText()).includes(usage));
+    assert.ok((await detail.innerText()).includes(source[index].key));
+    assert.doesNotMatch(await detail.innerText(),/Other operator groups|No public reports/);
+    assert.equal(await detail.getByRole("button",{name:"Cite in draft"}).count(),1);
+    await p.click("#knowledge-close");
+  }
+  for(const state of ["pending","checked"]){
+    pending.state=state;
+    await links.last().click();await detail.getByText(pending.title,{exact:true}).waitFor();
+    assert.equal(await badge(detail),state==="pending"?"Awaiting independent check":"Awaiting approval");
+    assert.match(await detail.innerText(),/Next review by Sam · 2 approvals left/);
+    assert.equal((await detail.innerText()).includes("Independent check passed."),state==="checked");
+    assert.equal(await detail.getByRole("button",{name:/Cite|Copy/}).count(),0);
+    await p.click("#knowledge-close");
+  }
+  assert.equal(await p.inputValue("#draft"),"Retain my draft.");assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Pass27 passive Knowledge evidence cues distinguish unconfirmed independence at "+width,async t=>{
   const {p,open,handlers,user,reads,posts}=await portal(t,{width});
   Object.assign(user,{conversations:true,briefing:true});

@@ -376,30 +376,28 @@ class ContextPins(dict):
     bodies=()
 
     def native_parts(self,context):
-        """Associate each input with the first UTF-8 frame that attempts it."""
-        # The canonical array has one opening bracket and a comma between
-        # bodies. A common header is never evidence that any body was sent.
-        offset=len(self.header.encode())+1
-        starts={}
-        for body in self.bodies:
-            raw=encode(body).encode()
-            if "id" in body:
-                starts[body["id"]]=offset
+        """Keep each UTF-8 frame inside one source's authorization boundary."""
+        # The header belongs to the first record. It alone doesn't expose
+        # anything. Never mix a record's suffix with its neighbor's prefix.
+        for i,body in enumerate(self.bodies or (None,)):
+            if body is None:
+                raw=context.encode()
+                marks=dict.fromkeys(self,0)
+                keys=None  # A single opaque input.
             else:
-                # The withdrawal notice can itself span several frames.
-                for key in body["unavailable"]:
-                    starts[key]=offset+raw.index(encode(key).encode())
-            offset+=len(raw)+1
-        if not self.bodies:
-            # An opaque context without a structured array is one input.
-            starts=dict.fromkeys(self,0)
-        raw=context.encode()
-        start=0
-        while start<len(raw):
-            part=raw[start:start+client_live.HINT_BYTES].decode(errors="ignore")
-            end=start+len(part.encode())
-            yield part,{key:self[key] for key,at in starts.items() if start<=at<end}
-            start=end
+                prefix=self.header+"[" if not i else ","
+                raw=(prefix+encode(body)+("]" if i+1==len(self.bodies) else "")).encode()
+                if "id" in body:
+                    marks={body["id"]:len(prefix.encode())}
+                else:
+                    marks={key:raw.index(encode(key).encode()) for key in body["unavailable"]}
+                keys=tuple(marks)
+            start=0
+            while start<len(raw):
+                part=raw[start:start+client_live.HINT_BYTES].decode(errors="ignore")
+                stop=start+len(part.encode())
+                yield part,{key:self[key] for key,at in marks.items() if start<=at<stop},keys
+                start=stop
 
     def renderer_view(self,context,exclude=()):
         """A prepared renderer window has not yet entered conversation history."""

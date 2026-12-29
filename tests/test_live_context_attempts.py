@@ -23,6 +23,7 @@ class NativeAttempts(IsolatedAsyncioTestCase):
             self.items.append(item)
             self.visible.add(item["id"])
         self.first,self.second=self.items
+        self.withdraw=self.first
         grant=SimpleNamespace(context="private",current=lambda db=None:True,observer_current=lambda:True,
             _cfg=SimpleNamespace(live_route="private",origin="fixture"),_record={},api_key="fixture-key",
             _agent=SimpleNamespace(store=lambda:nullcontext(object())))
@@ -42,7 +43,7 @@ class NativeAttempts(IsolatedAsyncioTestCase):
             self.frames.append(frame)
             if len(self.frames)==self.stop_after:
                 if self.obstacle=="withdraw":
-                    self.visible.remove(self.first["id"])
+                    self.visible.remove(self.withdraw["id"])
                 if self.obstacle=="lost":
                     raise OSError("Ambiguous provider send")
                 if self.obstacle=="reject":
@@ -93,6 +94,24 @@ class NativeAttempts(IsolatedAsyncioTestCase):
         self.assertNotIn("end of first.",text)
         self.assertEqual(text.count("Second record café."),1)
         self.assertEqual(self.relay.context_seen[self.first["id"]],"withdrawn")
+
+    async def test_unrelated_withdrawal_during_metadata_keeps_the_current_text(self):
+        # The first two frames contain only instructions and the start
+        # of a retained record. A later record becomes unavailable.
+        self.withdraw=self.second
+        self.stop_after=2
+        self.obstacle="withdraw"
+        await self.relay.refresh_context()
+        early="".join(f["content"] for f in self.frames[:2])
+        self.assertEqual(len(early.encode()),2*client_live.HINT_BYTES)
+        self.assertIn(self.first["id"],early)
+        self.assertNotIn("First record",early)
+        text=await self.refresh()
+        self.assertEqual(text.count("First record"),1)
+        self.assertEqual(text.count("end of first."),1)
+        self.assertEqual(text.count(self.first["id"]),1)
+        self.assertNotIn("Second record",text)
+        self.assertNotIn(self.second["id"],text)
 
     async def test_ambiguous_send_never_restarts_a_partial_record(self):
         self.stop_after=3

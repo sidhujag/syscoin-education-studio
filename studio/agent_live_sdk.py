@@ -1744,28 +1744,33 @@ class _Relay:
             return
         # New observations or withdrawals take precedence. Only an uninterrupted
         # call can continue an unattempted suffix on the next ordinary wake.
-        sources={ident.partition(":")[0] for ident in seen}
-        resume=None
+        families={ident.partition(":")[0] for ident in seen}
         if context:
             parts=tuple(seen.native_parts(context))
-            pins={ident:stamp for ident,stamp in seen.items()
-                  if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
+            window={ident:stamp for ident,stamp in seen.items()
+                    if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
         else:
             self._context_read=None
             if tail is None or seen.incomplete:
                 return
-            parts,pins,original=tail
-            pending={key for _,updates in parts for key in updates}
-            sources.update(key.partition(":")[0] for key in pending)
-            if not original<=sources or any(seen.get(k)!=stamp for k,stamp in pins.items() if k not in pending):
+            parts,window,original=tail
+            pending={key for _,updates,_ in parts for key in updates}
+            families.update(key.partition(":")[0] for key in pending)
+            if not original<=families or any(seen.get(k)!=stamp for k,stamp in window.items() if k not in pending):
                 return
-            resume=agent_call_memory.ContextPins(pins)
-            resume.recent=seen.recent
-        shared={ident:stamp for ident,stamp in pins.items()
-                if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
-        def current():
-            return self._current() and (resume is None or self.grant.context_access(sources,pins=resume))
-        for index,(part,updates) in enumerate(parts):
+        for index,(part,updates,keys) in enumerate(parts):
+            # A correction of another source cannot strand this record
+            # between its metadata and its text.
+            pins=window if keys is None else {key:window[key] for key in keys if key in window}
+            sources=families if keys is None else {key.partition(":")[0] for key in keys}
+            shared={ident:stamp for ident,stamp in pins.items()
+                    if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
+            resume=None
+            if not context:
+                resume=agent_call_memory.ContextPins(pins)
+                resume.recent=seen.recent
+            def current():
+                return self._current() and (resume is None or self.grant.context_access(sources,pins=resume))
             if not self._can_deliver() or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
                 self._context_read=None
                 return
@@ -1781,7 +1786,7 @@ class _Relay:
                             and await asyncio.to_thread(self._current)
                             and await asyncio.to_thread(self.grant.context_access,sources,pins=pins)
                             and self._can_deliver()):
-                        self._context_tail=parts[index:],pins,sources
+                        self._context_tail=parts[index:],window,families
                     return
             # An executor result can wait behind a withdrawal. Reopen only
             # local evidence at dispatch, without holding a read over send.

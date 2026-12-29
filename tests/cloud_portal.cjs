@@ -104,7 +104,7 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,portraitRaster=false}={}){
   // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
   const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
   const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
@@ -150,8 +150,17 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
       if(url.pathname!=="/api/studio"){
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
-        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),
-          headers:Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])))});
+        const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
+        if(portraitRaster&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
+          // WebKit Playwright screenshots synchronize painting by injecting
+          // the literal no-op stylesheet "body {}". Permit only its hash in
+          // these synthetic raster cases; retain every console CSP assertion.
+          const csp=responseHeaders["Content-Security-Policy"];
+          assert.ok(csp.includes("style-src 'self';"));
+          responseHeaders["Content-Security-Policy"]=csp.replace("style-src 'self';",
+            "style-src 'self' 'sha256-YjaKGiklmzC6wjXA513HAMmzus8VE61XCOT+SmwNZWA=';");
+        }
+        return route.fulfill({path:path.join(__dirname,"../portal",url.pathname==="/"?"index.html":url.pathname),headers:responseHeaders});
       }
       const op=url.searchParams.get("op"),member=url.searchParams.get("member");
       const read=["team-board","knowledge","worklog","thread_files","meet-host","inbox","community","session","snapshot","messages","conversation","conversations","briefing","settings","engineering","resources","learning","peers","member-inspection","member-standing"].includes(op)
@@ -23968,33 +23977,33 @@ for(const [width,height,scale,forced,scheme] of [
 
 // Compare the actual painted top-center focus band, not the span's computed
 // outline or a changed image. Four opaque fixtures include both ring colors.
-async function portraitPaintedRing(p,face){
+async function portraitPaintedRing(p,face,inline=false){
   for(const color of ["#13241f","#ffcb7e","#f4edce","#ffffff"]){
-    const fixture=await face.evaluate(async (el,color)=>{
+    const fixture=await face.evaluate(async (el,{color,inline})=>{
       const canvas=document.createElement("canvas");canvas.width=canvas.height=16;
       const ctx=canvas.getContext("2d");ctx.fillStyle=color;ctx.fillRect(0,0,16,16);
-      const url=URL.createObjectURL(await new Promise(resolve=>canvas.toBlob(resolve,"image/png")));
+      const url=inline?canvas.toDataURL("image/png"):URL.createObjectURL(await new Promise(resolve=>canvas.toBlob(resolve,"image/png")));
       const previous={key:el.getAttribute("data-portrait"),background:el.style.getPropertyValue("--portrait"),url};
       const image=new Image();image.src=url;await image.decode();
       el.dataset.portrait=el.dataset.portrait||"fixture";
       el.style.setProperty("--portrait",'url("'+url+'") center / cover no-repeat');
       return previous;
-    },color);
+    },{color,inline});
     const focused=await face.evaluate(el=>{const s=getComputedStyle(el,"::after");
       return {active:document.activeElement===el.previousElementSibling,checked:el.previousElementSibling.checked,ring:s.outlineColor,back:s.boxShadow};
     });
     assert.ok(focused.active&&focused.checked,JSON.stringify(focused));
-    const on=await face.screenshot({animations:"disabled",scale:"css"});
+    const on=await face.screenshot({animations:"allow",caret:"initial",scale:"css"});
     await p.keyboard.press("Tab");
     assert.ok(await face.evaluate(el=>el.previousElementSibling.checked&&document.activeElement!==el.previousElementSibling));
-    const off=await face.screenshot({animations:"disabled",scale:"css"});
-    const painted=await p.evaluate(async ({on,off,ring,back,color})=>{
+    const off=await face.screenshot({animations:"allow",caret:"initial",scale:"css"});
+    const painted=await p.evaluate(async ({on,off,ring,back,color,inline})=>{
       async function pixels(encoded){
         const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
-        const url=URL.createObjectURL(new Blob([bytes],{type:"image/png"})),image=new Image();
+        const url=inline?"data:image/png;base64,"+encoded:URL.createObjectURL(new Blob([bytes],{type:"image/png"})),image=new Image();
         try{image.src=url;await image.decode();const canvas=document.createElement("canvas");canvas.width=image.width;canvas.height=image.height;
           const ctx=canvas.getContext("2d");ctx.drawImage(image,0,0);return {width:image.width,height:image.height,data:ctx.getImageData(0,0,image.width,image.height).data};
-        }finally{URL.revokeObjectURL(url);}
+        }finally{if(!inline)URL.revokeObjectURL(url);}
       }
       const [a,b]=await Promise.all([pixels(on),pixels(off)]);
       const rgb=value=>value.match(/rgba?\(([^)]+)\)/)?.[1].split(",").slice(0,3).map(Number);
@@ -24013,14 +24022,14 @@ async function portraitPaintedRing(p,face){
       const center=(Math.floor(b.height/2)*b.width+Math.floor(b.width/2))*4;
       const opaque=near([...b.data.slice(center,center+3)],color.slice(1).match(/../g).map(s=>parseInt(s,16)));
       return {changed,ink,backing,contrast,opaque};
-    },{on:on.toString("base64"),off:off.toString("base64"),ring:focused.ring,back:focused.back,color});
+    },{on:on.toString("base64"),off:off.toString("base64"),ring:focused.ring,back:focused.back,color,inline});
     assert.ok(painted.opaque&&painted.changed>=6&&painted.ink>=4&&painted.backing>=4&&painted.contrast>=3,JSON.stringify({color,...painted}));
     await p.keyboard.press("Shift+Tab");
     assert.ok(await face.evaluate(el=>document.activeElement===el.previousElementSibling&&el.previousElementSibling.checked));
     await face.evaluate((el,{key,background,url})=>{
       if(key===null)el.removeAttribute("data-portrait");else el.dataset.portrait=key;
       if(background)el.style.setProperty("--portrait",background);else el.style.removeProperty("--portrait");
-      URL.revokeObjectURL(url);
+      if(url.startsWith("blob:"))URL.revokeObjectURL(url);
     },fixture);
     console.log("PORTRAIT_PAINTED_RING",JSON.stringify({color,...painted}));
   }
@@ -24044,7 +24053,7 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
   return {focus:radio.matches("input[type=radio]:checked:focus"),label:radio.getAttribute("aria-label"),visible:r.top-ring>=top-.5&&r.bottom+ring<=bottom+.5,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),proxy:r.height,clip:bottom-top};
  });
  const first=await measure();
- if(width===1180&&height===760&&scale===1)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
+ if(width===1180&&height===760&&scale===1)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"),true);
  for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
  await p.keyboard.press("Tab");const cancel=await p.locator("#cancel").evaluate(el=>{const r=el.getBoundingClientRect(),q=el.closest("dialog").getBoundingClientRect();return el===document.activeElement&&r.top>=Math.max(q.top,0)-1&&r.bottom<=Math.min(q.bottom,innerHeight)+1;});
  assert.deepEqual(requests,[]);assert.ok(cancel,"Cancel remains keyboard-reachable and visible");
@@ -24053,7 +24062,8 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
 
 // Exercise the mounted editor through its real owner Settings launcher.
 for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Portrait picker · mounted focused option ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
- const {p,open,handlers,posts}=await portal(t,{width});
+ const portraitRaster=width===1180&&height===760&&scale===1;
+ const {p,open,handlers,posts}=await portal(t,{width,portraitRaster});
  const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});
  await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
  await open("/#settings");await p.waitForSelector("#portraits > summary");
@@ -24076,7 +24086,7 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
  });
  await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
  const first=await measure();
- if(width===1180&&height===760&&scale===1)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
+ if(portraitRaster)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
  for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
  for(const [m,value] of [[first,"p01"],[last,"p16"]]){
    assert.equal(m.value,value);assert.ok(m.active&&m.checked&&m.outline==="solid"&&m.width===2&&m.marker.includes("✓")&&m.visible&&m.hit,JSON.stringify(m));

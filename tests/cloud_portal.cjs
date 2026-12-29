@@ -39247,6 +39247,8 @@ for(const [width,height] of [[320,640],[390,844],[568,300],[860,760],[1024,768],
 test("Team Work · decision, blocker, ownership and task in the first view at "+width,async t=>{
   const {p,board,ready,posts,reads,cards,question}=await boardDesk(t,width);
   await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
+  // Measure the initial request before the periodic refresh, regardless of screenshot time.
+  await pauseBeforeOpen(p,1);
   await ready();
   await captureTeam(p,"team-work-"+width);
   assert.equal(await p.getAttribute("#team-work","aria-pressed"),"true");
@@ -39280,6 +39282,7 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   if(height>=640)assert.ok(geometry.active<height,JSON.stringify(geometry));
   if(width===320)assert.ok(geometry.owners<=height,JSON.stringify(geometry));
   assert.equal(reads.filter(op=>op==="team-board").length,1);
+  await p.clock.resume();
   assert.ok(!reads.some(op=>["worklog","messages","conversation","briefing"].includes(op)));
   await issue.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
   assert.equal(await p.innerText("#team-task .task-title"),cards[1].title);
@@ -46571,7 +46574,7 @@ test("Team Work · the blocked owner, Review and paused Settings stay in view th
   await ready();
   const lane=board.locator('[data-lane="attention"]');
   for(const [width,height] of [[320,640],[480,300],[500,300],[501,300],[568,300],[820,360]]){
-    await p.setViewportSize({width,height});
+    await resizeViewport(p,width,height);
     await board.locator('.team-lane:first-child[data-lane="'+(width<820?'attention':'ready')+'"]').waitFor();
     const owner=lane.locator(".team-owner bdi");
     assert.equal(await owner.innerText(),name);

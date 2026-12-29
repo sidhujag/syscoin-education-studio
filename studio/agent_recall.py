@@ -850,10 +850,32 @@ def _source_slice(record,start,end):
     return result
 
 
-def _open_page(db,agent,selector,read):
+def _exact_reader(db,agent,ids):
+    """Batch exact native records within one read; leave nested sources unchanged."""
+    from . import agent_observation_turn as attention
+    native={key for key in ids if key.partition(":")[0] not in {*attention.SOURCES,"reflection"}}
+    records={}
+    if len(native)>1:
+        try:
+            for key,source,at,_,parts,meta in _sources(
+                    db,"",len(native),agent,include_observations=False,include_reflections=False,only=native):
+                # An opaque ID can name both a note and a work result.
+                # Exact scalar opens select the first eligible source.
+                records.setdefault(key,_record(key,source,at,parts,meta))
+        except ValueError:
+            # Preserve each caller's exact-record error handling if an
+            # individual source cannot be interpreted.
+            native.clear()
+    else:
+        native.clear()
+    return lambda key: records.get(key) if key in native else exact_record(db,key,agent)
+
+
+def _open_page(db,agent,selector):
     ids=selector["open"]
     binding=_open_binding(db,selector)
     start,offset,stamp=_open_before(binding,selector["cursor"],len(ids))
+    read=_exact_reader(db,agent,ids[start:])
     result=dict(items=[],truncated=False)
     for index in range(start,len(ids)):
         ident=ids[index]
@@ -910,11 +932,10 @@ def model_page(db,agent,selector):
     selector=selection(selector)
     if not selector["open"]:
         return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"])
-    return _open_page(db,agent,selector,lambda key:exact_record(db,key,agent))
+    return _open_page(db,agent,selector)
 
 
-def _page_source_stamp(db,agent,ident):
-    record=exact_record(db,ident,agent)
+def _page_source_stamp(record):
     if record is None:
         raise ValueError("A selected local memory is no longer available.")
     # Retaining an unchanged previously pending observation does not rewrite
@@ -926,8 +947,10 @@ def capture_page(db,agent,selector):
     found=model_page(db,agent,selector)
     # Both partial opens and ranked excerpts must pin the full current source.
     view=[_record_stamp(row) for row in found["items"]]
-    stamps=[_page_source_stamp(db,agent,row["id"]) if not selector["open"] or "range" in row
-            else stamp for row,stamp in zip(found["items"],view)]
+    full={row["id"] for row in found["items"] if not selector["open"] or "range" in row}
+    read=_exact_reader(db,agent,full)
+    stamps=[_page_source_stamp(read(row["id"])) if row["id"] in full else stamp
+            for row,stamp in zip(found["items"],view)]
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
@@ -956,16 +979,19 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     if (not isinstance(labels,list) or any(type(k) is not str or k not in _PRESENTATION_LABELS for k in labels)
             or labels!=sorted(set(labels))):
         raise ValueError("Check the original local history presentation.")
-    records={}
+    ids=[]
     for item in pin["rows"]:
         if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
-                or item[0] in records):
+                or item[0] in ids):
             raise ValueError("A selected local memory changed.")
-        record=exact_record(db,item[0],agent)
-        if not record or _record_stamp(record)!=item[1]:
+        ids.append(item[0])
+    read=_exact_reader(db,agent,ids)
+    records={}
+    for ident,stamp in pin["rows"]:
+        record=read(ident)
+        if not record or _record_stamp(record)!=stamp:
             raise ValueError("A selected local memory changed.")
-        records[item[0]]=record
-    ids=list(records)
+        records[ident]=record
     if selector["open"]:
         opened=selector["open"]
         binding=_open_binding(db,selector)

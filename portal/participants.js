@@ -1481,6 +1481,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!choices.hidden){
         if(e.key==="Escape"){dismiss();return;}
         if(["ArrowUp","ArrowDown"].includes(e.key)){
+          // Modified arrows belong to native textarea editing, not recipient choice.
+          if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){dismiss();return;}
           e.preventDefault();
           preview.clear();
           choices.children[option].classList.remove("ph-selected");

@@ -528,7 +528,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
 
     def native_fixture(self,*,lost=False,knowledge=False):
         from threading import Event
-        from studio import app_native,cloud_assembly,org_apps,org_chat_sources
+        from studio import app_native,cloud_assembly,cloud_apps,org_apps,org_chat_sources
         entered,release=Event(),Event()
         calls=[]
         self.native_source_current=True
@@ -546,6 +546,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
         service=NS(swarm=NS(db_path=self.hiring.path,model_provider="local",org_apps=hub),
                    config=NS(deployment="test-build"),apps=hub)
         self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.live_fixture.now)))
+        # Signed native app reads and their final voice-source recheck share one fixture clock.
+        self.enterContext(patch.object(cloud_apps,"time",NS(time=lambda:self.live_fixture.now)))
         original=self.exchange
         signed=[]
         def exchange(packet):

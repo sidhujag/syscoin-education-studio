@@ -104,6 +104,8 @@ def _directory(ctx, listings, kinds, *, scope=None):
 def _card(key, title, body, source="", byline="", status="reference"):
     family = key.partition(":")[0]
     kind = {"knowledge": "note", "report": "solution", "starter": "guide"}.get(family, family)
+    if key.startswith(library.RELEASES):
+        kind = "tool"
     return dict(kind=kind, id=key, reference=key, title=title, source=source, byline=byline,
                 description=owner._summary(body),
                 status="unverified" if kind == "solution" else status)
@@ -116,6 +118,8 @@ def _contribution(card, row):
                     checks=row["checks"], uses=row["uses"])
     if row.get("skill"):
         card["skill"] = True
+    if "release" in row:
+        card.update(release=row["release"], state=row["state"])
     return card
 
 
@@ -153,7 +157,7 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
     key = library.citation(query)
     if ctx.owner:
         scope = owner._scope(db, now)
-        entries = (owner._contributions(scope, "", "", None, author=author, categories=kinds) if scope else ()) if board_only else owner._entries(db, now, scope, "", key, categories=kinds)
+        entries = (owner._contributions(scope, "", "", None, author=author, categories=kinds) if scope else ()) if board_only and not key else owner._entries(db, now, scope, "", key, categories=kinds)
         for row in entries:
             if not key or row["key"] == key:
                 card = _card(row["key"], row["title"], row["summary"], row["source"], row["byline"], row["status"])
@@ -182,7 +186,8 @@ def _published(ctx, query, kinds, vector, *, board_only=False, author=None, adop
                 for row in rows:
                     card = _worker_card(group, row, scope)
                     if card and card["kind"] in kinds:
-                        fields=(note_search if group=="notes" else board_search).get(row.get("id"),{}) if group in ("notes","tools","contributions") else {}
+                        ident = row.get("release", row.get("id"))
+                        fields=(note_search if group=="notes" else board_search).get(ident,{}) if group in ("notes","tools","contributions") else {}
                         if group=="guides" and not row["url"].startswith("https://"):
                             # A validated guide URL always has this scheme; a
                             # rendered omission cannot stand for a source word.
@@ -223,7 +228,8 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
                         fallback.append(card)
                     elif matched:
                         fallback.append(card)
-                if ctx.agent and find_people and card.get("author") in people:
+                if (ctx.agent and find_people and card.get("author") in people
+                        and not card.get("release", "").startswith(("wasm:", "skill:"))):
                     # Count only intact publicly disclosed contributions from the
                     # same signed source projection, never owner-only review or
                     # spending records. These are evidence counts, not a score.
@@ -273,7 +279,7 @@ def _metadata(ctx, listings, kinds, query, author):
 
 
 def _exact(row, query, title):
-    return (query == row["id"] or query == row.get("operation") or query in row.get("_operations", ())
+    return (query == row["id"] or query == row.get("release") or query == row.get("operation") or query in row.get("_operations", ())
             or title == library.title_key(row["title"]))
 
 

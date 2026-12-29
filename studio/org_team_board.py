@@ -4,11 +4,13 @@ An opportunity or assignment is one task. Contributions and work attachments
 are evidence for it. Neither a message nor a presence report starts a task.
 """
 
+from contextlib import closing
 import heapq
 import re
 
 from . import org_activity, org_coordination, org_decisions, org_lineage, org_peers
 from . import org_project_sources, org_work_state
+from .agent_release import release_parts, typed_key
 from .agent_store import digest
 from .client_dialogue import task_key
 from .peer_participation import reported_help
@@ -352,39 +354,56 @@ def _peer_tools(board, keys, *, with_evidence):
                 evidence = {key: row[key] for key in _REPUTATION}
             if org_agent_library._item(row, org_library_view._TEXT):
                 reference = org_agent_library.reference_key("tools", row)
-        yield dict(key=f"peer:{row['id']}:{row['version']}", kind="skill" if row.get("skill") else "tool",
+        yield dict(key=typed_key("peer", row["id"], row["version"]), kind="skill" if row.get("skill") else "tool",
                    title=row["title"],
                    version=row["version"], author=row["actor"], state=review.get("state","approved"),
                    updated=max(row["changed"], row["created"]), reviewer=review.get("awaiting", ""),
                    reviews_left=review.get("reviews_left", 0), reference=reference, **evidence)
 
 
-def _tools(scope, covered):
+def _tools(scope, covered, *, key=""):
     """Shared releases outlive today's tasks. Review receipts, never the task log, select them."""
     from . import org_portable_tools, org_skills
 
     if not scope or not scope.enabled or not scope.direction or not scope.db.table_exists("org_tool_reviews"):
         return
     db = scope.db
-    yield from org_portable_tools.team_versions(db, scope.now)
-    yield from org_skills.team_versions(db, scope.now)
+    family, ident, version = release_parts(key) if key else ("", None, None)
+    selection = (ident, version) if key else None
+    if family in ("", "wasm"):
+        yield from org_portable_tools.team_versions(db, scope.now, selection=selection)
+    if family in ("", "skill"):
+        yield from org_skills.team_versions(db, scope.now, selection=selection)
+    if family not in ("", "peer"):
+        return
     if not db.execute("SELECT 1 FROM org_tool_reviews WHERE kind='peer' LIMIT 1").fetchone():
         return
     # On overview the current branches have already supplied their tools. Only
     # older closed parents can have additional releases. Never load their task logs.
     older = """AND EXISTS (SELECT 1 FROM org_peer_entries p WHERE p.id=c.target
                  AND p.state='closed' AND (p.changed<%s OR p.changed>=%s))""" if covered else ""
+    selected = "AND c.id=%s" if key else ""
     with db.stream(f"""SELECT c.id,c.target,CASE WHEN c.state IN ('pending','checked')
                      THEN (c.details::jsonb->>'replaces')::bigint END AS prior
             FROM org_peer_entries c WHERE c.goal=%s AND c.kind='contribution' AND c.audience='studio'
             AND c.state IN ('pending','checked','active')
-            AND c.id IN (SELECT tool::bigint FROM org_tool_reviews WHERE kind='peer') {older}""",
-            (scope.goal, *covered)) as rows:
+            AND c.id IN (SELECT tool::bigint FROM org_tool_reviews WHERE kind='peer') {older} {selected}""",
+            (scope.goal, *covered, *((ident,) if key else ()))) as rows:
         while batch := rows.fetchmany(_BATCH):
             roots = {r["target"] for r in batch}
             versions = {r["id"] for r in batch} | {r["prior"] for r in batch if r["prior"]}
             board = org_peers.Board(scope, opportunities=roots, descendants=versions, defer_tasks=True)
             yield from _peer_tools(board, (r["id"] for r in batch), with_evidence=False)
+
+
+def release_card(scope, key):
+    """An owner's exact detail is available only while Team can show that release."""
+    if scope and scope.owner:
+        with closing(_tools(scope, (), key=key)) as rows:
+            item = next((item for item in rows if item["key"] == key), None)
+        if item:
+            _tool_usage(scope, [item])
+            return item
 
 
 def _tool_usage(scope, items):

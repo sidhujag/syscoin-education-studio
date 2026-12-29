@@ -343,7 +343,7 @@ def _awaiting_cost(row, design, result):
             and result["spend_micros"] is None and result["meets_threshold"])
 
 
-def _sources_current(db, now, row, design, evidence):
+def _sources_current(db, now, row, design, evidence, *, lineage=None):
     # A study can reuse one method and compare against a different prior
     # cohort. Check both paths without recursion or counting a shared ancestor
     # twice. Each report checks its own pins against its direct inputs.
@@ -359,10 +359,21 @@ def _sources_current(db, now, row, design, evidence):
             if key>=study["id"]:
                 return False
             if key not in checked:
-                prior=db.execute("SELECT * FROM org_studies WHERE id=%s",(key,)).fetchone()
-                if not prior:
-                    return False
-                report=_report(db,now,prior,evidence,org_roster.coordinator(db),ancestors=False)
+                entry=lineage.get(key) if lineage is not None else None
+                if entry is None:
+                    prior=db.execute("SELECT * FROM org_studies WHERE id=%s",(key,)).fetchone()
+                    if not prior:
+                        return False
+                    report=_report(db,now,prior,evidence,org_roster.coordinator(db),ancestors=False)
+                    entry=prior,report
+                    if lineage is not None:
+                        # Only direct lineage facts are needed by another study.
+                        # Do not retain full reports, samples, reviews or prose.
+                        entry=({k:prior[k] for k in ("id","source")},
+                               {k:report[k] for k in ("withdrawn","revision","receipt","decision","shared",
+                                 "method_digest","control_pin","baseline_ref","adoption") if k in report})
+                        lineage[key]=entry
+                prior,report=entry
                 if report["withdrawn"]:
                     return False
                 checked[key]=report
@@ -376,7 +387,7 @@ def _sources_current(db, now, row, design, evidence):
     return True
 
 
-def _measure(db, row, design, evidence, now, *, ancestors=True):
+def _measure(db, row, design, evidence, now, *, ancestors=True,lineage=None):
     """Exact count comparisons, never percentages rounded for display."""
     community=row["source"]=="community"
     extra={}
@@ -451,7 +462,7 @@ def _measure(db, row, design, evidence, now, *, ancestors=True):
                 after["builds"]*before["enrolled"] < before["builds"]*after["enrolled"]):
             result.update(meets_threshold=False, completion_regressed=True)
     if (not pins.current(db,now,row,design,evidence)
-            or (ancestors and not _sources_current(db,now,row,design,evidence))):
+            or (ancestors and not _sources_current(db,now,row,design,evidence,lineage=lineage))):
         result["withdrawn"]=True
     if (design.get("tutorial_revision") and row["predeclared"] and not result["withdrawn"]
             and row["decision"]!="stop" and row["status"]!="withdrawn"):
@@ -555,9 +566,9 @@ def _reviews(db, row):
             AND h.action IN ('challenge','resolve','review') ORDER BY h.revision""",(row["id"],))]
 
 
-def _report(db, now, row, evidence, actor, *, ancestors=True):
+def _report(db, now, row, evidence, actor, *, ancestors=True,lineage=None):
     design=json.loads(row["design"])
-    result=_measure(db,row,design,evidence,now,ancestors=ancestors)
+    result=_measure(db,row,design,evidence,now,ancestors=ancestors,lineage=lineage)
     transition=_transition(row,now,design,result)
     if transition:
         row={**row,**transition,"revision":row["revision"]+1}
@@ -726,9 +737,10 @@ def view(db, now: int, actor: str="owner", *, limit: int=100) -> list[dict]:
     if not installed(db):
         return []
     evidence=_evidence(db,now)
+    lineage={} if db.repeatable_snapshot else None
     reports=[report for row in db.execute("""SELECT * FROM org_studies
         ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC LIMIT %s""",
-        (store.integer(limit,1,500,"study count"),)) if visible(report:=_report(db,now,row,evidence,actor))]
+        (store.integer(limit,1,500,"study count"),)) if visible(report:=_report(db,now,row,evidence,actor,lineage=lineage))]
     if actor=="owner":
         from . import org_experiments
         for report in reports:
@@ -774,12 +786,13 @@ def summary(db, now: int, *, on_started=None, bills=None, owner_page=()) -> dict
         # same snapshot. Reuse only those owner reports, not the full history.
         page={report["id"]:report for report in owner_page}
         evidence=None
+        lineage={} if db.repeatable_snapshot else None
         for row in db.execute("SELECT * FROM org_studies"):
             report=page.get(row["id"])
             if report is None:
                 if evidence is None:
                     evidence=_evidence(db,now)
-                report=_report(db,now,row,evidence,"owner")
+                report=_report(db,now,row,evidence,"owner",lineage=lineage)
             if report["simulated"]:
                 exercises+=1
                 continue

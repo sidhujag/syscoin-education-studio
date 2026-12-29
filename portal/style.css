@@ -1505,7 +1505,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #team-task :is(.task-refresh,.task-contact) svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #team-task .task-contact{display:inline-flex;align-items:center;gap:8px;text-decoration:none;text-align:start}
 #team-task .task-context+.task-title{margin-top:4px}
-#team-task .task-report time{white-space:nowrap}
+#team-task .task-report time{white-space:normal;overflow-wrap:anywhere}
 #team-task .task-contact:hover bdi{text-decoration:underline}
 #team-task .task-facts{font-size:14px}
 #team-task .task-responsible{margin:0}

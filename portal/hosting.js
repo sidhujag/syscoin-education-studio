@@ -575,14 +575,19 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
            prior.getClientRects().length&&stamp()===before)prior.focus({preventScroll:true});
       });
     }
-    if(kind==="pulse"&&action)return captureFocus(()=>{
-      if(!recent()||!settings()||document.activeElement!==document.body)return;
-      const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
-        const next=invitationAction.get(b);
-        return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
+    if(kind==="pulse"&&action){
+      const reveal=elementPlacement(prior)?.full;
+      return captureFocus(()=>{
+        if(!recent()||!settings()||document.activeElement!==document.body)return;
+        const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
+          const next=invitationAction.get(b);
+          return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
+        });
+        if(!target)return;
+        if(reveal&&!elementPlacement(target)?.full)focusOn(target);
+        else target.focus({preventScroll:true});
       });
-      target?.focus({preventScroll:true});
-    });
+    }
   }
   async function request(kind="read",body=null,beforeInspect){
     if(!active()||inFlight)return;

@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_inference as ai, agent_local, agent_models, agent_outcomes, client_expenses, model
 from studio import source_ref
 from studio.agent import Agent
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_mission import Mission, Offer
 from studio.agent_volunteer import Volunteer
 from tests import test_agent_affordability as paid, test_agent_cooperation as team, test_agent_decisions as decisions

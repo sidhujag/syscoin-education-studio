@@ -5,8 +5,9 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import agent_models, agent_inference as ai, agent_local, agent_review, agent_relay, agent_wasm
-from studio.agent_cooperation import Challenge, Problem
+from studio import agent_models, agent_inference as ai, agent_local, agent_relay, agent_wasm
+from tests import portable_review as agent_review
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_connector import Binding
 from studio.agent_volunteer import Volunteer
 from studio.agent import Agent

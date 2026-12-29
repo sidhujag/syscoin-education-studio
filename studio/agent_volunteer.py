@@ -66,7 +66,7 @@ class Volunteer:
                 return
             local = [card for card in agent_tools.discover(db, agent.actor, "") if card["author"] == agent.actor]
         try:
-            shared = agent._studio.methods(agent._binding)
+            shared = agent._studio.methods(agent._binding) if agent._binding.can_use_methods else []
         except Unavailable:
             # A contributor can offer a new implementation without permission
             # to read or execute anyone else's. Still require the original link.

@@ -8,6 +8,7 @@ from threading import Event
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests import portable_history
 from tests.tool_signatures import sign_release
 from studio import agent_tools, org_portable_tools, org_expenses, org_store
 from studio.agent import Agent
@@ -334,9 +335,34 @@ class Connector(TestCase):
         self.assertEqual(self.operator.posts, [DRAFT])
 
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
-    def test_offline_withdrawal_prevents_late_or_restored_tool_delivery(self):
+    def test_studio_fresh_and_restored_queues_cannot_schedule_portable_tests(self):
         tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        key = self.a.share("tool", tool["id"], version=1)
+        with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("Studio ran a program")):
+            with self.assertRaisesRegex(ValueError, "signed worker"):
+                self.a.share("tool", tool["id"], version=tool["version"])
+            self.assertFalse(self.a.inspect()["selected"])
+            previous = portable_history.select(self.a, tool["id"], version=tool["version"])
+            result, = self.a.sync(only=previous)
+            self.assertEqual(result["state"], "held")
+            self.assertIn("signed worker", result["reason"])
+            self.assertFalse(hasattr(self.host, "evaluate_tool"))
+            self.assertFalse(self.b._binding.can_use_methods)
+            with self.host._db() as db:
+                for relation in ("agent_tool_versions", "agent_tool_runs", "agent_tool_decisions", "org_portable_operations"):
+                    self.assertEqual(db.execute("SELECT count(*) FROM " + relation).fetchone()[0], 0)
+            self.assertTrue(self.a.withdraw(previous))
+
+    def historical_tools(self):
+        self.host = portable_history.Studio(self.workspace, "auxpow", clock=lambda: self.now)
+        self.reader = portable_history.Studio(self.workspace, "engineering", clock=lambda: self.now)
+        self.a.connect(self.host)
+        self.b.connect(self.reader)
+
+    @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
+    def test_offline_withdrawal_prevents_late_or_restored_tool_delivery(self):
+        self.historical_tools()
+        tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
+        key = portable_history.select(self.a, tool["id"], version=1)
         with patch.object(self.host, "send", side_effect=TimeoutError) as delayed:
             self.assertEqual(self.a.sync()[0]["state"], "unknown")
         old, _ = self.copies()
@@ -359,7 +385,7 @@ class Connector(TestCase):
             self.assertEqual(restored.sync()[0]["state"], "withdrawn")
             self.assertEqual(old.connect(self.host)[0]["state"], "withdrawn")
         self.assertTrue(restored.inspect()["tools"][0]["personal"])
-        with patch.object(org_portable_tools, "import_candidate", side_effect=AssertionError("Late delivery")):
+        with patch.object(portable_history, "import_candidate", side_effect=AssertionError("Late delivery")):
             self.assertEqual(self.host.send(*delayed.call_args.args)["state"], "withdrawn")
         with org_store.database(self.workspace) as db:
             record, = db.execute("SELECT state,material,receipt FROM org_portable_operations")
@@ -367,8 +393,9 @@ class Connector(TestCase):
 
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
     def test_lost_tool_withdrawal_receipt_reconciles_once_for_its_author(self):
+        self.historical_tools()
         tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        key = self.a.share("tool", tool["id"], version=1)
+        key = portable_history.select(self.a, tool["id"], version=1)
         self.assertEqual(self.a.sync()[0]["review"], "pending")
         withdraw = self.host.withdraw
 
@@ -391,10 +418,11 @@ class Connector(TestCase):
 
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
     def test_transferred_program_needs_an_explicit_check_before_signing(self):
+        self.historical_tools()
         created = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        self.a.share("tool", created["id"], version=created["version"])
+        portable_history.select(self.a, created["id"], version=created["version"])
         lead = Agent.create(self.root / "lead", "Mika")
-        manager = Studio(self.workspace, "protocol", clock=lambda: self.now)
+        manager = portable_history.Studio(self.workspace, "protocol", clock=lambda: self.now)
         manager.authorize(lead, kinds=["tool_signoff"], expires=NOW+500)
         session = manager.session(lead.identity)
         cases = [dict(input="b crate[ivy] -", output="ivy"), dict(input="b crate[birch].", output="birch")]
@@ -430,11 +458,12 @@ class Connector(TestCase):
 
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
     def test_failed_transfer_stops_before_the_fresh_cases(self):
+        self.historical_tools()
         created = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        self.a.share("tool", created["id"], version=created["version"])
+        portable_history.select(self.a, created["id"], version=created["version"])
         self.a.sync()
         lead = Agent.create(self.root / "lead", "Mika")
-        manager = Studio(self.workspace, "protocol", clock=lambda: self.now)
+        manager = portable_history.Studio(self.workspace, "protocol", clock=lambda: self.now)
         manager.authorize(lead, kinds=["review", "tool_signoff"], expires=NOW+500)
         session = manager.session(lead.identity)
         offered, = manager.tool_reviews(session)
@@ -462,8 +491,9 @@ class Connector(TestCase):
 
     @skipUnless(find_spec("wasmtime"), "Optional tools runtime")
     def test_scoped_tool_review_discovery_and_withdrawal(self):
+        self.historical_tools()
         tool = self.a.synthesize("crate", EXAMPLES, objective=QUESTION)
-        op = self.a.share("tool", tool["id"], version=tool["version"])
+        op = portable_history.select(self.a, tool["id"], version=tool["version"])
         first, second = self.copies()
         with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("Receipt ran the transfer")):
             receipt, = first.connect(self.host)
@@ -475,7 +505,7 @@ class Connector(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_versions").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs").fetchone()[0], 0)
             self.assertEqual(org_portable_tools.discover(db, "auxpow", "crate", now=NOW), [])
-            reviewed = org_portable_tools.evaluate(db, "protocol", tid, version,
+            reviewed = portable_history.evaluate(db, "protocol", tid, version,
                      [dict(input="c crate[log].rs", output="log"), dict(input="d crate[min] zz", output="min")],
                      objective=QUESTION, request_id="check", now=NOW)
             self.assertTrue(reviewed["ok"])
@@ -488,7 +518,18 @@ class Connector(TestCase):
         self.assertEqual(reopened.use_shared(item, DRAFT, objective=QUESTION, operation="use:1"), observed)
         with self.assertRaises(ValueError):
             reopened.use_shared(item, "another input", objective=QUESTION, operation="use:1")
+        # The current connector can recover only this exact, authorized receipt.
+        current = Agent(self.b.path)
+        current.connect(Studio(self.workspace, "engineering", clock=lambda: self.now))
+        with patch.object(agent_tools.wasm, "run", side_effect=AssertionError("Studio replayed a program")):
+            self.assertEqual(current.use_shared(item, DRAFT, objective=QUESTION, operation="use:1"), observed)
+            with self.assertRaisesRegex(ValueError, "No current receipt"):
+                current.use_shared(item, DRAFT, objective=QUESTION, operation="fresh")
+            with self.assertRaises(ValueError):
+                current.use_shared(item, "different", objective=QUESTION, operation="use:1")
         self.assertTrue(first.withdraw(op))
+        with self.assertRaises(Unavailable):
+            current.use_shared(item, DRAFT, objective=QUESTION, operation="use:1")
         self.assertFalse(reopened.search("crate"))
         with self.assertRaises(Unavailable):
             reopened.use_shared(item, DRAFT, objective=QUESTION, operation="use:2")

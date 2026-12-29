@@ -1,6 +1,7 @@
 """On-demand profile projection from real local workers, grants and isolated tools."""
 import json
 import os
+from tests import portable_history
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
@@ -62,7 +63,7 @@ class ReadOnlyProfile(TestCase):
         from pathlib import Path
         from tempfile import TemporaryDirectory
         from studio.agent import Agent
-        from studio.agent_connector import Studio
+        from tests.portable_history import Studio
         case=self.fixture(web.PortalRequests)
         swarm=case.service.swarm
         root=Path(self.enterContext(TemporaryDirectory()))
@@ -76,7 +77,7 @@ class ReadOnlyProfile(TestCase):
             local=author.synthesize("build-parser",tools.TRAIN,objective="private-plan",
                                     purpose=f"Release comparison {v}",request_id=f"draft-{v}")
             self.assertTrue(local["ok"],local)
-            operation=author.share("tool",local["id"],version=local["version"])
+            operation=portable_history.select(author, local["id"],version=local["version"])
             row,=author.sync(only=operation)
             self.assertEqual((row["state"],row["review"],row["version"],row["reviewer"]),
                              ("shared","pending",v,"protocol"))
@@ -92,7 +93,7 @@ class ReadOnlyProfile(TestCase):
             self.assertFalse(any(item["version"]==v for item in self.read(swarm,"marketing")["tools"]))
             with store.database(swarm.db_path,write=True) as db:
                 blind=[dict(c,input=str(v)+c["input"]) for c in tools.BLIND]
-                self.assertTrue(agent_tools.evaluate(db,"protocol",key,v,blind,**step(f"check-{v}"))["ok"])
+                self.assertTrue(portable_history.evaluate(db,"protocol",key,v,blind,**step(f"check-{v}"))["ok"])
                 sign_release(db,"protocol",key,v,now=tools.NOW,reason="Private approval text.",registry=agent_tools)
         # Current native registry has an explicit reviewed withdrawal, not
         # the removed hosted synthesis/rollback writer. Restore the eligible

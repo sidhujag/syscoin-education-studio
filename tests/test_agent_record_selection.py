@@ -3,6 +3,7 @@ import json
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import portable_history
 from tests.tool_signatures import sign_release
 from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm, org_store, org_portable_tools as registry
 from studio import agent_synthesis, source_ref
@@ -703,7 +704,7 @@ class Providers(TestCase):
         pair=tool["id"],tool["version"]
         reviewer=tool["reviewer"]
         with org_store.database(t.team, write=True) as db:
-            result = registry.evaluate(db, reviewer, *pair, examples("star", "planet"),
+            result = portable_history.evaluate(db, reviewer, *pair, examples("star", "planet"),
                                           objective=shared.NAME, request_id="second-review", now=t.now)
             self.assertTrue(result["ok"])
             sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.",registry=registry)
@@ -792,7 +793,7 @@ class Providers(TestCase):
         reviewer=tool["reviewer"]
         with org_store.database(t.team, write=True) as db:
             blind = [dict(input=s, output=s) for s in ("three", "four")]
-            result = registry.evaluate(db, reviewer, *pair, blind, objective="echo",
+            result = portable_history.evaluate(db, reviewer, *pair, blind, objective="echo",
                                           request_id="all-review", now=t.now)
             self.assertTrue(result["ok"])
             sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.",registry=registry)
@@ -846,7 +847,7 @@ class Providers(TestCase):
 class PortableReader(shared.Connected):
     def setUp(self):
         super().setUp()
-        from studio.agent_connector import Studio
+        from tests.portable_history import Studio
         author = Agent.create(self.h.root / "author", "Flint")
         host = Studio(self.team, "protocol", clock=lambda: self.now)
         host.authorize(author, kinds=["tool"], expires=self.now + 60)
@@ -857,13 +858,13 @@ class PortableReader(shared.Connected):
 
         tool = author.synthesize("Architecture", samples("amd64", "armv7"), objective="Architecture",
                                  purpose="Read hardware identifier")
-        author.share("tool", tool["id"], version=tool["version"])
+        portable_history.select(author, tool["id"], version=tool["version"])
         transfer, = author.sync()
         self.assertEqual(self.agent.search("Architecture"), [])
         reviewer = transfer["reviewer"]
         pair = transfer["id"], transfer["version"]
         with org_store.database(self.team, write=True) as db:
-            result = registry.evaluate(db, reviewer, *pair, samples("riscv", "mips"),
+            result = portable_history.evaluate(db, reviewer, *pair, samples("riscv", "mips"),
                                           objective="Architecture", request_id="check", now=self.now)
             self.assertTrue(result["ok"])
             sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.",registry=registry)
@@ -916,7 +917,7 @@ class FormattedReaders(shared.Connected):
             pair=tool["id"],tool["version"]
             reviewer=tool["reviewer"]
             with org_store.database(self.team, write=True) as db:
-                checked = registry.evaluate(db, reviewer, *pair, samples("ccc", "ddd"),
+                checked = portable_history.evaluate(db, reviewer, *pair, samples("ccc", "ddd"),
                                                objective=title, request_id="review", now=self.now)
                 self.assertTrue(checked["ok"])
                 sign_release(db, reviewer, *pair, now=self.now, reason="Checked.",registry=registry)
@@ -1113,21 +1114,21 @@ class FormattedReaders(shared.Connected):
         with self.agent.store() as db:
             card, = agent_tools.discover(db, self.agent.actor, "Architecture")
         self.assertTrue(card["manual_only"])
-        from studio.agent_connector import Studio
+        from tests.portable_history import Studio
         author = Agent.create(self.h.root / "transfer", "Flint")
         host = Studio(self.team, "protocol", clock=lambda: self.now)
         host.authorize(author, kinds=["tool"], expires=self.now+60)
         author.connect(host)
         with patch.object(agent_synthesis, "proposal", return_value=method):
             old = author.synthesize("Architecture", examples, objective="Architecture")
-        author.share("tool", old["id"], version=old["version"])
+        portable_history.select(author, old["id"], version=old["version"])
         transfer, = author.sync()
         pair = transfer["id"], transfer["version"]
         reviewer = transfer["reviewer"]
         with org_store.database(self.team, write=True) as db:
             independent = [dict(input=f"{label}[mips]", output="mips"),
                            dict(input=f"{label}[riscv]", output="riscv")]
-            self.assertTrue(registry.evaluate(db, reviewer, *pair, independent, objective="Architecture",
+            self.assertTrue(portable_history.evaluate(db, reviewer, *pair, independent, objective="Architecture",
                                                 request_id="review", now=self.now)["ok"])
             sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.",registry=registry)
         released, = self.agent.search("Architecture")
@@ -1171,7 +1172,7 @@ class QualifiedFields(shared.Connected):
         pair=tool["id"],tool["version"]
         reviewer=tool["reviewer"]
         with org_store.database(self.team, write=True) as db:
-            checked = registry.evaluate(db, reviewer, *pair, examples("riscv", "mips"),
+            checked = portable_history.evaluate(db, reviewer, *pair, examples("riscv", "mips"),
                                            objective="Target", request_id="review", now=self.now)
             self.assertTrue(checked["ok"])
             sign_release(db, reviewer, *pair, now=self.now, reason="Checked.",registry=registry)

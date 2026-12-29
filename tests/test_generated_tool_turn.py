@@ -6,12 +6,13 @@ import subprocess
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests import portable_history
 from tests.tool_signatures import sign_release
 from tests import historical_session_fixture as historical_sessions
 from studio import agent_tools, agent_wasm, org_lineage, org_reference_sources as origins, org_store as store
 from studio import org_portable_tools as registry, org_review_links
 from studio.agent import Agent
-from studio.agent_connector import Studio
+from tests.portable_history import Studio
 from tests import test_cloud_direct_review as archived
 from tests import test_agent_tools as fixtures
 
@@ -51,7 +52,7 @@ class Evidence(TestCase):
 
     def synthesize(self,evidence,context,name,purpose,cases):
         # The actual author owns the tool and validates it locally. Transfer
-        # only the selected exact tested artifact via the current connector.
+        # only the selected exact tested artifact via the historical connector.
         if not hasattr(self,"author"):
             root=Path(self.enterContext(TemporaryDirectory()))
             self.author=Agent.create(root/"author","auxpow",actor="auxpow")
@@ -68,7 +69,7 @@ class Evidence(TestCase):
             marker="probe"+agent_wasm.digest(cases)[:8]
             variation=dict(input=cases[0]["input"].replace(cases[0]["output"],marker,1),output=marker)
             self.assertEqual(artifact["manifest"]["tests"],[*cases,variation])
-        selected=self.author.share("tool",local["id"],version=local["version"])
+        selected=portable_history.select(self.author, local["id"],version=local["version"])
         current,=self.author.sync(only=selected)
         self.assertEqual((current["state"],current["review"],current["digest"]),
                          ("shared","pending",artifact["digest"]))
@@ -79,7 +80,7 @@ class Evidence(TestCase):
         return current
 
     def check(self,db,reviewer,key,cases,now,request):
-        self.assertTrue(registry.evaluate(db,reviewer,key,1,cases,objective="local",
+        self.assertTrue(portable_history.evaluate(db,reviewer,key,1,cases,objective="local",
                                           request_id=request,now=now)["ok"])
         sign_release(db,reviewer,key,1,now=now,reason="Both independent cases passed.",registry=registry)
 
@@ -154,7 +155,7 @@ class Evidence(TestCase):
             self.assertIn(key,[item["id"] for item in offered])
             links=origins.copied(db,context,"wasm-check",None,cases=store.compact(cases))
             self.assertTrue(links)
-            receipt=registry.evaluate(db,reviewer,key,1,cases,objective="historical-fixture",
+            receipt=portable_history.evaluate(db,reviewer,key,1,cases,objective="historical-fixture",
                                       request_id="historical-check",now=now)
             self.assertTrue(receipt["ok"])
             origins.bind(db,"wasm-check",key,1,links)

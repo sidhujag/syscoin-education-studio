@@ -684,6 +684,8 @@ class Agent:
             raise ValueError("Supply a version only when selecting a tested tool.")
         operation = operation_key(binding, kind, ref, version)
         with self.store(write=True) as db:
+            if kind == "tool" and not db.execute("SELECT 1 FROM selected WHERE operation=?", (operation,)).fetchone():
+                raise ValueError("Submit new tools through the signed worker review process.")
             checksum = digest(self._selected(db, kind, ref, version))
             if not db.execute("""INSERT INTO selected VALUES(?,?,?,?,?,?,?,'queued','',?)
                 ON CONFLICT(operation) DO UPDATE SET revision=excluded.revision,reason='',
@@ -829,6 +831,7 @@ class Agent:
         return self._connected().retrieve(self._binding, entry)
 
     def use_shared(self, entry, value, *, objective, operation):
+        """Recover a matching historical run. New tool calls belong on the worker."""
         with self.store() as db:
             if db.execute("SELECT paused FROM person").fetchone()[0]:
                 raise ValueError("Resume before requesting shared work.")

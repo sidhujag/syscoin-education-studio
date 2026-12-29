@@ -8,10 +8,11 @@ from dataclasses import asdict, dataclass
 import json
 import sqlite3
 
-from . import agent_inference, agent_local, agent_models, agent_outcomes, agent_practice, agent_relay, agent_review, agent_tools, org_expenses, org_portable_tools
-from .agent_connector import Unavailable
-from .agent_mission import Mission
-from .agent_store import digest, identifier, text
+from studio import agent_inference, agent_local, agent_models, agent_outcomes, agent_practice, agent_relay, agent_tools, org_expenses, org_portable_tools
+from studio.agent_connector import Unavailable
+from tests import portable_review as agent_review
+from studio.agent_mission import Mission
+from studio.agent_store import digest, identifier, text
 
 
 @dataclass(frozen=True)

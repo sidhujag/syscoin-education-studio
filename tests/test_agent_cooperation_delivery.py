@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from studio import agent_discovery, agent_inference, agent_models, agent_relay, agent_tools, agent_wasm, org_store, org_portable_tools
 from studio.agent import Agent
-from studio.agent_connector import Studio
+from tests.portable_history import Studio
 from studio.agent_mission import Mission
 from tests.test_agent_cooperation import advance, charter
 

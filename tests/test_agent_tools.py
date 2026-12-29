@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import portable_history
 from tests.tool_signatures import sign_release
 from studio import agent_synthesis, agent_tools as tools, agent_wasm as wasm, org_store as store, org_portable_tools as registry
 from tests import seeded_roster
@@ -362,7 +363,7 @@ class Registry(TestCase):
 
     def test_public_tool_pins_require_live_members_and_private_backups_do_not_copy_studio(self):
         from studio.agent import Agent
-        from studio.agent_connector import Studio
+        from tests.portable_history import Studio
         root=Path(self.enterContext(TemporaryDirectory()))
         path=seeded_roster.init(self,NOW)
         author=Agent.create(root/"author","Author",actor="auxpow")
@@ -371,21 +372,21 @@ class Registry(TestCase):
         author.connect(host)
         local=author.synthesize("fixture",TRAIN,objective="study:first-build",request_id="build")
         self.assertTrue(local["ok"])
-        operation=author.share("tool",local["id"],version=local["version"])
+        operation=portable_history.select(author, local["id"],version=local["version"])
         # Exercise the genuine native import/submit transaction, including a
         # deliberately wrong reviewer against the still-private candidate.
-        submit=registry.submit
+        submit=portable_history.submit
         def checked(db,actor,key,version,*,now):
             with self.assertRaises(ValueError):
                 submit(db,actor,key,version,reviewer="marketing",now=now)
             return submit(db,actor,key,version,now=now)
-        with patch.object(registry,"submit",side_effect=checked) as request:
+        with patch.object(portable_history,"submit",side_effect=checked) as request:
             record,=author.sync(only=operation)
         request.assert_called_once()
         self.assertEqual((record["state"],record["reviewer"]),("shared","protocol"))
         key=record["id"]
         with store.database(path,write=True) as db:
-            self.assertTrue(registry.evaluate(db,"protocol",key,1,BLIND,**self.request("review"))["ok"])
+            self.assertTrue(portable_history.evaluate(db,"protocol",key,1,BLIND,**self.request("review"))["ok"])
             sign_release(db,"protocol",key,1,now=NOW,reason="Checked.",registry=registry)
         reader=Agent.create(root/"reader","Reader",actor="marketing")
         connection=Studio(path,"marketing",clock=lambda:NOW)
@@ -405,7 +406,7 @@ class Registry(TestCase):
             store.retire(db,NOW+2,store.member(db,"protocol"),"New team lead.",True,owner=True)
             self.assertFalse(registry.discover(db,"marketing",now=NOW+2))
             with self.assertRaises(ValueError):
-                registry.execute(db,"protocol",key,1,"first{ok}",**self.request("inactive"))
+                portable_history.execute(db,"protocol",key,1,"first{ok}",**self.request("inactive"))
 
 
     def test_restore_replays_only_own_private_attempts_without_running_again(self):
@@ -427,7 +428,7 @@ class Registry(TestCase):
         key, v = self.candidate()
         data = dict(tool=tools.publish(self.db, "maker", key, v))
         path=seeded_roster.init(self,NOW)
-        studio = connector.Studio(path, "auxpow", clock=lambda: NOW)
+        studio = portable_history.Studio(path, "auxpow", clock=lambda: NOW)
         person = SimpleNamespace(identity="local-agent")
         binding = studio.authorize(person, kinds=["tool"], expires=NOW+10)
         operation = connector.operation_key(binding, "tool", key, v)
@@ -437,12 +438,12 @@ class Registry(TestCase):
         remote = transfer["id"]
         with store.database(path, write=True) as db:
             self.assertTrue(registry.versions(db, "protocol", review=True, now=NOW))
-            registry.evaluate(db, "protocol", remote, 1, BLIND, **self.request("check"))
+            portable_history.evaluate(db, "protocol", remote, 1, BLIND, **self.request("check"))
             sign_release(db, "protocol", remote, 1, now=NOW, reason="Verified.",registry=registry)
             self.assertTrue(registry.discover(db, "marketing", now=NOW))
             self.assertFalse(registry.discover(db, "marketing", now=NOW+10))
             with self.assertRaises(ValueError):
-                registry.execute(db, "marketing", remote, 1, "first{hello}", now=NOW+10,
+                portable_history.execute(db, "marketing", remote, 1, "first{hello}", now=NOW+10,
                               objective="example", request_id="expired")
         self.assertTrue(studio.revoke(person))
         with store.database(path) as db:

@@ -684,7 +684,7 @@ class PostgresCurrentReplyCancellation(CurrentReplyCancellation):
         previous=f.t.team
         f.t.team=reopen_workspace(self,previous)
         previous.pool.close()
-        f.t.reader=Studio(f.t.team,"engineering",clock=lambda:f.t.now)
+        f.t.reader=type(f.t.reader)(f.t.team,"engineering",clock=lambda:f.t.now)
         f.link=Studio(f.t.team,"auxpow",clock=lambda:f.t.now)
         f.agent.connect(f.t.reader,reconcile=False)
         f.peer.connect(f.link,reconcile=False)

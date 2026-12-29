@@ -1,17 +1,14 @@
 """Native Studio registry for deliberately transferred pure tools.
 
-Only the trusted workspace connector uses this registry. Local agent tools,
-private inference and portable archives remain in the actor's own store.
-Canonical manifests, case validation and the bounded runner are shared with
-the actor implementation; all registry SQL and scope checks here are native.
+Historical releases remain inspectable, revocable and subject to their
+original permissions. New programs are tested and run on the agent's worker.
+Reading a release or checking its evidence never invokes a runtime.
 """
 import json
 import re
-from uuid import uuid4
 
 from . import agent_peer_tools, agent_wasm as wasm, org_peer_methods as audit, org_skills, text_rules
-from .agent_tools import (_plain, _tests, _verified, _checked_version, _version_key,
-                          _request, _measure, _passed, _card, _KEY)
+from .agent_tools import _plain, _tests, _checked_version, _version_key, _request, _passed, _card, _KEY
 
 _JOIN = """SELECT t.*,v.* FROM agent_tools t JOIN agent_tool_versions v ON t.id=v.tool """
 
@@ -47,7 +44,6 @@ def _reviewer(db, row):
     return org_skills._reviewer(db, dict(row, sector=who["sector"]))
 
 
-_record = audit._record
 _log = audit._log
 
 def _version(db, tool_id, version):
@@ -83,14 +79,12 @@ def _independent_trial(db, row):
     return trial
 
 
-def _review_cases(db, row, manifest, cases=None):
+def _review_cases(db, row, manifest):
     """Only the exact labelled holdout in the independent receipt may be replayed."""
-    if cases is None:
-        saved = db.execute("SELECT cases FROM agent_tool_holdouts WHERE ref=%s",
-                                         (row["evidence"],)).fetchone()
-        if not saved:
-            raise ValueError("Restore the original review cases before replacing this release.")
-        cases = json.loads(saved[0])
+    saved = db.execute("SELECT cases FROM agent_tool_holdouts WHERE ref=%s", (row["evidence"],)).fetchone()
+    if not saved:
+        raise ValueError("Restore the original review cases before replacing this release.")
+    cases = json.loads(saved[0])
     hashes = _tests(cases, manifest["contract"], minimum=2)
     trial = _independent_trial(db, row)
     if (not trial or json.loads(trial["inputs"]) != hashes
@@ -125,43 +119,6 @@ def _history(db, tool_id, prior, contract, now):
     return list(known.values())
 
 
-def _regress(db, actor, now, request, tool_id, version, manifest, prior, check, *, cases=None):
-    """Charge each bounded batch once. Keep blind and regression scores distinct."""
-    summary = dict(version=prior, ok=False, passed=0, total=0, fuel=0, elapsed_ns=0,
-                   error="", usage_refs=[])
-    check.update(fresh_ok=check["ok"], regression=summary)
-    try:
-        if cases is None:
-            cases = _history(db, tool_id, prior, manifest["contract"], now)
-    except (ValueError, KeyError, TypeError) as exc:
-        summary["error"] = str(exc) if type(exc) is ValueError else "Earlier tool evidence is unavailable."
-    else:
-        summary.update(suite_sha256=wasm.digest(cases), total=len(cases))
-        size = wasm.LIMITS["cases"]
-        digest = wasm.digest(manifest)
-        for offset in range(0, len(cases), size):
-            batch = cases[offset:offset+size]
-            trial = _measure(manifest, batch)
-            if trial["module_sha256"] != check["module_sha256"]:
-                trial.update(ok=False, error=trial["error"] or "Compiled tool changed during testing.")
-            operation = _request(actor, request[2], f"{request[0]}:{offset}", "regression",
-                                 [tool_id, version, digest, prior, batch])
-            result = _record(db, actor, now, operation, "regression", [wasm.digest(c["input"]) for c in batch],
-                             dict(trial, id=tool_id, version=version, digest=digest, prior=prior))
-            summary["usage_refs"].append(result["usage_ref"])
-            for key in ("passed", "fuel", "elapsed_ns"):
-                summary[key] += trial[key]
-            if not trial["ok"]:
-                summary["error"] = summary["error"] or trial["error"]
-        summary["ok"] = bool(cases) and not summary["error"] and summary["passed"] == len(cases)
-    if not summary["ok"]:
-        check["ok"] = False
-        reason = summary["error"] or "No previous cases available."
-        if summary["total"] and reason != wasm.UNAVAILABLE:
-            reason = f"Matched {summary['passed']}/{summary['total']} previous cases. " + reason
-        check["error"] = reason
-
-
 def _private_ready(db, row, now):
     check = json.loads(row["validation"])
     if not check["ok"] or check.get("draft_for"):
@@ -180,23 +137,6 @@ def _current_proposal(db, row, now):
             and (row["shared"] or row["personal"]) == row["parent"]
             and not db.execute("""SELECT 1 FROM agent_tool_versions WHERE tool=%s AND version>%s
                                   AND state!='failed'""", (row["id"], row["version"])).fetchone())
-
-
-def submit(db, actor, tool_id, version, *, now, reviewer=None):
-    """Share a candidate for checking. No other agent can run it yet."""
-    _actor(db, actor)
-    row, _ = _version(db, tool_id, version)
-    current = _reviewer(db, row)
-    target = current if reviewer is None else reviewer
-    if (row["author"] != actor or not _current_proposal(db, row, now) or row["state"] != "private"
-            or not target or actor == target or target != current):
-        raise ValueError("Submit your current private version to an independent reviewer.")
-    _actor(db, target)
-    org_skills.submit_portable(db, row)
-    db.execute("""UPDATE agent_tool_versions SET reviewer=%s,state='pending',fallback=%s
-                  WHERE tool=%s AND version=%s""", (target, row["shared"], tool_id, version))
-    _log(db, row, actor, now, "submit", "Independent review requested.", fallback=row["shared"])
-    return target
 
 
 def _supported(db, row, now):
@@ -230,71 +170,6 @@ def _independent(db, row, actor, now):
     if actor == row["author"] or actor != pending[0]:
         raise ValueError("Only the next reviewer can decide this version.")
     return proof, pending
-
-
-def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
-    """One independent holdout per candidate. Keep the raw suite out of shared history."""
-    row, manifest = _version(db, tool_id, version)
-    _actor(db, actor)
-    inputs = _tests(cases, manifest["contract"], minimum=2)
-    request = _request(actor, objective, request_id, "review", [tool_id, version, row["digest"], cases])
-    if old := _cached(db, request):
-        return old
-    _independent(db, row, actor, now)
-    if row["state"] != "pending":
-        raise ValueError("Choose a pending independent review.")
-    seen = {h for r in db.execute("SELECT inputs FROM agent_tool_runs WHERE tool=%s", (tool_id,))
-            for h in json.loads(r[0])}
-    # A portable restore need not copy run or approval records.
-    for prior, in db.execute("SELECT manifest FROM agent_tool_versions WHERE tool=%s", (tool_id,)):
-        seen.update(wasm.digest(t["input"]) for t in json.loads(prior)["tests"])
-    if seen.intersection(inputs):
-        raise ValueError("Supply previously unseen cases.")
-    if json.loads(row["validation"])["ok"] is None:
-        # The first reviewer's authorized evaluation owns the receiving
-        # workspace's test run. A failed replay stops before the holdout.
-        examples = manifest["tests"]
-        calibration = _measure(manifest, examples)
-        calibration["draft_for"] = row["fallback"]
-        if calibration["ok"] and row["parent"] and not row["fallback"]:
-            _regress(db, actor, now, request, tool_id, version, manifest, row["parent"], calibration)
-        db.execute("UPDATE agent_tool_versions SET validation=%s WHERE tool=%s AND version=%s",
-                   (wasm.canonical(calibration), tool_id, version))
-        replay = (_request(actor, objective, request[0], "transfer", row["digest"])
-                  if calibration["ok"] else request)
-        transfer = _record(db, actor, now, replay, "transfer", [wasm.digest(c["input"]) for c in examples],
-                           dict(calibration, id=tool_id, version=version, digest=row["digest"], phase="transfer"))
-        if not calibration["ok"]:
-            return _reviewed(db, row, actor, now, transfer, None)
-    check = _measure(manifest, cases)
-    if row["fallback"]:
-        _regress(db, actor, now, request, tool_id, version, manifest, row["fallback"], check)
-    if row["fallback"] and _active(db, tool_id, row["fallback"], now):
-        prior, old_manifest = _version(db, tool_id, row["fallback"])
-        if old_manifest["contract"] == manifest["contract"]:
-            comparison = _measure(old_manifest, cases)
-            baseline = dict(comparison, id=tool_id, version=prior["version"], digest=prior["digest"])
-            base_request = _request(actor, objective, "comparison:" + request[0], "baseline",
-                                    [tool_id, version, prior["digest"], cases])
-            check["baseline"] = _record(db, actor, now, base_request, "baseline", inputs, baseline)
-    result = _record(db, actor, now, request, "review", inputs,
-                     dict(check, id=tool_id, version=version, digest=row["digest"]))
-    return _reviewed(db, row, actor, now, result, cases)
-
-
-def _reviewed(db, row, actor, now, result, cases):
-    tool_id, version, ref = row["id"], row["version"], result["usage_ref"]
-    state = "checked" if result["ok"] else "rejected"
-    if result["ok"]:
-        db.execute("INSERT INTO agent_tool_holdouts VALUES(%s,%s)", (ref, wasm.canonical(cases)))
-    db.execute("UPDATE agent_tool_versions SET state=%s,evidence=%s WHERE tool=%s AND version=%s",
-               (state, ref, tool_id, version))
-    _log(db, row, actor, now, state, result["error"] or "All unseen cases matched.",
-         evidence=wasm.digest(result), fallback=row["fallback"])
-    if not result["ok"] and row["personal"] == version:
-        db.execute("UPDATE agent_tools SET personal=%s WHERE id=%s",
-                   (_fallback(db, row, now, shared=False), tool_id))
-    return result
 
 
 def _proof(db, row, now=None):
@@ -585,31 +460,16 @@ def versions(db, actor, *, review=False, now=None, reader_metadata=True):
     return cards
 
 
-def execute(db, actor, tool_id, version, value, *, objective, request_id, now, shared_only=False,
-            defer_unavailable=False):
-    """A caller provides plain data. There are no host handles or effectful operations."""
+def run_receipt(db, actor, tool_id, version, value, *, objective, request_id, now):
+    """Recover an existing receipt for exactly this request, under current access."""
     _actor(db, actor)
     row, manifest = _version(db, tool_id, version)
-    if not _available(db, actor, row, shared_only, now):
-        raise ValueError("This tool is unavailable or no longer approved.")
-    text = wasm.encode(value, manifest["contract"]["input"])
-    _plain(text, wasm.LIMITS["input_bytes"], allow_empty=True)
-    request = _request(actor, objective, request_id, "run", [tool_id, version, row["digest"], value])
-    if old := _cached(db, request):
-        return old
-    batch = wasm.run(manifest["source"], manifest["contract"], [value],
-                     defer_unavailable=defer_unavailable)
-    result, = batch.pop("cases")
-    if batch["module_sha256"] != json.loads(row["validation"])["module_sha256"]:
-        result = {"error": result.get("error", "Compiled tool differs from its tested version.")}
-    if "value" in result:
-        try:
-            _plain(wasm.encode(result["value"], manifest["contract"]["output"], output=True),
-                   wasm.LIMITS["output_bytes"], allow_empty=True)
-        except ValueError:
-            result = {"error": "Output contains unsupported private material."}
-    response = dict(result, **batch, ok="value" in result, id=tool_id, version=version, digest=row["digest"])
-    return _record(db, actor, now, request, "run", [wasm.digest(value)], response)
+    if _available(db, actor, row, True, now):
+        _plain(wasm.encode(value, manifest["contract"]["input"]), wasm.LIMITS["input_bytes"], allow_empty=True)
+        request = _request(actor, objective, request_id, "run", [tool_id, version, row["digest"], value])
+        if receipt := _cached(db, request):
+            return receipt
+    raise ValueError("No current receipt for this request. Run approved tools on your own worker.")
 
 
 def implementation(db, actor, tool_id, version, *, now=None):
@@ -621,30 +481,3 @@ def implementation(db, actor, tool_id, version, *, now=None):
     _independent(db, row, actor, now)
     return dict(manifest={k:v for k,v in manifest.items() if k!="tests"},
                 digest=row["digest"], review=True)
-
-
-def import_candidate(db, actor, data, *, objective, request_id, now):
-    """Stage an explicitly selected manifest for independent review, not execution."""
-    _actor(db, actor)
-    if type(data) is not dict or set(data) != {"manifest", "digest"}:
-        raise ValueError("Only a selected artifact may be transferred.")
-    manifest = _verified(data["manifest"], data["digest"])
-    checksum = wasm.digest(manifest)
-    # Validate original request and objective exactly as the actor-side contract.
-    request = _request(actor, objective, request_id, "author", ["transfer", checksum])
-    if old := _cached(db, request):
-        return old
-    name = manifest["name"]
-    tool = db.execute("SELECT * FROM agent_tools WHERE author=%s AND name=%s", (actor,name)).fetchone()
-    ident = tool["id"] if tool else uuid4().hex
-    parent = (tool["shared"] or tool["personal"]) if tool else 0
-    version = db.execute("SELECT coalesce(max(version),0)+1 FROM agent_tool_versions WHERE tool=%s",
-                         (ident,)).fetchone()[0]
-    check = dict(ok=None, total=None, passed=None, draft_for=tool["shared"] if tool else 0)
-    if not tool:
-        db.execute("INSERT INTO agent_tools(id,author,name) VALUES(%s,%s,%s)", (ident,actor,name))
-    db.execute("""INSERT INTO agent_tool_versions
-        (tool,version,parent,manifest,digest,origin,created,validation,state)
-        VALUES(%s,%s,%s,%s,%s,'transfer',%s,%s,'private')""",
-        (ident,version,parent,wasm.canonical(manifest),checksum,now,wasm.canonical(check)))
-    return dict(id=ident,version=version,digest=checksum,deferred=True)

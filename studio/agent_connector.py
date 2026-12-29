@@ -148,8 +148,8 @@ class Studio:
         if not row or not set(kinds) <= allowed:
             raise Unavailable("Reconnect with current Studio permission for this operation.")
         space = db.execute("SELECT id FROM org_portable_space").fetchone()[0]
-        binding = Binding(space, self.actor, identity, row["revision"], "relay" in allowed,
-                          can_use_methods=_METHOD_ACCESS <= allowed)
+        # Legacy read/use grants permit receipt lookup, never a fresh plan.
+        binding = Binding(space, self.actor, identity, row["revision"], "relay" in allowed)
         if expected and binding != expected:
             raise Unavailable("The Studio revision changed. Reconnect and review this selection.")
         # Recheck after acquiring the workspace transaction. A queued write
@@ -270,14 +270,6 @@ class Studio:
             key, version, now = self._pending_tool(db, binding, card)
             return agent_tools.implementation(db, self.actor, key, version, now=now)
 
-    def evaluate_tool(self, binding, card, *, cases, operation, objective):
-        """Run the submitted and independent cases under the first reviewer's authority."""
-        with self._db(write=True) as db:
-            key, version, now = self._pending_tool(db, binding, card)
-            self._check(db, binding.identity, "review", expected=binding)
-            return agent_tools.evaluate(db, self.actor, key, version, cases,
-                                        objective=objective, request_id=identifier(operation), now=now)
-
     def decide_tool(self, binding, card, *, decision, reason):
         """Sign the reviewed version or return it to its author for revision."""
         with self._db(write=True) as db:
@@ -306,7 +298,7 @@ class Studio:
         self._check(db, binding.identity, *_METHOD_ACCESS, expected=binding)
 
     def methods(self, binding):
-        """Fetch approved, executable descriptions without sending any personal query or input."""
+        """Read approved descriptions from the original shared catalog."""
         with self._db() as db:
             self._check_method_access(db, binding)
             return list(self._entries(db, binding, tools_only=True))
@@ -333,25 +325,26 @@ class Studio:
         with self._db() as db:
             return self._resolve(db, binding, entry)
 
-    def use_shared(self, binding, entry, value, *, operation, objective=None, objective_ref=None, reply=None):
-        # The normal worker sends only a stable cost reference, never its private objective.
+    def _run_request(self, db, binding, entry, operation, objective, objective_ref, reply):
         if isinstance(objective, str) and objective_ref is None:
             objective_ref = org_expenses.objective_id(objective)
         elif objective is not None or not isinstance(objective_ref, str) or not re.fullmatch(
                 r"goal:[0-9a-f]{32}", objective_ref):
             raise ValueError("Choose one objective or its accounting reference.")
-        with self._db(write=True) as db:
-            self._check_method_access(db, binding)
-            if reply is not None:
-                # Validate the wake and the tool under the same workspace lock.
-                self._check_reply(db, binding, reply)
-            item = self._resolve(db, binding, entry)
-            if item["kind"] != "tool":
-                raise ValueError("Select an independently approved tool.")
-            return agent_tools.execute(db, self.actor, item["id"], item["version"], value,
-                    objective=objective_ref,
-                    request_id=digest([binding.identity, identifier(operation)]),
-                    now=self._now(), shared_only=True)
+        self._check_method_access(db, binding)
+        if reply is not None:
+            self._check_reply(db, binding, reply)
+        item = self._resolve(db, binding, entry)
+        if item["kind"] != "tool":
+            raise ValueError("Select an independently approved tool.")
+        return (item["id"], item["version"]), dict(objective=objective_ref,
+            request_id=digest([binding.identity, identifier(operation)]), now=self._now())
+
+    def use_shared(self, binding, entry, value, *, operation, objective=None, objective_ref=None, reply=None):
+        """Read a historical response. This connector cannot dispatch a tool."""
+        with self._db() as db:
+            key, request = self._run_request(db, binding, entry, operation, objective, objective_ref, reply)
+            return agent_tools.run_receipt(db, self.actor, *key, value, **request)
 
     def withdrawn(self, binding, operation):
         """Check for cancellation before a restored queue sends any content."""
@@ -444,16 +437,8 @@ class Studio:
                 metadata, material, state = {}, "", "shared"
                 objective = payload.get("objective") or org_expenses.current(db)
                 if kind == "tool":
-                    result = agent_tools.import_candidate(db, self.actor, payload["tool"],
-                                      objective=objective, request_id=operation, now=now)
-                    metadata = {k: result[k] for k in ("id", "version", "digest")}
-                    if result.get("deferred") or result["ok"]:
-                        metadata["review"] = "pending"
-                        metadata["reviewer"] = agent_tools.submit(db, self.actor, result["id"],
-                                                                  result["version"], now=now)
-                    else:
-                        state, metadata["reason"] = "failed", "The receiving workspace could not validate this version."
-                elif kind == "publication":
+                    raise Unavailable("Submit tools through the signed worker review process.")
+                if kind == "publication":
                     # The operator adapter checks the existing provider grant
                     # and the precise approved content. A connector permission
                     # alone can never authorize publication.

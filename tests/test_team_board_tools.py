@@ -2,10 +2,11 @@
 from unittest import TestCase
 from unittest.mock import patch
 
+from tests import portable_history
 from studio import agent_wasm, org_library_view, org_peer_methods, org_portable_tools
 from studio import org_skills, org_store, org_team_board
 from studio.agent import Agent
-from studio.agent_connector import Studio
+from tests.portable_history import Studio
 from tests import peer_reviews, test_peer_signoffs as peers
 from tests.borrowed_fixture import borrow_fixture
 from tests.test_agent_tools import copy_tool, module
@@ -177,7 +178,7 @@ class TeamTools(TestCase):
             example = f"Written example {version}"
             spec = dict(copy_tool(), tests=[dict(input=example,output=example)])
             local = author.author(spec,objective=self.w.goal,request_id=f"create-{version}")
-            op = author.share("tool",local["id"],version=local["version"])
+            op = portable_history.select(author, local["id"],version=local["version"])
             remote, = author.sync(only=op)
             return remote["id"]
         return host, author, submit
@@ -203,7 +204,7 @@ class TeamTools(TestCase):
             with self.w.db(write=True) as db:
                 reviewer = self.peer.line[0]
                 cases = [dict(input=text,output=text) for text in (f"Trade {version}",f"Build {version}")]
-                check = org_portable_tools.evaluate(db,reviewer,ident,version,cases,
+                check = portable_history.evaluate(db,reviewer,ident,version,cases,
                     objective=self.w.goal,request_id=f"check-{version}",now=self.w.now)
                 self.assertTrue(check["ok"],check)
                 sign_release(db,reviewer,ident,version,now=self.w.now,reason="Independent cases passed.",
@@ -215,7 +216,7 @@ class TeamTools(TestCase):
                 with self.w.db(write=True) as db:
                     for caller, request in ((actor,"self"),(self.w.members[1],"first"),
                                             (self.w.members[1],"first"),(self.w.members[1],"second")):
-                        receipt = org_portable_tools.execute(db, caller, ident, version, "Private output",
+                        receipt = portable_history.execute(db, caller, ident, version, "Private output",
                             objective=self.w.goal, request_id=request, now=self.w.now, shared_only=True)
                         self.assertTrue(receipt["ok"])
                 used, = self.board()["approved_tools"]["items"]

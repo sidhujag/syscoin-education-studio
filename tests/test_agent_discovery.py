@@ -4,11 +4,13 @@ import json
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests import portable_history
 from tests.tool_signatures import sign_release
 from studio import agent_cloud, agent_decisions, agent_local, agent_models, agent_tools, agent_wasm, org_store, org_portable_tools
 from studio import source_ref
 from studio.agent import Agent
-from studio.agent_connector import Studio, Unavailable
+from studio.agent_connector import Unavailable
+from tests.portable_history import Studio
 from tests import test_agent_decisions as fixture
 from tests.test_agent_tools import copy_tool
 from tests import seeded_roster
@@ -32,7 +34,7 @@ class Connected(TestCase):
         self.link()
 
     def publish_tool(self,actor,*,objective,request_id,proposal=None,name=None,examples=None,purpose=None):
-        """One authored, tested local artifact through an authorized current Studio receipt."""
+        """One authored, tested local artifact through a saved Studio transfer receipt."""
         if not hasattr(self,"_authors"):
             self._authors={}
         if actor not in self._authors:
@@ -45,7 +47,7 @@ class Connected(TestCase):
         local=(author.author(proposal,objective=objective,request_id=request_id) if proposal is not None else
                author.synthesize(name,examples,purpose=purpose,objective=objective,request_id=request_id))
         self.assertTrue(local["ok"])
-        operation=author.share("tool",local["id"],version=local["version"])
+        operation=portable_history.select(author, local["id"],version=local["version"])
         tool,=author.sync(only=operation)
         self.assertEqual((tool["state"],tool["review"]),("shared","pending"))
         return tool
@@ -144,7 +146,7 @@ class Contacts(Connected):
 class Methods(Connected):
     def approve(self, tool, reviewer, *, key="approval"):
         with org_store.database(self.team, write=True) as db:
-            result = org_portable_tools.evaluate(db, reviewer, tool["id"], tool["version"], BLIND,
+            result = portable_history.evaluate(db, reviewer, tool["id"], tool["version"], BLIND,
                                           objective=NAME, request_id=key, now=self.now)
             self.assertTrue(result["ok"], result)
             sign_release(db, reviewer, tool["id"], tool["version"], now=self.now, reason="Checked.",registry=org_portable_tools)
@@ -168,7 +170,7 @@ class Methods(Connected):
         host.authorize(author, kinds=["tool"], expires=NOW + 60)
         author.connect(host)
         tool = author.synthesize("Portable diagnostics", fixture.CASES, objective=NAME)
-        author.share("tool", tool["id"], version=tool["version"])
+        portable_history.select(author, tool["id"], version=tool["version"])
         transfer, = author.sync()
         self.approve(transfer, transfer["reviewer"], key="portable")
         return author, host
@@ -384,7 +386,7 @@ class Methods(Connected):
         reviewer=revision["reviewer"]
         with org_store.database(self.team, write=True) as db:
             cases = [dict(case, input="fresh-" + case["input"]) for case in BLIND]
-            review = org_portable_tools.evaluate(db, reviewer, revision["id"], 2, cases,
+            review = portable_history.evaluate(db, reviewer, revision["id"], 2, cases,
                                           objective=NAME, request_id="second", now=self.now)
             self.assertTrue(review["ok"], review)
             sign_release(db, reviewer, revision["id"], 2, now=self.now, reason="Reviewed again.",registry=org_portable_tools)

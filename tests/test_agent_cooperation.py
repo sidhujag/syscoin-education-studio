@@ -10,10 +10,11 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from tests.tool_signatures import sign_release
-from studio import agent_inference, agent_review, org_expenses, org_store, org_portable_tools
+from studio import agent_inference, org_expenses, org_store, org_portable_tools
 from studio.agent import Agent
-from studio.agent_connector import Studio
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_history import Studio
+from tests import portable_review as agent_review
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_store import digest
 from studio.agent_volunteer import Volunteer
 from tests import seeded_roster

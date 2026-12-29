@@ -131,7 +131,7 @@ def _shared(db, agent, row, value, *, pinned=False):
         return [], None
     studio, binding = agent._studio, getattr(agent, "_binding", None)
     task = _selection(db, binding, row["id"])
-    if not studio or not task or not task["shared"]:
+    if not studio or not task or not task["shared"] or not binding.can_use_methods:
         return [], None
     try:
         methods = studio.methods(binding)

@@ -6,7 +6,7 @@ from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
 from studio import agent_models
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_volunteer import Volunteer
 from tests import seeded_roster
 from tests.test_agent_cooperation import charter, OBJECTIVE

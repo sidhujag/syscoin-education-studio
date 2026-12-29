@@ -6,9 +6,10 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests import portable_history
 from studio import agent_synthesis, agent_tools, cloud_inspection, org_portable_tools as registry, org_store
 from studio.agent import Agent
-from studio.agent_connector import Studio
+from tests.portable_history import Studio
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_pg_metrics import trace_statements
@@ -72,7 +73,7 @@ class InspectionReaders(TestCase):
             receipt = author.synthesize(f"component-{n}", examples, objective=OBJECTIVE,
                                         request_id=f"create-{n}")
             self.assertTrue(receipt["ok"], receipt)
-            operation = author.share("tool", receipt["id"], version=receipt["version"])
+            operation = portable_history.select(author, receipt["id"], version=receipt["version"])
             remote, = author.sync(only=operation)
             self.assertEqual((remote["state"],remote["review"]),("shared","pending"))
             ids.append(remote["id"])
@@ -80,7 +81,7 @@ class InspectionReaders(TestCase):
                 with org_store.database(path, write=True) as db:
                     blind = [dict(input=f"Blind {label} crate[{value}]", output=value)
                              for label,value in (("one","network"),("two","storage"))]
-                    check = registry.evaluate(db, "protocol", remote["id"], remote["version"], blind,
+                    check = portable_history.evaluate(db, "protocol", remote["id"], remote["version"], blind,
                               objective=OBJECTIVE, request_id=f"check-{n}", now=NOW)
                     self.assertTrue(check["ok"],check)
                     if n == 1:

@@ -1,9 +1,10 @@
 """Worker review of a deliberately shared artifact. Never read an author's private examples here."""
 import json
 
-from . import org_portable_tools as agent_tools, org_expenses
-from .agent_connector import Unavailable, operation_key
-from .agent_store import digest
+from studio import org_expenses, org_portable_tools
+from tests import portable_history as agent_tools
+from studio.agent_connector import Unavailable, operation_key
+from studio.agent_store import digest
 
 
 def _transfer(author, learned, objective, goal, demonstrations, assigned):
@@ -30,7 +31,7 @@ def _transfer(author, learned, objective, goal, demonstrations, assigned):
     if not assigned():
         raise Unavailable("The assignment was withdrawn.")
     if not prior:
-        author.share("tool", learned["id"], version=learned["version"])
+        agent_tools.select(author, learned["id"], version=learned["version"])
     if not prior or prior["state"] != "shared":
         author._sync(op, assigned=assigned)
     return op
@@ -71,7 +72,7 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
         reviewer._studio._check(db, reviewer.identity, "review", expected=reviewer._binding)
         key, version, who = data["id"], data["version"], data["reviewer"]
         now = studio._now()
-        row, _ = agent_tools._version(db, key, version)
+        row, _ = org_portable_tools._version(db, key, version)
         if (row["author"] != binding.actor or row["reviewer"] != who or row["digest"] != learned["digest"]
                 or row["state"] not in ("pending", "checked", "approved", "rejected")):
             raise Unavailable("The shared artifact is no longer current.")
@@ -81,16 +82,16 @@ def inspect_candidate(author, reviewers, learned, *, objective, cases, goal, dem
         try:
             check = agent_tools.evaluate(db, who, key, version, cases, objective=objective,
                                          request_id=digest(["blind", op]), now=now)
-            current, _ = agent_tools._version(db, key, version)
+            current, _ = org_portable_tools._version(db, key, version)
             if check["ok"] and current["state"] == "checked":
                 # A cached test result can outlive the proposal or its route.
-                _, remaining = agent_tools._review_status(db, current, now)
+                _, remaining = org_portable_tools._review_status(db, current, now)
                 if not remaining:
                     raise Unavailable("Recheck the approval request.")
                 return dict(tool=key, version=version, awaiting=remaining[0])
         except ValueError:
             raise Unavailable("Recheck the current version and its reporting line.") from None
-        if check["ok"] and current["state"] != "rejected" and not agent_tools._active(db, key, version, now):
+        if check["ok"] and current["state"] != "rejected" and not org_portable_tools._active(db, key, version, now):
             raise Unavailable("A later version has replaced this release.")
         previous = check.get("regression", {})
         return dict(operation=op, reviewer=who, tool=key, version=version,

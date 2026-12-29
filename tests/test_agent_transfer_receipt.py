@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
+from tests import portable_history
 from studio import agent_tools
 from studio.agent import Agent
 from tests import seeded_roster
@@ -24,7 +25,7 @@ class TransferReceipt(TestCase):
         self.host = self.a._studio
         self.reader = challenge.people["protocol"].agent
         self.tool = self.a.synthesize("crate", EXAMPLES, objective=OBJECTIVE)
-        self.operation = self.a.share("tool", self.tool["id"], version=self.tool["version"])
+        self.operation = portable_history.select(self.a, self.tool["id"], version=self.tool["version"])
 
     def prepare(self):
         pass

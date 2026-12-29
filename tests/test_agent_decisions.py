@@ -1490,7 +1490,7 @@ class PostgresAutomaticHandoffs(AutomaticHandoffs):
         previous=fixture.team
         fixture.team=reopen_workspace(self,previous)
         previous.pool.close()
-        fixture.reader=Studio(fixture.team,"engineering",clock=lambda:fixture.now)
+        fixture.reader=type(fixture.reader)(fixture.team,"engineering",clock=lambda:fixture.now)
         fixture.agent.connect(fixture.reader,reconcile=False)
 
 

@@ -3,9 +3,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
+from tests import portable_history
 from studio import agent_tools, org_portable_tools as tools, org_skills as skills, org_store as store, org_tool_review
 from studio.agent import Agent
-from studio.agent_connector import Studio
+from tests.portable_history import Studio
 from tests.test_agent_tools import NOW, TRAIN, BLIND
 from tests.test_org_skills import apply, PROPOSE
 from tests import seeded_roster
@@ -36,7 +37,7 @@ class Signatures(TestCase):
                                   objective="measurement", request_id="make-"+str(revision))
         self.assertTrue(v["ok"])
         self.assertEqual(v["version"], revision)
-        operation = self.local.share("tool",v["id"],version=revision)
+        operation = portable_history.select(self.local, v["id"],version=revision)
         receipt, = self.local.sync(only=operation)
         self.assertEqual((receipt["state"],receipt["review"],receipt["reviewer"]),("shared","pending",self.route[0]))
         self.assertEqual(receipt["version"],revision)
@@ -48,7 +49,7 @@ class Signatures(TestCase):
                                         (key,revision)).fetchone())
             if evaluate:
                 tests = [dict(row, input=str(revision)+row["input"]) for row in BLIND]
-                checked = tools.evaluate(db, self.route[0], key, revision, tests,
+                checked = portable_history.evaluate(db, self.route[0], key, revision, tests,
                                          objective="measurement", request_id="check-"+str(revision), now=NOW)
                 self.assertTrue(checked["ok"])
         return key
@@ -75,7 +76,7 @@ class Signatures(TestCase):
                     tools.approve(db, actor, key, 1, now=NOW, reason="Late retry")
                 self.assertEqual(bool(self.shared(db)), n == len(self.route)-1)
         with self.write() as db:
-            receipt = tools.execute(db, "marketing", key, 1, "t|first{blue}!",
+            receipt = portable_history.execute(db, "marketing", key, 1, "t|first{blue}!",
                                     objective="read", request_id="sample", now=NOW)
             self.assertEqual(receipt["value"], "blue")
             self.assertEqual([r[0] for r in db.execute("""SELECT actor FROM agent_tool_decisions
@@ -261,7 +262,7 @@ class Signatures(TestCase):
         local.connect(host)
         own=local.synthesize("Private",TRAIN,purpose="Check a value",objective="read",request_id="own")
         self.assertTrue(own["ok"])
-        operation=local.share("tool",own["id"],version=1)
+        operation=portable_history.select(local, own["id"],version=1)
         held,=local.sync(only=operation)
         self.assertEqual(held["state"],"held")
         with local.store() as private:
@@ -282,7 +283,7 @@ class Signatures(TestCase):
             db.execute("DELETE FROM org_tool_reviews WHERE kind='wasm' AND tool=%s AND version=1",(key,))
             self.assertFalse(self.shared(db))
             with self.assertRaises(ValueError):
-                tools.execute(db,"marketing",key,1,"t|first{blue}!",objective="read",request_id="held",now=NOW)
+                portable_history.execute(db,"marketing",key,1,"t|first{blue}!",objective="read",request_id="held",now=NOW)
             self.assertFalse(db.execute("SELECT 1 FROM org_tool_reviews WHERE kind='wasm' AND tool=%s AND version=1",(key,)).fetchone())
             tools.withdraw(db,self.author,key,1,now=NOW,reason="Original review proof is unavailable.")
         self.assertEqual(self.prepare(2),key)
@@ -299,7 +300,7 @@ class Signatures(TestCase):
         with self.write() as db:
             tools.reject(db, self.route[0], key, 1, now=NOW, reason="State assumptions")
             with self.assertRaises(ValueError):
-                tools.evaluate(db, self.route[0], key, 1, BLIND, objective="read",
+                portable_history.evaluate(db, self.route[0], key, 1, BLIND, objective="read",
                                request_id="blocked",now=NOW)
             self.assertFalse(db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='review'").fetchone())
             self.assertFalse(self.shared(db))

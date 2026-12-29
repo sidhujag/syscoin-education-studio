@@ -1,4 +1,4 @@
-"""Cold, local acceptance run. Supply problems and budgets, then tick normal personal workers.
+"""Historical local transfer diagnostic. Supply problems and budgets, then tick normal personal workers.
 
 No Studio account, paid endpoint, scripted model answer, hand-picked tool or offer list.
 Requires a disposable loopback STUDIO_TEST_PG_URL, GNU make, a C compiler and the optional tools extra.
@@ -18,8 +18,8 @@ import time
 
 from studio import agent_inference, agent_models, client_expenses, org_expenses, org_portable_tools, org_store
 from studio.agent import Agent
-from studio.agent_connector import Studio
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_history import Studio
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_store import digest
 from studio.agent_volunteer import Volunteer
 

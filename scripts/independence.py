@@ -143,18 +143,20 @@ def _finish(root):
 
 
 def _links(workspace):
-    from studio.agent_connector import Studio
+    # Reproduce historical transfers on a disposable loopback schema only.
+    from tests.portable_history import Studio
     return Studio(workspace, AUTHOR), Studio(workspace, PEER)
 
 
 def _review(workspace, transfer, tag):
     from studio import org_portable_tools, org_roster, org_store
+    from tests import portable_history
     _check(transfer.get("review") == "pending", "The candidate did not reach independent review.")
     # Holdouts are created after submission and never sent to the author.
     cases = [_case(tag, lane) for lane in "DE"]
     reviewer, tool, version = transfer["reviewer"], transfer["id"], transfer["version"]
     with org_store.database(workspace, write=True) as db:
-        observed = org_portable_tools.evaluate(db, reviewer, tool, version, cases, objective=OBJECTIVE,
+        observed = portable_history.evaluate(db, reviewer, tool, version, cases, objective=OBJECTIVE,
                            request_id="independent:" + tool, now=_now())
         if observed["ok"]:
             # The demo scripts each separate decision in its fixed synthetic roster.
@@ -166,6 +168,7 @@ def _review(workspace, transfer, tag):
 
 def _attach(root, workspace):
     from studio import org_portable_tools, org_store
+    from tests import portable_history
     folder = root / "connected"
     writer, reader = _links(workspace)
     with org_store.database(writer.workspace, write=True) as db:
@@ -189,8 +192,8 @@ def _attach(root, workspace):
     reader.authorize(peer, peers=[AUTHOR], **rights)
     agent.connect(writer)
     peer.connect(reader)
-    agent.share("tool", method["id"], version=method["version"])
-    peer.share("tool", another["id"], version=another["version"])
+    portable_history.select(agent, method["id"], version=method["version"])
+    portable_history.select(peer, another["id"], version=another["version"])
     original, = agent.sync()
     candidate, = peer.sync()
     with org_store.database(writer.workspace) as db:

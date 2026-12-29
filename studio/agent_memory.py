@@ -1333,6 +1333,7 @@ def _observation_detail(db, origins, focus, links, terms):
                                     who=_source_who(opened["body"]),
                                     at=opened["body"].get("at",opened["observed"]),
                                     audience=opened["body"].get("audience","private"),text=excerpt,
+                                    **agent_recall.observation_identity(opened["body"]),
                                     **{k:opened["body"][k] for k in ("direction","speech","timing") if k in opened["body"]}))
     # Provide the strongest matching passages first and keep the same small
     # per-reminder detail budget. No new copy is persisted.
@@ -1374,6 +1375,8 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
                   source_id=item["id"],thought=excerpt,tentative=True,
                   audience=item["body"].get("audience","private"),
                   **{k:item["body"][k] for k in ("direction","speech","timing") if k in item["body"]})
+        if identity:=agent_recall.observation_identity(item["body"]):
+            view["record"]=identity
         cards.append(dict(view=view,origins=dict(observations={digest(page):page})))
         if len(cards)>=min(count,OBSERVATION_PAGES-len(origins.get("observations",{}))):
             break

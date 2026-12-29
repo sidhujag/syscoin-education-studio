@@ -101,7 +101,8 @@ class NoteLocale:
             row,=page["items"]
             self.assertEqual(row["id"],key)
             self.assertEqual(row["source"],"note")
-            self.assertEqual(set(row),{"id","source","at","text"}|({"excerpt"} if key!=latest else set()))
+            self.assertEqual(set(row),{"id","source","at","text","audience"}|({"excerpt"} if key!=latest else set()))
+            self.assertEqual(row["audience"],"agent_private")
             self.assertEqual(row["text"],"Orchid budget verification complete." if key==latest else partial if key==weaker else short)
             self.assertLessEqual(len(row["text"].encode()),1000)
             seen.append(row)

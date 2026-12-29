@@ -33128,6 +33128,17 @@ for(const width of [320,1180])test("Shared member lookup · modified vertical ar
    await actor.press(key);assert.deepEqual(await selection(),native);
    await picker.waitFor({state:"hidden"});
  }
+ // Modified paging belongs to native editing/scroll, not the popup.
+ for(const key of ["Shift+PageUp","Control+PageDown","Alt+PageUp","Meta+PageDown"]){
+   await reopen();
+   await actor.evaluate(e=>{e.addEventListener("keydown",function capture(event){
+     if(event.key!=="PageUp"&&event.key!=="PageDown")return;
+     e.removeEventListener("keydown",capture,true);e.pagingEvent=event;
+   },true);});
+   await actor.press(key);
+   const prevented=await actor.evaluate(e=>{const event=e.pagingEvent;delete e.pagingEvent;return event?.isTrusted?event.defaultPrevented:null;});
+   assert.equal(prevented,false,key);await picker.waitFor({state:"hidden"});
+ }
  // A synthetic composing sequence models the browser key contract, not
  // an actual OS IME. Neither arrow nor Enter belongs to member selection.
  for(const composing of ["flag","229"])for(const open of [true,false]){

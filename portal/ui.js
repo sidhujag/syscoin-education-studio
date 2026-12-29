@@ -1192,6 +1192,7 @@ export function memberLookup(input,members){
       if(options.length)highlight(index<0?(e.key==="ArrowDown"?0:options.length-1):
         (index+(e.key==="ArrowDown"?1:-1)+options.length)%options.length);
     }else if((e.key==="PageDown"||e.key==="PageUp")&&!list.hidden){
+      if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){close();return;}
       // A single wrapped result may be taller than the popup; read it
       // without changing the highlighted member or sending the form.
       e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});

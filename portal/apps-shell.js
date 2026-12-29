@@ -661,7 +661,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   function resize(){syncMentions();layout();position();followPin();}
   function escape(e){
-    if(e.key!=="Escape"||e.isComposing||e.defaultPrevented||!root.open||menu.open)return;
+    if(e.key!=="Escape"||e.isComposing||e.keyCode===229||e.defaultPrevented||!root.open||menu.open)return;
     if(e.target.matches?.('input[role="combobox"][aria-expanded="true"]'))return;
     const modal=e.target.closest("dialog:modal");
     if(modal&&modal!==root&&modal!==chat)return;

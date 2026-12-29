@@ -55,6 +55,9 @@
 /* A wheel gesture at the end of the loading list can carry past a newly
    focused result when the next page increases the scroll range. */
 .ap-scroll{min-height:0;overflow:auto;overscroll-behavior:none;scrollbar-width:thin;scroll-padding-block:12px}
+/* An access notice can move between a form, a disabled app and a failed
+   refresh. Its own scroller always fits the pane that currently holds it. */
+.ap-scroll:has(.ap-setting-detail){container-type:size}
 .ap-tabs:not(:empty){padding:13px 13px 0;margin:auto;width:min(100%,580px)}
 .ap-bar:not(:empty){
   display:grid;gap:6px;align-content:start;width:min(100%,580px);margin-inline:auto;
@@ -145,7 +148,7 @@
 [role=status]>.ap-setting-copy{position:relative;min-height:2lh}
 .ap-setting-detail{
   position:absolute;inset:0;overflow:auto;overflow-wrap:anywhere;
-  max-height:var(--ap-reader-height,100%);
+  max-height:calc(100cqh - 1px);
   scrollbar-width:thin;scrollbar-color:var(--ap-note) transparent;
 }
 .ap-settings button+.ap-hint{margin-top:18px}

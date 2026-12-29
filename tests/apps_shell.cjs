@@ -4422,6 +4422,79 @@ test("App permission refusal stays readable through a refresh · "+mode,async t=
   assert.deepEqual(writes,[]);assert.ok(!requests.some(b=>["call","share","vote"].includes(b.action)));
 });
 
+for(const when of ["before","after"])
+test("App permission refusal · disabled app · Tab to Save error "+when+" rotation",async t=>{
+  const {p,app,requests,writes}=await mount(t,{width:320,height:240});
+  app.preference_stamp="old";
+  const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary"),enable=button(panel,"Enable app");
+  const text="App access changed. Refresh Apps before changing this setting.";
+  const region=panel.getByRole("region",{name:"Save error"});
+  const saves=[],held=Promise.withResolvers();
+  t.after(()=>held.resolve());
+  await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+  await summary.press("Enter");
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action==="catalog"&&body.query===app.id&&saves.length===1)await held.promise;
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1){
+      app.enabled=false;app.preference_stamp="current";app.permissions.present=false;
+      return route.fulfill({status:409,json:{error:text}});
+    }
+    app.enabled=body.enabled;
+    return route.fulfill({json:{item:app}});
+  });
+  await button(panel,"Follow updates").press("Enter");await region.waitFor();
+  held.resolve();await enable.waitFor();
+  assert.equal(await panel.locator(".ap-settings").count(),0);
+  await enlargeComposerText(p,2,".apps-host .ap-preference-refusal");
+  async function reach(){
+    for(let i=0;i<10&&!await region.evaluate(el=>el===document.activeElement);i++)await nextAction(p);
+    assert.ok(await region.evaluate(el=>el===document.activeElement));
+  }
+  if(when==="before")await reach();
+  await resizeViewport(p,320,118);
+  if(when==="after")await reach();
+  assert.equal(await region.innerText(),text);
+  // Wait for both scrollports to settle, including a repeated boundary key
+  // that can scroll the outer pane without moving the inner text.
+  async function edge(end){
+    const state=await region.evaluate(async(el,end)=>{
+      const pane=el.closest(".ap-scroll");
+      let inner=el.scrollTop,outer=pane.scrollTop,stable=0;
+      for(let i=0;i<120&&stable<6;i++){
+        await new Promise(requestAnimationFrame);
+        const limit=end?el.scrollHeight-el.clientHeight:0;
+        stable=inner===el.scrollTop&&outer===pane.scrollTop&&Math.abs(inner-limit)<=1?stable+1:0;
+        inner=el.scrollTop;outer=pane.scrollTop;
+      }
+      const range=document.createRange(),offset=end?el.textContent.length-1:0;
+      range.setStart(el.firstChild,offset);range.setEnd(el.firstChild,offset+1);
+      const g=range.getBoundingClientRect(),r=el.getBoundingClientRect(),b=pane.getBoundingClientRect();
+      return {outer,stable,focus:el===document.activeElement,overflow:el.scrollHeight>el.clientHeight,
+        hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),
+        full:g.top>=Math.max(r.top,b.top)-.5&&g.bottom<=Math.min(r.bottom,b.bottom)+.5&&
+          g.left>=Math.max(r.left,b.left)-.5&&g.right<=Math.min(r.right,b.right)+.5};
+    },end);
+    assert.ok(state.stable===6&&state.focus&&state.overflow&&state.hit&&state.full,JSON.stringify({end,state}));
+    return state.outer;
+  }
+  await edge(false);
+  for(const key of ["End","Home"]){
+    await p.keyboard.press(key);const outer=await edge(key==="End");
+    await p.keyboard.press(key);assert.equal(await edge(key==="End"),outer);
+  }
+  const base={action:"preferences",app:app.id,revision:app.revision};
+  const first={...base,preference_stamp:"old",subscribed:true};
+  await nextAction(p,true);assert.ok(await enable.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(saves,[first]);
+  await p.keyboard.press("Enter");await summary.waitFor();
+  assert.deepEqual(saves,[first,{...base,preference_stamp:"current",enabled:true}]);
+  assert.equal(app.subscribed,false);assert.deepEqual(writes,[]);
+  assert.ok(!requests.some(b=>["call","share","respond","vote"].includes(b.action)));
+});
+
 for(const mode of ["rotate","scroll away","new control"])
 test("App settings · pending access update preserves reading position · "+mode,async t=>{
   const {p,dm,pick,app,requests,writes,channel,state}=await mount(t,{width:320,height:180});

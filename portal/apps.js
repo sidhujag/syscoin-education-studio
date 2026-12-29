@@ -650,12 +650,10 @@ export function createApps(host){
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
     if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
-    const height=frame.clientHeight-top.offsetHeight-tabs.offsetHeight;
-    const room=height-bar.offsetHeight;
-    // An error can be read before the form arrives. Keep its own scroll
-    // area inside the full pane even when the footer has to move below it.
-    main.style.setProperty("--ap-reader-height",Math.max(0,height-1)+"px");
-    const controls=main.querySelectorAll(".ap-settings summary,.ap-setting-detail,.ap-form :is(input,select,textarea,button)");
+    const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
+    // Measure the reserved row, independent of the space currently
+    // available to the scrollable text inside it.
+    const controls=main.querySelectorAll(".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)");
     // A fractional field origin can span one more row than its CSS height.
     // At an exact fit an integral scroll offset can clip either edge.
     const pane=box.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
@@ -690,7 +688,8 @@ export function createApps(host){
   body.addEventListener("focusin",({target,relatedTarget})=>{
     // A form footer can shorten the entire pane, including controls
     // reached above the form while its operations were still loading.
-    if(movingFocus||target===body||!target.matches(":focus-visible")||!main.querySelector(".ap-settings"))return;
+    if(movingFocus||target===body||!target.matches(":focus-visible")||
+       !main.querySelector(".ap-settings,.ap-setting-detail"))return;
     // A notice taking focus back from its detail is still the same
     // reading position. Only fresh navigation should reveal it offscreen.
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
@@ -1169,13 +1168,13 @@ export function createApps(host){
       detail.setAttribute("role","region");
       detail.setAttribute("aria-label","Save error");
       detail.tabIndex=0;
-      // Repeating Home or End at the edge of a scrollable explanation
-      // must not send the surrounding panel to its opposite end.
+      // Home and End belong to the focused explanation. Its scroll range
+      // can change or disappear during a resize without another focus event.
       detail.onkeydown=e=>{
         if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
-        const limit=detail.scrollHeight-detail.clientHeight;
-        if(limit>0&&(e.key==="Home"&&detail.scrollTop<=0||e.key==="End"&&detail.scrollTop>=limit-1))
-          e.preventDefault();
+        if(e.key!=="Home"&&e.key!=="End")return;
+        e.preventDefault();
+        detail.scrollTop=e.key==="Home"?0:detail.scrollHeight;
       };
       value.replaceChildren(detail);
     }else value.textContent=text;

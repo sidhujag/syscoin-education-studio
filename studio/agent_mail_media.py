@@ -21,7 +21,7 @@ def advertising(db, actor, mail_tools, route, effort):
     if mail_tools and db.execute("""SELECT 1 FROM agent_model_grants
         WHERE actor=? AND private AND instr(tools,'"media_previews"')""", (actor,)).fetchone():
         choice = agent_inference.choose(db,actor,route=route,effort=effort,context="private",
-                                        for_decision=True)
+                                        for_decision=True, tools=("media_previews",))
         offered = bool(choice["available"] and choice["structured"]
                        and agent_inference.media_allowed(db,actor,choice["route"]))
     known = db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_previews'").fetchone()
@@ -67,9 +67,13 @@ def _files(msg):
     return items
 
 
-def describe(msg, previews=()):
+def preview_items(msg):
+    """Signed descriptors identify the available previews without retrieving any bytes."""
+    return tuple(item for item in _files(msg) if item["preview"])
+
+
+def describe(msg, visible=()):
     """No URL, file identifier or hash belongs in the model's prompt."""
-    visible = {p.slot for p in previews}
     lines = []
     for item in _files(msg):
         slot, mime = item["slot"], item["mime"]
@@ -107,7 +111,6 @@ def _fetch(agent, transport, msg, member, item):
 
 def read(agent, transport, msg, member, route, current):
     """Recheck each signed file on this same message before a fresh model request."""
-    images = [item for item in _files(msg) if item["preview"]]
     views = []
     def before_send():
         # Signing the request acquires its own transaction. Recheck the
@@ -115,7 +118,7 @@ def read(agent, transport, msg, member, route, current):
         with agent.store() as db:
             if not current(db) or not agent_inference.media_allowed(db, agent.actor, route):
                 raise ValueError(_CHECK)
-    for item in images:
+    for item in preview_items(msg):
         # No transaction or model reservation spans a signed read.
         with agent.store() as db:
             if not current(db):
@@ -136,7 +139,8 @@ def recheck(agent, transport, msg, member):
         if reply["state"] != "placed" or reply["member"] != member or reply["result"] != source:
             raise ValueError(_CHECK)
         return
-    reply = agent_arrival.call(agent, "poll", {}, transport)
+    from .agent_messages import recheck_inbox
+    reply = recheck_inbox(agent,transport,msg)
     inbox = reply["result"]
     if (reply["state"] != "placed" or reply["member"] != member or not isinstance(inbox, dict)
             or inbox.get("enabled") is not True or inbox.get("busy") is not False

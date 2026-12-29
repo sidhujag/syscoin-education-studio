@@ -639,7 +639,7 @@ class Agent:
                 storage=agent_store.capacity(db),
                 memories=[dict(r) for r in db.execute("SELECT * FROM memories ORDER BY rowid")],
                 selected=[dict(r) for r in db.execute("SELECT * FROM selected ORDER BY rowid")],
-                tools=agent_tools.versions(db, self.actor), models=agent_inference.discover(db, self.actor),
+                tools=agent_tools.versions(db, self.actor), models=agent_inference.inspect_grants(db, self.actor, agent_local.now()),
                 connected=self._studio is not None, costs=costs, unreconciled=unreconciled)
 
     def connect(self, studio, *, reconcile=True):

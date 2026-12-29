@@ -13,9 +13,47 @@ OBSERVATION_CARD = "coalesce(json_extract(payload,'$.coordination.type'),'')='ca
 OBSERVATION_TIME = "coalesce(json_extract(payload,'$.at'),observed)"
 
 
-def poll(agent, transport, *, groups_after=None, media_previews=None, observe=False):
+def mail_position(db):
+    """A worker's next scan, never an observation or a read receipt."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_mail_position'").fetchone():
+        row = db.execute("""SELECT position FROM arrival_mail_position
+            JOIN arrival_link USING(workspace,reference,member) WHERE state='placed'""").fetchone()
+        if row:
+            return row[0]
+
+
+def advance_mail(db, previous, position=None):
+    if previous == position:
+        return
+    db.execute("""CREATE TABLE IF NOT EXISTS arrival_mail_position(
+        workspace TEXT, reference TEXT, member TEXT, position TEXT,
+        PRIMARY KEY(workspace,reference,member))""")
+    if mail_position(db) != previous:
+        return  # A concurrent wake already advanced the scan.
+    db.execute("DELETE FROM arrival_mail_position")
+    if position:
+        db.execute("""INSERT INTO arrival_mail_position SELECT workspace,reference,member,?
+            FROM arrival_link WHERE state='placed'""", (position,))
+
+
+def recheck_inbox(agent, transport, msg):
+    """The selected event can move off page one even during a single turn."""
+    with agent.store() as db:
+        position = mail_position(db)
+    if not position:
+        reply = agent_arrival.call(agent, "poll", {}, transport)
+        if reply["state"] != "placed" or not reply["result"].get("messages") or any(
+                m["id"] == msg["id"] for m in reply["result"]["messages"]):
+            return reply
+    data = dict(event=msg["id"], source=msg["source"])
+    return agent_arrival.call(agent, "poll", data, transport)
+
+
+def poll(agent, transport, *, groups_after=None, mail_after=None, media_previews=None, observe=False):
     """Save only the pointers needed to answer this signed delivery after restart."""
     data = {} if groups_after is None else {"groups_after": groups_after}
+    if mail_after is not None:
+        data["mail_after"] = mail_after
     if media_previews is not None:
         data["media_previews"] = media_previews
     def received(db, message, reply):
@@ -861,8 +899,10 @@ def settle_observation(db,reference,event,source,reply=None):
     if (not (scope:=_scope(db)) or scope[1]!=reference or not _has_observations(db)
             or not captured(db,dict(workspace=scope[0],reference=scope[1],member=scope[2]),event,source)):
         return
-    db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
-        AND member=? AND event=? AND json_extract(payload,'$.source')=?""",(*scope,event,source))
+    if db.execute("""UPDATE arrival_observations SET pending=0 WHERE workspace=? AND reference=?
+            AND member=? AND event=? AND pending=1 AND json_extract(payload,'$.source')=?""",
+            (*scope,event,source)).rowcount:
+        advance_mail(db,mail_position(db))  # Reconsider the head after each completed turn.
     if reply and reply!=event:
         _reply_receipt(db,scope,reply)
 

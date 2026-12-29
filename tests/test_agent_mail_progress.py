@@ -1,0 +1,314 @@
+"""Current signed mail, private deferral and one paid decision per wake."""
+import json
+import os
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, agent_models, cloud_usage, sdk
+from studio.agent import Agent
+from studio.client_dialogue import MAIL_PAGE
+from tests.borrowed_fixture import setup_fixture
+from tests import test_agent_mail_routing as routing, test_agent_worker_mail as worker, test_sdk
+
+
+class MailProgress(TestCase):
+    def setUp(self):
+        self.f = f = setup_fixture(self, worker.IndependentMail())
+        f.place()
+        self.send = f.p.exchange
+        agent_arrival.call(f.a, "status", {}, self.send)
+        self.enterContext(patch.dict(os.environ, TEST_MAIL_PROGRESS="synthetic-local-fixture-only"))
+        self.grant(10000)
+        f.a.prefer(routing.FAST, effort="low")
+        self.usage = cloud_usage.Usage((5, 3), {}, cost_micros=1)
+        self.model = self.enterContext(patch.object(agent_models, "complete", return_value=("Checked.", self.usage)))
+
+    def grant(self, budget):
+        with self.f.a.store(write=True) as db:
+            agent_inference.grant(db, self.f.a.actor, route=routing.FAST, key_env="TEST_MAIL_PROGRESS",
+                                  private=True, efforts=["low"], calls=10, peer_calls=6,
+                                  budget_micros=budget, input_rate=20, output_rate=20)
+
+    def post(self, sender, recipient, key, reply=False):
+        return mail.post(sender, recipient, "Check the shipment " + key, self.send,
+                         operation=key, needs_reply=reply)["result"]["event"]
+
+    def inbox(self, agent):
+        return mail.poll(agent, self.send)["result"]["messages"]
+
+    def wake(self, **options):
+        self.f.p.sent.clear()
+        return mail.run_one(Agent(self.f.a.path), self.send, automatic=True, **options)
+
+    def test_full_destination_defers_only_that_pair_and_retains_required_reply(self):
+        f = self.f
+        other = f.p.submit("Eli West")
+        f.p.call(f.p.decision("second-placement"))
+        first = self.post(f.p.agent, f.member, "first", True)
+        offer, = self.inbox(f.a)
+        for key in ("one", "two"):
+            self.post(f.a, "coordinator", key)
+        second = self.post(other, f.member, "second", True)
+        eligible, deferred = self.inbox(f.a)
+        self.assertEqual(eligible["id"], second)
+        self.assertEqual(deferred, dict(offer, reply_deferred=True))
+        for body in ("", "Not yet."):
+            with self.assertRaises(ValueError):
+                mail.deliver(f.a, first, body, self.send)
+        self.assertEqual(self.wake()["event"], second)
+        self.assertEqual(self.wake()["state"], "idle")
+        self.model.assert_called_once()
+        self.assertEqual(self.inbox(f.a), [deferred])
+        mail.deliver(f.p.agent, self.inbox(f.p.agent)[0]["id"], "", self.send)
+        self.assertEqual(self.inbox(f.a), [offer])
+        result = self.wake()
+        self.assertEqual((result["state"], result["event"]), ("delivered", first))
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_destination_fills_during_inference_then_recovers_one_completed_answer(self):
+        f = self.f
+        self.post(f.a, "coordinator", "one")
+        event = self.post(f.p.agent, f.member, "request", True)
+
+        def fill(*args, **kwargs):
+            self.post(f.a, "coordinator", "two")
+            return "Ready.", (4, 2)
+
+        self.model.side_effect = fill
+        self.assertEqual(self.wake()["state"], "held")
+        self.assertEqual(self.wake()["state"], "idle")
+        mail.deliver(f.p.agent, self.inbox(f.p.agent)[0]["id"], "", self.send)
+        result = self.wake()
+        self.assertEqual((result["event"], result["state"]), (event, "delivered"))
+        self.assertEqual([m["body"] for m in self.inbox(f.p.agent) if m["reply_to"] == event], ["Ready."])
+        self.model.assert_called_once()
+
+    def test_precommit_loss_retries_only_the_staged_answer_behind_a_held_predecessor(self):
+        f = self.f
+        self.grant(54)
+        first = f.owner(body="Review the release.\n" + "word " * 210)["event_id"]
+        target = f.owner(body="Which release?")["event_id"]
+        staged = []
+        def drop(packet):
+            if packet["action"] == "deliver":
+                staged.append(packet["data"])
+                raise OSError("offline before delivery")
+            return self.send(packet)
+
+        with self.assertRaises(OSError):
+            mail.run_one(f.a, drop, automatic=True)
+        self.assertEqual(staged[0]["event"], target)
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], [first,target])
+        self.assertEqual(self.wake()["state"], "delivered")
+        self.assertEqual([p["data"] for p in f.p.sent if p["action"]=="deliver"], staged)
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], [first])
+        self.model.assert_called_once()
+
+    def test_unspent_explicit_route_stays_pinned_but_does_not_hide_an_affordable_request(self):
+        f = self.f
+        self.grant(54)
+        first = f.owner(body="Review the release.\n" + "word " * 210)["event_id"]
+        target = f.owner(body="Which release?")["event_id"]
+        refused = mail.run_one(f.a, self.send, route=routing.FAST)
+        self.assertEqual((refused["event"],refused["state"]), (first,"held"))
+        self.model.assert_not_called()
+        self.assertEqual(self.wake()["event"], target)
+        self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"]=="deliver"], [target])
+        with f.a.store(write=True) as db:
+            agent_inference.grant(db, f.a.actor, route=routing.CHEAP, key_env="TEST_MAIL_PROGRESS",
+                                  private=True, efforts=["low"], calls=10, budget_micros=10000,
+                                  input_rate=1, output_rate=1)
+        f.a.prefer(routing.CHEAP, effort="low")
+        self.assertEqual(self.wake()["state"], "held")
+        self.model.assert_called_once()
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], [first])
+        self.assertEqual(mail.run_one(f.a, self.send, route=routing.CHEAP)["state"], "delivered")
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_retired_group_draft_yields_to_affordable_owner_mail_without_releasing_the_slot(self):
+        f = self.f
+        self.grant(70)
+        _, group = f.group_question()
+        staged = []
+        def drop(packet):
+            if packet["action"] == "deliver":
+                staged.append(packet["data"])
+                raise OSError("offline before delivery")
+            return self.send(packet)
+
+        self.model.return_value = json.dumps(dict(action="answer", text="Group answer.")), self.usage
+        with self.assertRaises(OSError):
+            mail.run_one(f.a, drop, automatic=True, decide=True)
+        self.assertEqual(staged[0]["event"], group)
+        long = f.owner(body="Review the build.\n" + "编译 " * 340)["event_id"]
+        target = f.owner(body="Which release?")["event_id"]
+        self.model.return_value = "Amber.", self.usage
+        self.assertEqual(self.wake()["event"], target)
+        self.assertEqual([p["data"]["event"] for p in f.p.sent if p["action"]=="deliver"], [target])
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], [long])
+        held = self.wake()
+        self.assertEqual(held["state"], "held")
+        self.assertFalse(held.get("inactive"))
+        self.assertEqual(self.wake(decide=True)["state"], "delivered")
+        self.assertEqual([p["data"] for p in f.p.sent if p["action"]=="deliver"], staged)
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_filled_pair_displaced_during_structured_answer_rechecks_exact_source(self):
+        f = self.f
+        f.a.memory(enabled=True)
+        self.post(f.a, "coordinator", "one")
+        event = self.post(f.p.agent, f.member, "peer", True)
+        arrivals = []
+
+        def fill(*args, **kwargs):
+            self.post(f.a, "coordinator", "two")
+            arrivals.extend(f.owner(body=f"Owner case {i}.")["event_id"] for i in range(MAIL_PAGE))
+            return json.dumps(dict(action="answer", text="Amber.")), self.usage
+
+        self.model.side_effect = fill
+        self.assertEqual(self.wake(decide=True)["state"], "held")
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], arrivals)
+        with f.a.store() as db:
+            self.assertEqual(db.execute("SELECT blocked FROM arrival_reads WHERE event=?", (event,)).fetchone()[0], 0)
+        for key in arrivals:
+            mail.deliver(f.a, key, "Reviewed manually.", self.send)
+        mail.deliver(f.p.agent, self.inbox(f.p.agent)[0]["id"], "", self.send)
+        result = self.wake(decide=True)
+        self.assertEqual((result["event"],result["state"]), (event,"delivered"))
+        self.assertEqual([m["body"] for m in self.inbox(f.p.agent) if m["reply_to"]==event], ["Amber."])
+        self.model.assert_called_once()
+
+    def test_group_backlog_crosses_two_pages_and_rechecks_the_owner_head(self):
+        f = self.f
+        room = f.owner("create_group", title="Builds", members=[f.member, "coordinator"])["group_id"]
+
+        def ask(body):
+            return f.owner("group_message", group_id=room, revision=1, body="@Leo Grey "+body)["event_id"]
+
+        self.grant(66)
+        self.model.return_value = json.dumps(dict(action="answer", text="Amber.")), self.usage
+        before = [ask(f"Review case {i}.\n" + "word " * 210) for i in range(2*MAIL_PAGE)]
+        target = ask("Which release?")
+        for _ in range(2):
+            self.assertEqual(self.wake(decide=True)["state"], "held")
+            self.assertLessEqual(sum(p["action"]=="poll" for p in f.p.sent), MAIL_PAGE+1)
+            self.model.assert_not_called()
+        private = f.owner(body="Answer privately.")["event_id"]
+        self.assertEqual(self.wake(decide=True)["event"], private)
+        for _ in range(2):
+            self.assertEqual(self.wake(decide=True)["state"], "held")
+        answered = self.wake(decide=True)
+        self.assertEqual((answered["state"], answered["event"]), ("delivered", target))
+        self.assertEqual([m["id"] for m in self.inbox(f.a)], before[:MAIL_PAGE])
+        self.assertEqual(self.model.call_count, 2)
+
+
+class StructuredProgress(TestCase):
+    def test_exhausted_followup_leaves_one_owner_call_available_for_the_group(self):
+        from tests.test_agent_peer_allowance import SignedMail
+        from tests.test_agent_mail_context import decision
+        peer = setup_fixture(self, SignedMail())
+        peer.grant(peer_calls=1)
+        peer.f.a.memory(enabled=True)
+        peer.f.a.remember("The Cypress report is ready.")
+        first = peer.ask(1)
+        peer.model.return_value = decision("history", dict(query="Cypress", cursor="", open=[]))
+        self.assertEqual(peer.f.wake(decide=True), "ready")
+        _, target = peer.f.group_question()
+        peer.model.return_value = decision("answer", "Ready.")
+        peer.reopen()
+        self.assertEqual(peer.f.wake(decide=True), "completed")
+        self.assertEqual(peer.f.wake(decide=True), "held")
+        self.assertEqual([m["id"] for m in mail.poll(peer.f.a, peer.send)["result"]["messages"]], [first])
+        self.assertEqual([p["data"]["event"] for p in peer.f.p.sent if p["action"]=="deliver"], [target])
+        self.assertEqual([r["peer_reply"] for r in peer.f.runs()], [1,0])
+        self.assertEqual(peer.model.call_count, 2)
+
+    def changed_route(self, revoke):
+        from tests.test_agent_mail_choice import Recipient, BASE, OTHER
+        from studio import agent_cloud
+        case = setup_fixture(self, Recipient())
+        first = case.ask()
+        def lose(packet):
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return case.transport(packet)
+        lose.studio_origin = case.transport.studio_origin
+        self.assertEqual(case.f.wake(send=lose, mail_policy=case.policy), "check slot")
+        case.f.fleet = agent_cloud.Fleet(case.f.fleet.directory, case.f.fleet._key)
+        if revoke:
+            with case.f.a.store(write=True) as db:
+                agent_inference.revoke(db, case.f.a.actor, OTHER[0])
+        else:
+            case.grant(OTHER[0], payer="different")
+        target = case.f.owner(body="Is the release finished?")["event_id"]
+        self.assertEqual([case.f.wake() for _ in range(3)], ["completed","held","held"])
+        self.assertEqual([p["data"]["event"] for p in case.f.p.sent if p["action"]=="deliver"], [target])
+        self.assertEqual(case.used(), [OTHER,BASE])
+        with case.f.a.store() as db:
+            pending, = db.execute("SELECT event FROM arrival_outgoing WHERE reply IS NULL")
+        self.assertEqual(pending[0], first)
+
+    def test_replaced_draft_grant_cannot_block_an_independent_request(self):
+        self.changed_route(False)
+
+    def test_revoked_draft_grant_cannot_block_an_independent_request(self):
+        self.changed_route(True)
+
+    def test_thirteenth_deferred_owner_request_rechecked_outside_first_page(self):
+        fixture = setup_fixture(self, routing.Routing())
+        f = fixture.f
+        for route in (routing.FAST, routing.CHEAP):
+            fixture.grant(route, budget_micros=134, input_rate=20, output_rate=20)
+        fixture.agent.prefer(routing.FAST, effort="low", policy="fixed")
+        f.inputs = [("answer", "Amber.")]
+        before = [f.ask(body=f"Review case {i}.\n" + "word " * 210) for i in range(MAIL_PAGE+1)]
+        target = f.ask(body="Which release?")
+        self.assertEqual(f.wake(), "held")
+        fixture.provider.assert_not_called()
+        self.assertEqual(f.wake(), "completed")
+        fixture.provider.assert_called_once()
+        self.assertEqual([p["data"]["event"] for p in f.f.sent if p["action"]=="deliver"], [target])
+        page = mail.poll(f.agent, f.f.exchange)["result"]
+        self.assertEqual([m["id"] for m in page["messages"]], before[:MAIL_PAGE])
+
+
+class SignedInbox(TestCase):
+    def test_defer_each_page_through_sdk_without_acknowledgements(self):
+        from studio import organization, org_store
+        f = setup_fixture(self, test_sdk.Independent())
+        member = f.connect()
+        team = f.team
+        team.service.swarm.model_provider = "local"
+
+        def act(action, **fields):
+            team.now += 1
+            with team.db() as db:
+                version = org_store.settings(db)["version"]
+            return organization.act(team.service.swarm, dict(action=action, version=version,
+                                    request_id=sdk.request_id(), **fields), now=team.now)
+
+        room = act("create_group", title="Review", members=["coordinator",member.status()["member"]])["group_id"]
+        direct = [act("message", member_id="coordinator", body=f"Private {i}?")["event_id"]
+                  for i in range(MAIL_PAGE+1)]
+        groups = [act("group_message", group_id=room, revision=1, body=f"@Quinn Question {i}?")["event_id"]
+                  for i in range(MAIL_PAGE+1)]
+
+        def page(expected, **kwargs):
+            result = sdk.Client(team.root/"lead", team.exchange).inbox(**kwargs)
+            self.assertEqual([m["id"] for m in result["result"]["messages"]], expected)
+            return result
+
+        position = page(direct[:-1])["result"]["mail_after"]
+        self.assertIsInstance(position, str)
+        direct_end = page(direct[-1:], mail_after=position)
+        room_first = page(groups[:-1], mail_after=position, groups_after=direct_end["groups_after"])
+        self.assertEqual(room_first["result"]["contacts"], [])
+        next_group = room_first["result"]["mail_after"]
+        room_end = page(groups[-1:], mail_after=next_group)
+        self.assertNotIn("mail_after", room_end["result"])
+        self.assertEqual(room_end["result"]["contacts"], [])
+        new = act("message", member_id="coordinator", body="Another?")["event_id"]
+        page([], mail_after=next_group)
+        page(direct[:-1])
+        page([direct[-1],new], mail_after=position)

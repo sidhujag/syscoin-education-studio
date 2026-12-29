@@ -87,6 +87,7 @@ class Message(TypedDict):
     body: str
     can_reply: bool
     observation: NotRequired[InboxObservation]
+    reply_deferred: NotRequired[Literal[True]]
     reply_audience: NotRequired[ReplyAudience]
     reply_card: NotRequired[str]
     reply_to: NotRequired[int | None]
@@ -123,6 +124,7 @@ class Messages(TypedDict):
     contacts: list[Contact]
     contacts_partial: NotRequired[bool]
     private_text: NotRequired[list[int]]
+    mail_after: NotRequired[str]
 
 
 class Delivery(TypedDict):
@@ -292,12 +294,13 @@ class Client:
             stream.activate({link.reference: (link, ())})
             yield
 
-    def inbox(self, *, groups_after: str | None = None) -> Inbox:
-        """Return signed mail and optional group cursor. A partial contacts
+    def inbox(self, *, groups_after: str | None = None, mail_after: str | None = None) -> Inbox:
+        """Return signed mail. Defer a full page via result['mail_after'].
+        Keep the same page position for its optional groups_after read. A partial contacts
         preview has exact current sender/lead labels; browse or search via chat.contacts().
         """
         from .client_dialogue import _direct_cursor
-        receipt = agent_messages.poll(self, self.transport, groups_after=groups_after)
+        receipt = agent_messages.poll(self, self.transport, groups_after=groups_after, mail_after=mail_after)
         messages = receipt["result"]["messages"]
         cursor = _direct_cursor(messages) if any(m["kind"] == "message" for m in messages) else None
         return Inbox(**receipt, groups_after=cursor)

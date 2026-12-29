@@ -295,18 +295,33 @@ def _draft(db, agent, msg, prompt, now):
     return replace(frame, scope=memory.owner(db), event=event, source=encode(origins))
 
 
-def price(db, agent, msg, seat, options, frame, *, mail_tools, resources, private_text, apps):
-    """The same prompt and fields as the first structured text request."""
-    methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
+def _offer(db, msg, methods, *, card, pin="", check="", local_check=False):
     from . import agent_memory
-    offer = _Mail(methods, {}, {}, 0, 0, "", channel=msg["kind"]=="group",
-                  can_acknowledge=bool(msg.get("can_acknowledge")),local_memory=bool(agent_memory.settings(db)),event=msg["id"],
-                  destination=msg.get("reply_audience",{}).get("reference",""),card=msg.get("reply_card",""))
+    return _Mail(methods, {}, {}, 0, 0, pin, media="media" in msg, channel=msg["kind"]=="group",
+                 can_acknowledge=bool(msg.get("can_acknowledge")),
+                 message=msg["body"] if "apps" in methods else "",
+                 local_memory=bool(agent_memory.settings(db)) and (not check or local_check),
+                 history_parent=check if local_check else "", event=msg["id"],
+                 destination=msg.get("reply_audience",{}).get("reference",""), card=card)
+
+
+def price(db, agent, msg, seat, options, frame, *, route, mail_tools, resources, private_text, apps):
+    """Quote the same decision and eligible preview slots that a fresh turn would use."""
+    methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
+    offer = _offer(db, msg, methods, card=msg.get("reply_card",""))
     prompt = _question(msg)
+    slots = ()
+    if offer.media:
+        from . import agent_mail_media
+        slots = {item["slot"] for item in agent_mail_media.preview_items(msg)}
+        prompt["attachments"] = agent_mail_media.describe(msg, slots)
+    # A text-only alternative cannot make an image request affordable by dropping pixels.
+    required = ("media_previews",) if slots or offer.media and offer.channel else ()
     now = agent_local.now()
     frame = frame or _draft(db, agent, msg, prompt, now)
-    bound = ai.message_bound(db, agent.actor, now, encode(prompt), offer, frame)
-    return ai.choose(db, agent.actor, **options, match_structure=True, now=now, input_bound=bound,
+    bound = ai.message_bound(db, agent.actor, now, encode(prompt), offer, frame, route=route, preview_count=len(slots))
+    return ai.choose(db, agent.actor, **options, tools=required, match_structure=True, match_provider=True,
+                     now=now, input_bound=bound,
                      output_limit=1024, steering="resources" in methods or "apps" in methods)
 
 
@@ -510,7 +525,7 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
             if "media" in msg:
                 from . import agent_mail_media
                 views = agent_mail_media.read(agent,transport,msg,seat,choice["route"],current)
-                prompt["attachments"] = agent_mail_media.describe(msg,views)
+                prompt["attachments"] = agent_mail_media.describe(msg, {p.slot for p in views})
                 if views:
                     attachments["previews"] = views
             if check and frame is None:
@@ -535,15 +550,12 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
             return True
 
         with agent.store() as db:
-            local_memory=bool(memory.settings(db)) and (not check or local_check)
             frame = frame or _draft(db, agent, msg, prompt, agent_local.now())
-        offer = _Mail(methods,{},{},0,0,digest([key,check]),media="media" in msg,channel=channel,
-                      can_acknowledge=bool(msg.get("can_acknowledge")),
-                      message=msg["body"] if "apps" in methods else "",
-                      local_memory=local_memory,history_parent=check if local_check else "",event=event,
-                      destination=msg.get("reply_audience",{}).get("reference",""),card=card_choice)
+            offer = _offer(db, msg, methods, card=card_choice, pin=digest([key,check]),
+                           check=check, local_check=local_check)
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
+                               peer_reply=msg["sender"]!="owner",
                                request_id=request,now=agent_local.now(),route=choice["route"],
                                effort=choice["effort"],context="private",personal=offer,
                                before_send=selected,memory=frame,
@@ -551,6 +563,8 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
                                verify_source=verify_source if attachments or check and not local_check else None,
                                mail_turn=key if local_check else None,**attachments)
         if receipt["state"]!="completed":
+            if receipt["state"]=="held" and receipt.get("usage_ref") is None:
+                return dict(result("held"), unspent=True)
             return result(receipt["state"],block=receipt["state"]=="failed")
     # A read can inform *whether* to act. The service proposal is generated
     # afresh from the request, never from a private lookup or a reflection.
@@ -683,7 +697,10 @@ def advance(agent, transport, turn, msg, options, choice, *, mail_tools, resourc
             app_turn.client.check_answer(app_turn.evidence)
             query["app_evidence"] = app_turn.evidence
         elif not direct and not channel:
-            latest = agent_arrival.call(agent,"poll",{},transport)["result"]
+            from .agent_messages import recheck_inbox
+            latest = recheck_inbox(agent,transport,msg)["result"]
+            if any(m["source"] == msg["source"] and m.get("reply_deferred") for m in latest["messages"]):
+                return result("held")
             if not reply_current(msg,latest["messages"]):
                 return result("held",block=True)
     except agent_arrival.Superseded:

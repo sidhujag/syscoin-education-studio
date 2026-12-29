@@ -268,10 +268,10 @@ def undertaking(target,result,step):
         return digest(["undertook",target,result["id"]])
 
 
-def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
+def advance(agent,client,cfg,run,*,current,ready,source_state,initiative):
     """Advance exactly one reserved checkpoint, or deliver the chosen result.
 
-    source_current() reads the signed assigned view outside the personal DB.
+    source_state() reads the signed assigned view outside the personal DB.
     An in-flight provider call is the actor's own cost; loss of eligibility
     fences the next step and the shared write, not an already incurred cost.
     """
@@ -282,6 +282,12 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
         if result and terminal and terminal.get("delivery")=="update_continue":
             outcome["undertaking"]=undertaking(proposed["target"],result,"update")
         return outcome
+    def check_source():
+        state=source_state()
+        if state=="transferring":
+            return dict(state="waiting")  # Keep the exact run and its receipts.
+        if state!="current":
+            return done("stale")
     with agent.store() as db:
         goal=_goal(db,proposed)
         if goal and not _bound(db,proposed,goal):
@@ -302,8 +308,8 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
     with agent.store() as db:
         if not ready(db):
             return done("stale")
-    if not source_current():
-        return done("stale")
+    if blocked:=check_source():
+        return blocked
     if not goal:
         with agent.store(write=True) as db:
             if not ready(db):
@@ -351,8 +357,8 @@ def advance(agent,client,cfg,run,*,current,ready,source_current,initiative):
         item=tasks.select(card,action,"",terminal["text"],proposed["stamp"],status=terminal.get("progress"))
     except (ValueError,KeyError):
         return done("work-held")
-    if not source_current():
-        return done("stale")
+    if blocked:=check_source():
+        return blocked
     def before_write(db):
         return selected(db) and _terminal(db,agent,proposed,goal)==terminal
     # Same existing signed CAS/action receipt. No second inference or release

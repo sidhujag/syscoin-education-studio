@@ -248,11 +248,12 @@ def _planned_input(db, row, step, agent):
 
 class Personal:
     def __init__(self, agent, row, lease, route, effort, selection=None, answer_note=None,
-                 local_preference=False):
+                 local_preference=False, peer_reply=False):
         self.agent, self.goal, self.lease = agent, row["id"], lease
         self.objective = client_expenses.objective_id(row["objective"])
         self.route, self.effort = route, effort
         self.local_preference = local_preference
+        self.peer_reply = peer_reply
         self.selection = selection
         self.answer_note = answer_note
         self.candidate = None
@@ -358,7 +359,7 @@ class Personal:
                     objective=self.objective, request_id=step.key, now=now(), route=self.route,
                     effort=self.effort, context=row["context"], allow_external=external,
                     plan_digest=pin, select_line=select_line, goal=self.goal,
-                    before_send=authorize, dialogue=dialogue)
+                    before_send=authorize, dialogue=dialogue, peer_reply=self.peer_reply)
         if receipt["state"] != "completed":
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
         if pin and receipt.get("plan_digest") != pin:
@@ -460,7 +461,7 @@ class Personal:
 
 
 def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, assigned=None, after_release=None,
-        preclaim="", local_preference=False):
+        preclaim="", local_preference=False, peer_reply=False):
     if local_preference and (not preclaim or route or selection is None):
         raise ValueError("Use the original local preference handoff.")
     if steps is not None and (type(steps) is not int or steps < 1):
@@ -584,7 +585,8 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
             return dict(state="held", goal=row["id"], reason="The original loop approval is unavailable.")
         db.execute("UPDATE goals SET lease=?,deadline=? WHERE id=?", (lease, now() + 300, row["id"]))
     driver = (agent_iterative.Iterative if iterative else Personal)(
-        agent, row, lease, route, effort, selection, answer_note, local_preference=local_preference)
+        agent, row, lease, route, effort, selection, answer_note, local_preference=local_preference,
+        peer_reply=peer_reply)
     turn = Turn(_step(agent.identity, row))
     try:
         if resume_tool:

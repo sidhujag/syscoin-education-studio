@@ -306,7 +306,11 @@ def reply_current(message, messages):
     return any(isinstance(current,dict) and reply_evidence(current)==original for current in messages)
 
 
+def automatic_reply(message):
+    return message["can_reply"] and not message.get("manual_only") and not message.get("reply_deferred")
+
+
 def _direct_cursor(messages):
     """A second, group-only read is valid for this exact set of direct requests."""
     from .agent_store import digest
-    return digest([m["source"] for m in messages if m["can_reply"] and not m.get("manual_only")])
+    return digest([m["source"] for m in messages if automatic_reply(m)])

@@ -365,6 +365,11 @@ def status(agent, operation, *, stop=False):
         return result
 
 
+def _transferring(task, actor):
+    return any(item.get("from_member")==actor and item["state"]=="offered"
+               for item in task.get("commitments",()))
+
+
 def _notices(row, actor, settled=(), *, oversee=False):
     """An addressed offer or review can matter even after a newer update.
 
@@ -374,6 +379,8 @@ def _notices(row, actor, settled=(), *, oversee=False):
     options = task.get("offers",{})
     for item in task.get("commitments",()):
         if item["member"]==actor:
+            if _transferring(task,actor):
+                continue
             start = item.get("progress_id") or item.get("start_id")
             if (start and item["state"]=="working" and "submit" in options
                     and digest(["undertook",row["id"],start]) in settled
@@ -396,7 +403,7 @@ def _notices(row, actor, settled=(), *, oversee=False):
         yield note["id"]
 
 
-def _assignment(row, spec, invited, seen):
+def _assignment(row, spec, invited, seen, recheck):
     """One isolated choice per team invitation, accepted task or revision."""
     task = row["task"]
     mine = next((item for item in task["commitments"] if item["member"]==spec["member"]),None)
@@ -411,10 +418,9 @@ def _assignment(row, spec, invited, seen):
         return
     if not spec.get("team_tasks") or "submit" not in task["offers"]:
         return
-    # A pending handoff still belongs to the sender, but avoid duplicating
-    # work before the recipient answers. A declined handoff can resume it.
-    if any(item.get("from_member")==spec["member"] and item["state"]=="offered"
-           for item in task["commitments"]):
+    # Recheck the existing work event during a handoff, but never offer it
+    # as a new decision until the recipient answers.
+    if recheck!=row["id"] and _transferring(task,spec["member"]):
         return
     accepted = mine.get("accepted_id")
     if not accepted or digest(["undertook",row["id"],accepted]) not in seen:
@@ -590,7 +596,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
                 # that arrived after the current decision was reserved.
                 if recheck is not None and r["id"]!=recheck:
                     continue
-                if task and (assignment:=_assignment(r,spec,invited,reviewed)):
+                if task and (assignment:=_assignment(r,spec,invited,reviewed,recheck)):
                     addressed.append(assignment)
                 if task and (spec.get("oversee") or r["actor"]==actor and "answer" in task["offers"]):
                     if offer:=_review(r,actor,reviewed,oversee=spec.get("oversee",False)):
@@ -601,7 +607,7 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
             # ordinary public discussion otherwise retain their existing view.
             if (isolate_work and (recheck is None or r["id"]==recheck)
                     and task and "submit" in task["offers"]
-                    and (assignment:=_assignment(r,spec,invited,reviewed))):
+                    and (assignment:=_assignment(r,spec,invited,reviewed,recheck))):
                 addressed.append(assignment)
             rows.append(r)
 
@@ -629,7 +635,9 @@ def _snapshot(client, spec, previous, operation, *, recheck=None, reminder=None,
         stamp = row["task"]["stamp"]
         if spec.get("team_tasks"):
             stamps["assignment"] = signal
-            stamp = row["task"].get("assignment_stamp",stamp)
+            # Only a recheck can see a pending transfer. Do not substitute
+            # the wider board stamp for the withheld assignment stamp.
+            stamp = None if _transferring(row["task"],actor) else row["task"].get("assignment_stamp",stamp)
         stamps[str(row["id"])] = stamp
         prompt["team_only"] = True
     elif reviews:
@@ -1095,13 +1103,17 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
     if (receipt and receipt["state"]=="completed" and run.get("work_offer")
             and receipt["proposal"]["action"]=="work_"+str(run["work_offer"]["target"])):
         from . import agent_assignment
-        def source_current():
+        def source_state():
             target=run["work_offer"]["target"]
             changes,prompt,stamps=_snapshot(client,cfg,row["previous"],operation,recheck=target,
                                               **({"isolate_work":True} if run.get("isolate_work") else {}))
-            return (changes,prompt,stamps)==(run["changes"],run["prompt"],run.get("stamps",{}))
+            if (changes,prompt)!=(run["changes"],run["prompt"]):
+                return "stale"
+            if stamps=={**run["stamps"],str(target):None}:
+                return "transferring"
+            return "current" if stamps==run["stamps"] else "stale"
         outcome=agent_assignment.advance(agent,client,cfg,run,current=ready,ready=ready,
-                                            source_current=source_current,initiative=operation)
+                                            source_state=source_state,initiative=operation)
         if outcome["state"]!="done":
             if outcome["state"] in ("ready","interrupted"):
                 # Stop or retirement can commit after a checkpoint but before

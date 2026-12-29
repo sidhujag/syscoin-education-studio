@@ -42,6 +42,15 @@ class AgentContextTests(TestCase):
         self.assertTrue(text.startswith(start) and text.endswith(end))
         self.assertEqual(captions[0][1]["text"],text)
 
+    def test_excerpt_overhead_cannot_displace_a_higher_priority_original(self):
+        # The excerpt marker costs more bytes than the words it replaces.
+        current=("current",dict(text="pending report "*34+"now"))
+        older=("older",dict(text="Previous update"))
+        budget=len(encode([current[1]]).encode())
+        entries=[current,older]
+        self.assertEqual(agent_context.pack(entries,budget=budget),([current],True))
+        self.assertEqual(agent_context.pack(entries,budget=budget-1),([older],True))
+
     def test_recent_keeps_an_intact_identifier_at_the_exact_view_budget(self):
         item=observation(1,text="")
         identifier="x"*(3600-len(encode([item["body"]]).encode()))

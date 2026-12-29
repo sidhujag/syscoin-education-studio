@@ -175,10 +175,12 @@ def pack(entries,*,budget=3600,limit=None,keep_first=False):
             selected[index]=value
             available-=sizes[index]
             continue
+        size=sizes[index]
         short=_short(value)
-        size=_cost(short) if short else sizes[index]
+        if short and (short_size:=_cost(short))<size:
+            value,size=short,short_size
         if size<=available:
-            selected[index]=short or value
+            selected[index]=value
             available-=size
     # Restore full passages where they fit. Skipped records do not take a
     # slot and excerpts never replace the originals in the agent's history.

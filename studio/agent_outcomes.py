@@ -1,5 +1,4 @@
 """Personal worker checks and attempt accounting. Caller holds the agent transaction."""
-from base64 import urlsafe_b64encode
 from contextlib import contextmanager
 from dataclasses import dataclass
 import json
@@ -24,8 +23,21 @@ def mail_stamp(value):
     return isinstance(value,str) and re.fullmatch(r"[0-9a-f]{64}",value) is not None
 
 
+_MAIL_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
 def _mail_part(digest):
-    return urlsafe_b64encode(bytes.fromhex(digest)).decode("ascii").rstrip("=")
+    # Full 256 bits, fixed-width base62. Alphanumeric IDs cannot introduce
+    # credential-shaped separators into the general private text guard.
+    number=int(digest,16)
+    chars=[]
+    for _ in range(43):
+        number,index=divmod(number,62)
+        chars.append(_MAIL_ALPHABET[index])
+    return "".join(reversed(chars))
+
+
+_MAIL_MAX = _mail_part("f"*64)
 
 
 def mail_request(stamp, step):
@@ -38,8 +50,11 @@ def mail_link(request, stamp):
     if not mail_stamp(stamp) or not isinstance(request,str):
         return False
     prefix=f"mail-memory:{_mail_part(stamp)}:"
-    return (request.startswith(prefix)
-            and re.fullmatch(r"[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]",request[len(prefix):]) is not None)
+    step=request[len(prefix):]
+    # The alphabet is ASCII-ordered, so a fixed-width lexical comparison
+    # enforces the 256-bit range and exactly one canonical representation.
+    return (request.startswith(prefix) and re.fullmatch(r"[A-Za-z0-9]{43}",step) is not None
+            and step<=_MAIL_MAX)
 
 
 def mail_parent(db, actor, objective, route, effort, payer, stamp):

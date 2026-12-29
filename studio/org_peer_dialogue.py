@@ -74,7 +74,7 @@ def _index_threads(db, *, complete=False):
     return keys if complete or len(keys)<=PAGE else None
 
 
-def _messages(db, now, thread, before, query):
+def _messages(db, now, thread, before, query, *, ids=None):
     # Match the private history exclusions. Checked project work belongs
     # to its own delivery flow. Use the actual group title or its held mask.
     restrictions = " AND "+org_chat.empty_or("org_simulated_events",
@@ -149,6 +149,11 @@ def _messages(db, now, thread, before, query):
     # IDs. The dependent event projection keeps the exact existing checks.
     projection = "SELECT l.event_id,e.id,e.member_id,e.peer_id,e.kind,e.title,e.body,e.created_at,l.thread"
     raw_source = "SELECT l.event_id,l.thread FROM org_chat_log l WHERE l.inferred=0"
+    if ids is not None:
+        if not thread or not ids:
+            return
+        raw_source += " AND l.event_id=ANY(%(ids)s::bigint[])"
+        args["ids"] = sorted(ids)
     sql = projection+" FROM ("+raw_source
     order = " ORDER BY l.event_id DESC"
     event = """) l LEFT JOIN LATERAL (
@@ -369,10 +374,18 @@ def read(db, actor, now, data, *, scope=None):
             next_before = items[-1]["id"]
             break
         items.append(item)
-    # Same current oversight boundary as linked discussions: expose no
-    # amendment endpoint the coordinator cannot independently read.
+    # Page IDs have already passed the direct read predicate. Resolve only
+    # exact off-page amendment endpoints in those same authorized threads.
+    # Linked task/history readers keep their own distinct visibility rules.
     from . import org_chat_sources
-    org_chat_sources.annotate(db,now,actor,items,task=True)
+    known={item["id"] for item in items}
+    def visible(endpoints):
+        missing=endpoints-known
+        if not missing:
+            return known
+        return known | {item["id"] for ref in {i["thread"] for i in items}
+                        for item in _messages(db,now,ref,0,"",ids=missing)}
+    org_chat_sources.annotate(db,now,actor,items,read=visible)
     return dict(thread=thread,items=items,before=next_before)
 
 

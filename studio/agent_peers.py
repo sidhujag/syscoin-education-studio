@@ -252,13 +252,19 @@ class Client(arrival.Connection):
         """A fresh, current-version check. Never execute on receipt."""
         return self._send(dict(action="fetch",grant=grant,target=target,purpose=purpose))
 
+    def skill_components(self, artifact, *, grant):
+        """Read and verify this skill's pinned tools under one current grant, without running them."""
+        from . import agent_skill
+        return agent_skill.resolve(artifact, lambda target: self.fetch(
+            target, grant=grant, purpose="Check the current tool pinned by a skill."))
+
     def review_source(self, card, *, grant, purpose="Inspect a submission awaiting my decision."):
-        """Read the exact pending public program without loading or running it."""
+        """Read the exact pending tool or skill without running it."""
         return self._send(dict(action="review_source", grant=grant, target=card["id"],
                                stamp=digest(card["review"]), purpose=purpose))
 
     def review_tool(self, card, *, grant, operation, decision, cases=None, reason=""):
-        """One manager action. Only evaluate runs the candidate on supplied public examples."""
+        """Sign one review decision. Evaluate uses public cases or worked examples for guidance."""
         fields = dict(cases=cases) if decision=="evaluate" else dict(reason=reason)
         return self.write(dict(action="review_tool", grant=grant, operation=operation,
                                target=card["id"], stamp=digest(card["review"]), decision=decision, **fields))
@@ -353,6 +359,17 @@ class Client(arrival.Connection):
         return self.write(dict(action="publish",grant=grant,operation=operation,item=item,
                                **({"knowledge":knowledge} if knowledge is not None else {}),
                                **({"reference":reference} if reference is not None else {})))
+
+    def publish_skill(self, target, artifact, *, source, grant, operation, lease=None, fork=None, replaces=None):
+        """Submit a public skill for review on an existing Studio request."""
+        from . import agent_skill
+        skill = agent_skill.validate(artifact)
+        item = dict(kind="contribution", format="tool", target=target, title=skill["name"],
+                    body=skill["purpose"], source=source, artifact=skill)
+        for key, value in (("lease", lease), ("fork", fork), ("replaces", replaces)):
+            if value is not None:
+                item[key] = value
+        return self.publish(item, grant=grant, operation=operation)
 
     def task(self, target, step, *, grant, operation, stamp, body, member="", reference=None,
              progress: CommitmentProgress | None = None):

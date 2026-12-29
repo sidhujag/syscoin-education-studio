@@ -1,11 +1,11 @@
 """Private library reads and deliberate contributions to the signed Studio board.
 
 The original board owns every version, lease, use and receipt. An acquisition
-returns a public method for local inspection. It never runs the implementation.
+returns a public tool or skill for local inspection. It never runs the implementation.
 """
 from functools import partial
 
-from . import agent_history, agent_wasm, org_agent_library as library, org_library_view
+from . import agent_history, agent_skill, agent_wasm, org_agent_library as library, org_library_view
 from . import org_peer_access, org_peer_resources as resources, org_peers, org_store as store
 from .agent_store import digest, encode
 from .app_native import Action, App, Reply, Tool
@@ -30,7 +30,9 @@ def _browse(c, args):
     actions = [Action("open_reference", "Open reference", _target(row), dict(query=row["key"]), row=i)
                for i, row in enumerate(page["items"])]
     if page["before"]:
-        filters = ("Knowledge", args.get("kind", ""), " ".join(args.get("query", "").split()))
+        kind = args.get("kind", "")
+        filters = ("Knowledge", {"method": "Legacy notes", "tool": "Tools & skills"}.get(kind, kind),
+                   " ".join(args.get("query", "").split()))
         actions.append(Action("search", "Next page", " · ".join(filter(None, filters)),
                               dict(args, before=page["before"])))
     dates = ("timestamp",) if any(row["timestamp"] > 0 for row in page["items"]) else ()
@@ -111,7 +113,7 @@ def _search(c, args):
 
 
 def _public_target(scope, target, action):
-    """Limit this adapter to public methods, their opportunities and evidence.
+    """Limit this adapter to public contributions, their opportunities and evidence.
 
     Check only immutable identity here. The board resolves the actor, parent,
     state, exact retry, lease, author and evidence in the same transaction.
@@ -129,7 +131,7 @@ def _public_target(scope, target, action):
             return
         if action in ("withdraw", "report_evidence", "method_receipt") and kind == "contribution" and form in ("recipe", "tool"):
             return
-    raise store.Conflict("Select the current public opportunity, method or evidence.")
+    raise store.Conflict("Select a current public request, contribution or evidence record.")
 
 
 def _opportunities(result):
@@ -168,13 +170,13 @@ def _board(name, c, args):
     if name == "acquire_tool":
         key = "tool:" + str(org_peers._id(args["target"]))
         if not library.page(c.db, c.now, c.actor, key)["tools"]:
-            raise store.Conflict("Select a current public tool with permission to read it.")
+            raise store.Conflict("Select a current public tool or skill you can read.")
     elif command not in ("sync", "receipt"):
         record = args["item"] if command == "publish" else args
         if name == "publish_method" and (record["kind"] != "contribution" or record["format"] not in ("tool", "recipe")):
-            raise ValueError("Choose a recipe or a public tool.")
+            raise ValueError("Choose a public tool, skill or note.")
         if name == "report_evidence" and record["kind"] != "evidence":
-            raise ValueError("Choose evidence for a shared method.")
+            raise ValueError("Choose evidence for a shared contribution.")
         _public_target(scope, record["target"], name)
     result = org_peers.exchange(c.db, c.now, c.row, data, "placed", signed=c.signed)
     if command == "receipt":
@@ -183,7 +185,7 @@ def _board(name, c, args):
         old = result["result"]
         if old:
             if not {"id", "state"} <= old.keys() <= {"id", "state", "lease", "until"}:
-                raise store.Conflict("Choose a public method receipt.")
+                raise store.Conflict("Choose a public contribution receipt.")
             _public_target(scope, old["id"], name)
             if old["state"] == "claimed" and "lease" not in old:
                 result["result"] = dict(id=old["id"], state="ended")
@@ -193,19 +195,21 @@ def _board(name, c, args):
         items = page["items"]
         actions = []
         if page["before"]:
-            actions.append(Action("opportunities", "Next page", "Earlier public method requests",
+            actions.append(Action("opportunities", "Next page", "Earlier public requests",
                                   dict(args, before=page["before"])))
         dates = ("until",) if any(row["until"] > 0 for row in items) else ()
         return _reply(f"Public requests on this page · {len(items)}", page, actions=actions, timestamps=dates,
                       sources=dict(before=args.get("before", 0), page=digest(page)))
     if command == "fetch":
-        return _reply("Public tool retrieved. Check it locally before use.", result)
+        kind = "skill" if result["record"].get("skill") else "tool"
+        return _reply(f"Public {kind} retrieved. Check it locally before use.", result)
     if command == "claim" and not org_peers._live_receipt(scope,result).get("lease"):
         return _reply("The original reservation ended.", dict(id=result["id"], state="ended"))
     if name == "publish_method" and result["state"] == "pending":
-        return _reply(f"Tool #{result['id']} submitted. Each manager must sign before the coordinator can publish it.", result)
+        kind = "Skill" if agent_skill.is_skill(args["item"]["artifact"]) else "Tool"
+        return _reply(f"{kind} #{result['id']} submitted. Each manager must sign before the coordinator can publish it.", result)
     if name == "report_evidence":
-        return _reply("Signed evidence recorded. Reopen the method for its current standing.", result)
+        return _reply("Signed evidence recorded. Reopen the contribution for its current standing.", result)
     return _reply(f"Receipt for #{result['id']} · {result['state']} at commit.", result)
 
 
@@ -221,15 +225,25 @@ _ID = dict(type="integer", minimum=1, maximum=2**53 - 1)
 _HASH = dict(type="string", pattern="^[a-f0-9]{64}$")
 _TYPE = dict(type="string", enum=list(agent_wasm.TYPES))
 _CONTRACT = _object(dict(input=_TYPE, output=_TYPE))
-_ARTIFACT = _object(dict(name=_text(72), purpose=_text(240), source=_text(agent_wasm.LIMITS["source_bytes"]),
-                         contract=_CONTRACT, runtime=dict(_text(80), const="wasmtime==" + agent_wasm.ENGINE),
-                         abi=dict(_text(80), const=agent_wasm.ABI)))
+_TOOL = _object(dict(name=_text(72), purpose=_text(240), source=_text(agent_wasm.LIMITS["source_bytes"]),
+                     contract=_CONTRACT, runtime=dict(_text(80), const="wasmtime==" + agent_wasm.ENGINE),
+                     abi=dict(_text(80), const=agent_wasm.ABI)))
+_STEP = _object(dict(id=_ID, version=_ID, fingerprint=_HASH))
+_SKILL = _object(dict(abi=dict(type="string", const=agent_skill.ABI), name=dict(_text(72), minLength=1),
+                      purpose=dict(_text(240), minLength=1), contract=_CONTRACT,
+                      instructions=dict(_text(agent_skill.MAX_INSTRUCTIONS), minLength=1),
+                      steps=dict(type="array", maxItems=agent_skill.MAX_STEPS, items=_STEP)))
+_SKILL["if"] = dict(properties=dict(steps=dict(maxItems=0)))
+_SKILL["then"] = dict(properties=dict(contract=dict(const=dict(input="string", output="string"))))
 _SHARED = dict(target=_ID, title=_text(100), body=_text(800),
                cost_micros=dict(type=["integer", "null"], minimum=0, maximum=2**53 - 1))
 _METHOD = _object(dict(_SHARED, kind=dict(type="string", const="contribution"), source=_text(200),
-                       format=dict(type="string", enum=["recipe", "tool"]), artifact=_ARTIFACT,
+                       format=dict(type="string", enum=["recipe", "tool"]), artifact=dict(oneOf=[_TOOL, _SKILL]),
                        fork=_ID, replaces=_ID, lease=_HASH),
                   "kind", "target", "title", "body", "source", "format")
+_METHOD["if"] = dict(properties=dict(format=dict(const="tool")))
+_METHOD["then"] = dict(required=["artifact"])
+_METHOD["else"] = dict(properties=dict(artifact=False))
 _EVIDENCE = _object(dict(_SHARED, kind=dict(type="string", const="evidence"), receipt=_HASH,
                          sample=_HASH, validation=_HASH,
                          result=dict(type="string", enum=["pass", "fail", "used", "rejected", "stopped"])),
@@ -240,7 +254,7 @@ def offer(c):
     if c.owner:
         scope = org_library_view._scope(c.db, c.now)
         binding = digest([scope.goal, scope.epoch]) if scope else ""
-        yield Tool("search", "Search Knowledge", "Find current methods, tools, notes, reports and guides by topic or key.",
+        yield Tool("search", "Search Knowledge", "Find tools, skills, notes, reports and guides by topic or key.",
                    _browse, inputs=dict(query=_text(240), before=_text(80),
                    kind=dict(type="string", enum=["", "method", "tool", "note", "guide", "contested"])), scope=binding)
         yield Tool("open_reference", "Open a reference", "Read a key or copied citation, its source, task and evidence.",
@@ -258,16 +272,16 @@ def offer(c):
         # A current-only turn cannot recover earlier references.
         pass
     else:
-        yield Tool("search", "Search Knowledge", "Find shared methods and tools by topic or exact reference key.",
+        yield Tool("search", "Search Knowledge", "Find shared tools, skills and notes by topic or exact reference key.",
                    _search, inputs=dict(query=_text(200)), required=("query",), channel="reference-search",
                    command="history", scope=binding, recheck=_references_current)
         if resources._token(c.db, scope, "tools"):
-            yield Tool("acquire_tool", "Retrieve a public tool", "Get one current artifact privately for local checks. Record its purpose.",
+            yield Tool("acquire_tool", "Retrieve a tool or skill", "Get one current artifact privately for local checks. Record its purpose.",
                        partial(_board, "acquire_tool"), inputs=dict(grant=_HASH, target=_ID, purpose=_text(240)),
                        required=("grant", "target", "purpose"), channel="board", command="fetch",
                        operation=True, scope=binding)
 
-    yield Tool("opportunities", "Find method requests", "Read a page of public opportunities and your current board grant.",
+    yield Tool("opportunities", "Find public requests", "Read a page of public opportunities and your current board grant.",
                partial(_board, "opportunities"), inputs=dict(before=dict(type="integer", minimum=0)),
                channel="board", command="sync", scope=scope.grant, recheck=_opportunities_current)
 
@@ -284,13 +298,14 @@ def offer(c):
                  dict(target=_ID, seconds=dict(type="integer", minimum=1, maximum=3600)), ("target",))
     yield action("release", "Release a reservation", "Return your current reservation to the open board.",
                  dict(target=_ID, lease=_HASH), ("target", "lease"))
-    yield action("publish_method", "Submit a method", "Share a recipe or send a tool for review on one open Studio request.",
+    yield action("publish_method", "Submit a tool or skill",
+                 "Use format tool to submit a tool or skill for review on an open Studio request. A recipe is an unreviewed note.",
                  dict(item=_METHOD), ("item",))
     yield action("report_evidence", "Report evidence", "Share a check, fresh use or objection with blinded case and receipt digests.",
                  dict(item=_EVIDENCE), ("item",))
-    yield action("withdraw", "Withdraw your contribution", "Withdraw one of your public methods or evidence records.",
+    yield action("withdraw", "Withdraw your contribution", "Withdraw one of your public contributions or evidence records.",
                  dict(target=_ID, reason=_text(300)), ("target",))
 
 
-APP = App("studio.knowledge", "Tools and Knowledge",
-          "Find shared guidance, source references, reusable methods and current evidence.", offer)
+APP = App("studio.knowledge", "Tools & skills",
+          "Find shared tools, skills, notes and current evidence in Knowledge.", offer)

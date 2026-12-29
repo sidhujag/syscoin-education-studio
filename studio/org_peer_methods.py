@@ -30,7 +30,7 @@ def _record_review(db, actor, now, card, report):
     ref = "peer-review:" + digest([actor, report["stamp"]])
     response = dict(report, id=card["id"], version=card["version"], digest=card["digest"],
                     usage_ref=ref, calls=0, executions=0, fuel=0, elapsed_ns=0)
-    inputs = response.pop("inputs")
+    inputs = response.pop("inputs", [])
     response["inputs_sha256"] = agent_wasm.digest(inputs)
     db.execute("INSERT INTO agent_tool_runs VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                (ref, actor, card["id"], card["version"], "peer_review", digest([card, report]),
@@ -123,16 +123,18 @@ def status(db, entry, author, data, state, *, batch=None):
             raise ValueError("Missing independent check.")
         result, proof = json.loads(trial[0]), trial[1]
         if (agent_wasm.digest(result)!=proof or result["digest"]!=checksum or not result["ok"]
-                or result["passed"]!=result["total"] or result["total"]<2
                 or trial[2]!=review_path(db,author)[0]):
             raise ValueError("The review evidence changed.")
         if (result.get("artifact_digest")!=data["artifact_digest"] or result.get("id")!=ident
                 or result.get("version")!=version or result.get("inputs_sha256")!=agent_wasm.digest(json.loads(trial[3]))):
             raise ValueError("The reviewed implementation or examples changed.")
-        manual = result.get("assessment") == "examples"
-        if data.get("skill") and not manual:
-            raise ValueError("Missing independent worked examples.")
-        check = {k:result[k] for k in ("passed","total","assessment" if manual else "module_sha256","ok")}
+        if "summary" in result:
+            check = dict(summary=result["summary"], ok=result["ok"])
+        else:
+            manual = result.get("assessment") == "examples"
+            if result["passed"]!=result["total"] or result["total"]<2 or data.get("skill") and not manual:
+                raise ValueError("Missing independent worked examples.")
+            check = {k:result[k] for k in ("passed","total","assessment" if manual else "module_sha256","ok")}
     votes = batch.votes.get((ident, version, checksum, proof), ()) if batch else db.execute("""SELECT actor,decision FROM agent_tool_decisions
         WHERE tool=%s AND version=%s AND digest=%s AND evidence=%s
         AND decision IN ('approve','endorse') ORDER BY id""",
@@ -315,7 +317,7 @@ def decide(board, entry, stamp, decision, *, report=None, reason=""):
         state = "checked" if result["ok"] else "rejected"
         decision = state
         proof = agent_wasm.digest(result)
-        reason = "Independent examples passed." if result["ok"] else "Independent examples failed."
+        reason = result.get("summary") or ("Independent examples passed." if result["ok"] else "Independent examples failed.")
     else:
         if report is not None:
             raise ValueError("Evidence belongs to the evaluation step.")

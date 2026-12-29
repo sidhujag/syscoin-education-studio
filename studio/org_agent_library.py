@@ -9,7 +9,7 @@ from . import client_terms, org_agent_history, org_arrivals, org_delivery, org_g
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
 from . import org_peer_access, org_peer_dialogue, org_peer_resources as resources, org_peers, org_store as store
 from .agent_history import PURPOSE
-from .agent_release import release_parts, typed_key
+from .agent_release import release_key, release_parts
 from .agent_store import digest, encode
 
 
@@ -29,11 +29,10 @@ def board_formats(kinds=None, grants=None):
 
 KEY = re.compile(r"(?:method|tool|note|report|knowledge):[1-9][0-9]{0,18}|"
                  r"guide:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|starter:[a-f0-9]{24}")
-RELEASES = ("peer:", "wasm:", "skill:")
 
 
 def valid_key(key):
-    if key.startswith(RELEASES):
+    if key.startswith("peer:"):
         try:
             release_parts(key)
             return True
@@ -63,8 +62,6 @@ def reference_key(group, row):
             return "starter:" + org_guides._pin(row)[:24]
         return f"guide:{row['id']}:{row['revision']}"
     if group in ("contributions", "tools"):
-        if row.get("release", "").startswith(("wasm:", "skill:")):
-            return row["release"]
         family = BOARD_KINDS[row["format"]]
     else:
         # A published note and a board note can have the same numeric ID.
@@ -355,65 +352,16 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
         yield projected(extra)
 
 
-def registry(scope, *, key="", author=None, artifact=False):
-    """Use the same approved pointers and audience checks as the Team board."""
-    from . import org_portable_tools, org_skills
-
-    family, selection = "", None
-    if key:
-        family, ident, version = release_parts(key)
-        selection = (ident, version)
-    for source, module in (("wasm", org_portable_tools), ("skill", org_skills)):
-        if family and source != family:
-            continue
-        with closing(module.team_versions(scope.db, scope.now, selection=selection,
-                                          shared=True, artifact=artifact)) as rows:
-            for item in rows:
-                if (author and item["author"] != author) or (key and key != item["key"]):
-                    continue
-                member = scope._members.get(item["author"])
-                if not member:
-                    continue
-                rank = {}
-                text = _item(dict(item, name=member["name"], source=""),
-                             ("name", "title", "body", "source"), search=rank)
-                if not text:
-                    continue
-                _, ident, version = release_parts(item["key"])
-                record = dict(text, id=ident, actor=item["author"], target=0, format="tool",
-                              version=version, created=item["updated"], release=item["key"],
-                              state="approved", fingerprint=item["fingerprint"],
-                              checks=0, uses=0, local_checks=0, local_uses=0,
-                              contested=False, recommended=False)
-                if source == "skill":
-                    record["skill"] = True
-                yield record, rank, item.get("artifact")
-
-
-def _resolve(scope, key, *, artifact=False):
-    family, ident, _ = release_parts(key)
-    if (scope and not scope.owner and scope.direction and org_peer_access.active(scope.db)
-            and (grant := resources._token(scope.db, scope, "tools"))):
-        if family == "peer" and not artifact:
-            rows = _board(scope, {"tools": grant, "knowledge": None}, "", reference=ident)["tools"]
-            for row in rows:
-                if row["release"] == key:
-                    return dict(record=row)
-        else:
-            with closing(registry(scope, key=key, artifact=artifact)) as rows:
-                for row, _, data in rows:
-                    return dict(record=row, artifact=data)
-    raise store.Conflict("This tool version is no longer available.")
-
-
 def release(scope, key):
     """Current Studio-wide metadata under the signed worker's existing tools grant."""
-    return _resolve(scope, key)["record"]
-
-
-def fetch(scope, key):
-    """Return only the selected public implementation. Peer code uses the signed board."""
-    return _resolve(scope, key, artifact=True)
+    ident, _ = release_parts(key)
+    if (scope and not scope.owner and scope.direction and org_peer_access.active(scope.db)
+            and (grant := resources._token(scope.db, scope, "tools"))):
+        rows = _board(scope, {"tools": grant, "knowledge": None}, "", reference=ident)["tools"]
+        for row in rows:
+            if row["release"] == key:
+                return row
+    raise store.Conflict("This tool version is no longer available.")
 
 
 def _board(scope, grants, query, *, reference=None, author=None, adopters=None, search=None, kinds=None):
@@ -424,24 +372,6 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None, 
     if not formats:
         return found
 
-    def collect(category, item, rank, peer=None):
-        rank = rank or {}
-        text = " ".join(rank.get(k,item[k]) for k in ("title", "body", "source", "name"))
-        score = len(terms.intersection(_projected_terms(text))) if terms else 0
-        title = rank.get("title",item["title"])
-        exact = bool(topic and "\0" not in title and title_key(title) == topic)
-        if exact or score or not query:
-            if rank and search is not None:
-                search[item.get("release", item["id"])] = rank
-            if adopters is not None and peer is not None:
-                adopters[peer["id"]] = board.independent_adopters(peer)
-            order = (peer is not None, item["id"] if peer is not None else item["release"])
-            found[category].append((exact, exact and not item["contested"], score,
-                                    item["recommended"], order, item))
-
-    if reference is None and "tool" in formats:
-        for item, rank, _ in registry(scope, author=author):
-            collect("tools", item, rank)
     # Project today's audience, parent, author, version and validation history.
     # fetch() would read the executable artifact.
     if len(formats)==len(BOARD_KINDS):
@@ -463,12 +393,24 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None, 
             continue
         rank={} if query or search is not None else None
         item = _item(row, fields, search=rank)
-        if item:
-            if category == "tools":
-                item.update(release=typed_key("peer", item["id"], item["version"]), state="approved")
-            if row.get("skill"):
-                item["skill"] = True
-            collect(category, item, rank, row)
+        if not item:
+            continue
+        if category == "tools":
+            item.update(release=release_key(item["id"], item["version"]), state="approved")
+        if row.get("skill"):
+            item["skill"] = True
+        rank = rank or {}
+        text = " ".join(rank.get(k,item[k]) for k in ("title", "body", "source", "name"))
+        score = len(terms.intersection(_projected_terms(text))) if terms else 0
+        title = rank.get("title",item["title"])
+        exact = bool(topic and "\0" not in title and title_key(title) == topic)
+        if exact or score or not query:
+            if rank and search is not None:
+                search[item.get("release", item["id"])] = rank
+            if adopters is not None:
+                adopters[row["id"]] = board.independent_adopters(row)
+            found[category].append((exact, exact and not item["contested"], score,
+                                    item["recommended"], item["id"], item))
     return {key: [r[-1] for r in sorted(rows, reverse=True)] for key, rows in found.items()}
 
 
@@ -483,7 +425,7 @@ def cited_note(db, actor, key):
 
 def cited(db, now, actor, scope, grants, key):
     """Open one current public card. A missing citation never becomes a topic search."""
-    if key.startswith(RELEASES):
+    if key.startswith("peer:"):
         try:
             return {"tools": [release(scope, key)]} if grants["tools"] else {}
         except store.Conflict:

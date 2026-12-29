@@ -103,9 +103,7 @@ def _directory(ctx, listings, kinds, *, scope=None):
 
 def _card(key, title, body, source="", byline="", status="reference"):
     family = key.partition(":")[0]
-    kind = {"knowledge": "note", "report": "solution", "starter": "guide"}.get(family, family)
-    if key.startswith(library.RELEASES):
-        kind = "tool"
+    kind = {"knowledge": "note", "report": "solution", "starter": "guide", "peer": "tool"}.get(family, family)
     return dict(kind=kind, id=key, reference=key, title=title, source=source, byline=byline,
                 description=owner._summary(body),
                 status="unverified" if kind == "solution" else status)
@@ -228,8 +226,7 @@ def _sources(ctx, listings, kinds, query, author, vector=None):
                         fallback.append(card)
                     elif matched:
                         fallback.append(card)
-                if (ctx.agent and find_people and card.get("author") in people
-                        and not card.get("release", "").startswith(("wasm:", "skill:"))):
+                if ctx.agent and find_people and card.get("author") in people:
                     # Count only intact publicly disclosed contributions from the
                     # same signed source projection, never owner-only review or
                     # spending records. These are evidence counts, not a score.

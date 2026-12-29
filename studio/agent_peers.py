@@ -252,11 +252,11 @@ class Client(arrival.Connection):
             before = after
 
     def fetch(self, target, *, grant, purpose="Check this contribution against my task.", version=None):
-        """Read an exact catalog key or a peer contribution ID. Never run a download."""
-        from .agent_release import release_parts, typed_key
+        """Read a peer contribution or its exact release without running it."""
+        from .agent_release import release_key, release_parts
         if version is not None:
-            target = typed_key("peer", target, version)
-        if isinstance(target, str):
+            target = release_key(target, version)
+        elif isinstance(target, str):
             release_parts(target)
         return self._send(dict(action="fetch",grant=grant,target=target,purpose=purpose))
 
@@ -285,7 +285,7 @@ class Client(arrival.Connection):
                 saved = self._saved(db,operation)
             if saved:
                 report = json.loads(saved["payload"]).get("report")
-                if not report or report["suite_sha256"]!=agent_wasm.digest(cases):
+                if not report or report.get("suite_sha256")!=agent_wasm.digest(cases):
                     raise ValueError("An existing peer operation has different contents.")
             else:
                 selected = self.review_source(card,grant=grant)

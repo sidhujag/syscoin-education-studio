@@ -286,7 +286,7 @@ def offer(c):
                    _search, inputs=dict(query=_text(200)), required=("query",), channel="reference-search",
                    command="history", scope=binding, recheck=_references_current)
         if resources._token(c.db, scope, "tools"):
-            yield Tool("acquire_tool", "Retrieve a tool or skill", "Get one current artifact privately for local checks. Record its purpose.",
+            yield Tool("acquire_tool", "Retrieve a tool or skill", "Read one approved release by its peer:ID:version key or contribution ID. Record its purpose.",
                        partial(_board, "acquire_tool"), inputs=dict(grant=_HASH, target=dict(oneOf=[_ID, _RELEASE]), purpose=_text(240)),
                        required=("grant", "target", "purpose"), channel="board", command="fetch",
                        operation=True, scope=binding)

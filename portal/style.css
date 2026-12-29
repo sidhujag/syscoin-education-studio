@@ -1736,6 +1736,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-pages button,#rail-retry,#rail-contacts,#rail-expand,.rail-empty{font-size:13px;color:#a2b4ac;padding:6px 12px}
 #rail-notice:empty,#rail-outcome:empty{display:none}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
+/* A short fixed reconnecting notice belongs to the outer rail scroll. */
+#rail-stale{flex:none;max-height:none}
 #rail-outcome{color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}

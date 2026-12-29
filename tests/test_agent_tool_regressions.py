@@ -114,7 +114,24 @@ class Replacement(TestCase):
         self.assertEqual(tools.execute(self.db, "peer", *current, "Zebra", **self.request("again"))["value"],
                          "Zebra")
 
-    def test_missing_legacy_holdout_requires_exact_reviewer_recovery(self):
+    def test_repeated_examples_cannot_replace_a_missing_private_regression_summary(self):
+        self.author(echo("blue", "green"), "initial")
+        revised = self.author(echo("blue", "green", "red"), "revision")
+        self.open()
+        self.assertEqual(tools.publish(self.db, "maker", *revised)["manifest"]["tests"],
+                         identity("blue", "green", "red"))
+        self.db.execute("""UPDATE agent_tool_versions SET validation=json_remove(validation, '$.regression')
+                           WHERE tool=? AND version=?""", revised)
+        self.open()
+        self.assertEqual(tools.discover(self.db, "maker"), [])
+        with self.assertRaises(ValueError):
+            tools.publish(self.db, "maker", *revised)
+        with self.assertRaises(ValueError):
+            tools.execute(self.db, "maker", *revised, "red", **self.request("blocked"))
+        with self.assertRaises(ValueError):
+            tools.submit(self.db, "maker", *revised, reviewer="checker", now=NOW)
+
+    def test_missing_holdout_requires_exact_reviewer_recovery(self):
         suite = identity("Zebra", "ant")
         current = self.release(1, suite)
         self.db.execute("DROP TABLE agent_tool_holdouts")

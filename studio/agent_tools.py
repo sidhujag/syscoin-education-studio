@@ -181,7 +181,7 @@ def _measure(manifest, cases, *, unavailable=False, defer_unavailable=False):
 
 
 def _independent_trial(db, row):
-    """The fresh-case receipt also identifies a pre-upgrade reviewer's exact suite."""
+    """The independent receipt identifies the reviewer's exact test suite."""
     trial = db.execute("""SELECT * FROM agent_tool_runs WHERE ref=? AND actor=? AND phase='review'
                           AND tool=? AND version=?""",
                        (row["evidence"], row["reviewer"], row["id"], row["version"])).fetchone()
@@ -215,7 +215,7 @@ def _review_cases(db, row, manifest, cases=None):
 
 
 def restore_review_cases(db, actor, tool_id, version, cases, *, now):
-    """Recover a pre-upgrade suite from the original reviewer, without granting an approval."""
+    """Recover a missing suite from the original reviewer, without granting an approval."""
     _actor(db, actor)
     row, manifest = _version(db, tool_id, version)
     if actor == row["author"] or actor != row["reviewer"] or row["state"] not in ("checked", "approved"):
@@ -419,27 +419,15 @@ def _passed(summary, prior):
             and summary["total"] > 0 and summary.get("passed") == summary["total"])
 
 
-def _private_ready(db, row, now):
+def _private_ready(row):
     check = json.loads(row["validation"])
-    if not check["ok"] or check.get("draft_for"):
-        return False
-    if not row["parent"]:
-        return True
-    if "regression" in check:
-        return _passed(check["regression"], row["parent"])
-    # Older typed revisions merged prior cases into their own tests. A
-    # receipt for a disjoint suite cannot establish backward compatibility.
-    manifest = json.loads(row["manifest"])
-    try:
-        earlier = _history(db, row["id"], row["parent"], manifest["contract"], now)
-    except (KeyError, TypeError, ValueError):
-        return False
-    return bool(earlier) and all(c in manifest["tests"] for c in earlier)
+    return (check["ok"] is True and not check.get("draft_for")
+            and (not row["parent"] or _passed(check.get("regression"), row["parent"])))
 
 
-def _current_proposal(db, row, now):
+def _current_proposal(db, row):
     if not row["shared"] and row["personal"] == row["version"]:
-        return _private_ready(db, row, now)
+        return _private_ready(row)
     return (row["shared"] == json.loads(row["validation"]).get("draft_for")
             and (row["shared"] or row["personal"]) == row["parent"]
             and not db.execute("""SELECT 1 FROM agent_tool_versions WHERE tool=? AND version>?
@@ -451,7 +439,7 @@ def submit(db, actor, tool_id, version, *, now, reviewer=None):
     _actor(db, actor)
     row, _ = _version(db, tool_id, version)
     target = row["reviewer"] if reviewer is None else reviewer
-    if (row["author"] != actor or not _current_proposal(db, row, now) or row["state"] != "private"
+    if (row["author"] != actor or not _current_proposal(db, row) or row["state"] != "private"
             or not target or actor == target):
         raise ValueError("Submit your current private version to an independent reviewer.")
     _actor(db, target)
@@ -464,7 +452,7 @@ def submit(db, actor, tool_id, version, *, now, reviewer=None):
 def _review_status(db, row, now):
     """Use the same live proposal and evidence for the inbox, author and decision."""
     _actor(db, row["author"])
-    if row["shared"] != row["fallback"] or not _current_proposal(db, row, now):
+    if row["shared"] != row["fallback"] or not _current_proposal(db, row):
         return None, ()
     proof = _proof(db, row, now) if row["state"] == "checked" else None
     if row["state"] != "pending" and not proof:
@@ -516,11 +504,7 @@ def evaluate(db, actor, tool_id, version, cases, *, objective, request_id, now):
             check["baseline"] = _record(db, actor, now, base_request, "baseline", inputs, baseline)
     result = _record(db, actor, now, request, "review", inputs,
                      dict(check, id=tool_id, version=version, digest=row["digest"]))
-    return _reviewed(db, row, actor, now, result, cases)
-
-
-def _reviewed(db, row, actor, now, result, cases):
-    tool_id, version, ref = row["id"], row["version"], result["usage_ref"]
+    ref = result["usage_ref"]
     state = "checked" if result["ok"] else "rejected"
     if result["ok"]:
         db.execute("INSERT INTO agent_tool_holdouts VALUES(?,?)", (ref, wasm.canonical(cases)))
@@ -557,9 +541,8 @@ def _proof(db, row, now=None):
             count += batch["passed"]
         if count != regression["total"]:
             return None
-    elif row["parent"] and not _private_ready(db, row, now):
-        # A pre-upgrade version could have replaced a private method
-        # before becoming the first team release.
+    elif row["parent"] and not _private_ready(row):
+        # The first release can itself be a revision of a private method.
         return None
     return trial["proof"]
 
@@ -629,7 +612,7 @@ def _fallback(db, row, now, *, shared):
             break
         if (_approved(db, row, now) if shared or row["state"] == "approved" else
                 row["state"] in ("private", "pending", "checked")
-                and _private_ready(db, row, now)):
+                and _private_ready(row)):
             return row["version"]
     return 0  # Disabled is always a safe rollback target.
 
@@ -699,7 +682,7 @@ def _available(db, actor, row, shared_only, now):
         return "shared"
     if (not shared_only and not row["shared"] and actor == row["author"] and row["personal"] == row["version"]
             and row["state"] in ("private", "pending", "checked")
-            and _private_ready(db, row, now)):
+            and _private_ready(row)):
         return "personal"
     return None
 
@@ -845,7 +828,7 @@ def comparison(db, actor, usage_ref, *, now):
     if _available(db, actor, row, False, now):
         return "current"
     if (row["author"] == actor and row["state"] in ("private", "pending", "checked")
-            and _private_ready(db, row, now)):
+            and _private_ready(row)):
         return "historical"
     raise ValueError("This check is unavailable.")
 

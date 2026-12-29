@@ -3984,12 +3984,15 @@ test("App preference · reading above a pending save survives "+result,async t=>
 
 for(const [role,width] of [["owner",320],["owner",1180],["participant",320],["participant",1180]])
 for(const result of ["saved","lost reply"])
-test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+result,async t=>{
+for(const input of ["Tab","click","held press"])
+test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+result+
+  (input==="Tab"?"":" · "+input),async t=>{
   const {p,dm,pick,app,channel,requests,writes}=await mount(t,{role,width,height:240});
-  app.preference_stamp="reviewed";
+  const initial=input==="held press",label=on=>on?"Unfollow updates":"Follow updates";
+  app.preference_stamp="reviewed";app.subscribed=initial;
   if(role==="owner")await dm();
   await pick(role==="owner"?"#send":".ph-main");
-  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),follow=button(panel,"Follow updates");
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),follow=button(panel,label(initial));
   assert.equal(await panel.evaluate(el=>el.matches(":modal")),width===320);
   await panel.locator(".ap-settings summary").press("Enter");
   if(role==="participant")await enlargeComposerText(p,1.5,".apps-host .ap-settings");
@@ -3999,6 +4002,7 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     const body=route.request().postDataJSON();
     if(body.action!=="preferences")return route.fallback();
     saves.push(body);await held.promise;
+    if("enabled" in body)return route.fulfill({status:403,json:{error:"Disable refused."}});
     app.subscribed=body.subscribed;
     return result==="lost reply"?route.abort("failed"):route.fulfill({json:{item:app}});
   });
@@ -4006,24 +4010,32 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
   const notice=panel.locator(".ap-follow + [role=status]:focus");
   await notice.filter({hasText:/Saving/}).waitFor();
   const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  async function wheel(view,distance){
+    await p.mouse.move(view.x+20,view.y+view.height/2);
+    await pane.evaluate(el=>{
+      window.settingsSettled=false;
+      el.addEventListener("scrollend",()=>window.settingsSettled=true,{once:true});
+    });
+    await p.mouse.wheel(0,distance);
+    await p.waitForFunction(()=>window.settingsSettled);await paint();
+  }
   await paint();
   assert.ok(await pane.evaluate(el=>el.scrollTop>0));
-  const box=await pane.boundingBox();
-  await p.mouse.move(box.x+20,box.y+box.height/2);await p.mouse.wheel(0,-1800);
-  await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
-  await paint();
+  await wheel(await pane.boundingBox(),-1800);
+  assert.equal(await pane.evaluate(el=>el.scrollTop),0);
   assert.ok(await notice.evaluate(el=>el.getBoundingClientRect().top>=el.closest(".ap-scroll").getBoundingClientRect().bottom));
   held.resolve();
-  await notice.filter({hasText:"Following shared updates."}).waitFor();
-  await button(panel,"Unfollow updates").waitFor();await paint();
+  const status=on=>on?"Following shared updates.":"No longer following.";
+  await notice.filter({hasText:status(!initial)}).waitFor();
+  await button(panel,label(!initial)).waitFor();await paint();
   assert.equal(await pane.evaluate(el=>el.scrollTop),0);
   const lookups=()=>requests.slice(before).filter(d=>d.action==="catalog"&&d.query===app.id).length;
   if(result==="lost reply")assert.ok(lookups()>0,"The lost reply required a matching read");
 
   // Another session reverses the choice under the same grant. The reader
-  // still needs a truthful status and the next native Tab in Settings.
+  // still needs a truthful status and stable controls in Settings.
   const prior=lookups();
-  app.subscribed=false;channel.app_revision++;await p.clock.fastForward(6500);
+  app.subscribed=initial;channel.app_revision++;await p.clock.fastForward(6500);
   await follow.waitFor();await paint();
   assert.ok(lookups()>prior);
   const reading=await pane.evaluate(el=>[el.scrollTop,el.querySelector(".ap-follow + [role=status]:focus")?.textContent]);
@@ -4034,11 +4046,36 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     assert.equal(await pane.evaluate(el=>el.scrollTop),0);
     assert.equal(await notice.count(),1);
   }
-  await nextAction(p);await paint();
-  assert.deepEqual(reading,[0,"No longer following."]);
-  assert.equal(await panel.locator(".ap-follow + [role=status]").count(),0);
-  assert.ok(await button(panel,"Disable app").evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
-  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",subscribed:true}]);
+  assert.deepEqual(reading,[0,status(initial)]);
+  const disable=button(panel,"Disable app"),base={action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed"};
+  const expected=[{...base,subscribed:!initial}];
+  if(input==="Tab"){
+    await nextAction(p);await paint();
+    assert.equal(await panel.locator(".ap-follow + [role=status]").count(),0);
+    assert.ok(await disable.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  }else{
+    // Scroll the button into view without moving focus. A locator click
+    // could silently retarget a button that moved during the press.
+    const view=await pane.boundingBox(),start=await disable.boundingBox();
+    await wheel(view,Math.round(start.y+start.height/2-view.y-view.height/2));
+    assert.ok(await pane.evaluate(el=>el.scrollTop>0));
+    const hit=el=>{
+      const b=el.getBoundingClientRect(),x=b.x+b.width/2,y=b.y+b.height/2;
+      return {x,y,inside:el.contains(document.elementFromPoint(x,y))};
+    };
+    assert.equal(await notice.count(),1);
+    const point=await disable.evaluate(hit);assert.ok(point.inside);
+    await p.mouse.move(point.x,point.y);
+    if(input==="click")await p.mouse.click(point.x,point.y);
+    else{
+      await p.mouse.down();await paint();
+      assert.deepEqual(await disable.evaluate(hit),point);
+      await p.mouse.up();
+    }
+    await panel.getByText("Disable refused.",{exact:true}).waitFor();
+    expected.push({...base,enabled:false});
+  }
+  assert.deepEqual(saves,expected);
   assert.deepEqual(writes,[]);assert.ok(requests.slice(before).every(d=>["catalog","shared"].includes(d.action)));
 });
 

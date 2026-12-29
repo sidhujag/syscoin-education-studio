@@ -1140,8 +1140,15 @@ export function createApps(host){
       delete note.dataset.returnKey;
       note.textContent=text;
       if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
-      // Switching between the dock and a dialog briefly blurs the notice.
-      note.onblur=()=>queueMicrotask(()=>{if(note!==document.activeElement)note.remove();});
+      // A blur can occur between pointer-down and release. Keep the
+      // layout still through that press and a dock/dialog transfer.
+      // Retire the keyboard anchor only after Tab has moved focus.
+      note.onkeydown=event=>{
+        if(event.key!=="Tab"||!event.isTrusted)return;
+        requestAnimationFrame(()=>{
+          if(!event.defaultPrevented&&note.isConnected&&note!==document.activeElement)note.remove();
+        });
+      };
     }
     if(pin){
       if(pin.ariaPressed!==String(app.pinned))refreshNotice(pin,app.pinned?"Pinned.":"Unpinned.");

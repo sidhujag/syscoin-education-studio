@@ -96,19 +96,25 @@ class _Reporter:
                             # Another worker process may own this lease. Its
                             # own report must expire or resolve on its terms.
                             continue
-                        # A poll with no runnable goal can still have unresolved
-                        # work. Count that backlog, but not terminal history or
-                        # an explicit, saved decision to decline.
+                        # As in settled_decision, new evidence can replace a
+                        # decline with a different help reason at the same step.
+                        # A committed reply can also outlive its dispatch tick.
                         if (db.execute("""SELECT 1 FROM goals g
                                 WHERE g.state NOT IN ('completed','failed')
                                 AND NOT (g.state='help' AND EXISTS (
                                     SELECT 1 FROM checkpoints c WHERE c.goal=g.id
-                                    AND c.step=g.step-1 AND c.phase IN ('decision','iterate')
+                                    AND c.step=g.step-1
+                                    AND (c.phase='iterate' OR (c.phase='decision'
+                                        AND json_extract(c.value,'$.state')=g.state))
+                                    AND json_extract(c.value,'$.text')=g.reason
                                     AND json_extract(c.value,'$.action')='decline'))
                                 LIMIT 1""").fetchone()
                                 or db.execute("""SELECT 1 FROM agent_model_runs
                                     WHERE actor=? AND state='unknown' LIMIT 1""",
-                                    (self.agent.actor,)).fetchone()):
+                                    (self.agent.actor,)).fetchone()
+                                or (db.execute("SELECT 1 FROM sqlite_master WHERE name='personal_mail_replies'").fetchone()
+                                    and db.execute("""SELECT 1 FROM personal_mail_replies
+                                        WHERE state='ready' OR state='sending' LIMIT 1""").fetchone())):
                             state = "waiting"
                 # Coalesce rapid identical reports across short separate polls.
                 # Use the transition's timestamp, never the eventual send time.

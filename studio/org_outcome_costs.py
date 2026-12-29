@@ -6,7 +6,7 @@ evidence or repeating a failed attempt must not erase the original expense.
 """
 
 from . import org_cost_sources, org_expenses, org_study_expenses
-from . import org_economy, org_grants, org_learning, org_skills, org_store as store
+from . import org_grants, org_learning, org_store as store
 
 
 def _study(report):
@@ -37,19 +37,6 @@ def _operations(db):
             pending=pending,failed=row["outcome"]=="failed",outcomes=row["outcome"]=="succeeded" and row["proof"])
 
 
-def _tools(db):
-    if not org_skills.installed(db) or not org_economy.installed(db):
-        return
-    # Each review is an attempt. Only the current winner for that user,
-    # field and objective counts. Execution timings have no USD receipt.
-    winners={row["id"] for row in org_economy._winners(db).values()}
-    for row in db.execute("SELECT id,trial,author,measurement::jsonb->>'outcome' AS result FROM org_contributions"):
-        adopted=row["id"] in winners
-        yield f"tool:{row['trial']}","tools",row["author"],dict(reported_micros=0,unknown=True,
-            failed=row["result"]=="quality_failed",outcomes=adopted,
-            improved=adopted and row["result"]=="improved")
-
-
 def _finish(key,data):
     # Divide the complete cost of ALL attempts, including failures, by
     # evidenced outcomes. Round once to the nearest micro, half upwards.
@@ -60,7 +47,7 @@ def _finish(key,data):
             data[field]=(data["reported_micros"]+n//2)//n if n and settled else None
     # The raw API preserves an explicit zero peak for active managed work.
     # A row of token counts with no monetary reports has no USD subtotal.
-    if ((key in ("ordinary","helper","voice","rentals","compute","tool_runs") or data.get("unallocated_attempts"))
+    if ((key in ("ordinary","helper","voice","rentals","compute") or data.get("unallocated_attempts"))
             and data["unknown"]==data["attempts"] and not data["reported_micros"]):
         data["reported_micros"]=None
     return _money(data)
@@ -154,7 +141,7 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
     # ownership, but no one consumes an objective accumulator from it.
     ledger=org_expenses.Ledger(db) if objectives is not None else None
     owners=ledger.portable_owners if ledger is not None else org_expenses._portable_owners(db)
-    refs=org_cost_sources.identities(db) if receipts is not None else org_expenses.identities(db)
+    refs=org_expenses.identities(db)
     def objective(ref):
         return refs[ref][0] if ref in refs else org_expenses.LEGACY
 
@@ -180,15 +167,11 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
     if reports:
         _bills(ledger,owners,objective,reports,bills,groups["studies"],people.get("studies",{}))
 
-    for source in (_operations(db),_tools(db),org_cost_sources.measured(db,now,refs)):
+    for source in (_operations(db),org_cost_sources.measured(db,now,refs)):
         for ref,key,actor,values in source:
             # Count managed tasks at their original objective, separately
             # from studies and the cost of answering the inquiry itself.
             add(key,actor,values,objective(ref) if objectives is not None and key=="tasks" else None)
-            if key=="tools":
-                # A contribution cites an existing execution. Neither award
-                # points nor an adoption constitute another billable run.
-                continue
             if receipts is not None:
                 receipts.add(refs,ref,key,actor,values)
             if ledger is not None:
@@ -201,13 +184,8 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
     # Charge each category once, but decide member attribution from the
     # entire receipt. An explicit zero leaves no amount to divide.
     seen=set()
-    for goal,kind,actor,usage,charge,price,state,inputs,outputs in org_expenses.portable(db):
+    for _,kind,actor,_,charge,price,state,inputs,outputs in org_expenses.portable(db):
         owner=owners[charge]
-        if kind=="tools":
-            kind="tool_runs"
-            if (receipts is not None and usage==charge and usage.startswith("wasm:")
-                    and state in ("completed","failed")):
-                receipts.add(refs,usage,kind,owner,dict(unknown=price is None,reported_micros=price))
         first=(kind,charge) not in seen
         seen.add((kind,charge))
         add(kind,actor,dict(unknown=price is None,reported_micros=(price or 0) if first else 0,
@@ -231,7 +209,7 @@ def snapshot(db, now, *, members=False, objectives=None, receipts=None, owner_pa
                     tasks["reported_micros"]=None
                 row["tasks"]=tasks
             objectives.append(_money(row))
-    main=("studies","tasks","tools","unscored")
+    main=("studies","tasks","unscored")
     order=(*main,*sorted(groups.keys()-set(main)))
     result={key:_finish(key,groups[key]) for key in order if key in groups}
     if members:
@@ -270,9 +248,9 @@ def oversight(db, now, *, requested=()):
             row["reported_micros"]=None
         compact[key]={k:v for k,v in row.items() if v or k in ("outcomes","reported_micros","per_outcome_micros")}
     return dict(scope="All recorded attempts in USD micros, including failures. Categories overlap. Never add them.",
-        outcomes="Verified study findings, current internal tool adoptions or confirmed operations. "
+        outcomes="Verified study findings or confirmed operations. "
             "Holds are separate. No price inferred from calls or timing.",
         objectives=objectives[:8],other_objectives=max(len(objectives)-8,0),
-        objective_basis="Per verified finding. Excludes operation confirmations and internal tool adoptions. "
+        objective_basis="Per verified finding. Excludes operation confirmations. "
                         "Unpriced or pending attempts prevent a final average.",
         categories=compact,**({"progress":current} if current else {}))

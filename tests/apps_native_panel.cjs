@@ -1361,12 +1361,16 @@ test("A newer change from another tab wins over the older pin response",async t=
 test("A committed Follow with a lost response shows the confirmed preference",async t=>{
   const p=await mount(t,320,432);
   await p.evaluate(()=>{fx.lost="preferences";fx.open();});
-  await text(p,"Access & updates").click();await click(p,"Follow updates");
-  await button(p,"Unfollow updates").waitFor();
-  assert.ok(await button(p,"Unfollow updates").isEnabled());
-  assert.equal(await p.locator(".ap-settings [role=status]").count(),0);
-  assert.equal((await calls(p,"preferences")).length,1);
-  assert.equal((await calls(p,"catalog")).length,1);
+  await text(p,"Access & updates").click();
+  const follow=button(p,"Follow updates");await follow.focus();await p.keyboard.press("Enter");
+  const unfollow=button(p,"Unfollow updates");await unfollow.waitFor();
+  const receipt=p.locator(".ap-settings [role=status]");await receipt.waitFor();
+  assert.equal(await receipt.count(),1);
+  assert.equal(await receipt.textContent(),"Following new changes privately.");
+  assert.ok(await receipt.isVisible());
+  assert.ok(await unfollow.isEnabled()&&await unfollow.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(await calls(p,"preferences"),[{action:"preferences",app:"studio.example",revision:"v1",subscribed:true}]);
+  assert.deepEqual(await calls(p,"catalog"),[{action:"catalog",query:"studio.example"}]);
 });
 
 test("A late pin response cannot leave an inbox enabled after a lost disable response",async t=>{
@@ -1811,7 +1815,7 @@ async function readReply(p,data,actions=[]){
 
 for(const width of [320,1180])for(const [kind,status] of [["tool","untested"],["method","proven"],["note","proven"],["note","local"]])test("Knowledge evidence wording matches the dedicated reference view · "+kind+" "+status+" "+width,async t=>{
   const p=await mount(t,width,width===320?568:844);
-  const published=status==="untested",independent=status==="proven",expected=published?"Tests passed":
+  const published=status==="untested",independent=status==="proven",expected=published?"Independent check passed":
     independent?"Used by another operator":"Operator independence unconfirmed";
   await p.evaluate(({kind,published,status,independent})=>{
     const {app,read}=fx;app.id="studio.knowledge";app.name="Knowledge";
@@ -1854,7 +1858,7 @@ test("An ordinary native Knowledge note remains a reference without an evidence 
     evidence:[],revision:0,checks:0,uses:0,local_checks:0,local_uses:0};
   await p.evaluate(()=>{fx.app.id="studio.knowledge";});await readReply(p,data);
   const article=p.locator(".ap-article");
-  assert.doesNotMatch(await article.innerText(),/Tests passed|Used by another operator|Checked by another operator|Disputed|Team reports only|Operator independence unconfirmed|No reported checks/);
+  assert.doesNotMatch(await article.innerText(),/Independent check passed|Tests passed|Used by another operator|Checked by another operator|Disputed|Team reports only|Operator independence unconfirmed|No reported checks/);
   await article.locator("summary").focus();await p.keyboard.press("Enter");
   const status=article.locator("dt").filter({hasText:/^Status$/});
   assert.equal(await status.evaluate(el=>el.nextElementSibling.innerText),"reference");
@@ -2020,7 +2024,7 @@ test("Native member references · keyboard choice with parked pointer "+forcedCo
   assert.deepEqual(await options.evaluateAll(rows=>rows.map(r=>[r.matches(":hover"),r.ariaSelected])),[[true,"false"],[false,"true"]]);
   assert.equal(await input.getAttribute("aria-activedescendant"),await second.getAttribute("id"));
   await p.keyboard.press("Enter");assert.equal(await input.inputValue(),"member-003");
-  assert.equal(await p.locator(".ap-member-selected").innerText(),"Selected · Sam Rivera · Researcher · Developers");
+  assert.equal(await p.locator(".ap-member-selected").innerText(),"Selected · Sam Rivera · Researcher · developers");
   assert.equal(await options.count(),0);assert.deepEqual(await calls(p,"call"),[]);
   assert.ok(!selected.equals(hover)&&!selected.equals(idle),"Keyboard selection must differ from hover and idle");
 });

@@ -113,8 +113,10 @@ class ExactBranch(TestCase):
         self.assertEqual(t.ada.reconcile(request['operation']),accepted)
         self.assertTrue(t.bob.fetch(output,grant=bob_grant)['record']['contested'])
         def lost(packet):
-            p.exchange(packet)
-            raise TimeoutError('Synthetic lost review receipt')
+            answer=p.exchange(packet)
+            if packet["data"]["action"]=="review_tool":
+                raise TimeoutError('Synthetic lost review receipt')
+            return answer
         broken=Client(t.cam.agent,lost)
         def evaluate():
             with self.assertRaises(TimeoutError):

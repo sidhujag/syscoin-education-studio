@@ -1,5 +1,6 @@
 """Same-origin Studio API. Background work runs only on the authorized daemon."""
 from contextlib import nullcontext
+from functools import partial
 from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
@@ -26,13 +27,13 @@ NONCE = "__Host-nonce"
 # or fold a mixed read/write operation into session validation.
 _PROJECTIONS = {"snapshot","messages","conversation","conversations","inbox","thread_files",
                 "worklog","team-board","briefing","knowledge","peers","learning","member-inspection","member-standing",
-                "settings","engineering"}
-READS = {"meet-host","session", "snapshot", "settings", "messages", "engineering", "resources", "briefing", "conversation", "conversations",
+                "settings"}
+READS = {"meet-host","session", "snapshot", "settings", "messages", "resources", "briefing", "conversation", "conversations",
          "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "batch", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
-           "role-brief", "research-scope","research-preview","assembly","task-link","calculation-check","apps","portrait"}
+           "role-brief", "research-scope","research-preview","assembly","task-link","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ class Service:
         self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
         self.vault = cloud_vault.Vault(pool,config.encryption)
         self.swarm = SimpleNamespace(
-            db_path=Workspace(pool,None),
+            db_path=Workspace(pool),
             org_community_viewers=lambda:config.viewers,
             org_deployment=config.deployment,org_parallelism=config.workers,
             org_shutdown=threading.Event(),
@@ -170,10 +171,6 @@ class Service:
                     shared_work=shared_work,independent=True,founder_pending=founder_pending)
 
     def owner_action(self, op, data, member, *, session_end=None, session_scope=None, authorize=None):
-        if op=="calculation-check":
-            if "action" in data:
-                raise ValueError("Choose the calculation to check.")
-            return response(organization.act(self.swarm, dict(data, action="calculation_check")))
         if op=="thread_files":
             from . import cloud_thread_files
             before=organization._cursor(data,"before") or 0
@@ -205,14 +202,15 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 return response(org_library_view.page(db,int(time.time()),**data))
         if op=="peers":
-            from . import org_peers
+            from . import org_peers, org_team_board
             with org_store.database(self.swarm.db_path) as db:
                 before=organization._cursor(data,"before") or 0
                 now=int(time.time())
                 if data.get("resource")=="uses":
                     from . import app_resources
                     return response(app_resources.owner_uses(db,now,before=before))
-                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention")
+                page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention",
+                                     omit=partial(org_team_board.listed_peer_tool,reviewers={}))
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public
@@ -282,9 +280,6 @@ class Service:
                                                         root=organization._cursor(data,"root")))
         if op == "settings":
             return response(self.settings())
-        if op == "engineering":
-            from . import cloud_engineering
-            return response(cloud_engineering.read(self,data))
         if op in ("resources","resource"):
             from . import cloud_resources
             return response(cloud_resources.read(self) if op=="resources" else
@@ -568,7 +563,7 @@ class Service:
             with org_store.database(self.swarm.db_path) as db:
                 if op=="member-standing":
                     from . import org_standing
-                    details=org_standing.view(db,member,int(time.time()),before=organization._cursor(data,"before"))
+                    details=org_standing.view(db,member,int(time.time()))
                 else:
                     from . import cloud_inspection
                     details=cloud_inspection.view(db,self.swarm,member,int(time.time()))
@@ -595,7 +590,7 @@ class Service:
                 if auth.validate(session)!=user:
                     return error(401, "Sign in to Studio.")
                 return response({**cloud_learning.view(db,int(time.time()),
-                    deployment=getattr(self.config,"deployment","")),**receipt})
+                    deployment=getattr(self.config,"deployment",""),study_before=data.get("study_before","") if op=="learning" else ""),**receipt})
         if op=="voice" and data.get("action")=="visuals":
             from . import cloud_voice
             fresh=bool(data.get("camera") or data.get("present"))
@@ -757,16 +752,17 @@ def routes(service=None):
         if op not in (WRITES if write else READS):
             return error(404, "Unknown operation.")
         allowed = ({"op","member","before","category"} if op=="thread_files" else
-                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions"} if op=="team-board" else
+                   {"op","start","end","lane","before","ready","working","attention","review","done","decisions",
+                    "tool_reviews","approved_tools"} if op=="team-board" else
                    {"op","member","before","item","thread","events","linked_before","outputs_before","search"} if op=="worklog" else
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
-                   {"op","member","before"} if op in ("messages","member-standing") else
+                   {"op","member","before"} if op=="messages" else
                    {"op","search","kind","before","item"} if op=="knowledge" else
+                   {"op","study_before"} if op=="learning" else
                    {"op","before","resource"} if op=="peers" else
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
-                   {"op","member"} if op=="member-inspection" else
-                   {"op","job","before"} if op=="engineering" else
+                   {"op","member"} if op in ("member-inspection","member-standing") else
                    {"op","page"} if op=="cleanup" and not write else
                    {"op","kind","page","project_page","item"} if op=="briefing" else {"op"})
         if any(k not in allowed or len(query.getlist(k))!=1 for k in query):
@@ -815,12 +811,10 @@ def routes(service=None):
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
                 return error(400,"Choose a valid archive page.")
             data={"page":int(query["page"])}
+        elif op=="learning" and "study_before" in query:
+            data={"study_before":query["study_before"]}
         elif op == "briefing":
             data = {k:query[k] for k in ("kind","page","project_page","item") if k in query}
-        elif op == "engineering":
-            data = {k:query[k] for k in ("job","before") if k in query}
-            if len(data)>1:
-                return error(400, "Choose a job or a page.")
         elif op in ("messages","member-standing","peers","channel-list"):
             data = {k:query[k] for k in ("before","resource") if k in query}
             if "resource" in data and data["resource"] not in ("uses","attention"):

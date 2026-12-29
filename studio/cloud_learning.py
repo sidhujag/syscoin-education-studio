@@ -35,9 +35,6 @@ def _study(report,db=None):
         from . import org_study_evidence
         item["evidence_verified"]=report["artifact_verified"]
         item.update(org_study_evidence.owner_details(db,report))
-    for field in ("exposure","comparison","developer","completion_regressed"):
-        if field in report:
-            item[field]=report[field]
     return item
 
 
@@ -91,19 +88,11 @@ def _count(number,label):
     return f"{number} {label}{'' if number==1 else 's'}"
 
 
-def _outcomes(db,now,studies):
-    from . import org_economy
+def _outcomes(studies):
     if studies["verified"]:
         costs=_count(studies["unknown_costs"],"unconfirmed cost")
         yield dict(title="Independently verified studies",source="Studio",status="verified",
                    detail=f"{studies['verified']} verified · {costs} across started studies")
-    if org_economy.installed(db):
-        score=org_economy.overview(db,now)
-        earned=sum(m["earned"] for m in score["members"])
-        if earned:
-            contributions=_count(earned,"verified contribution")
-            allocations=_count(len(score["allocations"]),"active priority allocation")
-            yield dict(title="Shared tools",source="Studio",status="verified",detail=f"{contributions} · {allocations}")
 
 
 def _grant(db,now,data,*,deployment=""):
@@ -170,7 +159,7 @@ def decide(db,now,data,*,deployment=""):
     return dict(request_id=request,result=result)
 
 
-def view(db,now,*,deployment=""):
+def view(db,now,*,deployment="",study_before=""):
     """Always read current state, including after a retry of an older decision."""
     from . import org_cost_sources, org_outcome_costs, org_service_receipts, org_peer_services
     board,approval=_approval_scope(db,now,deployment=deployment)
@@ -182,12 +171,12 @@ def view(db,now,*,deployment=""):
             grant["status"]="paused"
     objectives=[]
     receipts=org_cost_sources.ReceiptWindow()
-    owner_page=org_learning.view(db,now)
+    owner_page,older_studies=org_learning.owner_page(db,now,before=study_before)
     studies,costs=org_outcome_costs.snapshot(db,now,members=True,objectives=objectives,receipts=receipts,
                                            owner_page=owner_page)
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
                 objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
                 mail=dict(inquiries=[],contacts=[],items=[]),service_reviews=org_service_receipts.reviews(db),
-                studies=[_study(s,db) for s in owner_page],
-                grants=grants,outcomes=list(_outcomes(db,now,studies)))
+                studies=[_study(s,db) for s in owner_page],older_studies=older_studies,
+                grants=grants,outcomes=list(_outcomes(studies)))

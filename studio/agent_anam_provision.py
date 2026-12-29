@@ -73,8 +73,7 @@ def pixels(raw):
                 or photo.mode not in ("RGB","RGBA")):
             raise ValueError("Provider source image differs.")
         photo.load()
-        if photo.mode=="RGBA" and photo.getchannel("A").getextrema()!=(255,255):
-            raise ValueError("Provider source is not opaque.")
+        image.require_opaque(photo,raw)
         return sha256(b"studio-rgb-v1\0"+photo.convert("RGB").tobytes()).hexdigest()
 
 

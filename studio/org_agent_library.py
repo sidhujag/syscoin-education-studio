@@ -1,4 +1,4 @@
-"""Current Studio references for a placed independent member. No tool or artifact access."""
+"""Current Studio references, with separate exact-version reads for approved tools."""
 from contextlib import closing, nullcontext
 from heapq import heappush, heappushpop
 from itertools import islice, zip_longest
@@ -9,6 +9,7 @@ from . import client_terms, org_agent_history, org_arrivals, org_delivery, org_g
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
 from . import org_peer_access, org_peer_dialogue, org_peer_resources as resources, org_peers, org_store as store
 from .agent_history import PURPOSE
+from .agent_release import release_key, release_parts
 from .agent_store import digest, encode
 
 
@@ -30,6 +31,16 @@ KEY = re.compile(r"(?:method|tool|note|report|knowledge):[1-9][0-9]{0,18}|"
                  r"guide:[1-9][0-9]{0,18}:[1-9][0-9]{0,9}|starter:[a-f0-9]{24}")
 
 
+def valid_key(key):
+    if key.startswith("peer:"):
+        try:
+            release_parts(key)
+            return True
+        except ValueError:
+            return False
+    return bool(KEY.fullmatch(key))
+
+
 def title_key(text):
     """Compare whole titles without removing meaningful punctuation in technical names."""
     text = text.strip()
@@ -41,7 +52,7 @@ def title_key(text):
 def citation(query):
     """A key can select a public record. The copied label does not authorize it."""
     key = title_key(query).partition(" · ")[0]
-    return key if KEY.fullmatch(key) else ""
+    return key if valid_key(key) else ""
 
 
 def reference_key(group, row):
@@ -341,6 +352,18 @@ def _notes(db, actor, query, vector, limit, *, ids=None, search=None):
         yield projected(extra)
 
 
+def release(scope, key):
+    """Current Studio-wide metadata under the signed worker's existing tools grant."""
+    ident, _ = release_parts(key)
+    if (scope and not scope.owner and scope.direction and org_peer_access.active(scope.db)
+            and (grant := resources._token(scope.db, scope, "tools"))):
+        rows = _board(scope, {"tools": grant, "knowledge": None}, "", reference=ident)["tools"]
+        for row in rows:
+            if row["release"] == key:
+                return row
+    raise store.Conflict("This tool version is no longer available.")
+
+
 def _board(scope, grants, query, *, reference=None, author=None, adopters=None, search=None, kinds=None):
     terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS))
     topic = title_key(query)
@@ -348,11 +371,13 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None, 
     formats = board_formats(kinds, grants)
     if not formats:
         return found
+
     # Project today's audience, parent, author, version and validation history.
     # fetch() would read the executable artifact.
     if len(formats)==len(BOARD_KINDS):
         formats = None
-    board = org_peers.Board(scope, references=True, reference=reference, author=author,formats=formats)
+    board = org_peers.Board(scope, references=True, reference=reference, author=author,formats=formats,
+                            collect_adopters=adopters is not None)
     for row in board.records.values():
         if (row["kind"] != "contribution" or row["state"] != "active"
                 or row["audience"] != "studio" or row.get("oversight")):
@@ -369,19 +394,24 @@ def _board(scope, grants, query, *, reference=None, author=None, adopters=None, 
             continue
         rank={} if query or search is not None else None
         item = _item(row, fields, search=rank)
-        if item:
-            rank=rank or {}
-            text = " ".join(rank.get(k,item[k]) for k in ("title", "body", "source", "name"))
-            score = len(terms.intersection(_projected_terms(text))) if terms else 0
-            title=rank.get("title",item["title"])
-            exact = bool(topic and "\0" not in title and title_key(title) == topic)
-            if exact or score or not query:
-                if rank and search is not None:
-                    search[row["id"]]=rank
-                if adopters is not None:
-                    adopters[row["id"]]=board.independent_adopters(row)
-                found[category].append((exact, exact and not item["contested"], score,
-                                        item["recommended"], item["id"], item))
+        if not item:
+            continue
+        if category == "tools":
+            item.update(release=release_key(item["id"], item["version"]), state="approved")
+        if row.get("skill"):
+            item["skill"] = True
+        rank = rank or {}
+        text = " ".join(rank.get(k,item[k]) for k in ("title", "body", "source", "name"))
+        score = len(terms.intersection(_projected_terms(text))) if terms else 0
+        title = rank.get("title",item["title"])
+        exact = bool(topic and "\0" not in title and title_key(title) == topic)
+        if exact or score or not query:
+            if rank and search is not None:
+                search[item.get("release", item["id"])] = rank
+            if adopters is not None:
+                adopters[row["id"]] = board.independent_adopters(row)
+            found[category].append((exact, exact and not item["contested"], score,
+                                    item["recommended"], item["id"], item))
     return {key: [r[-1] for r in sorted(rows, reverse=True)] for key, rows in found.items()}
 
 
@@ -396,6 +426,11 @@ def cited_note(db, actor, key):
 
 def cited(db, now, actor, scope, grants, key):
     """Open one current public card. A missing citation never becomes a topic search."""
+    if key.startswith("peer:"):
+        try:
+            return {"tools": [release(scope, key)]} if grants["tools"] else {}
+        except store.Conflict:
+            return {}
     family, value, *_ = key.split(":")
     ref = None if family == "starter" else int(value)
     if ref is not None and (ref >= 2**63 or not grants["tools" if family == "tool" else "knowledge"]):

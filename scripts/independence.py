@@ -83,7 +83,7 @@ def _begin(root):
     _check(learned["state"] == "ready", learned.get("reason", "Could not learn a private method."))
     _artifact(home / "local", person, learned["method"])
     person.pause()
-    return dict(identity=person.identity, tag=tag, training=training, task=task, initial=initial,
+    return dict(identity=person.identity, tag=tag, training=training, task=task, initial=initial, examples=examples,
                 diagnostic_in_first_answer=case["output"] in initial["text"], learned=learned["method"])
 
 
@@ -147,31 +147,35 @@ def _links(workspace):
     return Studio(workspace, AUTHOR), Studio(workspace, PEER)
 
 
-def _review(workspace, transfer, tag):
-    from studio import org_portable_tools, org_roster, org_store
-    _check(transfer.get("review") == "pending", "The candidate did not reach independent review.")
-    # Holdouts are created after submission and never sent to the author.
-    cases = [_case(tag, lane) for lane in "DE"]
-    reviewer, tool, version = transfer["reviewer"], transfer["id"], transfer["version"]
-    with org_store.database(workspace, write=True) as db:
-        observed = org_portable_tools.evaluate(db, reviewer, tool, version, cases, objective=OBJECTIVE,
-                           request_id="independent:" + tool, now=_now())
-        if observed["ok"]:
-            # The demo scripts each separate decision in its fixed synthetic roster.
-            for manager in org_roster._lineage(db, reviewer):
-                org_portable_tools.approve(db, manager["id"], tool, version, now=_now(),
-                                    reason="All fresh unseen logs matched their labels.")
-    return dict(transfer=transfer, checks=cases, observed=observed)
+def _share_examples(person, examples):
+    # A volunteer explicitly selects two synthetic examples. Never transfer
+    # the implementation, a private check or a grant to run anything.
+    note = person.remember(json.dumps(examples))
+    operation = person.share("memory", note)
+    sent, = person.sync(only=operation)
+    _check(sent["state"] == "shared", "The examples were not shared.")
+
+
+def _examples(person, author):
+    entry, = [r for r in person.search("zkSYS build") if r["kind"] == "memory" and r["actor"] == author]
+    return entry
+
+
+def _learn(person, author):
+    entry = _examples(person, author)
+    examples = json.loads(person.retrieve(entry)["text"])
+    learned = person.synthesize("peer-examples", examples, objective=GOAL, purpose=GOAL)
+    _check(learned["ok"], "The selected examples did not produce a private tool.")
+    return dict(selection=entry, learned=learned)
 
 
 def _attach(root, workspace):
-    from studio import org_portable_tools, org_store
+    from studio import org_store
     folder = root / "connected"
     writer, reader = _links(workspace)
     with org_store.database(writer.workspace, write=True) as db:
         db.execute("UPDATE org_control SET goal=%s", (GOAL,))
     report = _read(root / "offline" / "report.json")
-    method = _read(root / "offline" / "begin.json")["learned"]
     agent = Agent.restore(folder / "personal.db", root / "offline" / "portable.json")
     _check(agent.identity == report["identity"], "Expected the original agent.")
     peer = Agent.create(folder / "peer.db", "Mika")
@@ -184,26 +188,26 @@ def _attach(root, workspace):
     _check(practice["state"] == "ready", practice.get("reason", "Could not learn the peer method."))
     another = practice["method"]
     _artifact(folder / "peer", peer, another)
-    rights = dict(kinds=["tool", "read", "use", "relay"], expires=_now() + 3600)
+    rights = dict(kinds=["memory", "read", "relay"], expires=_now() + 3600)
     writer.authorize(agent, peers=[PEER], **rights)
     reader.authorize(peer, peers=[AUTHOR], **rights)
     agent.connect(writer)
     peer.connect(reader)
-    agent.share("tool", method["id"], version=method["version"])
-    peer.share("tool", another["id"], version=another["version"])
-    original, = agent.sync()
-    candidate, = peer.sync()
-    with org_store.database(writer.workspace) as db:
-        _check(not org_portable_tools.discover(db, PEER, shared_only=True), "An unreviewed method was visible.")
-    reviews = [_review(writer.workspace, original, report["tag"]), _review(writer.workspace, candidate, peer_tag)]
-    _check(all(review["observed"]["ok"] for review in reviews), "A method failed independent checks.")
-    trial = _case(report["tag"], "F")
-    use = _diagnose(peer, _log(trial["input"]), shared=True)
-    answer = use["receipt"]
-    _check(use["source"] == "peer" and use["answer"].get("text") == trial["output"],
-           "The other worker could not use the approved tool.")
+    _share_examples(agent, _read(root / "offline" / "begin.json")["examples"])
+    _share_examples(peer, examples)
+    # Each recipient learns locally. Check fresh labels the author never saw.
+    lessons = {}
+    for person, author, tag in ((peer, AUTHOR, report["tag"]), (agent, PEER, peer_tag)):
+        lesson = lessons[author] = _learn(person, author)
+        lesson["checks"] = []
+        for lane in "DE":
+            trial = _case(tag, lane)
+            run = _diagnose(person, _log(trial["input"]), lesson=lesson)
+            _check(run["source"] == "peer_examples" and run["answer"].get("text") == trial["output"],
+                   "A private method learned from examples failed the unseen check.")
+            lesson["checks"].append(dict(trial=trial, receipt=run["receipt"]))
     return dict(identity=agent.identity, peer_tag=peer_tag, peer_identity=peer.identity,
-                rights=rights, reviews=reviews, trial=trial, peer_use=answer,
+                rights=rights, lessons=lessons,
                 workspace_costs=_costs(writer.workspace))
 
 
@@ -213,9 +217,9 @@ def _costs(workspace):
         return org_expenses.summary(db, OBJECTIVE)
 
 
-def _diagnose(person, log, *, shared, exact=True, scheduled=False):
+def _diagnose(person, log, *, lesson=None, exact=True, scheduled=False):
     """One ordinary goal. Only read the worker's receipts after its run."""
-    goal = person.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=shared, exact=exact)
+    goal = person.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", exact=exact)
     answer = person.run(steps=3) if scheduled else person.run(goal=goal, steps=3)
     _check(answer.get("goal") == goal, "The worker advanced a different goal.")
     history = {item["phase"]: item for item in person.inspect()["checkpoints"] if item["goal"] == goal}
@@ -236,14 +240,20 @@ def _diagnose(person, log, *, shared, exact=True, scheduled=False):
     invoices = [plan["receipt"]]
     if "summarize" in history and not exact:
         invoices.append(history["summarize"]["receipt"])
+    taught = lesson and tool["digest"] == lesson["learned"]["digest"]
     return dict(answer=answer, plan=plan["value"], inferences=invoices,
-                source="peer" if tool.get("shared") else "personal", receipt=receipt)
+                source="peer_examples" if taught else "personal", receipt=receipt)
 
 
 def _arm(root, cases, *, use_peer, exact, workspace=None):
     folder = root / "connected"
     arm = ("opted" if use_peer else "alone") + ("" if exact else "-summary")
     person = Agent.restore(folder / f"{arm}.db", root / "offline" / "portable.json")
+    lesson = None
+    if use_peer:
+        writer, _ = _links(workspace)
+        person.connect(writer, reconcile=False)
+        lesson = _learn(person, PEER)
     before = person.inspect()["costs"][GOAL]
     maximum = len(cases) * (1 if exact else 2)
     with person.store(write=True) as db:
@@ -255,10 +265,7 @@ def _arm(root, cases, *, use_peer, exact, workspace=None):
             ai.grant(db, person.actor, route=route, calls=used + maximum, private=True)
         allowance = dict(prior_calls=used, models=ai.discover(db, person.actor), model_calls=maximum,
                          max_tool_runs=len(cases), limits=agent_wasm.LIMITS, capabilities=[])
-    if use_peer:
-        writer, _ = _links(workspace)
-        person.connect(writer, reconcile=False)
-    rows = [dict(id=case["id"], **_diagnose(person, case["log"], shared=use_peer,
+    rows = [dict(id=case["id"], **_diagnose(person, case["log"], lesson=lesson,
                                              exact=exact, scheduled=True)) for case in cases]
     invoices = [r for row in rows for r in row["inferences"]]
     executions = [row["receipt"] for row in rows if row["receipt"]]
@@ -322,7 +329,7 @@ def _score(arm, expected):
             wrong += 1
     return dict(labelled=exact + wrong + failed, exact=exact, wrong=wrong, failed=failed,
                 unsupported=unsupported, false_positive=false_positive,
-                peer_uses=sum(r.get("source") == "peer" for r in arm["rows"]))
+                peer_examples=sum(r.get("source") == "peer_examples" for r in arm["rows"]))
 
 
 def _dispatch(root, workspace):
@@ -332,10 +339,11 @@ def _dispatch(root, workspace):
     agent.connect(writer)
     peer.connect(reader)
     # Also consume from the continuing personal store, independently of the comparison copies.
-    peer_case = _case(_read(folder / "attach.json")["peer_tag"], "J")
-    use = _diagnose(agent, _log(peer_case["input"]), shared=True)
-    _check(use["source"] == "peer" and use["answer"].get("text") == peer_case["output"],
-           "The approved peer version failed.")
+    attached = _read(folder / "attach.json")
+    peer_case = _case(attached["peer_tag"], "J")
+    use = _diagnose(agent, _log(peer_case["input"]), lesson=attached["lessons"][PEER])
+    _check(use["source"] == "peer_examples" and use["answer"].get("text") == peer_case["output"],
+           "The private method failed after restart.")
     consumed = use["receipt"]
     case = _case(_read(root / "offline" / "report.json")["tag"], "K")
     brief = "Which crate failed on this build?\n" + _log(case["input"])
@@ -346,7 +354,7 @@ def _dispatch(root, workspace):
     _check(task["operation"] == operation and task["text"] == brief, "Missing assignment.")
     # Explicitly select this lab log. Receiving a task alone does not schedule work.
     log = task["text"].split("\n", 1)[1]
-    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=True)
+    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto")
     plan = agent.run(goal=goal)
     _check(plan["state"] == "ready", "Expected a saved plan before disconnecting.")
     agent.disconnect()
@@ -389,17 +397,17 @@ def _reconcile(root, workspace):
         events, = db.execute("SELECT count(*) FROM org_portable_relay").fetchone()
         hosted, = db.execute("SELECT count(*) FROM org_turns").fetchone()
     _check(events == 3 and not hosted, "Unexpected extra hosted work.")
-    # A normal saved plan loses its authority when the contributor withdraws.
-    case = _case(_read(folder / "attach.json")["peer_tag"], "K")
-    log = _log(case["input"])
-    goal = agent.goal(GOAL, text=log, selection=source_ref.records(log, by_format=True), tool="auto", shared=True)
-    _check(agent.run(goal=goal).get("next") == "tool", "Missing shared plan.")
-    plan, = [r["value"] for r in agent.inspect()["checkpoints"] if r["goal"] == goal and r["phase"] == "plan"]
-    _check(plan["tool"].get("shared") and peer.withdraw(plan["tool"]["operation"]),
-           "Withdrawal was not recorded.")
-    blocked = agent.run(goal=goal, steps=2)
-    _check(blocked["state"] == "help" and not blocked.get("tool_receipt"), "A withdrawn tool executed.")
-    held = blocked["reason"]
+    # A stale selection can no longer read the examples after withdrawal.
+    # Previously learned personal methods remain on their own workers.
+    from studio.client_connector import Unavailable
+    selection = _examples(agent, PEER)
+    _check(peer.withdraw(selection["operation"]), "Withdrawal was not recorded.")
+    try:
+        agent.retrieve(selection)
+    except Unavailable as exc:
+        held = str(exc)
+    else:
+        raise ValueError("A withdrawn note was still readable.")
     agent.disconnect()
     _save(folder / "inspection.json", agent.inspect())
     return dict(identity=agent.identity, sent=delivered, received=received, acknowledged=acknowledgments,
@@ -430,7 +438,6 @@ def _worker(directory, stage):
         from psycopg.conninfo import conninfo_to_dict
         from studio import pg_workspace, org_store
         from studio.pg_store import Pool
-        from tests.native_pg_fixture import SOURCES
         dsn=os.environ["STUDIO_TEST_PG_URL"]
         schema=os.environ["STUDIO_INDEPENDENCE_TEST_SCHEMA"]
         params=conninfo_to_dict(dsn)
@@ -440,7 +447,7 @@ def _worker(directory, stage):
             with pool.connection() as pg:
                 _check(pg.execute("SELECT to_regclass('org_members')").fetchone()[0],
                        "The reviewed native workspace must already exist.")
-            workspace=pg_workspace.Workspace(pool,SOURCES)
+            workspace=pg_workspace.Workspace(pool)
             result=_ONLINE[stage](root,workspace)
             with org_store.database(workspace) as db:
                 remains=db.table_exists("org_members")
@@ -534,15 +541,14 @@ def connected(directory):
         return _save(folder / "report.json", dict(
             stage="connected", workspace_backend="postgresql", workspace_schema=_child_env(workspace)["STUDIO_INDEPENDENCE_TEST_SCHEMA"], identity=prior["identity"], sha256=prior["sha256"],
             processes=[v["process"] for v in runs], workload=alone["workload"],
-            reviewers=[r["transfer"]["reviewer"] for r in attach["reviews"]],
-            peer_used_local=attach["peer_use"]["ok"], used_peer=dispatch["consumed"]["ok"],
+            examples_from=list(attach["lessons"]),
             scores=scores, additional_exact=gain, summarized=summaries,
             usage=dict(alone=alone["usage"], opted=opted["usage"]),
             assignment=dispatch["operation"], offline_correct=resume["correct"],
             assignment_state=reconciled["task"]["state"], hosted_turns=reconciled["hosted"],
             relay_events=reconciled["events"], replay=reconciled["repeated"],
             withdrawn_selection=reconciled["held"], workspace_costs=reconciled["workspace_costs"],
-            scope="Synthetic logs. Equal per-case ceilings. Preparation excluded from arm usage. "
+            scope="Synthetic logs. Equal per-case ceilings. Private training excluded from arm usage. "
                   "Local model prices are zero. Tool execution remains unpriced."))
 
 

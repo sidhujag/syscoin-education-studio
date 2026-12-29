@@ -19,6 +19,10 @@ class Rejected(ValueError):
     """The contract or provider explicitly refused the request."""
 
 
+class ResultUnavailable(Rejected):
+    """The provider reported completion, but its result cannot be returned."""
+
+
 class ConfigError(Rejected):
     """Safe installation diagnostic. Only static labels and numeric positions."""
 
@@ -289,14 +293,14 @@ def _numeric(value):
 
 
 @contextmanager
-def _contract(message):
+def _contract(message, *, rejection=Rejected):
     from jsonschema.exceptions import SchemaError, ValidationError
     from referencing.exceptions import Unresolvable
 
     try:
         yield
     except (ValidationError, SchemaError, Unresolvable, RecursionError, TypeError, ValueError, ArithmeticError):
-        raise Rejected(message) from None
+        raise rejection(message) from None
 
 
 def _validate(item, arguments):
@@ -322,23 +326,25 @@ async def _read(client, uri, advertised, title):
 
     # Client.read_resource can repeat the request to resolve input challenges.
     result = await client.session.read_resource(uri, allow_input_required=True)
-    if (not isinstance(result, types.ReadResourceResult) or result.result_type != "complete"
-            or len(result.contents) != 1):
-        raise Rejected("Expected a single resource.")
+    if not isinstance(result, types.ReadResourceResult) or result.result_type != "complete":
+        raise Rejected("The app did not complete the resource read.")
+    # The provider confirmed the read. Only the returned body is in question.
+    if len(result.contents) != 1:
+        raise ResultUnavailable("Expected a single resource.")
     part, = result.contents
     if not isinstance(part, types.TextResourceContents) or part.uri != uri:
-        raise Rejected("Expected the requested text resource.")
+        raise ResultUnavailable("Expected the requested text resource.")
     mime = _mime(part.mime_type) if part.mime_type is not None else advertised
     if (advertised and advertised != mime) or mime not in (None, "text/plain", "application/json"):
-        raise Rejected("The resource type changed.")
+        raise ResultUnavailable("The resource type changed.")
     if len(part.text.encode()) > 32 * 1024:
-        raise Rejected("The app result is too large.")
+        raise ResultUnavailable("The app result is too large.")
     data, summary = None, part.text
     if mime == "application/json":
         try:
             data = json.loads(part.text, object_pairs_hook=client_json.unique, parse_float=client_json.number)
         except (ValueError, RecursionError):
-            raise Rejected("Expected JSON resource content.") from None
+            raise ResultUnavailable("Expected JSON resource content.") from None
         if isinstance(data, (dict, list)) and data:
             summary = title
     return {"summary": summary, "data": data}
@@ -369,14 +375,14 @@ async def _call(client, item, arguments, resource, output):
     text = "\n".join(part.text for part in result.content if isinstance(part, types.TextContent)).strip()
     data = result.structured_content
     if output is not None:
-        with _contract("The result did not match the app contract."):
+        with _contract("The result did not match the app contract.", rejection=ResultUnavailable):
             if "structured_content" not in result.model_fields_set:
                 raise ValueError
             output.validate(_numeric(data))
     # MCP permits any JSON value. The SDK uses None for both absent and explicit null.
     if not text and data is None:
         if "structured_content" not in result.model_fields_set:
-            raise Rejected("The app returned no supported content.")
+            raise ResultUnavailable("The app returned no supported content.")
         text = "The app returned JSON null."
     return {"summary": text or "This result has no text preview.", "data": data}
 
@@ -450,9 +456,20 @@ async def _run(server, request=None, *, reading=False, form=False):
             with provider.exchange():
                 if reading:
                     return provider.public(await _view(client, views[name]))
-                value = provider.public(await _call(client, item, arguments, reads.get(name), output))
-                if len(_encode(value)) > 32 * 1024:
-                    raise Rejected("The app result is too large.")
+                try:
+                    value = await _call(client, item, arguments, reads.get(name), output)
+                except ResultUnavailable:
+                    if provider.numbers.invalid:
+                        raise Rejected(provider.numbers.invalid) from None
+                    raise
+                try:
+                    value = provider.public(value)
+                    if len(_encode(value)) > 32 * 1024:
+                        raise Rejected("The app result is too large.")
+                except Rejected as exc:
+                    if provider.numbers.invalid:
+                        raise
+                    raise ResultUnavailable(str(exc)) from None
                 return value
         finally:
             # Keep authorization exceptions distinct from SDK task-group errors.

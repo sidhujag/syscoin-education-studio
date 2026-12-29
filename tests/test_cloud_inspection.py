@@ -5,10 +5,9 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from tests.tool_signatures import sign_release
-from studio import org_portable_tools as agent_tools, cloud_inspection, cloud_learning, org_dispatch, org_grants
+from studio import agent_wasm, cloud_inspection, cloud_learning, org_dispatch, org_grants
 from studio import org_decisions, org_store as store
-from tests import test_agent_tools as tools, test_cloud_portal_requests as web
+from tests import test_cloud_portal_requests as web
 from tests import test_org_grants as grants, test_org_learning as studies
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_pg_metrics import trace_statements
@@ -58,67 +57,69 @@ class ReadOnlyProfile(TestCase):
         self.assertNotIn("sensitive", str(view))
         self.assertNotIn("Test elsewhere", str(view))
 
-    def test_author_review_release_and_actual_withdrawal_restores_prior_without_examples_or_sources(self):
-        from pathlib import Path
-        from tempfile import TemporaryDirectory
-        from studio.agent import Agent
-        from studio.agent_connector import Studio
-        case=self.fixture(web.PortalRequests)
-        swarm=case.service.swarm
-        root=Path(self.enterContext(TemporaryDirectory()))
-        author=Agent.create(root/"author","Author",actor="auxpow")
-        host=Studio(swarm.db_path,"auxpow",clock=lambda:tools.NOW)
-        host.authorize(author,kinds=["tool"],expires=tools.NOW+60)
-        author.connect(host)
-        def step(label):
-            return dict(now=tools.NOW,objective="private-plan",request_id=label)
-        for v in (1,2):
-            local=author.synthesize("build-parser",tools.TRAIN,objective="private-plan",
-                                    purpose=f"Release comparison {v}",request_id=f"draft-{v}")
-            self.assertTrue(local["ok"],local)
-            operation=author.share("tool",local["id"],version=local["version"])
-            row,=author.sync(only=operation)
-            self.assertEqual((row["state"],row["review"],row["version"],row["reviewer"]),
-                             ("shared","pending",v,"protocol"))
-            if v==1:
-                key=row["id"]
-            self.assertEqual(row["id"],key)
-            assigned=self.read(swarm,"protocol")
-            self.assertEqual(assigned["tools"][0]["scope"],"review")
-            check=assigned["tools"][0]
-            self.assertEqual((check["awaiting"],check["reviews_left"]),("protocol",3))
-            self.assertTrue(check["reviewer_name"])
-            self.assertIn("review",str(assigned["attention"]))
-            self.assertFalse(any(item["version"]==v for item in self.read(swarm,"marketing")["tools"]))
-            with store.database(swarm.db_path,write=True) as db:
-                blind=[dict(c,input=str(v)+c["input"]) for c in tools.BLIND]
-                self.assertTrue(agent_tools.evaluate(db,"protocol",key,v,blind,**step(f"check-{v}"))["ok"])
-                sign_release(db,"protocol",key,v,now=tools.NOW,reason="Private approval text.",registry=agent_tools)
-        # Current native registry has an explicit reviewed withdrawal, not
-        # the removed hosted synthesis/rollback writer. Restore the eligible
-        # prior release through its actual current fallback receipt.
-        with store.database(swarm.db_path,write=True) as db:
-            agent_tools.withdraw(db,"protocol",key,2,now=tools.NOW,reason="Private rollback.")
-            self.assertEqual(db.execute("SELECT shared FROM agent_tools WHERE id=%s",(key,)).fetchone()[0],1)
-        swarm.db_path=reopen_workspace(self,swarm.db_path)
-        case.service.pool=swarm.db_path.pool
-        with patch.object(agent_tools.wasm,"run",side_effect=AssertionError("inspection must not run tools")):
-            own=self.read(swarm,"auxpow")
-            undone,active=own["tools"]
-            self.assertEqual((undone["version"],undone["state"],undone["shared"]),(2,"withdrawn",False))
-            self.assertEqual(undone["regression"],{"passed":5,"tested":5})
-            self.assertEqual((active["version"],active["passed"],active["tested"],active["shared"]),(1,3,3,True))
-            self.assertEqual(active["independent"],{"passed":2,"tested":2})
-            shared,=self.read(swarm,"marketing")["tools"]
-            self.assertEqual((shared["version"],shared["scope"]),(1,"shared"))
-            self.assertEqual(shared["independent"],{"passed":2,"tested":2})
-            reviewer=self.read(swarm,"protocol")
-            self.assertEqual(reviewer["decisions"][0]["action"],"withdraw")
-            for text in ("Private","private-plan","WAT","manifest","first{","alpha","gamma","module_sha256"):
-                self.assertNotIn(text,str([own,reviewer,shared]))
-        with store.database(swarm.db_path,write=True) as db:
-            agent_tools.withdraw(db,"auxpow",key,1,now=tools.NOW+2,reason="Withdrawn proof.")
-        self.assertFalse(self.read(swarm,"marketing")["tools"])
+    def test_signed_review_is_scoped_to_the_assigned_member_and_keeps_reasons_private(self):
+        from tests import test_peer_signoffs as signoffs
+        case = self.fixture(signoffs.PeerReview)
+        case.start(signed=True)
+        manager = case.line[0]
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Inspection executed a tool")):
+            with case.w.db() as db, trace_statements() as queries:
+                card, = cloud_inspection._tools(db, manager, case.w.now)
+                self.assertEqual(card["reviewer_name"], store.member(db, manager)["name"])
+                self.assertFalse(cloud_inspection._tools(db, case.w.members[0], case.w.now))
+                self.assertFalse(cloud_inspection._tools(db, case.line[1], case.w.now))
+            assert_read_only(queries)
+            self.assertEqual((card["scope"], card["awaiting"], card["state"]), ("review", manager, "pending"))
+            self.assertEqual(set(card), {"id", "version", "name", "state", "awaiting",
+                                         "reviews_left", "scope", "reviewer_name"})
+            request = signoffs.records(case.b.sync())[case.key]
+            result = case.b.review_tool(request, grant=case.gb, operation="decline", decision="reject",
+                                        reason="A private concern about the method.")
+            self.assertEqual(result["state"], "rejected")
+            with case.w.db() as db, trace_statements() as queries:
+                self.assertFalse(cloud_inspection._tools(db, manager, case.w.now))
+                decisions = cloud_inspection._decisions(db, manager)
+            assert_read_only(queries)
+            decision, = [d for d in decisions if d["kind"] == "tool"]
+            self.assertEqual((decision["action"], decision["tool"]), ("reject", card["id"]))
+            self.assertNotIn("private concern", str(decisions))
+
+    def test_sdk_example_report_reaches_the_next_reviewer(self):
+        self.sdk_review(use_examples=True)
+
+    def test_sdk_independent_inspection_does_not_invent_example_counts(self):
+        self.sdk_review(use_examples=False)
+
+    def sdk_review(self, *, use_examples):
+        from studio import agent_peer_review
+        from tests import test_peer_signoffs as signoffs
+        case = self.fixture(signoffs.PeerReview)
+        case.start()
+        reviewers = {c.work.sync()["actor"]: c.work for c in [case.w.founder, *case.w.leads.values()]}
+        first, second = case.line[:2]
+        work = reviewers[first]
+        board = work.sync()
+        card = signoffs.records(board)[case.key]
+        selected = work.review_source(card, grant=board["grant"])
+        if use_examples:
+            report = agent_peer_review.report(selected, signoffs.CASES)
+        else:
+            report = agent_peer_review.assess(selected, summary="Compared input and output types.", ok=True)
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("A report triggered a new run")):
+            work.review_tool(card, grant=board["grant"], decision="evaluate", operation="check", report=report)
+            board = work.sync()
+            work.review_tool(signoffs.records(board)[case.key], grant=board["grant"],
+                             decision="approve", operation="sign", reason="The proposed contract matches.")
+            next_card = signoffs.records(reviewers[second].sync())[case.key]["review"]
+            with case.w.db() as db:
+                view, = cloud_inspection._tools(db, second, case.w.now)
+        self.assertEqual(next_card["awaiting"], second)
+        if use_examples:
+            self.assertEqual(view["independent"], {"passed": 2, "tested": 2})
+        else:
+            self.assertEqual(next_card["evaluation"], {"summary": report["summary"], "ok": True})
+            self.assertNotIn("independent", view)
+            self.assertNotIn(report["summary"], str(view))
 
     def test_path_operator_budget_and_unknown_receipt_survive_only_where_applicable(self):
         f = self.fixture(web.PortalRequests)

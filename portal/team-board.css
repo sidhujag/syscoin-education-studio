@@ -10,7 +10,11 @@
 .team-overview #logout{white-space:nowrap;flex:none}
 .team-overview #nav{min-width:0;max-width:100%;flex:0 1 auto;flex-wrap:wrap}
 .team-overview #nav:has(.apps-nav){overflow:visible}
-.team-overview #nav .apps-nav:has(.apps-pin){display:flex;overflow-x:auto;scrollbar-width:thin;flex:0 1 auto;max-width:100%;gap:3px}
+.team-overview #nav .apps-nav:has(.apps-pin){
+  display:flex;overflow-x:auto;scrollbar-width:thin;flex:0 1 auto;max-width:100%;gap:3px;
+  /* Leave room to round the last pin's fractional edge out to a whole scroll position. */
+  padding-inline-end:1px;
+}
 .team-overview nav{gap:4px}
 .team-overview #nav button{scroll-margin-block:5px}
 .team-overview :is(nav button,#logout){padding:7px 12px;min-height:36px}
@@ -84,8 +88,28 @@
 }
 #team-board{border-top:1px solid var(--hair);padding-top:14px}
 #team-all{display:flex;align-items:center;gap:4px 12px;border-top:1px solid var(--hair);margin-top:16px;padding-top:10px;flex-wrap:wrap}
-#team-all #workspace-work{display:flex;align-items:center;gap:6px;border:0;color:var(--mint);font-weight:500;white-space:normal}
-#team-all #workspace-work::before{content:"";flex:none;width:13px;height:10px;background:repeating-linear-gradient(var(--mint) 0 1px,transparent 1px 4px);opacity:.9}
+.team-operating #workspace-work{display:flex;align-items:center;gap:4px;border:0;color:var(--mint);font-size:13px;font-weight:500;white-space:normal;padding:6px 4px;min-height:40px;text-align:start;line-height:1.2}
+#directory.team-operating .roster-toolbar:has(>#workspace-work){
+  display:grid;grid-area:2/1;grid-template-columns:minmax(0,1fr) auto;align-items:end;column-gap:4px;min-width:0
+}
+#directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{grid-area:auto;min-width:0}
+@media(max-width:760px){
+  #directory.team-operating .roster-toolbar:has(>#workspace-work){flex:1 1 100%;width:100%}
+}
+@media(max-width:500px){
+  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{column-gap:8px}
+  .team-operating .roster-toolbar #workspace-work{max-width:8em}
+}
+@media(max-width:369px){
+  /* Keep the decision count and all four destinations on one line on
+     small phones. The roster size stays in the People accessible name. */
+  #directory.team-operating .roster-toolbar:has(>#workspace-work) #team-size{
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)
+  }
+  .team-operating .roster-toolbar #workspace-work{padding-inline:0}
+  .team-operating .roster-toolbar #workspace-work::before{display:none}
+}
+.team-operating #workspace-work::before{content:"";flex:none;width:13px;height:10px;background:repeating-linear-gradient(var(--mint) 0 1px,transparent 1px 4px);opacity:.9}
 #team-all .quiet{font-size:13px;padding:6px 4px;min-height:40px}
 #team-all #board-times{margin-inline-start:auto;color:var(--muted);font-size:12px;order:2}
 #team-all:has(#board-times[hidden]) #team-sharing{margin-inline-start:auto}
@@ -94,6 +118,62 @@
 html:has(#team-board:focus-within){overflow-anchor:none}
 #board-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 0 16px}
 #board-status p,.board-retry{color:#ffcb7e}
+/* One compact catalog on Team. Review and adoption use the same row. */
+#board-tools:empty{display:none}
+#board-tools button{scroll-margin-block:8px}
+#board-tools{flex-basis:100%;min-width:0;container:catalog / inline-size}
+.team-tools{margin-bottom:10px;border-bottom:1px solid var(--hair)}
+.tools-summary{display:flex;align-items:center;gap:0 8px;flex-wrap:wrap}
+.tools-summary h2,.tool-main h3{font:600 14px/1.4 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.015em}
+.tools-summary h2{margin:0 8px 0 0}
+#board-tools .quiet{min-height:44px;min-width:44px;max-width:100%;padding:6px 8px;font-size:13px;color:var(--mint)}
+#board-tools .tool-toggle{display:flex;align-items:center;gap:4px;border:0;background:none}
+#board-tools .tool-toggle:is(:hover,[aria-expanded=true]),#board-tools .tool-open:hover{background:var(--surface)}
+#board-tools .tool-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
+#board-tools .tool-toggle svg{width:14px;height:14px}
+.tool-preview{margin-inline-start:auto;min-width:0;max-width:50%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tool-preview,.tool-author,.tool-main h3 span,.tool-facts,.tools-note{font-size:13px;line-height:1.45;color:var(--muted)}
+.tool-list .lane-items{display:block}
+.board-tool{
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 9em;align-items:center;gap:6px 20px;
+  border-top:1px solid var(--hair);padding:12px 0;overflow-wrap:anywhere;
+}
+.tool-main,.tool-facts{min-width:0;display:grid;gap:3px}
+.tool-main h3{margin:0}
+.tool-main h3 span{font-weight:400;letter-spacing:0;margin-inline-start:.5em;white-space:nowrap}
+.tool-author .avatar{display:inline-grid;vertical-align:middle;margin-inline-end:6px;font-size:11px}
+.tool-facts strong{font-weight:500;font-size:14px;color:var(--fg)}
+.tool-disputed{color:#ffcb7e}
+#board-tools .tool-open{justify-self:end}
+.tools-empty{color:var(--fg);font-size:14px;font-weight:500;margin-top:6px}
+.tools-note{max-width:90ch;margin:4px 0 14px}
+@container catalog (max-width:48em){
+  .tool-preview{display:none}
+  .board-tool{grid-template-columns:minmax(0,1fr) auto;column-gap:12px}
+  .tool-facts{grid-column:1}
+  #board-tools .tool-open{grid-area:1/2/3/3}
+}
+@container catalog (max-width:28em){
+  .tools-summary{gap:0 4px;justify-content:space-between}
+  .tools-summary h2{font-size:13px;margin:0}
+  #board-tools .tool-toggle{padding-inline:2px;gap:1px}
+  .board-tool{grid-template-columns:minmax(0,1fr);padding-bottom:6px}
+  #board-tools .tool-open{grid-area:auto;justify-self:start;padding-inline:0}
+}
+@container catalog (max-width:21em){
+  /* Retain full touch targets and labels at phone widths. */
+  #board-tools .tool-toggle svg{display:none}
+  #board-tools .tool-toggle{text-decoration:underline;text-underline-offset:4px}
+}
+@media(forced-colors:active){
+  /* Keep the expansion marker inside the control and reserve the outline for focus. */
+  #board-tools .tool-toggle[aria-expanded=true]{position:relative}
+  #board-tools .tool-toggle[aria-expanded=true]::after{
+    content:"";position:absolute;inset:3px;border:1px solid ButtonText;border-radius:inherit;pointer-events:none;
+  }
+  #board-tools .tool-toggle:focus-visible{outline:2px solid Highlight;outline-offset:2px}
+}
+
 #board-status .board-retry{border-color:var(--hair)}
 .empty-board{grid-column:1/-1;padding:24px 0;max-width:55ch}
 .empty-board p{margin-top:4px}
@@ -159,7 +239,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 .team-owner bdi{display:-webkit-inline-box;max-width:100%;vertical-align:top}
 .team-faces{flex:none}
 .team-faces .avatar,.team-faces>svg{height:24px;width:24px;border:1px solid var(--surface);font-size:10px}
-.team-owner .avatar{width:max-content;min-width:max(24px,1.5em);height:auto;aspect-ratio:1;white-space:nowrap;line-height:1.4}
+.tool-author .avatar,.team-owner .avatar{width:max-content;min-width:max(24px,1.5em);height:auto;aspect-ratio:1;white-space:nowrap;line-height:1.4}
 .team-faces :is(.avatar,svg)+.avatar{margin-inline-start:-7px}
 .team-faces:has(.avatar:not([data-portrait])) .avatar+.avatar{margin-inline-start:2px}
 #team-board .team-faces>svg{width:24px;height:24px;padding:3px;border-radius:50%;border:1px dashed var(--muted);color:var(--muted)}
@@ -347,7 +427,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
   #team-board:has(#board-questions:not(:empty)){
     display:flex;flex-wrap:wrap;gap:12px;
     #board-status{flex-basis:100%}
-    #board-lanes>.team-lane:not([data-lane=attention]){order:1;flex-basis:100%}
+    #board-lanes>.team-lane:not([data-lane=attention]){flex-basis:100%}
     #board-questions{flex:1 1 0;min-width:min-content;max-width:100%}
     #board-lanes{display:contents}
     #board-lanes>.team-lane[data-lane=attention]{flex:1.12 1 0;min-width:min(52%,20em)}
@@ -488,7 +568,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
   .team-overview .brand{height:max-content}
   .team-overview :is(.brand,#nav){z-index:0}
   .team-operating :is(#team-working,#ask-aster),
-  #directory.team-operating .roster-mode button,#team-all .quiet,.lane-pages button.quiet,.board-retry{min-width:44px;min-height:44px}
+  #directory.team-operating .roster-mode button,#team-all .quiet,.team-operating #workspace-work,.lane-pages button.quiet,.board-retry{min-width:44px;min-height:44px}
   /* Leave room for touch rounding between adjacent controls, even when the tabs wrap. */
   #directory.team-operating,#directory.team-operating .roster-mode{row-gap:2px}
   #workspace>#work-paused{display:flex;align-items:center;gap:8px}

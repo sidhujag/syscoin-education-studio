@@ -603,7 +603,7 @@ def post(db, now, data, *, actor="owner", question=None, opening=False, answer=F
          directory_text=None, passive=False):
     group = _access(db,actor,data)
     from . import org_agent_chat, org_groups
-    if org_agent_chat.native(db,group["id"]) and org_groups.groups(db,now,[group["id"]])[group["id"]]["archived"]:
+    if org_agent_chat.native(db,group["id"]) and org_groups.native_archive(db,group["id"])["archived"]:
         raise store.Conflict("Restore the channel before posting.")
     if not _recipients(db, group["id"]):
         raise store.Conflict("Invite someone or add an agent before posting.")
@@ -758,15 +758,6 @@ def prepare(db, who, context, *, now, reader=False, media=None, include_history=
         context["group_chats"] = chats
     from . import org_groups
     org_groups.attach(db,now,who,context)
-
-
-def current(db, context):
-    # Never start a turn for a removed recipient or let a reply prepared for
-    # an older group appear under a different membership.
-    return all(db.execute("""SELECT 1 FROM org_chat_members c JOIN org_chat_groups g
-                    ON g.id=c.group_id WHERE g.id=%s AND c.member_id=%s AND g.revision=%s""",
-                    (group["id"],context["you"]["id"],group["revision"])).fetchone()
-               for group in context.get("group_chats",()))
 
 
 def mark_received(db, actor, context):

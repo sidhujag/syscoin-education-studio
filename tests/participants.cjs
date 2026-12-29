@@ -127,7 +127,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
       if(f.lost){f.lost=false;throw Error("Receipt lost");}
       return receipt;
     };
-    window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null});
+    window.home=participantHome({root:document.querySelector("#participant-home"),api,session:()=>signedIn?fixture.auth:null,apps:()=>fixture.apps});
     await home.refresh();
   },passiveDirectory);
   return page;
@@ -2786,6 +2786,29 @@ test("Participant mentions · apostrophe variants keep the selected identity and
   assert.deepEqual(await posts(),[["kai"]]);
 });
 
+for(const [width,name,spelling,lost] of [[320,"Dára","Da\u0301ra",true],[1180,"Da\u0301ra","Dára",false]])
+test("Participant mentions · completing an accented name preserves the following text at "+width,async t=>{
+  const p=await mount(t,width),draft=typed(p,"Message #Release planning");
+  await p.evaluate(async({name,lost})=>{
+    fixture.info.members[0].name="Dara";fixture.info.members[1].name=name;
+    fixture.lost=lost;fixture.info.channels[0].revision++;await home.refresh();
+  },{name,lost});
+  const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  await draft.fill(spelling.slice(1)+", please review.");await draft.press(lineStartKey);
+  await p.keyboard.type("@D");await draft.press("ArrowDown");await draft.press("Tab");
+  const body="@"+name+", please review.";
+  assert.equal(await draft.inputValue(),body);
+  assert.equal(await draft.evaluate(el=>el.selectionStart),1+name.length);
+  assert.deepEqual(await posts(),[]);
+  await button(p,"Send message").click();
+  if(lost)await button(p,"Retry same message").click();
+  await p.waitForFunction(()=>!home.hasDraft());
+  const [sent]=await posts();
+  assert.equal(sent.body,body);assert.deepEqual(sent.mentions,["kai"]);
+  assert.deepEqual(await posts(),lost?[sent,sent]:[sent]);
+  assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+});
+
 test("Participant mentions · an authored name cannot occupy another recipient’s suffix",async t=>{
   const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
   await p.evaluate(async()=>{
@@ -5156,3 +5179,153 @@ for(const width of [320,1180])for(const state of ["refused","unknown-conflict","
       assert.equal(result.posts[2].body,message);
     }
   });
+
+// The desktop directory can own keyboard focus when the compact drawer
+// takes over. Keep the exact working filter, choice and reader intent.
+for(const [width,mode] of [[320,"search"],[568,"search"],[320,"result"],[568,"result"],[320,"main"],[320,"same detail"],[320,"reader"]])
+test("Public task directory · compact rotation preserves "+mode+" at "+width,async t=>{
+  const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+  const title="Review accessible wetland maps",key=mode==="reader"?"peer:20":"peer:11";
+  await p.evaluate(({mode,title})=>{
+    fixture.info.tasks=mode==="reader"?Array.from({length:20},(_,i)=>({key:"peer:"+(i+1),title:"Review public map "+(i+1),state:"working",workers:[],links:[]})):
+      [{key:"peer:11",title,state:"working",workers:[],links:[]},{key:"peer:12",title:"Compare seedling survival notes",state:"open",workers:[],links:[]}];
+    return home.refresh();
+  },{mode,title});
+  await p.evaluate(()=>fixture.calls.length=0);
+  const main=p.locator('.ph-main [data-anchor="task:'+key+'"]'),row=p.locator('.ph-list [data-anchor="task:'+key+'"]'),search=p.locator(".ph-search input");
+  if(mode==="same detail"){
+    await main.click();await p.locator(".ph-side .ph-title").waitFor();
+  }
+  if(mode==="main")await main.focus();
+  else{
+    await search.fill("accepted");await row.waitFor();
+    if(mode==="reader"){
+      await row.focus();const list=p.locator(".ph-list"),initial=await list.evaluate(e=>e.scrollTop),r=await list.boundingBox();
+      assert.ok(initial>100);await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-initial-200);
+      await p.waitForFunction(()=>document.querySelector(".ph-list").scrollTop===0);
+    }else if(mode!=="search"){
+      await search.focus();await p.keyboard.press("Tab");
+    }
+  }
+  const target=mode==="main"?main:mode==="search"?search:row,prior=await target.elementHandle();
+  assert.ok(await prior.evaluate(el=>el===document.activeElement));
+  await p.setViewportSize({width,height:300});
+  await p.waitForFunction(w=>innerWidth===w&&matchMedia("(max-width:750px)").matches,width);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const placement=await prior.evaluate(el=>{
+    const sidebar=document.querySelector(".ph-sidebar"),list=document.querySelector(".ph-list"),r=el.getBoundingClientRect();
+    return {same:el.isConnected&&el===document.activeElement,drawer:!sidebar.hidden&&sidebar.getClientRects().length>0,
+      query:document.querySelector(".ph-search input").value,listScroll:list.scrollTop,top:r.top,height:innerHeight};
+  });
+  assert.ok(placement.same&&placement.drawer===(mode!=="main"),JSON.stringify(placement));
+  if(mode!=="main")assert.equal(placement.query,"accepted");
+  if(mode==="reader")assert.ok(placement.listScroll===0&&placement.top>placement.height,JSON.stringify(placement));
+  else if(mode!=="main"){
+    if(mode==="search")await p.keyboard.press("Tab");
+    assert.ok(await row.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");const detail=p.locator(".ph-side"),back=detail.getByRole("button",{name:"Back",exact:true});
+    await detail.locator(".ph-title").waitFor();assert.equal(await detail.locator(".ph-title").innerText(),title);
+    assert.ok(await back.evaluate(el=>el===document.activeElement));assert.ok(await p.locator(".ph-sidebar").isHidden());
+    await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"}); // exactly one Back, even when reselecting an already open task
+  }
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[]); // local filter and detail navigation only
+});
+
+// A rotated directory may cover an already-open detail; dismiss it to the
+// visible detail's Back control, not the now-hidden workspace heading.
+for(const width of [320,568])for(const action of ["button","escape"])
+test("Public task directory · dismiss rotated drawer with existing detail "+width+" "+action,async t=>{
+  const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+  const title="Review accessible wetland maps";
+  await p.evaluate(title=>{
+    fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]}];
+    return home.refresh();
+  },title);
+  const main=p.locator('.ph-main [data-anchor="task:peer:11"]'),detail=p.locator(".ph-side");
+  await main.click();await detail.locator(".ph-title").waitFor();
+  const heading=await detail.locator(".ph-title").elementHandle();
+  const search=p.locator(".ph-search input");await search.focus();
+  assert.equal(await search.inputValue(),"");
+  // Escape on the desktop directory must not move to the open detail.
+  await p.keyboard.press("Escape");
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await heading.evaluate(el=>el.isConnected));
+  await p.evaluate(()=>fixture.calls.length=0);
+  await p.setViewportSize({width,height:300});
+  await p.waitForFunction(w=>innerWidth===w&&matchMedia("(max-width:750px)").matches,width);
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await p.locator(".ph-sidebar").isVisible());
+  await search.fill("accepted");await p.keyboard.press("Escape");
+  // Native search Escape may clear the text, but must not dismiss the drawer.
+  assert.ok(await search.evaluate(el=>el===document.activeElement));
+  assert.ok(await p.locator(".ph-sidebar").isVisible());
+  await search.fill("");
+  if(action==="escape")await p.keyboard.press("Escape");
+  else await p.getByRole("button",{name:"Back to workspace",exact:true}).press("Enter");
+  await p.locator(".ph-sidebar").waitFor({state:"hidden"});
+  const back=detail.getByRole("button",{name:"Back",exact:true});
+  assert.equal(await detail.locator(".ph-title").innerText(),title);
+  assert.ok(await heading.evaluate(el=>el.isConnected));
+  assert.ok(await back.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
+for(const width of [320,568])test("Public task directory · guard a draft on compact reselect "+width,async t=>{
+  const p=await mount(t,1180,undefined,{passiveDirectory:true});
+  const side=p.locator(".ph-side"),drawer=p.locator(".ph-sidebar"),search=drawer.locator("input");
+  await p.locator(".ph-main .ph-task").click();
+  const title=await side.locator(".ph-title").elementHandle();
+  await p.evaluate(()=>{
+    // Public task details are read-only. Model a dirty Apps field at the
+    // pane boundary to distinguish dismissal from an actual replacement.
+    const input=document.createElement("input");
+    input.setAttribute("aria-label","Private draft");
+    document.querySelector(".ph-side .ph-content").append(input);
+    fixture.leaves=0;
+    fixture.apps={leave(replacing){
+      if(replacing.contains(input)&&input.value){
+        ++fixture.leaves;
+        if(!fixture.discard)return false;
+        input.value="";
+      }
+    }};
+    fixture.calls.length=0;
+  });
+  const draft=side.getByLabel("Private draft"),back=button(side,"Back");
+  await draft.fill("Check Monday");
+  async function rotate(query){
+    await search.fill(query);
+    await drawer.locator(".ph-list button").focus();
+    await p.setViewportSize({width,height:300});
+    await side.waitFor({state:"hidden"});
+    assert.ok(await drawer.isVisible());
+    await p.keyboard.press("Enter");
+  }
+  await rotate("public educational notes");
+  assert.equal(await p.evaluate(()=>fixture.leaves),0);
+  assert.ok(await title.evaluate(el=>el.isConnected));
+  assert.ok(await back.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.inputValue(),"Check Monday");
+  await p.setViewportSize({width:1180,height:760});
+  await drawer.waitFor();
+  await rotate("Ana Cruz");
+  assert.equal(await p.evaluate(()=>fixture.leaves),1);
+  assert.ok(await drawer.isVisible());
+  assert.equal(await draft.inputValue(),"Check Monday");
+  await p.evaluate(()=>fixture.discard=true);
+  await p.keyboard.press("Enter");
+  await side.getByRole("heading",{name:"Ana Cruz"}).waitFor();
+  assert.equal(await p.evaluate(()=>fixture.leaves),2);
+  await back.press("Enter");
+  assert.ok(await title.evaluate(el=>el.isConnected));
+  assert.equal(await draft.inputValue(),"");
+  await back.press("Enter");
+  await side.waitFor({state:"hidden"});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});

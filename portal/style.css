@@ -51,7 +51,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 #running.on::before,.time.active::before{box-shadow:0 0 11px currentColor}
 .intro{align-items:end;margin-bottom:34px}
 .workspace-heading{justify-content:flex-start;flex-wrap:wrap;gap:8px}
-#team-all button,#workspace-work,#work-back,#work-archive :is(summary,button){scroll-margin-block:8px}
+#team-all button,#workspace-work,#work-back{scroll-margin-block:8px}
 #workspace-work{white-space:nowrap}
 #workspace-work:not([aria-current]){border-color:#3c554c;color:var(--fg)}
 .workspace-goal{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,max-content);align-items:baseline;justify-content:space-between;gap:12px;margin:0 0 14px;padding:0 2px;font-size:14px;line-height:1.45;container:goal-summary / inline-size}
@@ -93,6 +93,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  #nav button[aria-current="page"],
  .roster-mode button[aria-pressed=true],
  .task-filter button[aria-pressed=true],
+ #chat-filter button[aria-pressed=true],
  :is(#participant-home,.ap-panel) .ap-btn.ap-segment[aria-pressed=true],
  #knowledge-filters button[aria-pressed=true],
  .ap-member-option[aria-selected=true]>*,
@@ -122,7 +123,11 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-archive :is(summary,button){min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
+ #copy-calendar-tag{min-width:44px;min-height:44px}
+ /* Reuse the existing closed disclosure spacing as part of its native target. */
+ #work-tools>details[data-work-tool]:not([open]){padding-block:0}
+ #work-tools>details[data-work-tool]:not([open])>summary{padding-block:13px}
  .workspace-goal{align-items:center}
  .workspace-goal a{display:inline-flex;align-items:center}
 }
@@ -180,15 +185,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 #briefing h2{margin-bottom:22px}
 #briefing .copy{min-width:0;gap:6px}
 #briefing .copy small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-#job details{margin:10px 0}
-#job summary{cursor:pointer;color:var(--mint);padding:12px 0}
 #audience{container:audience / inline-size;position:relative;z-index:1;margin:12px 0;flex:none;min-height:44px;padding-block:0;line-height:normal}
 .time{color:#94b2a6;margin-top:7px;font-size:12px;line-height:18px}
-.avatar{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font-size:14px;font-weight:600;letter-spacing:-.04em;flex:none;background:color-mix(in srgb,var(--tint,var(--mint)) 12%,#11241b);color:var(--tint,var(--mint));border:1px solid color-mix(in srgb,currentColor 35%,transparent)}
-[data-sector=engineering]{--tint:#9eccff}
-[data-sector=marketing]{--tint:#ffba9e}
-[data-sector=community]{--tint:#f0d58c}
-[data-sector=developers]{--tint:#cbbcff}
+.avatar{display:grid;place-items:center;width:42px;height:42px;border-radius:50%;font-size:14px;font-weight:600;letter-spacing:-.04em;flex:none;background:color-mix(in srgb,var(--mint) 12%,#11241b);color:var(--mint);border:1px solid color-mix(in srgb,currentColor 35%,transparent)}
 .line{margin:42px 0 15px}
 .search{width:min(50%,280px)}
 .search input{border-radius:24px}
@@ -227,15 +226,8 @@ form>label,#routes label{display:block;margin:19px 0 6px}
 .scope dt:first-child{margin-top:0}
 .scope dt{margin-top:14px;font-weight:600}
 .scope dd{margin:2px 0;color:var(--muted)}
-.pin,#job pre{font:13px/1.5 var(--mono);overflow-wrap:anywhere}
-#engineering-board:not([hidden])+#setup{margin-top:20px}
-#setup summary{cursor:pointer;color:var(--mint)}
-#engineering .buttons,#job .buttons{flex-wrap:wrap;margin-top:15px}
-#job{width:min(95vw,820px)}
-#job-content p{white-space:pre-wrap;margin:12px 0}
-#job-alert:empty,.pin:empty{display:none}
-#job pre{max-height:35vh;overflow:auto;background:var(--bg);padding:12px;border-radius:8px}
-#job-list button{text-align:left;width:100%;display:grid;gap:4px;margin-bottom:10px}
+.pin{font:13px/1.5 var(--mono);overflow-wrap:anywhere}
+.pin:empty{display:none}
 .consent{align-items:flex-start;color:var(--muted);font-size:14px;margin-bottom:20px}
 .pill{padding:5px 10px;border:1px solid #375244;border-radius:24px;white-space:nowrap;font-size:10px}
 .alert,#alert{background:#2c392a;color:#e5edce;padding:16px;border-radius:10px;margin-bottom:20px}
@@ -275,8 +267,14 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
 #shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
 #work-team-actions{flex-wrap:wrap}
+#service-health>.row{flex-wrap:wrap}
 #service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}
 @media(max-width:760px){#service-health>.scope{grid-template-columns:1fr}}
+/* Preserve whole words at enlarged text sizes, but bound individual long tokens to the row. */
+@media(width > 760px){
+ #service-health>.scope{display:flex;flex-wrap:wrap}
+ #service-health>.scope>div{flex:1 1 0;min-width:auto;max-width:100%;overflow-wrap:break-word}
+}
 #shared-work h3{margin-bottom:12px}
 #shared-work{margin:0;padding:0}
 #shared-work label{margin-top:0;font-weight:600}
@@ -334,7 +332,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #project-accounts p:empty{display:none}
 #project-accounts details{margin-top:16px}
 #project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
-#compute #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
+#resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
 #resource-body>div{min-width:0}
@@ -385,6 +383,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .gate{text-align:center;width:min(495px,93vw);background:#12221ef5;box-shadow:0 20px 100px #02070570}
 .gate h1{font-size:clamp(36px,5vw,48px);margin:35px 0 12px}
 .gate .brand,#google{display:flex;justify-content:center}
+/* Keep brand words intact at enlarged type, borrowing at most the existing
+   22px panel padding only when the brand font grows beyond 40px. */
+.gate .brand{flex-wrap:wrap;margin-inline:clamp(-22px,calc(40px - 1em),0px)}
 #google{margin:30px auto 8px;min-height:44px}
 #feedback{font-size:14px;color:var(--muted)}
 #retry{margin-top:12px}
@@ -399,8 +400,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .search{width:100%}
 main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #workspace:has(>:is(#team,#activity):not([hidden]))>.intro{gap:6px;align-items:stretch;margin-bottom:10px}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size}
-#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats{justify-content:flex-start;gap:18px;container:workspace-stats / inline-size;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:flex;align-items:baseline;gap:7px;padding-left:8px;flex-wrap:wrap}
+#workspace:has(>:is(#team,#activity):not([hidden])) .stats span{overflow-wrap:break-word}
 /* Keep the next inline statistic fixed when the initial dash becomes a count. */
 #workspace:has(>:is(#team,#activity):not([hidden])) .stats strong{font-size:22px;min-inline-size:3ch}
 #workspace:has(>:is(#team,#activity):not([hidden])) h1#heading{font-size:36px}
@@ -410,10 +412,11 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #directory .team-chat{margin-bottom:6px}
 #directory .map{padding:10px}
 }
-/* Enlarged text in a compact header needs the label's column rather than
-   the remaining sliver beside its reserved count. Keep two statistics. */
+/* Keep equal columns where whole labels fit; allow another row when
+   enlarged reading text needs more space beside its reserved count. */
 @container workspace-stats (max-width:14em){
- #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats div{display:grid;flex:1 1 0;align-self:stretch;align-items:start;grid-template-rows:1fr auto;gap:4px;min-width:min-content}
+ #workspace:has(>:is(#team,#activity):not([hidden])) .stats span{min-width:min-content}
 }
 /* Preserve reading styles for static notes without loading private reflections in Chats. */
 .learning{margin:.6rem 0 1rem}
@@ -465,9 +468,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
+@media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 #inbox-hint{flex:1 1 200px}
-#inbox-notify{white-space:nowrap;flex:none}
+#inbox-notify{white-space:normal;flex:none;max-width:100%;overflow-wrap:anywhere}
 #chat-inbox .row{flex-wrap:wrap}
 #organize{border-top:1px solid var(--hair);margin-top:20px;padding-top:14px}
 #organize summary{cursor:pointer;font-size:14px}
@@ -531,13 +535,6 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #inspection-report p{margin:0 0 9px}
 #inspection-report .inspection-note{color:#eccb85}
 #inspection-report strong{color:var(--fg);font-size:14px}
-#profile-standing .repair-link{display:block;min-height:44px;width:100%;margin-top:8px;text-align:left;color:var(--mint)}
-.repair-result{display:grid;grid-template-columns:auto minmax(0,1fr);gap:3px 14px;padding-block:12px;border-bottom:1px solid var(--hair)}
-.repair-result :is(strong,.derived){grid-column:1/-1}
-.repair-result code{overflow-wrap:anywhere;font-size:13px}
-.repair-cases{display:grid;gap:10px}
-.repair-cases .learn-fields{align-items:end}
-@media(max-width:450px){.repair-cases .learn-fields{grid-template-columns:1fr}}
 .preference-fields{display:grid;grid-template-columns:1.35fr 1fr;gap:7px}
 .preference-fields select{display:block;margin-top:4px;padding:8px 3px;min-height:40px}
 #recall-hint{display:block;margin:7px 0}
@@ -631,7 +628,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #edit-versions p{color:var(--fg);font-size:16px;white-space:pre-wrap;unicode-bidi:plaintext;margin-top:4px}
 #edit-versions small{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 12px}
 #edit-versions strong{color:var(--mint)}
-#message-history>.row{margin-bottom:10px;flex-wrap:nowrap}
+#message-history>.row{margin-bottom:10px;flex-wrap:wrap}
+:is(#message-history,#preview-details)>.row>.icon{min-width:max(44px,1em);min-height:max(44px,1em);margin-inline-start:auto}
 #versions-close{flex:none;font-size:24px}
 @media(max-height:390px){
  dialog.message-dialog{padding:12px 16px}
@@ -1073,7 +1071,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #attachments{padding:3px 8px}
 #attachments small{font-size:11px}
 #file-count{display:none}
-#preview-details .row{flex-wrap:nowrap;justify-content:space-between}
+#preview-details .row{flex-wrap:wrap;justify-content:space-between}
 #preview-details p{margin:6px 0;line-height:1.45}
 .thumb{position:relative;display:block}
 .thumb span{position:absolute;inset:auto auto 2px 2px;font-size:10px;line-height:1;pointer-events:none;text-shadow:0 1px 2px #000}
@@ -1244,6 +1242,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peer-records .peer-text{unicode-bidi:plaintext}
 .peer-contact{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 @media(any-pointer:coarse){.peer-contact{min-height:44px}}
+@media(any-pointer:coarse){.learn-pages>button{min-width:44px;min-height:44px}}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}
@@ -1286,7 +1285,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .review-editor .review-body{padding:var(--inset);min-height:min(120px,40dvh);overflow:auto;overscroll-behavior:auto;scroll-padding:8px}
 .review-editor form>.buttons{flex:none;margin:0;border-top:1px solid var(--hair);padding:12px var(--inset)}
 .review-editor .learn-message{flex:none;margin:0;padding:8px var(--inset);font-size:14px}
-.repair-review .learn-message:focus-visible{outline-offset:-2px}
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}
 .review-body>p,.review-body>small{display:block;margin:8px 0}
@@ -1300,7 +1298,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 .research-editor .research-evidence,#research-scopes .research-evidence,.initiative .research-evidence{color:var(--fg)}
 .research-hold{color:#ffccac}
-.learn-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+/* Keep at most two compact fields per row; enlarged numeric limits need
+   room for their whole value rather than an invisible decimal suffix. */
+.learn-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.5em,calc((100% - 12px)/2))),1fr));gap:12px}
+/* Let the insets yield to ten digit widths in a compact pair. */
+.learn-fields input:is([type=number],[inputmode=decimal]){padding-inline:clamp(6px,50% - 5ch,15px)}
 @media(max-width:520px){
   .learn-facts{display:block}
   .learn-facts dt{font-size:13px;margin-top:9px}
@@ -1496,7 +1498,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #team-task :is(.task-refresh,.task-contact) svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
 #team-task .task-contact{display:inline-flex;align-items:center;gap:8px;text-decoration:none;text-align:start}
 #team-task .task-context+.task-title{margin-top:4px}
-#team-task .task-report time{white-space:nowrap}
+#team-task .task-report time{white-space:normal;overflow-wrap:anywhere}
 #team-task .task-contact:hover bdi{text-decoration:underline}
 #team-task .task-facts{font-size:14px}
 #team-task .task-responsible{margin:0}
@@ -1667,6 +1669,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-start>.row{border-bottom:1px solid var(--hair);padding:14px 22px}
 #rail-start h3{flex:1;font-size:19px}
 #rail-start #rail-close{min-height:max(44px,1.4em)}
+@media(any-pointer:coarse){#rail-start #rail-back{min-width:44px;min-height:max(44px,1.4em)}}
 #rail-start #rail-board{flex:1;overflow:auto;padding:18px clamp(16px,3vw,40px);scrollbar-width:thin}
 #rail-board .task-card{background:#172d25;border-color:#355346;padding:18px;gap:12px}
 #rail-board .task-card:hover{background:#203b31;border-color:#618e78}
@@ -1708,9 +1711,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
-.rail-face[data-hue="1"]{background:#473553;color:#e8c6ff}
-.rail-face[data-hue="2"]{background:#504024;color:#ffdc99}
-.rail-face[data-hue="3"]{background:#233f51;color:#add8ff}
+:is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
+:is(.rail-face,.avatar)[data-hue="2"]{background:#504024;color:#ffdc99}
+:is(.rail-face,.avatar)[data-hue="3"]{background:#233f51;color:#add8ff}
 .rail-label{margin-top:16px;min-height:34px}
 .rail-label h3{flex:1;font-weight:550;color:#a2b4ac;font-size:12px;letter-spacing:normal}
 .rail-label h3 button{display:flex;align-items:center;gap:10px;width:100%;min-height:34px;
@@ -1724,6 +1727,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-pages button,#rail-retry,#rail-contacts,#rail-expand,.rail-empty{font-size:13px;color:#a2b4ac;padding:6px 12px}
 #rail-notice:empty,#rail-outcome:empty{display:none}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
+/* A short fixed reconnecting notice belongs to the outer rail scroll. */
+#rail-stale{flex:none;max-height:none}
 #rail-outcome{color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}
@@ -2342,6 +2347,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* With the keyboard up, keep the conversation and return path together.
    The usual tools open on demand without moving the draft. */
 #thread-context,#side-close .thread-back{display:none}
+/* The compact thread Back arrow follows the logical navigation edge. */
+#side-close:dir(rtl) .thread-back{transform:scaleX(-1);transform-origin:center;transform-box:view-box}
 .chat-options,#chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
 /* A second header would crowd out the reader beside a reply and its status. */
@@ -2717,6 +2724,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
+@media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}
@@ -2751,6 +2759,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 }
 @media(any-pointer:coarse){
  #chat-rail :is(.rail-link,#rail-shortcuts button,#rail-expand,#rail-contacts,#rail-pages button,#rail-retry,#rail-home,#rail-search,.rail-label button){min-height:44px}
+ #detail #rail-new{min-width:44px}
 }
 
 #work-tools #open-inbox{min-width:min(7rem,100%)}

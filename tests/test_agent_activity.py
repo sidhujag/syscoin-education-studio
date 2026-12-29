@@ -232,7 +232,7 @@ class Reference(TestCase):
         p = self.team = setup_fixture(self,fixture.Placement())
         self.fleet = agent_cloud.Fleet(None,None)
         self.fleet.slot = lambda _:p.agent.path
-        track_activity_reporters(self,owns=lambda agent:agent.path==p.agent.path)
+        self.activity = track_activity_reporters(self,owns=lambda agent:agent.path==p.agent.path)
 
     def test_real_model_dispatch_then_idle_no_model_on_idle(self):
         p=self.team
@@ -344,12 +344,15 @@ class Reference(TestCase):
             def observe(state, expected, decision=None):
                 with p.agent.store(write=True) as db:
                     db.execute("DELETE FROM checkpoints WHERE goal=?", (goal,))
-                    db.execute("UPDATE goals SET state=?,step=? WHERE id=?",
-                               (state,int(decision is not None),goal))
+                    reason = "No action" if decision else ""
+                    db.execute("UPDATE goals SET state=?,step=?,reason=? WHERE id=?",
+                               (state,int(decision is not None),reason,goal))
                     if decision:
+                        outcome = dict(goal=goal, action=decision, state=state, text=reason)
                         db.execute("INSERT INTO checkpoints VALUES(?,0,'decision',?,'{}',?)",
-                                   (goal,'{"action":"'+decision+'"}',p.now))
+                                   (goal,json.dumps(outcome),p.now))
                 agent_activity.begin(p.agent,p.exchange).finish("idle")
+                self.activity.drain()
                 self.assertEqual(states[-1],expected)
             observe("held","waiting")
             observe("failed","idle")
@@ -358,6 +361,19 @@ class Reference(TestCase):
             observe("interrupted","waiting")
             observe("completed","idle")
             self.assertEqual(states,["waiting","idle","waiting","idle","waiting","idle"])
+
+    def test_decline_action_alone_cannot_settle_help(self):
+        p=self.team
+        goal=p.agent.goal("Check result",text="Known input.")
+        with p.agent.store(write=True) as db:
+            db.execute("UPDATE goals SET state='help',step=1 WHERE id=?", (goal,))
+            db.execute("INSERT INTO checkpoints VALUES(?,0,'decision',?,'{}',?)",
+                       (goal,'{"action":"decline"}',p.now))
+        with patch.object(wire,"report_activity") as report:
+            agent_activity.begin(p.agent,p.exchange).finish("idle")
+            self.activity.drain()
+            report.assert_called_once()
+            self.assertEqual(report.call_args.args[2],"waiting")
 
     def test_standing_terminal_decline_vs_pause_and_clarification(self):
         p=self.team

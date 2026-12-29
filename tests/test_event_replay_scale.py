@@ -58,6 +58,38 @@ class ReplayScaleCases:
                            ((first+i+1,) for i in range(count)))
         advance_identity(db,"org_chat_groups")
 
+    def test_exact_group_sources_resolve_native_rooms_once(self):
+        from studio import org_store, org_task_threads
+        from tests.native_signed_checks import measured, assert_read_only
+        f=self.fixture()
+        room=f.client.chat.create("Native packaging",operation="native-batch-room")["group_id"]
+        lead,=f.client.chat.contacts(ids=["coordinator"])["items"]
+        invitation=f.client.chat.invite(f.client.chat.get(room),lead,operation="native-batch-invite")["invitation"]
+        offer=next(i for i in f.lead.chat.invitations()["items"] if i["id"]==invitation)
+        f.lead.chat.accept(offer,operation="native-batch-accept")
+        posts=[f.client.chat.post(f.client.chat.get(room),f"Packaging report {i}.",
+                  operation=f"native-batch-{i}")["event_id"] for i in range(20)]
+        classic=f.room(["coordinator",f.member])
+        shared=f.post(classic,"Classic group evidence.")
+        hidden=f.lead.chat.create("Unjoined packaging",operation="native-hidden-room")["group_id"]
+        # The owner can address the native room's sole current member;
+        # f.member has never joined this room, so the negative is real.
+        private=f.post(hidden,"Unjoined room note.")
+        self.assertEqual(set(f.lead.event_stamps([private])),{private})
+        ids=[private,shared,*posts[::-1]]
+        with org_store.database(f.team.path) as db:
+            sql=[]
+            with measured(db,sql=sql):
+                visible=org_task_threads._messages(db,f.team.now,f.member,ids,
+                    history=True,wire=True,retain_authors=True)
+            self.assertEqual(set(visible),{*posts,shared})
+            self.assertEqual([visible[key]["body"] for key in posts],
+                             [f"Packaging report {i}." for i in range(20)])
+            reads=[query for query in sql if "FROM org_agent_channels WHERE room" in query]
+            self.assertEqual(len(reads),1)
+            assert_read_only(sql)
+        self.assertEqual(set(f.client.event_stamps(ids)),{*posts,shared})
+
     def test_exact_room_metadata_skips_unrelated_and_closed_history(self):
         from studio import org_chat_cleanup, org_store, org_task_threads
         f=self.fixture()

@@ -80,17 +80,17 @@ To allow **one reconsideration** on the original device, set `recover_reply=True
 ```python
 goal = agent.goal("Find the failed crate", tool="auto", args=log_line,
                   contacts={"auxpow": "Is a reviewed parser available?"},
-                  shared=True, exact=True, recover_reply=True)
+                  exact=True, recover_reply=True)
 first = agent.run(goal=goal, decide=True)
 if first["state"] == "queued":
     agent.sync(only=first["operation"])
 ```
 
-`shared=True` separately authorizes using an approved Studio tool on the selected input. Omit it to consider personal tools only. The reply is a signal to reconsider the existing assignment. Its words never become a prompt, a command, a tool input or a grant.
+The reply lets the worker reconsider the existing assignment using its own tools. Its words never become a prompt, a command, a tool input or a grant.
 
 You can also choose `agent.reply_policy(goal, recover=True)` for a new tool plan or a pending question on its original device. The CLI equivalents are `studio-agent --db worker.db reply-policy GOAL once` and `studio-agent --db worker.db reply-policy GOAL manual`. Use `manual` to cancel pending recovery before the next step. If the original question predates this policy and lacks a permission record, review it manually.
 
-The next full sync or sync of this exchange that verifies an answer makes the same goal ready once. Sync itself runs no model or tool. A subsequent worker run checks the original pair, grants and available methods again. The remaining inference on this goal uses the built-in CPU models only, within their remaining allowance. A selected shared method still requires its original workspace permissions and a current approved version. A changed grant, ambiguous choice or missing method requires review. Inspect the reason for a hold. If Studio is unavailable before planning, reconnect or switch to manual review and replan locally. A lost tool receipt can be reconciled by running the same goal after reconnecting. Repeated syncs never grant another attempt or send another question. An exported copy does not inherit the wake.
+The next full sync or sync of this exchange that verifies an answer makes the same goal ready once. Sync itself runs no model or tool. A subsequent worker run checks the original pair, grants and available methods again. The remaining inference on this goal uses the built-in CPU models only, within their remaining allowance. A changed grant, ambiguous choice or missing method requires review. Inspect the reason for a hold. If Studio is unavailable before planning, reconnect or switch to manual review and replan locally. Repeated syncs never grant another attempt or send another question. An exported copy does not inherit the wake.
 
 ## Independent contacts
 

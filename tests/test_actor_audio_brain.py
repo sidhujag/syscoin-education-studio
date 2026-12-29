@@ -184,10 +184,11 @@ class ActorAudio(IsolatedAsyncioTestCase):
         task.cancel()
         await asyncio.gather(task,return_exceptions=True)
 
-    async def open(self):
+    async def open(self,*,prior=True):
         from aiortc import RTCSessionDescription
-        self.owner("Maple previous review direction.")
-        self.catch()
+        if prior:
+            self.owner("Maple previous review direction.")
+            self.catch()
         await self.browser.setLocalDescription(await self.browser.createOffer())
         with self.hiring.db() as db:
             config=cloud_voice.setup(db,org_store.member(db,"coordinator"),self.live_fixture.now,"fixture-route")
@@ -249,6 +250,25 @@ class ActorAudio(IsolatedAsyncioTestCase):
         await self.hangup()
         await asyncio.wait_for(self.runner,4)
 
+    def text_turn(self,check,*,route=None):
+        from studio import agent_arrival_mail
+        self.catch()
+        route=route or self.live_fixture.cfg.live_route
+        self.agent.prefer(route)
+        def transport(packet): return self.exchange(packet)
+        transport.studio_origin=self.hiring.send.studio_origin
+        def decide(route,prompt,**kw):
+            check(prompt+" "+str(kw.get("instructions","")),json.loads(prompt)["your_memory"]["recent_observations"])
+            answer="I'm following the current conversation."
+            if (kw.get("schema") or {}).get("properties"):
+                return json.dumps(dict(action="answer",text=answer)),(20,15)
+            return answer,(20,15)
+        with patch.object(agent_models,"complete",side_effect=decide) as model:
+            result=agent_arrival_mail.run_one(self.agent,transport,route=route,automatic=True,mail_tools=True)
+            self.assertEqual(result["state"],"delivered")
+            model.assert_called_once()
+            return result["event"]
+
     async def test_pcm_two_way_and_private_context_never_browser(self):
         await self.open()
         # The owner writes after call startup. The worker's signed inbox
@@ -280,19 +300,11 @@ class ActorAudio(IsolatedAsyncioTestCase):
         # access speech from the same local memory. Timed native fragments
         # are observations, not complete utterances.
         self.owner("What did you hear about Birch just now and how does Maple relate?")
-        self.catch()
-        from studio import agent_arrival_mail,client_dialogue
-        from tests.test_agent_memory_mail import offer
-        route=self.live_fixture.cfg.live_route
-        self.agent.prefer(route)
-        def transport(packet): return self.exchange(packet)
-        transport.studio_origin=self.hiring.send.studio_origin
-        def decide(route,prompt,**kw):
-            visible=prompt+" "+str(kw.get("instructions",""))
+        from studio import client_dialogue
+        def check(visible,recent):
             self.assertIn(USER,visible)
             self.assertIn(USER_NEXT,visible)
-            draft,=[row for row in json.loads(prompt)["your_memory"]["recent_observations"]
-                    if row.get("text")==HEARD]
+            draft,=[row for row in recent if row.get("text")==HEARD]
             self.assertEqual((draft["direction"],draft["speech"],draft["audience"]),
                              ("outgoing","playback_unconfirmed","private_call"))
             self.assertIn("I check sources before giving conclusions.",visible)
@@ -301,15 +313,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
             self.assertNotIn(CONTEXT_ECHO,visible)
             self.assertIn("source",visible)
             self.assertIn(client_dialogue.MEMORY_DISCRETION,visible)
-            fields=(kw.get("schema") or {}).get("properties",{})
             self.assertIn("fragment",visible) # native stream does not prove utterance completion
-            if fields:
-                return json.dumps(dict(action="answer",text="I'm following the current conversation.")),(20,15)
-            return "I'm following the current conversation.",(20,15)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
-            result=agent_arrival_mail.run_one(self.agent,transport,route=route,automatic=True,mail_tools=True)
-            self.assertEqual(result["state"],"delivered")
-            model.assert_called_once()
+        self.text_turn(check)
         self.assertFalse(any(USER in str(p) for p in self.hiring.sent))
         for secret in (NOTE,UPDATE,USER,USER_NEXT,HEARD,CONTEXT_ECHO):
             self.assertNotIn(secret,str(self.received))
@@ -371,31 +376,56 @@ class ActorAudio(IsolatedAsyncioTestCase):
         output=self.draft()
         from studio import agent_recall
         with self.agent.store(write=True) as db:
-            self.assertTrue(agent_recall.record_pin(db,output,self.agent))
+            pin=agent_recall.record_pin(db,output,self.agent)
+            self.assertTrue(pin)
             state,expiry=db.execute("SELECT state,expires FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()
             self.assertEqual(state,"open")
             # Query the exact original source after its admission expiry,
             # without changing the live external session or other receipts.
             db.execute("UPDATE agent_live_calls SET expires=? WHERE ticket=?",(self.live_fixture.now,self.grant.ticket))
-            self.assertIsNone(agent_recall.record_pin(db,output,self.agent))
+            self.assertFalse(self.grant.current(db))
+            self.assertEqual(agent_recall.record_pin(db,output,self.agent),pin)
             self.assertTrue(agent_recall.record_pin(db,source,self.agent))
             db.execute("UPDATE agent_live_calls SET expires=? WHERE ticket=?",(expiry,self.grant.ticket))
         self.assertNotIn(CONTEXT_ECHO,str(self.agent.history("Maple")))
         self.provider.lost=True
         await self.close()
+        self.agent=Agent(self.agent.path)
         with self.agent.store() as db:
-            rows=db.execute("SELECT event,role FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,)).fetchall()
-            self.assertEqual([tuple(row) for row in rows],[("actual-fragment","user")])
+            rows=db.execute("SELECT event,role FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(self.grant.ticket,)).fetchall()
+            self.assertEqual([tuple(row) for row in rows],[("actual-fragment","user"),("spoken-output","draft")])
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
             self.assertEqual(tuple(db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()),(None,0))
+            self.assertEqual(agent_recall.record_pin(db,output,self.agent),pin)
         self.assertEqual(self.speech(USER),source)
-        self.assertNotIn(HEARD,str(self.agent.history("Synthetic")))
-        with self.agent.store() as db:
-            self.assertIsNone(agent_recall.record_pin(db,output,self.agent))
-        self.assertNotIn(USER,str(self.received))
-        self.assertNotIn(USER,str(self.hiring.sent))
+        self.assertEqual(self.draft(),output)
         with self.assertRaises(ValueError):
             agent_live.reserve(self.hiring.fleet,self.live_fixture.cfg,self.record,packet=self.packet)
+        self.assertFalse(any(packet["action"]=="deliver" for packet in self.hiring.sent))
+        for secret in (USER,HEARD):
+            self.assertNotIn(secret,str(self.received))
+            self.assertNotIn(secret,str(self.wire))
+            self.assertNotIn(secret,str(self.hiring.sent))
+        self.assertEqual(self.calls,1)
+
+    async def test_next_dm_after_disconnect_can_use_own_unconfirmed_draft(self):
+        await self.open(prior=False)  # No older messages waiting for an answer.
+        await self.provider.draft()
+        await until(self.draft,duration=6)
+        output=self.draft()
+        self.provider.lost=True
+        await self.close()
+        self.agent=Agent(self.agent.path)
+        self.assertFalse(any(packet["action"]=="deliver" for packet in self.hiring.sent))
+        question="We got cut off. What were you saying?"
+        event=self.owner(question)
+        def check(visible,recent):
+            self.assertIn(question,visible)
+            draft,=[row for row in recent if row.get("text")==HEARD]
+            self.assertEqual((draft["id"],draft["direction"],draft["role"],draft["speech"],draft["audience"]),
+                             (output,"outgoing","draft","playback_unconfirmed","private_call"))
+        self.assertEqual(self.text_turn(check),event)
+        self.assertNotIn(HEARD,str((self.received,self.wire,self.hiring.sent)))
         self.assertEqual(self.calls,1)
 
     async def test_current_authority_revoked_during_pcm_preserves_prior_source_only(self):
@@ -405,7 +435,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
         source=self.speech(USER)
         await self.provider.draft()
         await until(self.draft,duration=6)
-        self.assertIsNotNone(self.draft())
+        output=self.draft()
+        self.assertIsNotNone(output)
         for attempt in range(3):
             try:
                 decision=agent_arrival.voice(self.agent,self.hiring.send,enabled=False)
@@ -414,19 +445,25 @@ class ActorAudio(IsolatedAsyncioTestCase):
                 if attempt==2: raise
                 await asyncio.sleep(.05)
         self.assertFalse(decision["enabled"])
-        self.assertIsNone(self.draft())  # Exact local withdrawal fences active output immediately.
+        self.assertFalse(self.grant.current())
+        self.assertEqual(self.draft(),output)
         # This is the same local signer, which has now received an exact
         # acknowledged withdrawal. It must fence capture before heartbeat.
         await self.provider.transcript("after-revoke","Alder late unqualified speech.")
+        await self.provider.incoming.put(NS(type="session.output_transcript.delta",event_id="late-output",
+            start_ms=500,end_ms=625,delta="Alder late unqualified output."))
         async with asyncio.timeout(8):
             while self.provider.close_count==0:
                 await asyncio.sleep(.02)
         await self.browser.close()
         await asyncio.wait_for(self.runner,4)
         with self.agent.store() as db:
-            self.assertEqual([tuple(row) for row in db.execute("SELECT event FROM agent_private_captions WHERE ticket=?",(self.grant.ticket,))],[("before-revoke",)])
+            rows=db.execute("SELECT event FROM agent_private_captions WHERE ticket=? ORDER BY rowid",(self.grant.ticket,))
+            self.assertEqual([row[0] for row in rows],["before-revoke","spoken-output"])
         self.assertEqual(self.speech(USER),source)
+        self.assertEqual(self.draft(),output)
         self.assertNotIn("Alder late unqualified speech.",str(self.agent.history("Alder")))
+        self.assertNotIn("Alder late unqualified output.",str(self.agent.history("Alder")))
         self.assertEqual(self.calls,1)
 
     async def test_known_local_pause_cannot_capture_later_input(self):
@@ -491,7 +528,7 @@ class ActorAudio(IsolatedAsyncioTestCase):
 
     def native_fixture(self,*,lost=False,knowledge=False):
         from threading import Event
-        from studio import app_native,cloud_assembly,org_apps,org_chat_sources
+        from studio import app_native,cloud_assembly,cloud_apps,org_apps,org_chat_sources
         entered,release=Event(),Event()
         calls=[]
         self.native_source_current=True
@@ -509,6 +546,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
         service=NS(swarm=NS(db_path=self.hiring.path,model_provider="local",org_apps=hub),
                    config=NS(deployment="test-build"),apps=hub)
         self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.live_fixture.now)))
+        # Signed native app reads and their final voice-source recheck share one fixture clock.
+        self.enterContext(patch.object(cloud_apps,"time",NS(time=lambda:self.live_fixture.now)))
         original=self.exchange
         signed=[]
         def exchange(packet):
@@ -540,10 +579,10 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.enterContext(patch.object(agent_live.Grant,"native_reader",reader))
         return entered,release,calls,signed
 
-    async def native_choice(self,choice,call):
+    async def native_choice(self,choice,call,arguments=None):
         await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
             item=dict(type="function_call",name="studio_native",call_id=call,
-                      arguments=json.dumps(dict(choice=choice))))))
+                      arguments=json.dumps(dict(choice=choice,arguments="" if arguments is None else json.dumps(arguments)))))))
 
     async def native_result(self,call):
         def continued():
@@ -599,6 +638,112 @@ class ActorAudio(IsolatedAsyncioTestCase):
         self.assertEqual(calls,[{}])
         await self.close()
         self.assertEqual(self.calls,1)
+
+    async def test_live_native_required_input_uses_common_signed_selection_and_fixed_read(self):
+        _,release,calls,signed=self.native_fixture(knowledge=True)
+        self.agent.continuation(dict(route=self.live_fixture.cfg.live_route,effort="low",steps=15,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","wrong-catalog",{"query":"Not a catalog input."})
+        self.assertEqual(await self.native_result("wrong-catalog"),{"state":"unavailable"})
+        self.assertFalse(signed)
+        self.assertFalse(self.native_reader.stopped.is_set())
+        await self.native_choice("catalog","catalog")
+        page=await self.native_result("catalog")
+        for app,operation,prefix in (("studio.knowledge","search","knowledge"),
+                                     ("studio.measurement","measure","measurement")):
+            key,=[item["id"] for item in page["choices"] if item["name"]=="inspect_app" and item["app"]==app]
+            await self.native_choice(key,prefix+"-app")
+            page=await self.native_result(prefix+"-app")
+            key,=[item["id"] for item in page["choices"] if item["name"]=="inspect_operation"
+                  and item["app"]==app and item["operation"]==operation]
+            await self.native_choice(key,prefix+"-schema")
+            page=await self.native_result(prefix+"-schema")
+            self.assertEqual(page["state"],"read")
+            self.assertFalse(self.native_reader.stopped.is_set())
+            if operation=="search":
+                choice,=[item for item in page["choices"] if item["name"]=="search"]
+                self.assertEqual(choice["selection"],"arguments")
+                self.assertEqual(choice["contract"],page["observations"][-1]["result"]["inputSchema"])
+                self.assertEqual(choice["contract"]["required"],["query"])
+                before=len(self.native_reader.records)
+                for bad,call in (({}, "missing-query"), ({"query":"test","other":"not offered"}, "unknown-field")):
+                    await self.native_choice(choice["id"],call,bad)
+                    self.assertEqual(await self.native_result(call),{"state":"unavailable"})
+                    self.assertFalse(self.native_reader.stopped.is_set())
+                    self.assertEqual(len(self.native_reader.records),before)
+                for raw,call in (("{", "malformed-json"), ('{"query":"first","query":"second"}', "duplicate-json"),
+                                 ('{"query":NaN}', "nan-json"), ('{"query":Infinity}', "infinite-json")):
+                    await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
+                        item=dict(type="function_call",name="studio_native",call_id=call,
+                                  arguments=json.dumps(dict(choice=choice["id"],arguments=raw))))))
+                    self.assertEqual(await self.native_result(call),{"state":"unavailable"})
+                    self.assertFalse(self.native_reader.stopped.is_set())
+                    self.assertEqual(len(self.native_reader.records),before)
+                # Use only the synthetic fixture's assigned local marker.
+                # Each JSON layer can encode an identical value differently.
+                marker=self.grant.api_key
+                plain=json.dumps({"query":marker})
+                escaped="\\u%04x" % ord(marker[0])+marker[1:]
+                outer=json.dumps(dict(choice=choice["id"],arguments=plain))
+                for raw,call in ((outer,"private-key-plain"),
+                                 (outer.replace(marker,escaped,1),"private-key-outer"),
+                                 (json.dumps(dict(choice=choice["id"],arguments=plain.replace(marker,escaped,1))),"private-key-inner")):
+                    self.assertEqual(json.loads(json.loads(raw)["arguments"]),{"query":marker})
+                    if call!="private-key-plain":
+                        self.assertNotIn(marker,raw)
+                    await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
+                        item=dict(type="function_call",name="studio_native",call_id=call,arguments=raw))))
+                    self.assertEqual(await self.native_result(call),{"state":"unavailable"})
+                    self.assertFalse(self.native_reader.stopped.is_set())
+                    self.assertEqual(len(self.native_reader.records),before)
+                    self.assertFalse(any(p["data"]["action"]=="call" for p in signed))
+                query={"query":"release checklist"}
+                await self.native_choice(choice["id"],"knowledge-read",query)
+                page=await self.native_result("knowledge-read")
+                self.assertEqual(page["state"],"read")
+                self.assertEqual(page["observations"][-1]["result"]["tool"],"search")
+                self.assertEqual(page["observations"][-1]["kind"],"call")
+                self.assertEqual(await asyncio.to_thread(self.native_reader.current_results,{"knowledge-read"}),{"knowledge-read"})
+                await self.native_choice(choice["id"],"repeat-query",query)
+                self.assertEqual(await self.native_result("repeat-query"),{"state":"unavailable"})
+                self.assertEqual(len(self.native_reader.records),before+1)
+                self.assertFalse(calls)
+        selected,=[item["id"] for item in page["choices"] if item["name"]=="measure"]
+        await self.native_choice(selected,"measurement-read")
+        value=await self.native_result("measurement-read")
+        self.assertEqual(value["observations"][-1]["result"]["data"],{"count":42})
+        self.assertFalse(self.native_reader.stopped.is_set())
+        self.assertEqual(calls,[{}])
+        invoked=[p["data"] for p in signed if p["data"]["action"]=="call"]
+        self.assertEqual([(p["tool"],p["arguments"]) for p in invoked],
+                         [("search",{"query":"release checklist"}),("measure",{})])
+        self.assertNotIn("release checklist",str(self.received)+str(self.wire))
+        await self.close()
+
+    async def test_live_native_can_choose_a_distinct_required_query_within_same_grant(self):
+        _,release,calls,signed=self.native_fixture(knowledge=True)
+        self.agent.continuation(dict(route=self.live_fixture.cfg.live_route,effort="low",steps=13,
+                                     budget_micros=100000,studio_actions=["apps"]))
+        release.set()
+        await self.open()
+        await self.native_choice("catalog","catalog")
+        page=await self.native_result("catalog")
+        for name,call in (("inspect_app","app"),("inspect_operation","schema")):
+            selected,=[item["id"] for item in page["choices"] if item["name"]==name
+                       and item["app"]=="studio.knowledge" and (name!="inspect_operation" or item["operation"]=="search")]
+            await self.native_choice(selected,call)
+            page=await self.native_result(call)
+        choice,=[item for item in page["choices"] if item["name"]=="search"]
+        for query,call in (("first checklist","first"),("second checklist","second")):
+            await self.native_choice(choice["id"],call,{"query":query})
+            self.assertEqual((await self.native_result(call))["state"],"read")
+        invoked=[p["data"] for p in signed if p["data"]["action"]=="call"]
+        self.assertEqual([(p["tool"],p["arguments"]) for p in invoked],
+                         [("search",{"query":"first checklist"}),("search",{"query":"second checklist"})])
+        self.assertEqual(calls,[])
+        await self.close()
 
     async def test_unheard_discovery_can_resume_but_an_executed_operation_stays_spent(self):
         _,release,calls,signed=self.native_fixture()
@@ -987,6 +1132,69 @@ class ActorAudio(IsolatedAsyncioTestCase):
 
 @skipUnless(os.environ.get("STUDIO_TEST_PG_URL"),"Use disposable PostgreSQL")
 class PostgresActorAudio(ActorAudio):
+    def test_hard_stop_without_a_terminal_keeps_speech_for_the_next_dm(self):
+        self.check_saved_speech(withdraw=False)
+
+    def test_voice_withdrawal_after_unknown_close_keeps_speech_for_the_next_dm(self):
+        self.check_saved_speech(withdraw=True)
+
+    def check_saved_speech(self,*,withdraw):
+        from tests.test_agent_anam_transport import cold_renderer
+        from studio import agent_recall
+        worker=self.live_fixture
+        grant=worker.reserve()
+        grant.dispatch()
+        grant.settle({"session_id":SID},final=False)
+        grant.begin_observer(SID)
+        heard=dict(type="session.input_transcript.delta",event_id="in",start_ms=10,end_ms=50,delta=USER)
+        draft=dict(type="session.output_transcript.delta",event_id="out",start_ms=100,end_ms=340,delta=HEARD)
+        grant.remember_captions(SID,[heard,draft])
+        ids=[self.speech(USER),self.draft()]
+        def pins():
+            with self.agent.store() as db:
+                return [agent_recall.record_pin(db,key,self.agent) for key in ids]
+        original=pins()
+        self.assertTrue(all(original))
+        worker.outside(grant.ticket,remote=SID)
+        if withdraw:
+            # Accounting still has an open call when the owner disables voice.
+            grant.end_observer(SID,closed=False)
+            self.assertFalse(agent_arrival.voice(self.agent,self.hiring.send,enabled=False)["enabled"])
+            self.assertEqual(pins(),original)
+            self.assertTrue(agent_arrival.voice(self.agent,self.hiring.send,enabled=True)["enabled"])
+            self.assertFalse(grant.current())
+            self.assertEqual(pins(),original)
+        # A stopped worker may never record a terminal or run observer cleanup.
+        worker.now=grant._record["expires"]+agent_live._GRACE+1
+        with self.assertRaises(ValueError):
+            grant.remember_captions(SID,[dict(draft,event_id="new")])
+        self.enterContext(patch.dict(os.environ,{key:"" for key in live_fixture.accounts.NAMES}))
+        cold_renderer(self,worker,grant._record["member"])
+        self.agent=worker.agent
+        self.assertEqual(worker.rows()[0]["state"],"open")
+        self.assertEqual(pins(),original)
+        self.assertEqual(agent_live.reconcile(self.agent,self.hiring.send),1)
+        self.assertEqual(pins(),original)
+        route="llama:local"
+        with self.agent.store(write=True) as db:
+            self.assertFalse(agent_live.funding(db,self.agent,worker.cfg))
+            call=db.execute("""SELECT c.state,c.seconds,c.final,d.state FROM agent_live_calls c
+                JOIN agent_direct_observers d ON d.ticket=c.ticket WHERE c.ticket=?""",(grant.ticket,)).fetchone()
+            self.assertEqual(tuple(call),("ended",None,0,"unknown" if withdraw else "attached"))
+            self.assertEqual([r[0] for r in db.execute("SELECT dispatches FROM agent_model_runs")],[1])
+            agent_inference.grant(db,self.agent.actor,route=route,payer="local",private=True)
+        self.assertFalse(any(packet["action"]=="deliver" for packet in self.hiring.sent))
+        event=self.owner("What were you saying when we got cut off?")
+        def check(visible,recent):
+            items=[r for r in recent if r["source"]=="studio_calls"]
+            self.assertEqual([r["id"] for r in items],ids)
+            self.assertEqual([(r["text"],r["direction"],r["speech"]) for r in items],
+                [(USER,"incoming","fragment"),(HEARD,"outgoing","playback_unconfirmed")])
+        self.assertEqual(self.text_turn(check,route=route),event)
+        self.assertFalse(any(text in str(self.hiring.sent) for text in (USER,HEARD)))
+        self.agent.consume_observations([ids[1]],retain=False)
+        self.assertEqual(pins(),[original[0],None])
+
     async def test_atomic_source_voice_snapshot_survives_concurrent_queued_withdrawal(self):
         await self.check_queued_withdrawal(supersede=False)
 

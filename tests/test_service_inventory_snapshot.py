@@ -171,6 +171,11 @@ class InventorySnapshot:
                 with trace_statements() as statements, patch.object(org_grants,"_path",wraps=org_grants._path) as lookup:
                     new = org_grants.view(db,f.w.now)
                 self.assertEqual(lookup.call_count,paths)
+                self.assertTrue(db.repeatable_snapshot)
+                # The same exact Python lineage checks now consume one
+                # bounded native ancestry projection for these two actors.
+                self.assertEqual(sum("WITH RECURSIVE paths(" in q for q in statements),1)
+                self.assertFalse(any("SELECT * FROM org_members WHERE id=" in q for q in statements))
                 self.assertFalse(any(q.lstrip().lower().startswith(("create ","alter ","drop ","insert ","update ","delete "))
                                      for q in statements))
                 for row in db.execute("SELECT * FROM org_grants ORDER BY id DESC").fetchall():

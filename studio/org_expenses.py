@@ -118,18 +118,7 @@ def portable(db):
 
 
 def _portable_owners(db, add=None):
-    """Fold charge ownership once; objective totals are optional."""
-    owners = {}
-    for key, kind, actor, ref, charge, price, state, inputs, outputs in portable(db):
-        # An invoice can cover several categories. Only a sole member can
-        # be assigned its full price, even on a later replay.
-        if owners.setdefault(charge, actor) != actor:
-            owners[charge] = None
-        if add is not None:
-            add(key, kind, charge, price, pending=state in _OPEN,
-                failed=state in _TERMINAL, inputs=inputs, outputs=outputs,
-                missing_usage=kind in ("ordinary", "helper") and (inputs is None or outputs is None))
-    return owners
+    return client_expenses._fold_portable(portable(db), add)
 
 
 class Ledger(client_expenses.Ledger):
@@ -174,7 +163,7 @@ def identities(db):
     return {ref: (objective, kind, price, started) for ref, objective, kind, price, started in db.execute("""
         SELECT usage_ref,objective,kind,cost_micros,started FROM org_cost_usage
         LEFT JOIN org_cost_receipts USING(charge_ref)
-        WHERE state='native' OR (kind='tools' AND usage_ref LIKE 'wasm:%')""")}
+        WHERE state='native'""")}
 
 
 def totals(db, now):

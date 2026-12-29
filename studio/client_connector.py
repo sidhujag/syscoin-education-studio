@@ -10,7 +10,7 @@ class WorkspaceOffline(Unavailable):
     """A disconnected store has not revoked any previously received handoff."""
 
 
-def operation_key(binding, kind, ref, version):
+def operation_key(binding, kind, ref):
     # Revision fences eligibility, never idempotency. Refreshing permission
     # must not give an older request a second publication identity.
-    return digest([binding.workspace, binding.actor, binding.identity, kind, ref, version])
+    return digest([binding.workspace, binding.actor, binding.identity, kind, ref])

@@ -45,7 +45,7 @@ class KnowledgeActions(TestCase):
 
     def notes(self, count, *, title="Orchard", shared=True):
         with self.p.db() as db:
-            return [org_knowledge.remember(db, sector="engineering", title=title, kind="note",
+            return [org_knowledge.remember(db, sector="studio", title=title, kind="note",
                     body=f"Check the fruit in row {n}.", source="Handbook", now=self.p.now,
                     shared=shared, member_id="" if shared else self.client.member) for n in range(count)]
 

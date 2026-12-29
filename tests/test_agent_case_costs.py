@@ -131,7 +131,7 @@ class Handoffs(peers._Peers, TestCase):
                 row["ranked_attempts"], row["checked"])
 
     def test_manual_question_is_neutral_through_received_and_reply(self):
-        goal, operation = self.ask(shared=False, recover=False, evaluation=self.check)
+        goal, operation = self.ask(recover=False, evaluation=self.check)
         pending = ([("pending", False)], 1, 0, 0)
         self.assertEqual(self.sample(goal), pending)
         self.agent.sync()
@@ -148,14 +148,14 @@ class Handoffs(peers._Peers, TestCase):
         self.assertEqual(self.sample(goal), ([("withdrawn", False)], 1, 0, 0))
 
     def test_ungraded_question_is_not_a_failed_delivery(self):
-        goal, _ = self.ask(shared=False)
+        goal, _ = self.ask()
         self.agent.sync()
         self.peer.sync()
         self.agent.sync()
         self.assertEqual(self.sample(goal), ([("not_requested", False)], 1, 0, 0))
 
     def test_later_question_does_not_hide_an_actual_failure(self):
-        goal = self.t.goal(contacts={"auxpow": peers.QUESTION}, shared=False, evaluation=self.check)
+        goal = self.t.goal(contacts={"auxpow": peers.QUESTION}, evaluation=self.check)
         with patch.object(agent_models, "complete", side_effect=model.StepError("Failed", usage=(8, 3))):
             self.assertEqual(self.t.decision(goal)["state"], "failed")
         self.agent.retry(goal)

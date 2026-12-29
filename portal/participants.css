@@ -120,6 +120,11 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 }
 #participant-home .ph-count{margin-left:auto;min-width:22px;border-radius:6px;text-align:center;background:#20362e;font-size:12px}
 #participant-home .ph-list .ph-face{height:26px;width:26px;border-radius:9px;font-size:10px}
+/* Keep fallback initials together at enlarged text sizes; photos keep their slot. */
+#participant-home .ph-list .ph-face:not([data-portrait]){
+  width:max-content;min-width:max(26px,1.5em);height:auto;aspect-ratio:1;
+  padding-inline:.2em;white-space:nowrap;line-height:1.25
+}
 #participant-home .ph-member strong{font-size:15px;font-weight:500}
 #participant-home .ph-member>small{margin-left:auto}
 #participant-home .ph-head{
@@ -306,10 +311,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-side{flex:1;border:0}
 }
 @media (max-width:750px){
-  /* A compact pane can lay out before the matchMedia change handler
-     hides the directory. Reserve the whole width for the visible pane. */
+  /* A compact pane can lay out before the matchMedia change handler.
+     Do not hide a directory that still owns focus before that handoff. */
   body:has(#participant-home:not([hidden]) .ph-space:not([hidden])>:is(.ph-main,.ph-side):not([hidden]))>header:not(:has(nav:not([hidden]))),
-  #participant-home .ph-sidebar:has(~ :is(.ph-main,.ph-side):not([hidden])){display:none}
+  #participant-home .ph-sidebar:not(:focus-within):has(~ :is(.ph-main,.ph-side):not([hidden])){display:none}
   #participant-home{--ph-gutter:17px}
   /* With the site header hidden the conversation needs less height.
      Keep the whole composer inside a short landscape viewport. */

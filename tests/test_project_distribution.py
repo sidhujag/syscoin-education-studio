@@ -5,6 +5,8 @@ The active driver/authority/unknown-send tests are test_agent_social and
 test_agent_actions; this fixture only seeds exact previously saved records.
 """
 from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from studio import org_distribution as distribution, org_grants, org_public
@@ -92,3 +94,29 @@ class HistoricalDistribution(History):
             self.assertEqual(tuple(db.execute("SELECT count(*),sum(id) FROM org_channel_jobs").fetchone()),before)
             self.assertEqual(list(map(tuple,db.execute("SELECT id,outcome,receipt FROM org_grant_claims ORDER BY id"))),prior)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
+
+    def test_equal_native_uids_in_distinct_folders_keep_exact_binding(self):
+        root=Path(self.enterContext(TemporaryDirectory()))
+        identities={}
+        with store.database(self.path,write=True) as db:
+            for stmt in distribution._SCHEMA:
+                db.execute(stmt)
+            for name,operator in (("First","marketing"),("Second","community")):
+                directory=root/name;directory.mkdir()
+                identity=project_channels.Folder(directory,"42","Fixture",revision=1).identity
+                identities[name]=identity.binding
+                db.execute("""INSERT INTO org_channels(binding,account,provider,handle,destination,uid,
+                    operator,revision,state) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (identity.binding,identity.account,identity.provider,identity.handle,name,identity.uid,operator,identity.revision,"ready"))
+        def read():
+            with store.database(self.path) as db:
+                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+                self.assertFalse(db.execute("SELECT 1 FROM org_channel_jobs").fetchone())
+                return org_public.view(db,self.now)["channels"]
+        rows=read()
+        self.assertEqual(len(rows),2)
+        self.assertEqual({row["account_id"] for row in rows},{"42"})
+        self.assertEqual({row["destination"]:row["binding"] for row in rows},identities)
+        self.assertEqual(len(set(identities.values())),2)
+        self.restart()
+        self.assertEqual({row["destination"]:row["binding"] for row in read()},identities)

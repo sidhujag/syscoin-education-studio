@@ -2,14 +2,15 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_models, agent_inference as ai, agent_local, agent_review, agent_relay, agent_wasm
-from studio.agent_cooperation import Challenge, Problem
+from studio import agent_models, agent_inference as ai, agent_local, agent_relay, agent_wasm
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_connector import Binding
 from studio.agent_volunteer import Volunteer
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_cooperation as fixture, seeded_roster
 
 
@@ -17,7 +18,7 @@ ANSWER = "Dependency stdio failed."
 
 
 class _LocalStudio:
-    """An empty, non-relaying catalogue for an entirely local answer."""
+    """An offline binding for an entirely local answer."""
     def __init__(self, agent):
         self.binding = Binding("local-challenge", agent.actor, agent.identity, 1)
 
@@ -25,11 +26,6 @@ class _LocalStudio:
         if identity != self.binding.identity:
             raise AssertionError("Unexpected device.")
         return self.binding
-
-    def methods(self, binding):
-        if binding != self.binding:
-            raise AssertionError("Unexpected connection.")
-        return []
 
 
 class LocalChallengeCancellation(TestCase):
@@ -45,7 +41,7 @@ class LocalChallengeCancellation(TestCase):
         worker = Agent(self.worker.path)
         worker.connect(self.studio, reconcile=False)
         return Challenge(Agent(self.coordinator.path), "local-cancellation", objective=fixture.OBJECTIVE,
-                         problems={"local": Problem(ANSWER, ANSWER, [])},
+                         problems={"local": Problem(ANSWER, ANSWER)},
                          volunteers=[Volunteer(worker, 1)], limit=1)
 
     def withdraw(self, *, leased=False, dispatched=False):
@@ -160,26 +156,24 @@ class LocalChallengeCancellation(TestCase):
 
 
 class ChallengeRecovery(TestCase):
-    postgres = False
+    hosted = False
 
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory()))
         self.workspace = seeded_roster.init(self)
         self.slots = None
-        if self.postgres:
-            from tests.pg_fixture import pg_pool
+        if self.hosted:
             from studio.agent_cloud import Fleet
-            self.slots = Fleet(self.enterContext(pg_pool()), os.urandom(32))
+            self.slots = Fleet(operator_directory(self), os.urandom(32))
         for transport in ("HTTPConnection", "HTTPSConnection"):
             self.enterContext(patch.object(agent_models, transport, side_effect=AssertionError("Offline only.")))
-        self.enterContext(patch.object(agent_review, "inspect_candidate", side_effect=AssertionError("No shared review.")))
         self.enterContext(patch.object(agent_relay, "send", side_effect=AssertionError("No peer action.")))
         fixture.charter(self.home, create=True, workspace=self.workspace, slots=self.slots, include_update=False)
 
     def reopen(self, *, practice=False):
         original = fixture.charter(self.home, workspace=self.workspace, slots=self.slots, include_update=False)
         person = original.people["auxpow"]
-        problems = original.problems if practice else {"local": Problem(ANSWER, ANSWER, [])}
+        problems = original.problems if practice else {"local": Problem(ANSWER, ANSWER)}
         return Challenge(original.board.coordinator, "local-recovery", objective=fixture.OBJECTIVE,
                          problems=problems, volunteers=[Volunteer(person.agent, 1,
                             person.examples if practice else {})], limit=1)
@@ -270,8 +264,7 @@ class ChallengeRecovery(TestCase):
             model.assert_not_called()
 
     def test_unknown_practice_remains_unchanged_after_receipt_settlement(self):
-        # A practice may lead to a separate shared review. Local answer
-        # recovery does not change that workflow.
+        # Settling a model receipt must not dispatch a practice attempt.
         active, a, request = self.interrupted(practice=True)
         original = self.reopen(practice=True)
         problem = original.problems["initial"]
@@ -319,6 +312,5 @@ class ChallengeRecovery(TestCase):
         self.assertEqual(original.board.inspect()["active"], active)
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Use disposable PostgreSQL.")
-class PostgresChallengeRecovery(ChallengeRecovery):
-    postgres = True
+class HostedChallengeRecovery(ChallengeRecovery):
+    hosted = True

@@ -1,5 +1,7 @@
 # Shared Studio native PostgreSQL port — draft milestone
 
+This draft records an earlier port. Its references to personal PostgreSQL images are historical. Current [personal workers](agent-storage.md) use local SQLite files.
+
 **Incomplete; do not merge or deploy this draft.** Baseline
 `8164a0ad48f63b1cea70e8775c3fa5439501d7e8`. The current stack still contains
 unconverted domain SQL and test scaffolding. Local milestones are not a whole
@@ -63,7 +65,7 @@ silently importing or starting another workspace.
 |---|---|---|
 | Foundation | pg_org, pg_workspace, pg_store, org_store, roster, founder, assembly | Native core 7/7 actual PG16.2, 2 initial rollback reds reproduced and fixed; Actual fresh full native constructor against PG16.2 succeeds (b2f403e); owner control/founder pending and required watched tables initialized without mocks. API, signed domain and complete fixture gates still pending. |
 | Signed/privacy | placement, replay, chat/people/groups, discussions, exact source, spoken, lineage | Three native source slices and targeted real PG minimal-domain probes; full fixture and shared schema integration pending. |
-| Coordination | tasks, board, shared work, service binding, worklog, shared expense/tool review | First native slice and targeted actual PG; trusted portable registry/skills/relay source staged, actual full native trusted connector gate pending; supported existing connector retained. |
+| Coordination | tasks, board, shared work, service binding, worklog, shared expense/tool review | Targeted native PostgreSQL checks cover the first coordination slice. The current [tool and skill checks](agent-tools.md#run-the-local-verification) use the signed peer board. The full integration gate remains separate. |
 | Knowledge/fixtures | knowledge, lexical/semantic, guide and field catalog, readers, native fixture/benchmark | Native actual PG source smoke and vector source smoke; Common native fixture and learning source included; actual integrated qualification pending. |
 | Updates | native typed transaction journal and exact recipient derivation | Actual native journal and old exact 13-capture parity; complete signed recipient gate pending. |
 | Ancillary resources | grants, request/receipt/charge linkage, service/compute/host, app contracts, enrollment/email, sessions/transport | Native resource/grant/receipt/charge, app, enrollment, presence, email and appearance source included; component witnesses green, actual full lifecycle and all adjacent routes pending. |
@@ -74,7 +76,7 @@ silently importing or starting another workspace.
 1. Core roster/control/events/work/receipts; notes, projects and readers;
    coordination/workflow before lineage; chat/groups/people/replies; placement
    and founder; org_peer_access position trigger before shared board/tasks;
-   shared_work and native expense ledger; shared tool review/registry; resource
+   shared_work and native expense ledger; signed peer submissions and reviews; resource
    grants and service requests before peer-service binding; field reports after
    peer entries; spoken after notes/events/turns; guide catalog and semantic links;
    all current optional-feature schemas before org_updates and revision triggers.
@@ -102,10 +104,13 @@ silently importing or starting another workspace.
 
 ## Current source inventory
 
-The lists below are a conservative source inventory against the baseline and
-staged tree, not an inference of dead code. Each listed pending file needs
-native-port or current-contract reachability proof. Pure projection callers and
-mixed modules must also be exercised; no grep-only declaration of completion.
+The [signed peer catalog](app-knowledge.md#check-a-tool-or-skill) is the shared source for tools and skills. Native PostgreSQL holds contributions, exact `peer:<id>:<version>` references, signed approvals and later evidence. A reviewer chooses a check on their own worker. Studio records the assessment and enforces scope, order and current version. It has no separate numerical or portable tool registry and no executor for shared programs. Personal tool versions, private examples and execution receipts belong to the worker.
+
+The inventory below records the earlier port baseline and staged tree. Counts
+are historical. Retired tool files have been omitted from these lists. Use the
+[current test commands](agent-tools.md#run-the-local-verification) for this
+workflow. Each pending component still needs a native port or a reachability
+check against its current contract, including projection and mixed callers.
 
 ### Direct shared SQL baseline candidates (197)
 
@@ -150,7 +155,7 @@ org_portraits.py org_presence.py org_private_notes.py org_private_records.py org
 org_projects.py org_public.py org_public_media.py org_public_support.py org_quality.py org_recall.py
 org_recruitment.py org_reference_sources.py org_repairs.py org_requests.py org_research.py
 org_review_links.py org_reviews.py org_role_briefs.py org_service_receipts.py org_sessions.py
-org_setup.py org_shared_guides.py org_signals.py org_signoffs.py org_signup_returns.py org_skills.py
+org_setup.py org_shared_guides.py org_signals.py org_signoffs.py org_signup_returns.py
 org_standing.py org_steering.py org_storyboard.py org_study_evidence.py org_study_expenses.py
 org_task_threads.py org_team_plan.py org_turn_history.py org_voice_access.py org_voice_followup.py
 org_voice_outcomes.py org_voice_recall.py org_weekly.py org_work.py org_worker_mail.py
@@ -186,7 +191,7 @@ org_presence.py org_private_records.py org_project_sources.py org_projects.py or
 org_public_media.py org_public_support.py org_quality.py org_readers.py org_recall.py
 org_recruitment.py org_reference_sources.py org_repairs.py org_replies.py org_requests.py
 org_research.py org_review_links.py org_reviews.py org_role_briefs.py org_roster.py org_semantic.py
-org_service_receipts.py org_shared_work.py org_signoffs.py org_skills.py org_spoken.py org_store.py
+org_service_receipts.py org_shared_work.py org_signoffs.py org_spoken.py org_store.py
 org_storyboard.py org_study_expenses.py org_task_threads.py org_team_plan.py org_tool_review.py
 org_updates.py org_voice_access.py org_voice_outcomes.py org_weekly.py org_worklog.py pg_vectors.py
 pg_workspace.py sdk.py story_render.py
@@ -232,7 +237,7 @@ test_agent_reference_titles.py test_agent_relay.py test_agent_replay_backlog.py
 test_agent_reply_recovery.py test_agent_resource_numbers.py test_agent_resource_turn.py
 test_agent_session_controls.py test_agent_session_skills.py test_agent_speech_history.py
 test_agent_stream.py test_agent_studio_turn.py test_agent_study_queue.py test_agent_supervision.py
-test_agent_team.py test_agent_tool_regressions.py test_agent_tools.py test_agent_transfer_receipt.py
+test_agent_team.py test_agent_tool_regressions.py test_agent_tools.py
 test_agent_unified_experience.py test_agent_unified_memory_privacy.py test_agent_voice_inbox.py
 test_agent_volunteer.py test_agent_worker_mail.py test_anam_provision.py
 test_app_catalog_rank_scale.py test_app_chat.py test_app_chat_stamp.py test_app_directory.py
@@ -270,7 +275,7 @@ test_department_plan_updates.py test_department_sessions.py test_department_upgr
 test_developer_outcomes.py test_email_invites.py test_empty_archives.py
 test_empty_department_leave.py test_event_replay.py test_event_replay_scale.py
 test_exact_external.py test_expense_migration.py test_expense_reconciliation.py
-test_explicit_communication_replay.py test_field_report_scale.py test_generated_tool_turn.py
+test_explicit_communication_replay.py test_field_report_scale.py
 test_generic_workspace.py test_git_artifacts.py test_github_pages.py
 test_group_history_selector_scale.py test_group_status_scale.py test_guide_metadata_dates.py
 test_handoff_recent_scale.py test_historical_perspective_read.py test_host_delivery.py
@@ -317,8 +322,8 @@ test_org_request_sources.py test_org_requests.py test_org_research_routes.py
 test_org_research_scope.py test_org_result_visibility.py test_org_retirement.py
 test_org_review_handoff.py test_org_review_memory.py test_org_reviews.py test_org_role_briefs.py
 test_org_roster.py test_org_rpc_benchmark.py test_org_semantic.py test_org_setup.py
-test_org_shared_skills.py test_org_signoffs.py test_org_skill_discovery.py
-test_org_skill_measurements.py test_org_skills.py test_org_social.py test_org_standing.py
+test_org_signoffs.py
+test_org_social.py test_org_standing.py
 test_org_study_evidence.py test_org_study_resume.py test_org_study_team.py
 test_org_subject_learning.py test_org_support_history.py test_org_trial_approval.py
 test_org_trial_counts.py test_org_trial_objectives.py test_org_trial_rules.py test_org_updates.py
@@ -350,7 +355,7 @@ test_signed_recruitment.py test_signed_task_discussion_scope.py test_signup_retu
 test_status_context.py test_story_captions.py test_storyboard.py test_storyboard_caption_reuse.py
 test_storyboard_preview_projection.py test_storyboard_review_scale.py test_storyboard_text.py
 test_studio_apps.py test_study_deployment.py test_task_link_scale.py test_task_threads.py
-test_thread_files.py test_thread_link_page.py test_tool_signoffs.py test_unspent_status.py
+test_thread_files.py test_thread_link_page.py test_unspent_status.py
 test_vercel_http.py test_voice_contact_projection_scale.py test_voice_enrollment.py
 test_voice_followup.py test_voice_language.py test_voice_reminder_reply.py test_worker_memory.py
 test_worker_push.py test_worker_stream.py test_worker_voice_control.py test_worklog.py
@@ -359,7 +364,7 @@ test_worklog_headline_order.py test_worklog_pages.py tool_signatures.py voice_re
 
 ### Intentionally separate SQLite boundary
 
-`agent_store`, `agent.py`, `agent_local`, `agent_postgres` (personal encrypted image, not shared), `client_expenses`, actor-local memory/call/recall/mail/receipt/credential and worker modules remain actor-owned. `agent_connector` shared trusted path is being converted; shared portable registry uses explicit native central tables, not private actor DB. Inspect `sdk`, app/call/worker mixed entrypoints before declaring the split complete.
+`agent_store`, `agent.py`, `agent_local`, `agent_postgres` (personal encrypted image, not shared), `client_expenses`, actor-local memory/call/recall/mail/receipt/credential and worker modules remain actor-owned. The trusted `agent_connector` handles authorized selections and relay. Shared tool publication and review use the signed peer board. Inspect `sdk`, app/call/worker mixed entrypoints before declaring the split complete.
 
 ## Concurrency acceptance (independently tested candidate, not yet accepted)
 

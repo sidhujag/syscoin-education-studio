@@ -18,18 +18,19 @@ for(const width of [320,1180])test("Passive reports distinguish known free work 
   t.after(()=>page.close());
   const requests=[];await page.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
   await page.setContent('<!doctype html><html lang="en"><main id="report"></main></html>');
-  // Values reflect current org_outcome_costs._finish: for ordinary tool runs
+  // Values reflect current org_outcome_costs._finish: for ordinary calls
   // all unknown makes reported_micros null, but a confirmed free subset is 0.
   // An all-pending managed task may still report a raw zero peak.
   const cases=[
-    ["free","tool_runs",1,0,0,0,0,"$0.00","$0.00"],
-    ["mixed free","tool_runs",2,1,0,0,0,"$0.00","1 unpriced · $0.00 reported"],
-    ["all unpriced","tool_runs",2,2,null,0,0,"Unknown","2 unpriced"],
-    ["mixed priced","tool_runs",2,1,500,0,0,"$0.0005","1 unpriced · $0.0005 reported"],
+    ["free","ordinary",1,0,0,0,0,"$0.00","$0.00"],
+    ["mixed free","ordinary",2,1,0,0,0,"$0.00","1 unpriced · $0.00 reported"],
+    ["all unpriced","ordinary",2,2,null,0,0,"Unknown","2 unpriced"],
+    ["mixed priced","ordinary",2,1,500,0,0,"$0.0005","1 unpriced · $0.0005 reported"],
     ["all pending peak","tasks",2,2,0,2,0,"Unknown","2 unpriced"],
-    ["all unallocated","tool_runs",2,2,null,0,2,"Unknown","Shared cost split unknown"],
-    ["free with unallocated","tool_runs",2,1,0,0,1,"$0.00","Shared cost split unknown · $0.00 reported"],
-    ["large exact subtotal","tool_runs",2,1,"9007199254740992",0,0,"$9,007,199,254.740992","1 unpriced · $9,007,199,254.740992 reported"]
+    ["publication unpriced","publication",1,1,0,0,0,"Unknown","1 unpriced"],
+    ["all unallocated","publication",2,2,null,0,2,"Unknown","Shared cost split unknown"],
+    ["free with unallocated","publication",2,1,0,0,1,"$0.00","Shared cost split unknown · $0.00 reported"],
+    ["large exact subtotal","ordinary",2,1,"9007199254740992",0,0,"$9,007,199,254.740992","1 unpriced · $9,007,199,254.740992 reported"]
   ].map(([caseName,kind,attempts,unknown,reported_micros,pending,unallocated_attempts,expected,inspection])=>({
     caseName,kind,row:{attempts,unknown,reported_micros,pending,unallocated_attempts,outcomes:0,members:[]},expected,inspection
   }));

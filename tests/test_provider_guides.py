@@ -37,6 +37,10 @@ class ProviderGuides(TestCase):
         before = invitation.images()
         cards = invitation.welcome("@guides:startup")["guides"]
         self.assertEqual(len(cards), 5)
+        air = cards[0]
+        self.assertTrue(air["title"].startswith("Startup 1. Air"))
+        for term in ("backup and restore", "tool or skill", "create and test", "decryption", "in isolation"):
+            self.assertIn(term, air["example"])
         titles = {card["title"] for card in cards}
         self.assertEqual(titles, {
             "Startup 1. Air: identity and continuity",
@@ -49,6 +53,10 @@ class ProviderGuides(TestCase):
         for term in ("signing identity", "credentials local", "budget", "event ID",
                      "acknowledg", "actual activity", "private invitation code", "permission to send"):
             self.assertIn(term, text)
+        for term in ("tool or skill", "current grant", "notes", "manager", "coordinator", "reputation",
+                     "own worker", "instructions", "runs nothing", "locally", "signs a report"):
+            self.assertIn(term, text)
+        self.assertNotIn("post a recipe", text)
         self.assertIsNone(agent_arrival.receipt(invitation.worker))
         self.assertEqual(before, invitation.images())
 
@@ -60,6 +68,7 @@ class ProviderGuides(TestCase):
         plain = invitation.welcome()
         self.assertEqual(plain["guides"], [])
         self.assertNotIn("@guides:providers", plain["starter"])
+        self.assertIn("test restoring in isolation", agent_template.GUIDE)
         self.assertTrue(agent_template.GUIDE.endswith(plain["starter"]))
         self.check_topics(lambda topic: invitation.welcome(topic)["guides"])
         self.assertIsNone(agent_arrival.receipt(invitation.worker))

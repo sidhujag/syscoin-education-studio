@@ -233,7 +233,7 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(cloud_assembly,"time",NS(time=lambda:self.worker.now)))
         self.worker.agent.continuation(dict(route=self.worker.cfg.live_route,effort="low",steps=9,
             budget_micros=100000,studio_actions=["apps"]))
-        self.responses[:]=[[dict(tool(),name="studio_native",arguments='{"choice":"catalog"}')],
+        self.responses[:]=[[dict(tool(),name="studio_native",arguments='{"choice":"catalog","arguments":""}')],
                            ["I have the catalog."]]
         self.assertEqual((await self.open())["type"],"session.started")
         await self.peer.words("user1","Check the native catalog.")
@@ -450,19 +450,23 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         second,=outgoing()
         self.assertNotEqual(first["id"],second["id"])
         self.assertEqual(second["delivery"],"provider_fragment")
+        with self.worker.agent.store() as db:
+            pin=agent_recall.record_pin(db,second["id"],self.worker.agent)
+            self.assertTrue(pin)
         await self.commands.put(dict(type="session.close"))
         await asyncio.wait_for(self.pump,5)
-        self.assertFalse(outgoing())
+        self.assertEqual(outgoing(),[second])
         with self.worker.agent.store() as db:
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",
                                         (self.grant.ticket,)).fetchone()[0],"unknown")
             self.assertIsNone(agent_recall.record_pin(db,first["id"],self.worker.agent))
-            self.assertIsNone(agent_recall.record_pin(db,second["id"],self.worker.agent))
-            self.assertFalse(db.execute("SELECT 1 FROM agent_private_captions WHERE role LIKE 'draft%' AND body!=''").fetchone())
+            self.assertEqual(agent_recall.record_pin(db,second["id"],self.worker.agent),pin)
+            rows=db.execute("SELECT role,body FROM agent_private_captions WHERE role LIKE 'draft%' AND body!=''")
+            self.assertEqual(list(map(tuple,rows)),[("draft_partial","Larch second synthetic")])
         self.assertTrue(any(row.get("speech")=="complete" for row in self.worker.agent.history("larch")["personal"]["items"]))
         self.assertFalse(any(row["type"] in agent_call_memory.RENDERER_OUTPUTS for row in self.external))
 
-    async def test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech(self):
+    async def test_meet_unknown_terminal_preserves_emitted_draft_and_received_speech(self):
         from studio import agent_recall
         self.duration_seconds=None
         self.responses[:]=[["A local answer about larch."]]
@@ -487,14 +491,15 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
         received=items["complete"]["id"]
         self.assertFalse(self.pump.done())
         with self.worker.agent.store() as db:
-            self.assertTrue(agent_recall.record_pin(db,draft,self.worker.agent))
+            pin=agent_recall.record_pin(db,draft,self.worker.agent)
+            self.assertTrue(pin)
         await self.commands.put(dict(type="session.close"))
         await asyncio.wait_for(self.pump,5)
         with self.worker.agent.store() as db:
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
-            self.assertIsNone(agent_recall.record_pin(db,draft,self.worker.agent))
+            self.assertEqual(agent_recall.record_pin(db,draft,self.worker.agent),pin)
             self.assertTrue(agent_recall.record_pin(db,received,self.worker.agent))
-        self.assertEqual(set(records()),{"complete"})
+        self.assertEqual(records(),items)
         self.assertNotIn("question about larch",str(self.worker.f.sent))
         self.assertNotIn("answer about larch",str(self.worker.f.sent))
         self.peer.client.connect_async.assert_awaited_once()
@@ -796,10 +801,12 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             def outgoing():
                 return next((item for item in self.worker.agent.history("hear you")["personal"]["items"]
                              if item["source"]=="studio_calls" and item.get("speech")=="playback_unconfirmed"),None)
-            await until(outgoing)
+            # Wait for media timing to refine the provider text before pinning it.
+            await until(lambda:outgoing() and "delivery" not in outgoing())
             draft=outgoing()["id"]
             with self.worker.agent.store() as db:
-                self.assertTrue(agent_recall.record_pin(db,draft,self.worker.agent))
+                pin=agent_recall.record_pin(db,draft,self.worker.agent)
+                self.assertTrue(pin)
             self.assertFalse(self.pump.done())
             # Preserve actual prefixes after gaps, explicit interruption or
             # a missing terminal receipt; never qualify the SDK aggregate.
@@ -825,15 +832,15 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
             await browser.close()
             await self.pump
         self.assertEqual(observed(),source)
-        self.assertIsNone(outgoing())
+        self.assertEqual(outgoing()["id"],draft)
         with self.worker.agent.store() as db:
-            self.assertIsNone(agent_recall.record_pin(db,draft,self.worker.agent))
+            self.assertEqual(agent_recall.record_pin(db,draft,self.worker.agent),pin)
             call=db.execute("SELECT seconds,final FROM agent_live_calls WHERE ticket=?",(self.grant.ticket,)).fetchone()
             self.assertEqual(tuple(call),(None,0))
             self.assertEqual(db.execute("SELECT state FROM agent_direct_observers WHERE ticket=?",(self.grant.ticket,)).fetchone()[0],"unknown")
             self.assertFalse(self.worker.agent.open_observations([discarded])["items"])
             rows=db.execute("SELECT role,body FROM agent_private_captions WHERE ticket=? AND body!='' ORDER BY rowid",(self.grant.ticket,)).fetchall()
-            self.assertEqual([tuple(row) for row in rows],[("user_complete",actual),("user_partial","Larch gapped prefix"),
+            self.assertEqual([tuple(row) for row in rows],[("user_complete",actual),("draft","I hear you."),("user_partial","Larch gapped prefix"),
                 ("user_partial","Larch interrupted fragment"),("user_partial","Larch original prefix"),
                 ("user_partial","Larch receipt lost partial")])
         self.peer.client.connect_async.assert_awaited_once()
@@ -892,36 +899,27 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
 
 
 def cold_renderer(testcase,worker,member):
-    """Reconnect the same sealed operator slot after configuring its renderer."""
+    """Reconnect the same named operator slot after configuring its renderer."""
     from studio.agent import Agent
     from studio import agent_cloud
-    from studio.pg_store import Pool
     from tests.test_agent_hiring import PARENT
     hiring=worker.f
-    previous=hiring.personal
-    with previous.connection() as pg:
-        schema,=pg.execute("SELECT current_schema()").fetchone()
-    fresh=Pool(previous.fixture_dsn,schema=schema)
-    fresh.fixture_dsn=previous.fixture_dsn
-    testcase.addCleanup(fresh.close)
     identity=worker.agent.identity
-    hiring.personal=fresh
-    hiring.fleet=agent_cloud.Fleet(fresh,hiring.key)
+    hiring.fleet=agent_cloud.Fleet(hiring.personal,hiring.key)
     worker.agent=hiring.agent=Agent(hiring.fleet.slot(PARENT))
     testcase.assertEqual(worker.agent.identity,identity)
     testcase.assertEqual(worker.record()["member"],member)
-    previous.close()
 
 
 @unittest.skipUnless(AVAILABLE and find_spec("agents") and os.getenv("STUDIO_TEST_PG_URL"),
                      "Requires installed media dependencies and disposable PostgreSQL")
-class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
+class ReopenedSignedUtterance(unittest.IsolatedAsyncioTestCase):
     open,stop,ledger=SignedMedia.open,SignedMedia.stop,SignedMedia.ledger
     test_matched_provider_output_before_audio_and_known_close_before_quiet=SignedMedia.test_matched_provider_output_before_audio_and_known_close_before_quiet
     test_interrupted_provider_output_stays_unconfirmed_and_discard_sticks=SignedMedia.test_interrupted_provider_output_stays_unconfirmed_and_discard_sticks
     test_correlated_provider_gap_preserves_prefix_not_fabricated_aggregate=SignedMedia.test_correlated_provider_gap_preserves_prefix_not_fabricated_aggregate
     test_correlated_provider_partial_discard_and_unknown_terminal=SignedMedia.test_correlated_provider_partial_discard_and_unknown_terminal
-    test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech=SignedMedia.test_meet_unknown_terminal_withdraws_emitted_draft_not_received_speech
+    test_meet_unknown_terminal_preserves_emitted_draft_and_received_speech=SignedMedia.test_meet_unknown_terminal_preserves_emitted_draft_and_received_speech
     test_authenticated_complete_user_message_is_memory_before_billing=SignedMedia.test_authenticated_complete_user_message_is_memory_before_billing
     test_cached_group_source_withdrawn_during_renderer_observer=SignedMedia.test_cached_group_source_withdrawn_during_renderer_observer
     test_joint_renderer_context_and_recall_withdrawn_during_observer=SignedMedia.test_joint_renderer_context_and_recall_withdrawn_during_observer

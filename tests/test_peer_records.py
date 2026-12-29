@@ -1,9 +1,8 @@
 """Signed peer choices and receipts across two independent personal stores."""
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from threading import Barrier
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 try:
@@ -11,7 +10,7 @@ try:
 except ImportError:
     from httpx import HTTPStatusError
 
-from studio import agent_arrival, agent_cloud, agent_wasm, org_formation, org_peers, org_store, organization
+from studio import agent_arrival, agent_wasm, org_formation, org_peers, org_store, organization
 from studio.agent_peers import Client
 from studio.agent_store import digest
 from tests import peer_reviews
@@ -268,7 +267,7 @@ class SignedRecords(TestCase):
 
     def test_same_host_independent_keys_do_not_add_external_credit(self):
         def cohosted(w, index):
-            return agent_cloud.Fleet(w.pools[0], w._keys[0]).slot(w.actors[index])
+            return w.fleet(0).slot(w.actors[index])
         self.enterContext(patch.object(PeerWorkspace, "_slot", cohosted))
         self.start()
         self.assertNotEqual(self.a.agent.identity, self.b.agent.identity)
@@ -450,6 +449,33 @@ class SignedRecords(TestCase):
         self.reject(self.b.claim, root, grant=self.grant_b, operation="old-seat")
         self.a.claim(root, grant=fresh["grant"], operation="renew")
         self.assertEqual(len(self.a.sync()["records"]), 1)
+
+    def test_team_tool_fetch_requires_the_exact_submission(self):
+        from studio.agent_peer_tools import TOOL_ABI
+        self.start()
+        root = self.offer(audience="team")
+        tool = dict(name="Copy line", purpose="Preserve one line.", abi=TOOL_ABI,
+                    source="def copy(line): return line", runtime="Python 3",
+                    contract=dict(input="One line", output="The original line"))
+        submitted = self.a.publish_tool(root, tool, source="Build instructions", grant=self.grant_a,
+                                        operation="team-tool")
+        entry = submitted["id"]
+        self.assertEqual(submitted["state"], "active")
+        shared = self.b.fetch(entry, grant=self.grant_b)
+        self.assertEqual(shared["artifact"], tool)
+        self.assertEqual(shared["record"]["audience"], "team")
+        self.assertFalse(shared["validation"])
+        self.reject(self.b.fetch, shared["record"]["release"], grant=self.grant_b)
+
+        # The implementation fingerprint alone ignores a changed caption.
+        def store_artifact(value):
+            with self.w.db(write=True) as db:
+                db.execute("UPDATE org_peer_artifacts SET artifact=%s WHERE entry=%s",
+                           (json.dumps(value), entry))
+        store_artifact(dict(tool, purpose="Changed description."))
+        self.reject(self.b.fetch, entry, grant=self.grant_b)
+        store_artifact(tool)
+        self.assertEqual(self.b.fetch(entry, grant=self.grant_b), shared)
 
     def test_branch_change_during_handoff_keeps_open_collaboration(self):
         self.start()

@@ -4,7 +4,8 @@ The local grant authorizes discovery and use, not a generic URL, provider or
 data release. Metered services require a separately approved standing
 capability and their existing signed service allowance. Arbitrary external
 Apps invocation remains outside this adapter. Free native reads may receive
-explicitly supplied goal arguments; change actions need an exact locally
+explicitly supplied goal arguments or select needed inputs from a signed
+contract; change actions need an exact locally
 authorized release and a current signed capability. Only a receipt pin enters
 the transferable checkpoint. A lost effect is reconciled, never dispatched
 again under a new request.
@@ -226,6 +227,11 @@ def menu(db,row,config,records):
                     plan=dict(studio="call",app=app,tool=tool,arguments=args)
                     if digest(plan) not in used:
                         _offer(methods,"call",app=app,tool=tool,arguments=args)
+                elif "studio_inputs" not in _typed(row) and not config.get("local_attention"):
+                    # The standing read grant also admits a model-selected input
+                    # against this exact signed schema. An explicit input map,
+                    # including an empty one, remains a fixed input policy.
+                    _offer(methods,"call",app=app,tool=tool)
         elif rec["kind"]=="services" and "services" in caps:
             for service in data["services"]:
                 for op in service["operations"]:
@@ -331,6 +337,8 @@ def attention_preference(page,contacts):
 
 
 def selection_schema(plan):
+    if plan.get("studio")=="call" and "arguments" not in plan:
+        return plan["tool"]["inputSchema"]
     if plan.get("studio")=="contacts" and plan.get("search") is True:
         return dict(type="object",properties=dict(query=dict(type="string",maxLength=200)),
                     required=["query"],additionalProperties=False)
@@ -346,6 +354,9 @@ def select(plan,choice):
         if choice is not None:
             raise ValueError("Choose a supported signed Studio selection.")
         return plan
+    if plan.get("studio")=="call":
+        from . import agent_app_tools
+        return dict(plan,arguments=agent_app_tools.arguments(encode(choice),selection_schema(plan)))
     if plan.get("studio")=="contacts" and plan.get("search") is True:
         if type(choice) is not dict or set(choice)!={"query"}:
             raise ValueError("Choose a current contact search.")
@@ -365,14 +376,15 @@ def describe(plan):
     if kind=="contacts" and plan.get("search") is True:
         return dict(name="search_contacts",purpose="Search current permitted colleagues by directory name, role, sector or ID. Use only plain non-private labels, not private notes or credentials.",
                     contract=selection_schema(plan))
-    if selection_schema(plan):
-        return dict(name="preference",purpose="Choose your own direct-message delivery preference for one listed colleague.",
-                    contract=selection_schema(plan))
     if kind=="call":
         tool=plan["tool"]
         return dict(name=tool["name"],kind="studio_capability",app=plan["app"]["id"],
                     purpose=tool["description"],contract=tool["inputSchema"],
-                    input_fields=list(plan["arguments"]),effect=tool["effect"])
+                    input_fields=list(plan.get("arguments",tool["inputSchema"].get("properties",{}))),effect=tool["effect"],
+                    **({"selection":"arguments"} if "arguments" not in plan else {}))
+    if selection_schema(plan):
+        return dict(name="preference",purpose="Choose your own direct-message delivery preference for one listed colleague.",
+                    contract=selection_schema(plan))
     if kind=="describe":
         return dict(name="inspect_operation",app=plan["app"]["id"],operation=plan["tool"]["name"],
                     purpose=plan["tool"]["description"])
@@ -578,12 +590,6 @@ def superseded(records,index):
     return False
 
 
-def private_results(records):
-    """Only a verified complete, empty service catalogue carries no private result."""
-    return any(r["kind"]!="services" or set(r["value"])!={"grant","services","after"}
-               or r["value"]["services"]!=[] or r["value"]["after"]!="" for r in records)
-
-
 def projection(records):
     def visible(record):
         value=record["value"]
@@ -592,7 +598,8 @@ def projection(records):
         if record["kind"]=="service_preview":
             return {k:v for k,v in value.items() if k!="request"}
         return value
-    return [dict(kind=r["kind"],result={"state":"historical_source"} if superseded(records,i) else visible(r))
+    return [dict(source="studio_tool",audience="agent_private",kind=r["kind"],
+                 result={"state":"historical_source"} if superseded(records,i) else visible(r))
             for i,r in enumerate(records) if i>=len(records)-2]
 
 
@@ -754,13 +761,20 @@ class NativeReader:
             plans=menu(db,None,self.config,records).values()
             return {("catalog" if p["studio"]=="catalog" and not records else digest(p)):p for p in plans}
 
-    def choose(self,choice,call_id):
+    def choose(self,choice,call_id,selection=None):
         from . import agent_apps
-        # There are no model-composed arguments. A live call is not a new
-        # approval to disclose local memory or to execute a paid operation.
+        # Use the same exact signed read and typed choice as a private goal.
+        # A live call is not a new approval to disclose memory or buy a service.
         try:
-            plan=self._menu().get(choice)
-            if not plan or plan["studio"] not in NATIVE_READS:
+            offered=self._menu().get(choice)
+            if not offered or offered["studio"] not in NATIVE_READS:
+                return dict(state="unavailable")
+            try:
+                plan=select(offered,selection)
+            except (ValueError,TypeError,KeyError,RecursionError):
+                return dict(state="unavailable")
+            if plan["studio"]=="call" and any(r["plan"]==plan for r in self.records):
+                # A completed operation stays spent even if its output was interrupted.
                 return dict(state="unavailable")
             if not read_current(self.observer,self.current):
                 return None
@@ -798,7 +812,8 @@ class NativeReader:
                 detail=describe(p)
                 kind="discovery" if p["studio"] in _METADATA else "operation"
                 choices.append(dict(id=key,kind=kind,
-                    **{k:detail[k] for k in ("name","app","operation","input_fields") if k in detail}))
+                    **{k:detail[k] for k in ("name","app","operation","input_fields","selection") if k in detail},
+                    **({"contract":detail["contract"]} if detail.get("selection")=="arguments" else {})))
             result=dict(state="read",observations=projection(records)[-1:],choices=choices)
             if len(encode(result).encode())>30000:
                 raise ValueError("Choose a smaller Studio result.")

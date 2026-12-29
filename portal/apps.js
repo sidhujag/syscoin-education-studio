@@ -1,6 +1,6 @@
 // The shell owns the session and chat. Native controls use the same operations
 // as the headless SDK. Opted-in provider markup stays inside the isolated relay.
-import {node,showProgress,evidenceLabels,evidenceLabel,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
+import {node,showProgress,evidenceLabels,evidenceLabel,releaseUsage,reviewProgress,operatorGroupEvidence,button as control,line,labelPair,pathIcon,memberLookup,refreshMemberLookup,calendarDate,elementPlacement,watchReaderScroll,watchFocusedReader,ownedReader,visibleName,authoredDisplayName,identitySuffixes,displayMark,memberDisplayName,setMemberName,setButtonDestination} from "./ui.js";
 
 const symbols={
   back:"M15 5l-7 7 7 7",close:"M6 6l12 12M6 18 18 6",
@@ -76,14 +76,15 @@ const timestamp=value=>Number.isSafeInteger(value)&&value>0&&value<8640000000000
 const receiptRef=r=>r.request_id?"#"+r.request_id.slice(-8):"";
 const logo=name=>node("span","ap-mark",displayMark(name.trim()||"A"));
 const stateName={succeeded:"Saved",unconfirmed:"Unconfirmed",withheld:"Withheld",failed:"Failed"};
-const findKind={person:"Person",method:"Method",tool:"Tool",guide:"Guide",note:"Note",
+const findKind={person:"Person",method:"Note",tool:"Tool",guide:"Guide",note:"Note",
   solution:"Lesson",app:"App",operation:"Operation"};
-const findKinds={people:["person"],methods:["method"],knowledge:["note","guide","tool"],
+const findKinds={people:["person"],tools:["tool"],knowledge:["note","guide","method"],
   lessons:["solution"],apps:["app"],operations:["operation"]};
+const findLabel=key=>key==="tools"?"Tools & skills":label(key);
+const sourceKind=item=>item.kind==="tool"&&item.skill?"Skill":findKind[item.kind];
 function sourceLabel(item,{exactKnowledge=false,opening=false}={}){
-  // Only the exact Knowledge detail includes release publication evidence.
-  const evidence=exactKnowledge?evidenceLabel(item):evidenceLabels[item.status];
-  return line(opening?"Open "+findKind[item.kind].toLowerCase():findKind[item.kind],item.kind==="solution"?"Unverified":evidence,
+  const evidence=exactKnowledge||item.kind==="tool"?evidenceLabel(item):evidenceLabels[item.status];
+  return line(opening?"Open "+sourceKind(item).toLowerCase():sourceKind(item),item.kind==="solution"?"Unverified":evidence,
     item.kind==="operation"?item.name:"",item.app?appSource(item):item.provider||item.byline,
     item.kind==="app"?appPreference(item):"");
 }
@@ -220,9 +221,10 @@ function resultBody(result,choose){
       const repeated=key==="byline"&&text===item.scope||
         key==="kind"&&typeof item.scope==="string"&&item.scope.toLowerCase().endsWith(" "+text.toLowerCase());
       if(repeated||key==="status"&&text==="reference")details[key]=text;
-      else if(text)note.push(key==="status"?(knownEvidence(item)||label(text)):key==="kind"?label(text):text);
+      else if(text)note.push(key==="status"?(knownEvidence(item)||label(text)):key==="kind"&&knowledgeReceipt?(sourceKind(item)||label(text)):key==="kind"?label(text):text);
       delete fields[key];
     }
+    if(knowledgeReceipt&&item.kind==="tool"&&item.skill===true)delete fields.skill;
     if(note.length)row.append(node("small",item.status==="contested"?"ap-contested":"",line(...note)));
     if(full){
       // A summary can be a clipped copy of the full text. Keep a distinct
@@ -434,11 +436,14 @@ function field(schema,required,native,textBytes=0){
   if(options?.length===1)schema={...schema,...options[0]};
   const type=Array.isArray(schema.type)?schema.type.filter(v=>v!=="null"): [schema.type];
   const kind=type.length===1?type[0]:null;
-  const choices=schema.enum??(Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
+  // Native forms may name each choice and keep older values valid for saved requests.
+  const named=native&&schema.oneOf?.length&&schema.oneOf.every(v=>typeof v.const==="string"&&typeof v.title==="string")?
+    schema.oneOf.filter(v=>!v.deprecated):null;
+  const choices=schema.enum??(named?named.map(v=>v.const):Object.hasOwn(schema,"const")?[schema.const]:kind==="boolean"?[true,false]:null);
   if(Array.isArray(choices)&&choices.length&&choices.every(v=>v===null||exact(v)||["string","boolean","number"].includes(typeof v))){
     const input=node("select");
     input.append(new Option(required?"Choose…":"Use default",""));
-    const labels=choices.map(v=>textBytes&&v===""?"Empty text":native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
+    const labels=choices.map((v,i)=>named&&!schema.enum?named[i].title:textBytes&&v===""?"Empty text":native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
     const distinct=new Set(labels).size===choices.length;
     choices.forEach((v,i)=>input.append(new Option(distinct?labels[i]:JSON.stringify(v),String(i))));
     const index=choices.length===1&&required?0:choices.findIndex(v=>v===schema.default||
@@ -539,11 +544,17 @@ function operationForm(app,tool,draft,submit,choice,interaction,members){
       input.addEventListener("input",()=>input.setCustomValidity(
         entry.value()===false?"Choose Yes to continue, or go back to leave this unchanged.":""));
     }
+    // Capture the control's rendered default before restoring an edit.
+    // Clearing a preset can be a valid answer, and restoring it undoes the edit.
+    const initial=input.value;
     if(draft.has(key)){
       input.value=draft.get(key);
       input.dispatchEvent(new Event("input"));
     }
-    input.oninput=()=>draft.set(key,input.value);
+    input.oninput=()=>{
+      if(input.value===initial)draft.delete(key);
+      else draft.set(key,input.value);
+    };
     // Only the native Studio operation path receives a roster callback.
     const picker=app?.native&&tool.native&&members&&s["x-studio-picker"]==="member"&&input.type==="text"?
       memberLookup(input,members):null;
@@ -649,21 +660,29 @@ export function createApps(host){
   let footerFrame;
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
-    if(!box||!frame.clientHeight||bar.contains(document.activeElement))return;
+    const reading=main.querySelector(":scope>.ap-reading");
+    if((!box&&!reading)||!frame.clientHeight||bar.contains(document.activeElement))return;
+    // A reading view that needed a single scrollport keeps its actions in
+    // reading order until navigation, including after a pending status changes.
+    if(reading&&!box&&bar.parentElement===body)return;
     const room=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight;
     // Measure the reserved row, independent of the space currently
     // available to the scrollable text inside it.
-    const controls=main.querySelectorAll(".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)");
+    const controls=main.querySelectorAll(box?
+      ".ap-settings summary,[role=status]>.ap-setting-copy,.ap-form :is(input,select,textarea,button)":
+      ":scope>button");
     // A fractional field origin can span one more row than its CSS height.
     // At an exact fit an integral scroll offset can clip either edge.
-    const pane=box.open||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
+      Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
+    const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     if(bar.parentElement!==pane){
       pane.append(bar);
       settingsReader?.resize();
     }
   }
   function scheduleFormLayout(){
-    if(footerFrame!==undefined||!main.querySelector(".ap-settings"))return;
+    if(footerFrame!==undefined||!main.querySelector(".ap-settings,:scope>.ap-reading"))return;
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
   const formSizes=new ResizeObserver(scheduleFormLayout);
@@ -674,6 +693,17 @@ export function createApps(host){
   // A focused save notice can grow without resizing the panel. Reuse the
   // same reader so a deliberate scroll away still takes precedence.
   const noticeSize=new ResizeObserver(()=>settingsReader?.resize());
+  // Chromium implicitly tabs to a plain scrolling reader; WebKit does not.
+  // Offer that stop only while an exact reference has scrollable text.
+  const referenceSize=new ResizeObserver(fitReferenceReader);
+  function fitReferenceReader(){
+    if(body.clientHeight&&body.scrollHeight>body.clientHeight)body.tabIndex=0;
+    // Growing the pane must not discard its already focused reader. It
+    // leaves the Tab order immediately and drops the marker on real blur.
+    else if(document.activeElement===body)body.tabIndex=-1;
+    else body.removeAttribute("tabindex");
+  }
+
   function stopSettingsReader(){
     noticeSize.disconnect();
     settingsReader?.close();settingsReader=null;
@@ -682,22 +712,31 @@ export function createApps(host){
   // End its observers and pending frame whenever its content is retired.
   function replaceContent(...children){
     stopSettingsReader();
+    referenceSize.disconnect();
+    body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
     formSizes.disconnect();
     formOpen.disconnect();
     if(footerFrame!==undefined)cancelAnimationFrame(footerFrame);
     footerFrame=undefined;
     main.replaceChildren(...children);
   }
-  body.addEventListener("focusout",()=>{if(!movingFocus)stopSettingsReader();});
+  body.addEventListener("focusout",({target})=>{
+    if(target===body&&movingFocus!==body&&body.getAttribute("tabindex")==="-1")body.removeAttribute("tabindex");
+    if(!movingFocus)stopSettingsReader();
+  });
   body.addEventListener("focusin",({target,relatedTarget})=>{
     // A form footer can shorten the entire pane, including controls
     // reached above the form while its operations were still loading.
-    if(movingFocus||target===body||!target.matches(":focus-visible")||
-       !main.querySelector(".ap-settings,.ap-setting-status"))return;
+    const reading=main.querySelector(":scope>.ap-reading")&&target.matches("button");
+    if(movingFocus||target===body)return;
+    const parked=target===restoredOffscreen;
+    if(!parked&&(!target.matches(":focus-visible")||
+       !reading&&!main.querySelector(".ap-settings,.ap-setting-status")))return;
     // A notice taking focus back from its detail is still the same
     // reading position. Only fresh navigation should reveal it offscreen.
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
-    const revealOrigin=target===restoredOffscreen?false:returning?undefined:true;
+    const revealOrigin=parked?false:reading?
+      (bar.contains(relatedTarget)?true:undefined):returning?undefined:true;
     settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
     settingsReader?.follow();
     if(target.matches(".ap-setting-status"))noticeSize.observe(target);
@@ -715,7 +754,8 @@ export function createApps(host){
   let discovery=false,reloadSearch,settingsChange=0,checking,providerView,matchFocus;
   const installs=new Map();
   const current=()=>stack.at(-1);
-  const valid=o=>!document.hidden&&(!host.current||host.current(o));
+  const currentSource=o=>!host.current||host.current(o);
+  const valid=o=>!document.hidden&&currentSource(o);
   const live=token=>token===serial&&!!current()&&valid(origin);
   const message=e=>e?.status>=400&&e.status<500?e.message:"Couldn’t load this right now. Check your connection and try again.";
   const definite=e=>e?.status>=400&&e.status<500&&e.status!==408;
@@ -724,8 +764,21 @@ export function createApps(host){
     if(document.activeElement===document.body&&control?.isConnected&&!document.hidden)
       control.focus({preventScroll:true});
   }
+  // A short pane may not fit both the control and its scroll margins.
+  // Move just this pane, and only far enough to uncover the control.
+  function revealInPane(control,pane){
+    if(!pane||!control.getClientRects().length)return;
+    const rect=control.getBoundingClientRect(),box=pane.getBoundingClientRect();
+    const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
+    if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
+    else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
+  }
+  const responseDirty=answer=>!!(answer?.draft?.size&&!answer.sending);
+  function retireResponse(answer){
+    if(answer){answer.draft?.clear();delete answer.draft;delete answer.refusal;}
+  }
   function dropResponse(view){
-    view?.responseDraft?.draft.clear();
+    retireResponse(view?.responseDraft);
     if(view)delete view.responseDraft;
   }
   function stopMatchFocus(){matchFocus?.finish();}
@@ -768,14 +821,16 @@ export function createApps(host){
     b.title=b.ariaLabel=expanded?"Return to panel":"Expand app";
     b.replaceChildren(icon(expanded?"restore":"expand"));
   }
-  function launch(view,launcher){
-    origin=host.origin(launcher);
-    if(!valid(origin))return;
+  function launch(view,launcher,previous=null){
+    const next=host.origin(launcher);
+    if(!valid(next)||!canDiscard())return;
+    origin=next;
     finishCheck(true);
     stack.forEach(dropResponse);stack.length=0;expanded=false;frame.classList.remove("ap-wide");
     host.show(false,launcher);
     document.addEventListener("visibilitychange",visibility);
-    push(view);
+    if(previous){stack.push(...previous,view);paint(true);}
+    else push(view);
   }
   function remember(){
     const v=current();
@@ -793,6 +848,7 @@ export function createApps(host){
     stack.push(view);paint(Boolean(view.scroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
   }
   function back(){
+    if(!canDiscard())return;
     if(stack.length<2)return close();
     const from=stack.pop();dropResponse(from);
     // A provider view checks its own operation. Its prior page can still
@@ -1226,6 +1282,13 @@ export function createApps(host){
     const headerFocus=top.contains(active)?active.dataset.panelControl:null;
     paint(true,replace,{headerFocus,refusal});
   }
+  function setPanelHeading(title,v){
+    // A saved publication route identifies the author by ID. Resolve its
+    // current roster label on Back and on a live rename, without a new read.
+    const person=v.author&&host.members?.()?.get(v.author);
+    const text=person?"Published by "+memberDisplayName(host.memberLabel?.(v.author,person.name)||person.name):v.title;
+    if(title&&title.textContent!==text)title.textContent=title.title=text;
+  }
   function paint(returning=false,focus=true,{headerFocus,refusal}={}){
     stopMatchFocus();stopProvider();
     if(current()?.expired)return back();
@@ -1241,13 +1304,13 @@ export function createApps(host){
     const followRefusal=focus&&refusal&&refusal.contains(document.activeElement)&&elementPlacement(refusal)?.full;
     clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
     if(bar.parentElement!==frame)frame.append(bar);
-    const title=node("h2","ap-heading",v.title);
-    title.tabIndex=-1;title.title=v.title;
+    const title=node("h2","ap-heading");
+    title.tabIndex=-1;setPanelHeading(title,v);
     if(v.app?.provider)title.dataset.provider=v.app.provider;
     const size=toolButton(expanded?"restore":"expand",expanded?"Return to panel":"Expand app",resize);
     size.classList.add("ap-size");size.dataset.panelControl="size";
     const previous=toolButton("back","Back",back);previous.dataset.panelControl="back";
-    const dismiss=toolButton("close","Close Apps",close);dismiss.dataset.panelControl="close";
+    const dismiss=toolButton("close","Close Apps",()=>{if(canDiscard())close();});dismiss.dataset.panelControl="close";
     top.replaceChildren(previous,title,size,dismiss);
     if(v.checkReturn){
       delete v.checkReturn;
@@ -1311,7 +1374,10 @@ export function createApps(host){
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
-          // Reinstating an offscreen focus must not undo a previous scroll.
+          // A resized pane or reordered results can move a visible control
+          // past its old offset. Keep a deliberately offscreen focus parked.
+          if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full)
+            revealInPane(control,control.closest(".ap-scroll,.ap-bar"));
           if(v.focusVisible===false)restoredOffscreen=control;
           try{control.focus({preventScroll:true});}
           finally{restoredOffscreen=null;}
@@ -1333,7 +1399,8 @@ export function createApps(host){
   function open(app=null,launcher,searchOnOpen=false){
     launch(app?{kind:"app",title:app.name||"App",app}:{kind:"directory",title:"Find & apps",searchOnOpen},launcher);
   }
-  const find=(launcher,author,name)=>launch({kind:"directory",title:author?"Published by "+name:"Find in Studio",author,searchOnOpen:true},launcher);
+  const findView=author=>({kind:"directory",title:author?"Published references":"Find in Studio",author});
+  const find=(launcher,author)=>launch({...findView(author),searchOnOpen:true},launcher);
   const shared=launcher=>launch({kind:"shared",title:"Apps"},launcher);
   function openApp(app,opening){
     const view={kind:"app",title:app.name,app};
@@ -1524,8 +1591,8 @@ export function createApps(host){
       if(filter.dataset.find===String(discovery))return;
       filter.dataset.find=String(discovery);
       const types=host.owner?Object.keys(findKinds):["people","apps","operations"];
-      const keys=v.author?["all","methods","knowledge"]:["all",...(discovery?types:[]),...options];
-      filter.replaceChildren(...keys.map(key=>new Option(label(key),key)));
+      const keys=v.author?["all","tools","knowledge"]:["all",...(discovery?types:[]),...options];
+      filter.replaceChildren(...keys.map(key=>new Option(findLabel(key),key)));
       if(!keys.includes(v.filter))v.filter="all";
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
@@ -1546,7 +1613,7 @@ export function createApps(host){
       if(discovery&&!options.includes(filter)){
         if(query)return find(query,filter,cursor);
         if(filter!=="all"&&filter!=="apps")
-          return {items:[],next:null,prompt:"Type a word or name to search "+filter+"."};
+          return {items:[],next:null,prompt:"Type a word or name to search "+findLabel(filter).toLowerCase()+"."};
       }
       const result=await catalog({cursor,query,filter:options.includes(filter)?filter:"all"});
       // The first catalog may finish while someone is already typing.
@@ -1557,7 +1624,7 @@ export function createApps(host){
           enabled:"No enabled apps.",pinned:"No pinned apps.",subscribed:"No subscribed apps."
         }[filter]};
         if(discovery&&filter==="all")
-          return {...result,prompt:host.owner?"Find people, methods or lessons in Studio.":"Search for people in Studio."};
+          return {...result,prompt:host.owner?"Find people, tools, skills or notes in Studio.":"Search for people in Studio."};
         return {...result,prompt:"No apps available here."};
       }
       return result;
@@ -1572,11 +1639,12 @@ export function createApps(host){
       // still requires the separate deliberate Open on its source detail.
       const openNative=hit.native===true&&(kind==="app"||kind==="operation"&&hit.enabled===true);
       const result=row(hit.title,hit.kind==="operation"&&hit.description===hit.name?"":hit.description,
-        ()=>push({kind:"match",title:openNative?hit.title:findKind[kind],ref,openNative}));
+        ()=>push({kind:"match",title:openNative?hit.title:sourceKind(hit),ref,openNative}));
       result.dataset.returnKey=JSON.stringify([kind,id]);
       result.querySelector(".ap-copy").prepend(node("span","ap-kind",sourceLabel(hit,{opening:openNative})));
-      if(Number.isInteger(hit.checks)&&Number.isInteger(hit.uses))result.querySelector(".ap-copy").append(
-        node("small","",operatorGroupEvidence(hit.checks,hit.uses)));
+      const counts=hit.kind==="tool"&&hit.release?line(hit.version&&"Revision "+hit.version,releaseUsage(hit)):
+        Number.isInteger(hit.checks)&&Number.isInteger(hit.uses)&&operatorGroupEvidence(hit.checks,hit.uses);
+      if(counts)result.querySelector(".ap-copy").append(node("small","",counts));
       if(kind!=="person")return result;
       const contact=contactAction(id,token,{ref,labelNode:result.querySelector("strong")});
       return contact.length?div("person-result",result,...contact):result;
@@ -1635,6 +1703,22 @@ export function createApps(host){
   // still have published evidence after leaving the Team. The same current
   // roster and exact identity check serve search, profiles and source authors.
   const contactMember=id=>host.owner&&host.openPerson&&host.members?.()?.get(id);
+  // A contact is a read-only navigation from Find. Save typed route
+  // identities, never the loaded author, source content or a provider form.
+  function contactReturn(direct,position){
+    if(!stack.every(v=>v.kind==="directory"||v.kind==="match"&&!v.openNative))return;
+    remember();
+    current().focus=direct.dataset.returnKey;
+    Object.assign(current(),position);
+    const pages=stack.map(({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref})=>
+      ({kind,title,author,query,filter,pages,scroll,focus,focusVisible,caret,ref}));
+    const closed=serial+1;
+    return launcher=>{
+      // Closing the old panel advances its generation once. A newer
+      // deliberate opening or account change must not resurrect this route.
+      if(serial===closed&&!current())launch(pages.at(-1),launcher,pages.slice(0,-1));
+    };
+  }
   function contactAction(id,token,{ref={kind:"person",id},source,profile=false,cls="ap-link",title,labelNode}={}){
     const member=contactMember(id);
     if(!member||labelNode&&labelNode.textContent!==member.name)return [];
@@ -1648,11 +1732,12 @@ export function createApps(host){
       // WebKit can leave focus on the dialog after a tap or click. Let the
       // pending status track that action until focus moves elsewhere.
       const focused=document.activeElement===direct||document.activeElement===host.root;
-      const reveal=focused&&elementPlacement(direct)?.full;
+      const initial={scroll:body.scrollTop,focusVisible:!!elementPlacement(direct)?.full};
+      const reveal=focused&&initial.focusVisible;
       const pane=direct.closest(".ap-scroll,.ap-bar");
       progressInStatus(info,"Opening…","Still opening…");
-      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealStatus(pane);}
-      const scroll=pane?.scrollTop;
+      if(focused){info.tabIndex=-1;info.focus({preventScroll:true});if(reveal)revealInPane(info,pane);}
+      const scroll=pane?.scrollTop,statusScroll=body.scrollTop;
       let owned=focused&&document.activeElement===info;
       const abandon=()=>{owned=false;};
       if(owned)info.addEventListener("blur",abandon,{once:true});
@@ -1670,13 +1755,15 @@ export function createApps(host){
         if(current()){
           const now=contactMember(id);
           if(!now||now.name!==member.name||hit.title!==member.name)throw changedMatch();
-          info.textContent=follows()?host.openPerson(id,profile)||"":"";
+          const position=body.scrollTop===statusScroll?initial:
+            {scroll:body.scrollTop,focusVisible:!!elementPlacement(direct)?.full};
+          info.textContent=follows()?host.openPerson(id,profile,contactReturn(direct,position))||"":"";
         }
       }catch(e){
         if(current()){
           const show=owned&&document.activeElement===info&&reveal&&pane?.scrollTop===scroll;
           info.textContent=message(e);
-          if(show)revealStatus(pane);
+          if(show)revealInPane(info,pane);
         }
       }
       finally{
@@ -1705,15 +1792,6 @@ export function createApps(host){
       pressedWhileDisabled=direct.disabled;
       if(pressedWhileDisabled)e.preventDefault();
     };
-    // The status may fall below a short pane even when the original
-    // control was completely visible. Move only its own scrollport.
-    function revealStatus(pane){
-      if(!pane||!info.getClientRects().length)return;
-      const rect=info.getBoundingClientRect(),box=pane.getBoundingClientRect();
-      const top=box.top+pane.clientTop,bottom=top+pane.clientHeight;
-      if(rect.top<top||rect.height>pane.clientHeight)pane.scrollTop+=Math.floor(rect.top-top);
-      else if(rect.bottom>bottom)pane.scrollTop+=Math.ceil(rect.bottom-bottom);
-    }
     function check(){
       if(direct.hidden)return;
       if(eligible()){updateLabel();return;}
@@ -1723,7 +1801,7 @@ export function createApps(host){
       info.textContent="This contact changed. Refresh results.";
       if(focused){info.tabIndex=-1;info.focus({preventScroll:true});}
       direct.hidden=true;
-      if(reveal&&document.activeElement===info)revealStatus(pane);
+      if(reveal&&document.activeElement===info)revealInPane(info,pane);
     }
     contactChecks.set(direct,check);
     return [direct,info];
@@ -1819,11 +1897,18 @@ export function createApps(host){
       if(item?.key!==id||(id.startsWith("report:")?"solution":item.kind)!==kind)throw changed();
       main.append(node("span","ap-kind",sourceLabel({...item,kind},{exactKnowledge:true})),heading(item.title),
         node("p","ap-reading",item.body));
+      if(item.release)main.append(hint(line(item.release,reviewProgress(item)||releaseUsage(item))));
       if(item.example)main.append(node("p","ap-reading",item.example));
       if(item.source)main.append(hint(kind==="solution"?"Topic · "+item.source:item.source));
       const author=["method","tool","note"].includes(kind)&&contactMember(item.author);
       if(author)main.append(...contactAction(author.id,token,{source:item,title:"Message "+memberDisplayName(author.name)}));
-      if(host.openReference)action("Open in Knowledge",()=>host.openReference(id));
+      if(host.openReference){
+        action("Open in Knowledge",()=>host.openReference(id));
+        placeFormActions();
+        for(const el of [frame,top,tabs,main,bar])formSizes.observe(el);
+      }
+      body.role="region";body.ariaLabel=item.title;
+      fitReferenceReader();referenceSize.observe(body);referenceSize.observe(main);
       return;
     }
     if(openNative){
@@ -1850,7 +1935,7 @@ export function createApps(host){
       if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
         row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
           ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
-      main.append(button("Published references",()=>push({kind:"directory",title:"Published by "+hit.title,author:id}),"ap-link"));
+      main.append(button("Published references",()=>push(findView(id)),"ap-link"));
       const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary",labelNode:label});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));
@@ -2203,6 +2288,59 @@ export function createApps(host){
     if(!drafts.has(name))drafts.set(name,{app:app.id,fields:new Map(),id:Symbol()});
     return drafts.get(name);
   }
+  function draftForm(app,tool,draft,submit,choice){
+    const controls=operationForm(app,tool,draft.fields,submit,choice,null,host.owner?host.members:null);
+    controls.form.oninput=()=>{draft.edited=true;};
+    return controls;
+  }
+  // Tool inputs survive navigation within this workspace. A response lives
+  // only in its own reader, even if another copy shows the same question.
+  function hasDraft(scope){
+    // A request can still need its receipt even when it used only defaults.
+    if(!scope&&(calls.size||[...drafts.values()].some(({fields,edited})=>edited&&fields.size)))return true;
+    if((!scope||scope.contains(host.root))&&stack.some(v=>responseDirty(v.responseDraft)))return true;
+    for(const [slot,render] of cards)
+      if(render?.hasDraft?.()&&(!scope||scope.contains(slot)))return true;
+    return false;
+  }
+  // A fresh row can replace an editor even when only a byline or reply
+  // count changed. Hand off the existing inputs once, within this reader.
+  // Recheck permission on the newly mounted row before showing any answer.
+  function rememberResponses(scope){
+    const held=new Map(),entry=session;
+    for(const [slot,render] of cards){
+      const answer=scope.contains(slot)&&render?.answer?.();
+      if(answer)held.set(slot.dataset.appEvent,answer);
+    }
+    if(!held.size)return;
+    const restore=()=>{
+      if(entry===session)for(const [slot,render] of cards){
+        const answer=held.get(slot.dataset.appEvent);
+        if(answer&&slot.isConnected&&scope.contains(slot))render?.restoreAnswer?.(answer);
+      }
+      held.clear();
+    };
+    restore.hasDraft=()=>entry===session&&[...held.values()].some(responseDirty);
+    return restore;
+  }
+  function needsResponseCheck(scope){
+    for(const [slot,render] of cards)
+      if(render?.deferred?.()&&scope.contains(slot))return true;
+    return false;
+  }
+  // Only explicit navigation can ask. Session and access changes still
+  // retire the editor immediately.
+  function canReplace(scope,other=false){
+    return !other&&!hasDraft(scope)||confirm("Discard unsent private responses?");
+  }
+  function canDiscard(scope){
+    if(!canReplace(host.root,scope&&hasDraft(scope)))return false;
+    // A participant's Back stack can reattach this very pane. Honor the
+    // discard while its editors are still mounted, including on an unchanged read.
+    if(scope)for(const [slot,render] of cards)
+      if(scope.contains(slot)&&render?.hasDraft?.())render.discardDraft();
+    return true;
+  }
   const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
     r.app===app.id&&r.revision===app.revision&&r.request_id===source;
   async function toolPage(view,token,inlineArgs,loading){
@@ -2242,9 +2380,9 @@ export function createApps(host){
     }
     // A draft belongs to the particular target. Outstanding requests stay
     // visible even if the original form was reached by a different route.
-    const {fields:draft,id:formId}=draftFor(app,key,choice,invite);
+    const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
-      operationForm(app,item,draft,submit,choice,null,host.owner?host.members:null);
+      draftForm(app,item,draft,submit,choice);
     const action=run?.textContent;
     if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
     async function submit(args,run){
@@ -2270,6 +2408,7 @@ export function createApps(host){
       if(change)view.submission=record;
       if(app.native)record.again={body,tool,choice};
       calls.set(key,record);
+      if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
       run.textContent=change?"Submitting…":app.native?"Loading…":"Running privately…";
       progressInStatus(note,app.native?"You can check My receipts for status.":"You can come back to My results.",
@@ -2303,7 +2442,7 @@ export function createApps(host){
       }catch(e){
         if(calls.get(key)!==record)return;
         const denied=!retry&&definite(e)&&(app.native||e.status!==409);
-        if(denied)calls.delete(key);
+        if(denied){calls.delete(key);draft.edited=true;}
         settle(record,denied?e:null);
         if(!live(token))return;
         if(denied)rejected(e);
@@ -2380,7 +2519,7 @@ export function createApps(host){
       note.append(check);
       if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
         if(!live(token)||calls.get(key)!==previous)return;
-        calls.delete(key);draft.clear();paint();
+        calls.delete(key);draft.fields.clear();paint();
       },"ap-link"));
       if(!previous.pending)recoverFocus(note.querySelector("button"));
     }
@@ -2487,7 +2626,7 @@ export function createApps(host){
           app.native?"Studio may have received your request. Check its receipt before taking further action.":
           "The app may have received this request. Check the original receipt without sending it again.",
         failed:"The app couldn’t finish this request. Go back to check your inputs.",
-        withheld:"This result isn’t available with your current access."
+        withheld:"The result isn’t available. Check the original receipt before taking another action."
       };
       main.append(heading(stateName[r.state]||"Unavailable"),hint(copy[r.state]||copy.withheld));
       if(r.state!=="failed")main.append(button("Check receipt",()=>paint(),"ap-retry"));
@@ -2838,8 +2977,7 @@ export function createApps(host){
       else if(next)card(slot,next);
       else slot.replaceChildren();
       // An unchanged projection keeps its existing editor and caret.
-      const render=cards.get(slot);
-      if(render)render.confirmed=scope;
+      cards.get(slot)?.confirmQuestion?.(scope);
     }
   }
   function ownsQuestionFocus(){
@@ -3000,7 +3138,7 @@ export function createApps(host){
         }
         if(calls.has(key)||Object.keys(item.inputSchema?.properties||{}).length>4)return fullForm();
         const draft=draftFor(app,key,null,c);
-        const {form,run}=operationForm(app,item,draft.fields,args=>{
+        const {form,run}=draftForm(app,item,draft,args=>{
           if(!form.isConnected)return;
           hide();
           if(!valid(context)||draftFor(app,key,null,c)!==draft){
@@ -3187,7 +3325,7 @@ export function createApps(host){
     const actions=div("choices"),editor=div("inline"),notice=status(),buttons=[];
     const readerPort=()=>notice.closest(".ap-scroll,#messages,.discussion-list,.ph-feed");
     const receiptOwner=Symbol();
-    let sent=c.sent===true,editing=null,submitted=null;
+    let sent=c.sent===true,editing=null,answer=null;
     if(interactive)box.append(actions,editor,notice);
     if(!full){
       const open=button("Open",e=>openCard(c,false,e.currentTarget),"ap-open");
@@ -3195,8 +3333,9 @@ export function createApps(host){
     }
     slot.replaceChildren(box);
     const bound=host.origin(slot);
-    const mounted=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
-      (valid(bound)||sameInlineSource(slot,bound));
+    const attached=()=>entry===session&&slot.isConnected&&cards.get(slot)===render&&
+      (currentSource(bound)||sameInlineSource(slot,bound));
+    const mounted=()=>!document.hidden&&attached();
     for(const action of choices){
       const b=button(action.label,()=>choose(action,b),"ap-choice");labelAction(b,action);
       b.dataset.returnKey="response:"+action.id;buttons.push(b);actions.append(b);
@@ -3206,13 +3345,28 @@ export function createApps(host){
     // its Retry button beside a replacement that reused the event number.
     const previous=votes.get(c.event);
     if(previous?.question&&previous.question!==projection)votes.delete(c.event);
-    render.confirmed=questions.get(c.event);
+    render.deferred=()=>!!answer?.draft&&!answer.sending&&!editing;
+    render.confirmQuestion=scope=>{
+      render.confirmed=scope;
+      // A background redraw can replace the row. Show retained inputs only
+      // after a fresh read confirms the same question in a visible reader.
+      if(render.deferred()&&mounted()){restoreAnswer(answer);render();}
+    };
+    render.confirmQuestion(questions.get(c.event));
     render.question=()=>sent&&!c.sent?{...c,sent:true}:c;
+    if(!full){
+      render.hasDraft=()=>slot.isConnected&&responseDirty(answer);
+      render.discardDraft=clearEditor;
+      // A refused answer still needs its explanation after a redraw,
+      // even when its values match the defaults and need no discard prompt.
+      render.answer=()=>(answer?.sending||answer?.refusal||render.hasDraft())?answer:null;
+      render.restoreAnswer=restored=>{if(!answer)restoreAnswer(restored);};
+    }
     render.refresh=next=>{
-      if(!mounted()||projection!==responseProjection(next))return false;
+      if(!attached()||projection!==responseProjection(next))return false;
       // The full reader may outlive its inline launcher. A successful
       // read also confirms a reused editor, including receipt-only changes.
-      render.confirmed=questions.get(c.event);
+      render.confirmQuestion(questions.get(c.event));
       // This flag confirms a prior answer, never a particular pending
       // request. Preserve its Retry, the editor, selection and launcher.
       if(next.sent===true&&!sent){
@@ -3225,14 +3379,22 @@ export function createApps(host){
     };
     cards.set(slot,render);
     render();
-    const restored=view?.responseDraft;
-    if(restored){
-      const index=c.actions?.findIndex(action=>action.id===restored.action);
-      // A submitted draft leaves the view before dispatch. An exact
-      // reauthorization may still restore an independent, unsent one.
-      if(index>=0&&mounted()&&!bound.readOnly&&c.can_respond)
-        choose(c.actions[index],buttons[index],restored.draft);
-      else dropResponse(view);
+    if(view?.responseDraft)restoreAnswer(view.responseDraft);
+    function restoreAnswer(restored){
+      const index=choices.findIndex(action=>action.id===restored.action),context=host.origin(slot);
+      // A passive repaint can replace the row while its send is in flight.
+      // The exact reader keeps the answer but displays no submitted fields.
+      if(!restored.draft||index<0||!attached()||bound.readOnly||context.readOnly||!c.can_respond||
+         restored.revision!==context.revision||restored.revision!==bound.revision||restored.projection!==projection){
+        if(answer===restored)answer=null;
+        dropResponse(view);return;
+      }
+      if(restored.sending){
+        if(votes.get(c.event)?.response===restored)answer=restored;
+        else dropResponse(view);
+      }else if(document.hidden){
+        answer=restored;render();
+      }else choose(c.actions[index],buttons[index],restored);
     }
     function focus(control,reveal=true){
       if(mounted()&&control?.getClientRects().length){
@@ -3240,14 +3402,14 @@ export function createApps(host){
         if(reveal)control.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
       }
     }
-    function choose(action,trigger,restoredDraft){
+    function choose(action,trigger,restored){
       const job=votes.get(c.event),context=host.origin(slot);
-      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restoredDraft)return;
-      if(editing?.action===action.id&&editing.fields.form.isConnected){
+      if(!mounted()||context.readOnly||!c.can_respond||job&&!job.done&&!restored)return;
+      if(editing&&answer.action===action.id&&editing.fields.form.isConnected){
         focus(editing.fields.form.querySelector("input,select,textarea")||editing.fields.run);
         return;
       }
-      if(editing?.draft.size&&editing.fields.form.isConnected){
+      if(editing?.fields.form.isConnected&&responseDirty(answer)){
         notice.textContent="Finish or cancel this response before choosing another.";
         // Reveal the warning and its action together. If both cannot fit,
         // keep Cancel in reach. A tap need not focus the choice in WebKit.
@@ -3255,11 +3417,13 @@ export function createApps(host){
         focus(editing.cancel);
         return;
       }
-      if(job?.done&&!restoredDraft)votes.delete(c.event);
-      notice.style.minHeight="";notice.textContent="";
-      if(!restoredDraft)dropResponse(view);
-      const draft=restoredDraft||new Map(),fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
-        draft,(values,run)=>{
+      if(job?.done&&!restored)votes.delete(c.event);
+      notice.style.minHeight="";notice.textContent=restored?.refusal||"";
+      if(!restored)dropResponse(view);
+      answer=restored||{action:action.id,draft:new Map(),revision:bound.revision,projection};
+      if(view)view.responseDraft=answer;
+      const fields=operationForm(null,{title:action.label,inputSchema:action.inputSchema},
+        answer.draft,(values,run)=>{
           if(!fields.form.isConnected||!mounted()||run.disabled)return;
           // Match the signed response bound before removing the editable form.
           if(new TextEncoder().encode(JSON.stringify(values)).length>2000){
@@ -3270,32 +3434,28 @@ export function createApps(host){
       labelAction(fields.form.firstElementChild,action);
       const cancel=button("Cancel",()=>{
         if(editing?.cancel!==cancel||!cancel.isConnected)return;
-        const owned=editor.contains(document.activeElement);dropResponse(view);editing=null;editor.replaceChildren();render();if(owned)focus(trigger);
+        const owned=editor.contains(document.activeElement);clearEditor();if(owned)focus(trigger);
       },"ap-link");
-      editing={action:action.id,draft,fields,cancel};
-      showEditor();
-      if(restoredDraft&&job)render();
-      if(document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
-    }
-    function showEditor(){
-      const {action,draft,fields,cancel}=editing;
-      if(view)view.responseDraft={action,draft};
+      editing={fields,cancel};
       editor.replaceChildren(fields.form);
       if(fields.run)editor.append(fields.run);
       editor.append(cancel);
+      if(restored&&job)render();
+      if(!restored&&document.activeElement===trigger)focus(fields.form.querySelector("input,select,textarea")||fields.run);
+    }
+    function clearEditor(){
+      retireResponse(answer);answer=editing=null;dropResponse(view);editor.replaceChildren();render();
     }
     function render(attempt,item,error){
       const job=votes.get(c.event),prior=document.activeElement;
       // A retry can come from either copy of the card. Only the original
       // editor may recover a rejected answer, and only for this request.
-      if(submitted&&submitted.body===attempt?.body&&(!job||job.done)){
-        if(attempt.correctable&&mounted()&&c.can_respond&&!host.origin(slot).readOnly&&c.stamp===attempt.body.stamp)
-          editing=submitted.editor;
-        submitted=null;
-      }
+      const own=answer&&attempt?.response===answer;
       const parked=receiptReader?.notice===notice&&receiptReader.job===attempt?receiptReader:null;
       function draw(){
-        const blocked=!!job&&!job.done;
+        if(own&&!answer.draft){answer=null;dropResponse(view);}
+        if(own&&answer?.refusal&&!document.hidden)restoreAnswer(answer);
+        const blocked=!!job&&!job.done||render.deferred();
         buttons.forEach(b=>{
           setButtonDestination(b,blocked);
           b.disabled=!c.can_respond||blocked;
@@ -3307,10 +3467,9 @@ export function createApps(host){
         if(!job){
           // Reattach a refused answer before handing off focus to its
           // notice so the reader sees the final layout.
-          const other=editing&&attempt&&editing.fields.form.isConnected;
-          if(editing&&!other)showEditor();
+          const other=editing&&attempt&&!own;
           notice.textContent=other?"Your draft is unsent. The other response was declined.":
-            error|| (sent?"You already sent a response.":"");
+            (editing&&answer.refusal||error)||(sent?"You already sent a response.":"");
           return notice;
         }
         if(!editing)editor.replaceChildren();
@@ -3379,27 +3538,31 @@ export function createApps(host){
       const focused=document.activeElement;
       if(focused===notice||focused===readerPort()||focused===control.closest("dialog"))
         control.focus({preventScroll:true});
-      // Keep the detached editor local until the original request settles.
-      // A replacement panel cannot hydrate fields from an unresolved send.
-      if(!retry&&editing){
-        submitted={body,editor:editing};
-        if(view)delete view.responseDraft;
-        editing=null;
-      }
-      const job={pending:true,body,owner:receiptOwner,question:projection};
+      // A retry can be launched elsewhere. It still belongs to the original
+      // answer, never to an independent edit of the same question.
+      if(!retry){answer.sending=true;delete answer.refusal;editing=null;}
+      const job={pending:true,body,owner:receiptOwner,question:projection,response:retry?retry.response:answer};
       votes.set(c.event,job);updateVotes(job);
       try{
         const result=await host.api(body);
         if(votes.get(c.event)!==job||entry!==session)return;
         if(result.event!==c.event||result.submitted!==true)throw Error("Check the original receipt.");
         // Receipt contains no answer. Do not leave submitted values in DOM.
+        retireResponse(job.response);
         votes.set(c.event,{body:{event:c.event},done:true});
         updateVotes(job);
       }catch(e){
         if(votes.get(c.event)!==job||entry!==session)return;
         job.pending=false;
-        if(definite(e))votes.delete(c.event);
-        job.correctable=[400,422].includes(e?.status);
+        if(definite(e)){
+          votes.delete(c.event);
+          if([400,422].includes(e.status)&&job.response.draft){
+            // The submitting row can be temporarily absent. Keep the reason
+            // with its answer for the next authorized render of this reader.
+            job.response.sending=false;
+            job.response.refusal=message(e)||"Check your answer and try again.";
+          }else retireResponse(job.response);
+        }
         updateVotes(job,null,definite(e)&&mounted()?message(e):"");
       }finally{releaseReceiptReader(job);}
     }
@@ -3410,7 +3573,7 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current
@@ -3422,6 +3585,7 @@ export function createApps(host){
         return setup();
       }finally{
         movingFocus=null;
+        if(focus===body&&body.getAttribute("role")==="region")fitReferenceReader();
         if(document.activeElement!==focus)stopSettingsReader();
       }
     },
@@ -3432,10 +3596,26 @@ export function createApps(host){
       if(port)return watchFocusedReader(focused,{port,current:()=>focused.isConnected&&!!current()});
     },
     refreshMembers(reader){
-      const focused=document.activeElement,reveal=reader?.reveal()&&elementPlacement(focused)?.full;
+      const focused=document.activeElement,contact=frame.contains(focused)&&focused.matches(".ap-person-result>.ap-row,button[data-contact]");
+      const placement=contact&&elementPlacement(focused),reveal=reader?.reveal()&&placement?.full;
+      // The reader may have deliberately scrolled past a focused contact.
+      // A newly disambiguated name can add lines above their current result.
+      // Anchor a retained non-person result, rather than reveal the old action.
+      let marker,offset;
+      const edge=()=>body.getBoundingClientRect().top+body.clientTop;
+      if(current()?.kind==="directory"&&body.contains(focused)&&placement&&!placement.full){
+        const top=edge(),bottom=top+body.clientHeight;
+        const rows=[...body.querySelectorAll(".ap-row[data-return-key]:not(.ap-person-result>.ap-row)")];
+        marker=rows.find(row=>{const r=row.getBoundingClientRect();return r.top>=top-.5&&r.top<bottom;})||
+          rows.find(row=>{const r=row.getBoundingClientRect();return r.bottom>top&&r.top<bottom;});
+        if(marker)offset=marker.getBoundingClientRect().top-top;
+      }
+      if(current()?.author)setPanelHeading(top.querySelector(".ap-heading"),current());
       for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
-      if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
+      if(marker&&body.contains(marker)&&document.activeElement===focused)
+        body.scrollTop+=marker.getBoundingClientRect().top-edge()-offset;
+      else if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
         focused.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }};
 }

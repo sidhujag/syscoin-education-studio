@@ -478,6 +478,22 @@ export function messageSize(value){
 }
 const mentionName=value=>memberSearchText(value).replace(/\s+/gu," ");
 const continuesName=text=>/^[\p{L}\p{M}\p{N}_'‘’‛ʼʻ-]/u.test(text);
+// Equivalent spellings can occupy different numbers of code units. Measure
+// the span in the draft and replace only a complete matching name.
+function mentionSuffix(typed,rest,name){
+  if(!typed)return 0;
+  const full=mentionName(name);
+  let end=0;
+  for(const ch of rest){
+    if(ch==="\n")break;
+    end+=ch.length;
+    if(/\s/u.test(ch)||continuesName(rest.slice(end)))continue;
+    const candidate=mentionName(typed+rest.slice(0,end));
+    if(candidate===full)return end;
+    if(!full.startsWith(candidate))break;
+  }
+  return 0;
+}
 // The display token is ordinary text; only an explicitly selected span
 // carries an identity. Do not infer identities from edits or pasted text.
 export function mentionDraft(input,members,author){
@@ -535,9 +551,7 @@ export function mentionDraft(input,members,author){
        !members().includes(id)||author(id)!==name)return false;
     const {start,end,typed}=current,rest=input.value.slice(end);
     const prefix=start===end&&end&&!/\s/.test(input.value[end-1])?" ":"";
-    const remaining=name.length-(typed?.length||0);
-    const suffix=typed&&remaining>0&&mentionName(typed+rest.slice(0,remaining))===mentionName(name)&&
-      !continuesName(rest.slice(remaining))?remaining:0;
+    const suffix=mentionSuffix(typed,rest,name);
     const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
     replace(prefix+"@"+name+space,start,end+suffix);
     const offset=start+prefix.length;
@@ -660,6 +674,8 @@ export function mentionPicker({input,menu,status,members,author,ready,changed,be
     }
     if(e.key==="Escape"){e.stopPropagation();e.preventDefault();dismiss();return true;}
     if(["ArrowDown","ArrowUp"].includes(e.key)){
+      // Modified arrows belong to native textarea editing, not recipient choice.
+      if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){dismiss();return false;}
       e.preventDefault();highlight(choice+(e.key==="ArrowDown"?1:-1));return true;
     }
     if(!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&["PageDown","PageUp"].includes(e.key)&&
@@ -889,7 +905,7 @@ export function messageAction(article,item,icon,first=false){
   if(first)menu.prepend(item);else menu.append(item);
 }
 
-export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,apps,canRemoveFile}){
+export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references,names:directory,meetReference,sharedVoice,sharedMeet,removed,openDiscussion,openQuote,focusMessage,apps,canRemoveFile}){
   const box=$("messages"),input=$("draft"),tray=$("emoji-tray");
   guardChatActions($("detail"),
     "#profile-work,#group-status button,[data-side=profile] #side-close,.discussion-restore,#discussion-send,#post,#audience");
@@ -1331,13 +1347,24 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   };
   editor.keepTabSelection($("detail"),()=>active);
   $("detail").addEventListener("keydown",e=>{
-    if(e.key==="Escape"&&e.target.closest("#chat-rail")){
-      if(!$("rail-search").value&&!$("rail-toggle").hidden){
+    if(e.key!=="Escape"||e.defaultPrevented)return;
+    // Closing a layer can move focus. A held key must not dismiss the
+    // newly focused layer or remove the reply target underneath it.
+    if(e.isComposing||e.keyCode===229||e.repeat){e.preventDefault();return;}
+    if(e.target.closest("#chat-rail")){
+      const search=$("rail-search");
+      if(search.value){
+        // Clear the filter before leaving Chats, even from a result that
+        // disappears when the normal search input handler refreshes the list.
+        e.preventDefault();
+        search.value="";search.focus();
+        search.dispatchEvent(new Event("input",{bubbles:true}));
+      }else if(!$("rail-toggle").hidden){
         e.preventDefault();$("rail-toggle").click();
       }
       return;
     }
-    if(e.key==="Escape"&&(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized"))){
+    if(!tray.hidden||target&&!$("detail").dataset.side&&!$("detail").classList.contains("maximized")){
       e.preventDefault();
       if(!tray.hidden)closePicker(input);else reply(null);
     }
@@ -1414,8 +1441,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const origin=messageAt(container,item.reply.id);
         if(!origin&&list.root)return openDiscussion(list.root.id,item.reply.id,list.root.discussion);
         if(!origin){hint("This message is on another page. Use Earlier messages or Back to latest.");return;}
-        origin.scrollIntoView({block:"center"});
-        origin.animate([{backgroundColor:"#386c53"},{backgroundColor:"transparent"}],900);
+        focusMessage(origin,Math.max(0,(container.clientHeight-origin.offsetHeight)/2));
       };
       bubble.append(back);
     }
@@ -1506,9 +1532,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const names=new Set([...next,...list.items.map(i=>i.member_id),...changes.flatMap(c=>[c.actor,...c.members])]);
     const shell=apps();
     shell?.updateQuestion(list);
-    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell]);
+    const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell,list.group?.revision]);
     if(key===signature)return repaintFaces();
     const restore=rememberPosition(box);
+    const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
     const origin=box.contains(action)&&action.matches(".message-more,.edit-history")&&action.closest("article");
     const summary=box.contains(action)&&action.matches(".thread-summary");
@@ -1545,7 +1572,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
-        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required]);
+        item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision]);
       const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
@@ -1592,6 +1619,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       old.remove();
     }
     entries.forEach((article,i)=>{if(box.children[i]!==article)box.insertBefore(article,box.children[i]||null);});
+    answers?.();
     if(!entries.length)box.append(node("p","empty",active?.group?"No messages yet.":"Your private conversation will appear here."));
     // Task chips affect row height. Finish the row before restoring the
     // anchor or the latest lines can be pushed below the composer.

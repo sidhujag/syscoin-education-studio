@@ -214,27 +214,15 @@ class Inputs:
         self.group_titles = set()
         self.project_fields = set()
         self.verified = ()
-        self.skills = []
-        self.skill_choices = {}
-        self.skill_offer = None
         self.guides = set()
         self.reference_sources = set()
         self.people = {}
         self.inference = None
         self.inference_route = None
         self.member_route = None
-        self.setup_views = []
         self.peer_view = None
         self.conversation_scope = self.conversation_view = None
-        self.setup_status = None
-        self.personal_scope = None
         self.calendar_current = None
-        self.personal_views = []
-        self.verified_aliases = set()
-        self.private_records = None
-        self.private_views = []
-        self.private_lookup = False
-        self.private_misses = []
 
     def focus(self, db, now, who):
         """Use only this member's current step and its explicitly credited source."""
@@ -289,38 +277,6 @@ class Inputs:
             return False
         if self.conversation_view and not departure_only and not self.conversation_view.current(db,now):
             return False
-        if self.setup_views:
-            from . import org_setup
-            if not org_setup.current(db,now,self):
-                return False
-        if self.personal_scope or self.personal_views:
-            from . import org_personal
-            if self.personal_scope:
-                who,context=self.personal_scope
-                if (not org_personal.worker_private(db,who,context,now)
-                        or not departure_only and not org_personal.summary_current(db,who,context,now)):
-                    return False
-            if not departure_only and not org_personal.current(db,now,self.personal_views):
-                return False
-        if self.private_records is not None or self.private_views:
-            from . import org_private_notes
-            if (not self.personal_scope or not org_private_notes.summary_current(
-                    db,*self.personal_scope,now,records=self.private_records)
-                    or not org_private_notes.current(db,now,self.private_views+self.private_misses,
-                                                     records=self.private_records)):
-                return False
-        if self.skills or self.skill_choices or self.skill_offer:
-            from . import org_skills
-            try:
-                for actor,cards in self.skill_choices.items():
-                    if org_skills.lookup_cards(db,actor,cards)!=cards:
-                        return False
-            except ValueError:
-                return False
-            if not all(org_skills.current(db,actor,out) for actor,out in self.skills):
-                return False
-            if self.skill_offer and not org_skills.offer_current(db,now,*self.skill_offer):
-                return False
         if not org_group_sources.current(db,self.group_titles) or not org_project_sources.current(db,self.project_fields):
             return False
         if self.review_events and org_review_links.hidden(db,self.review_events):
@@ -419,15 +375,8 @@ class Inputs:
             ids=store.compact([item["id"] for item in items])
             self.verified=tuple(tuple(row) for row in db.execute("""SELECT m.id,m.member_id,m.reference,m.kind
                 FROM jsonb_array_elements_text(%s::jsonb) shown JOIN org_milestones m ON m.id=shown.value::bigint
-                WHERE m.member_id=%s AND (m.kind IN ('verified','accepted','review','repair')
+                WHERE m.member_id=%s AND (m.kind IN ('verified','accepted','review')
                     OR m.work_id IS NOT NULL)""",(ids,context["you"]["id"])))
-
-    def observe_skills(self,context):
-        """Capture only the final selection visible on this turn."""
-        shown = {key:context[key] for key in ("skills","skill_review","my_skills","skill_measurements")
-                 if context.get(key)}
-        if shown:
-            self.skill_offer = context["you"]["id"], deepcopy(shown)
 
     def prepare(self, db, now, context, trace):
         from . import org_coordination, org_spoken

@@ -48,21 +48,6 @@ function quantity(data){
     percent<100&&percent>99.99?">"+format(99.99):format(percent);
   return data.numerator+" of "+data.denominator+" ("+rate+"%)";
 }
-function comparison(box,data){
-  const result=value=>!value?"Inconclusive":value.missing?
-    value.numerator+" of "+value.denominator+" · "+value.missing+" missing · inconclusive":quantity(value);
-  const pair=(key,format=result)=>[data.baseline,data.observed].map(row=>format(row[key])).join(" → ");
-  const changed=data.differences;
-  box.append(brief("Baseline → current cohort",data.baseline_study?"Baseline study #"+data.baseline_study:
-    "Earlier study design unknown"),facts([
-    ["Reported attempts",pair("attempts",n=>n??"Inconclusive")],
-    ["Completed setup",pair("onboarding_completion")],["Reopened questions",pair("repeat_questions")],
-    ["Returned in week two",pair("return_7d")],["Reported study cost",pair("cost_micros",dollars)]
-  ]));
-  if(changed.length)box.append(note("Recorded differences include "+changed.join(", ")+"."));
-  box.append(note(changed.length>1?"Several inputs differ. This comparison cannot isolate their effects.":
-    "This comparison cannot establish what caused a change."));
-}
 function micros(field){
   const raw=field.value.trim();
   if(!raw&&!field.required)return null;
@@ -116,7 +101,7 @@ function aggregateField(area,name,title){
 const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
 function referenceField(area,name="source_ref"){
   const ref=aggregateField(area,name,"Report reference");
-  ref.placeholder="e.g. onboarding-es-07";
+  ref.placeholder="e.g. study-report-07";
   return ()=>{
     const value=ref.value.trim();
     return validReference(value)?value:null;
@@ -198,6 +183,9 @@ function study(item,people,ask,commit,now){
   if(Number.isSafeInteger(item.id))box.dataset.studyId=String(item.id);
   if(item.simulated)box.append(note("Simulated exercise. Excluded from measured results."));
   const version=item.deployment,work=item.deliverable;
+  // The comparison is rounded for display; the target verdict uses exact counts.
+  const roundedMiss=item.meets_threshold===false&&
+    item.change_pp===(item.direction==="down"?-item.threshold:item.threshold);
   box.append(facts([
     ["Lead",lead],["Hypothesis",item.hypothesis],["Cohort",item.subject],
     ["Metric",[label(item.metric),item.unit].filter(Boolean).join(" · ")],["Source",item.source==="owner"?"Owner report":label(item.source)],
@@ -206,7 +194,7 @@ function study(item,people,ask,commit,now){
     ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],["Baseline source",label(item.baseline_source)],
       ["Observed",quantity(item.observed)],
       ["Change",item.change_pp==null?null:(item.change_pp>0?"+":"")+item.change_pp+
-        " percentage points · target "+(item.meets_threshold==null?"not assessed":item.meets_threshold?"met":"missed")],
+        " percentage points"+(roundedMiss?" (rounded)":"")+" · target "+(item.meets_threshold==null?"not assessed":item.meets_threshold?"met":"missed")],
       ["Missing at baseline",item.baseline?.missing],["Missing now",item.observed?.missing],
       ["Evidence",item.verified?"Verified":"Unverified"],["Budget",item.budget_micros==null?null:dollars(item.budget_micros)],
       ["Spent",dollars(item.spend_micros)],
@@ -224,35 +212,8 @@ function study(item,people,ask,commit,now){
     ["Stop rule",item.stop_rule],["Decision",label(item.decision)],["Reason",item.reason],["Lesson",item.lesson]
   ]));
   if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the study. The comparison alone cannot establish what caused a change."));
-  if(!item.simulated&&item.comparison)comparison(box,item.comparison);
-  if(!item.simulated&&item.developer){
-    const d=item.developer,p=d.protocol;
-    const counts=group=>group.enrolled==null?"No sample":
-      group.attempts+"/"+group.enrolled+" witnessed · "+group.builds+" built · "+group.recorded+" returned";
-    box.append(brief("Verified local exercises",p.sample),facts([
-      ["Earlier cohort",counts(d.baseline)],["Current cohort",counts(d.observed)],
-      ["Elapsed",Math.floor(d.elapsed_seconds/3600)+" hours"],["Owner study actions",d.owner_study_actions],
-      ["Build requirement",p.coverage_percent+"% observed · at least "+p.completion_floor_percent+"% built"],
-      ["Return task","Diagnose a new transaction batch on the same build after 24 hours and before day seven"]
-    ]));
-    if(d.observed.reason)box.append(note(d.observed.reason));
-    if(d.retired)box.append(note("A later verified repeat retired this recommendation. The original decision stays in the history."));
-    if(item.completion_regressed)box.append(note("The number or share of successful builders fell. Higher retention alone cannot support adoption."));
-    box.append(note("Local exercises use offline data. They do not establish testnet activity or causation."));
-  }else if(item.metric==="return_7d"){
-    box.append(note("A community follow-up records a voluntary visit. It does not verify a build or developer retention."));
-  }
-  const reading=item.exposure;
-  if(reading){
-    const measure=reading.metric==="return_7d"?"returned in week two":"reported completing setup";
-    box.append(brief("Tutorial v"+reading.revision+" · optional reading confirmations",
-      reading.status==="observed"?reading.confirmed+" people confirmed reading. "+reading.numerator+" of "+
-        reading.denominator+" readers who started "+measure+". This comparison cannot establish cause.":
-        reading.status==="pending"?"Waiting for the study to close.":"Too few complete observations for a reader comparison."));
-    if(reading.prior)box.append(note("Earlier experiment #"+reading.prior.study+" · method v"+reading.prior.method_version+
-      " · "+reading.prior.numerator+" of "+reading.prior.denominator+" "+measure+"."));
-    if(reading.rpc)box.append(note("Operations observed zkSYS testnet block "+reading.rpc.head+" on "+
-      date(reading.rpc.checked_at)+". This sample does not verify participant activity."));
+  if(!item.simulated&&item.metric==="return_7d"){
+    box.append(note("A community follow-up records a voluntary visit."));
   }
   for(const r of item.reviewers||[])box.append(brief(r.name,[label(r.decision),r.reason].filter(Boolean).join(" · ")));
   const others=includes.map(id=>"#"+id).join(", ");
@@ -379,10 +340,10 @@ function costView(costs,people){
     studies:["Study findings","Verified findings","Lead"],
     tasks:["Managed tasks with criteria","Verified tasks","Member"],
     unscored:["Other managed tasks",null,"Member"],
-    tools:["Shared tools","Current adoptions","Author"],
+    publication:["Publications",null,"Member"],
     ordinary:["Ordinary model calls",null,"Member"],helper:["Helper inference",null,"Member"],
     voice:["Voice calls",null,"Member"],compute:["Compute executions",null,"Member"],
-    rentals:["Compute leases",null,"Member"],tool_runs:["Tool executions",null,"Member"]
+    rentals:["Compute leases",null,"Member"]
   };
   for(const [key,c] of Object.entries(costs)){
     const [title,outcome,role]=kinds[key]||[operations[key]||label(key),"Confirmed operations","Member"];
@@ -392,7 +353,6 @@ function costView(costs,people){
       ["Pending",r.pending||null],[outcome,outcome?r.outcomes:null],
       [key==="studies"?"Negative findings":"With negative findings",r.negative||null],
       ["Decisions to adopt",r.adopted||null],["Verified repeats",r.repeats||null],
-      ["Measured improvements",r.improved||null],
       [["tasks","unscored"].includes(key)?"Peak reports":"Reported",price(r)],
       ["Charges",r.charges||null],["Shared invoices",r.shared_invoices||null],
       ["Includes existing charges",r.linked_charges||null],
@@ -409,7 +369,6 @@ function costView(costs,people){
       unitCost(c.per_outcome_micros,c.reported_micros)+" per outcome":
       outcome?"No confirmed outcome":"Unscored");
     section.append(line(c));
-    if(key==="tools")section.append(note("These are internal adoptions. Timing and priority credits have no dollar price."));
     if(["tasks","unscored"].includes(key))section.append(note("Each task uses its highest provider report. A missing or lower final amount remains unconfirmed."));
     for(const m of c.members){
       const member=detail(role+" · "+identity(people,m.member),m.unallocated_attempts?"Shared cost split unknown":price(m));
@@ -426,23 +385,43 @@ function outcomeKey(item){
   return JSON.stringify([String(item.title??""),label(item.status),label(item.source),item.detail?String(item.detail):null]);
 }
 const progressKey=projection=>projection?"progress:"+JSON.stringify(projection):null;
-function reportPlan(body,data){
+function renderedReport(row,kind){
+  // Compare the complete fresh rendering, not the reader's open
+  // disclosures or selected text. Never register interactive editors.
+  reportKeys.set(row,kind+":"+row.outerHTML);
+  return row;
+}
+function costReport(data,people){
+  return data.costs&&Object.keys(data.costs).length?renderedReport(costView(data.costs,people),"cost"):null;
+}
+function objectiveReport(data,people){
+  return data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
+    renderedReport(objectiveView(data,people),"objective"):null;
+}
+function reportPlan(body,data,people){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
-  // Progress is a distinct singleton, not part of the Outcome list identity.
-  // Its updates must not make unchanged duplicate Outcomes ambiguous.
-  const previous=prior[0]&&reportKeys.get(prior[0]).startsWith("progress:")?prior.shift():null;
-  const progress=progressKey(progressProjection(data)),kept=previous&&reportKeys.get(previous)===progress?previous:null;
-  const first=progress?[kept]:[],keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
+  // Singleton reports are separate from the Outcome list identity.
+  // Their updates must not make unchanged duplicate Outcomes ambiguous.
+  const cost=costReport(data,people),objective=objectiveReport(data,people),first=[];
+  let sameReports=true;
+  for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],
+      ["objective:",objective&&reportKeys.get(objective)],["cost:",cost&&reportKeys.get(cost)]]){
+    const previous=prior[0]&&reportKeys.get(prior[0]).startsWith(prefix)?prior.shift():null;
+    const kept=previous&&reportKeys.get(previous)===key?previous:null;
+    if(key)first.push(kept);
+    sameReports&&=key?!!kept:!previous;
+  }
+  const keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
   const same=prior.length===keys.length&&prior.every((row,i)=>reportKeys.get(row)===keys[i]);
-  if(same)return {same:progress?!!kept:!previous,rows:[...first,...prior]};
+  if(same)return {same:sameReports,cost,objective,rows:[...first,...prior]};
   const unique=new Map(),counts=new Map();
   for(const row of prior){const key=reportKeys.get(row);unique.set(key,unique.has(key)?null:row);}
   for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
-  return {same,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
+  return {same,cost,objective,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
 }
 function staticReport(body,data,plan){
-  return plan?.same&&plan.rows.length&&!data.studies.length&&!data.objectives?.length&&
-    !(data.costs&&Object.keys(data.costs).length)&&body.childElementCount===plan.rows.length+Number(!!data.outcomes?.length)&&
+  return plan?.same&&plan.rows.length&&!data.studies.length&&(!data.objectives?.length||plan.objective)&&
+    body.childElementCount===plan.rows.length+Number(!!data.outcomes?.length)&&
     (!data.outcomes?.length||body.querySelector(":scope > h3")?.textContent==="Outcomes");
 }
 // Reconcile the report around exact retained read-only nodes. A unique row
@@ -484,7 +463,7 @@ function reconcileReport(body,plan,next){
   }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
   return true;
 }
-function studies(body,data,people,commit,now,ask,previousRows=[]){
+function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people),objective=objectiveReport(data,people)){
   const current=[],history=[];
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
@@ -498,8 +477,9 @@ function studies(body,data,people,commit,now,ask,previousRows=[]){
     body.append(row);
   }
   if(current.length)body.append(node("h3","","Current"),...current);
-  if(data.objectives?.length)body.append(objectiveView(data,people,commit));
-  if(data.costs&&Object.keys(data.costs).length)body.append(costView(data.costs,people));
+  if(objective)body.append(previousRows[index++]||objective);
+  else if(data.objectives?.length)body.append(objectiveView(data,people,commit));
+  if(cost)body.append(previousRows[index++]||cost);
   if(data.outcomes?.length){
     body.append(node("h3","","Outcomes"));
     for(const outcome of data.outcomes){
@@ -770,9 +750,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   auth.append("Recent confirmation is required for changes. ",signIn);
   message.setAttribute("role","status");
   const body=node("div"),actions=node("div","buttons"),access=box.id==="permissions";actions.append(retry,forget);
-  toolbar.append(asOf,refresh);box.append(toolbar,auth,body,message,actions);
+  const pages=node("div","buttons learn-pages"),latest=button("Back to latest experiments",()=>read(true,latest,""),"quiet"),
+    older=button("Older experiments",()=>read(true,older,olderStudies),"quiet");
+  pages.hidden=true;pages.append(latest,older);
+  toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
-  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader;
+  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader,studyPage="",olderStudies="";
+  const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
   const fresh=()=>here()&&expires()>Date.now()&&!blocked;
@@ -801,9 +785,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   // Keep the exact confirmation/receipt path. Only the explicit launcher
   // being disabled may park focus on the visible status.
-  function actionProgress(action,reading,initial,slow){
+  function actionProgress(action,reading,initial,slow,navigating=false){
     const active=document.activeElement,owned=active===action;
-    let follow=owned,show=owned?elementPlacement(active)?.full:true;
+    // Explicit navigation brings the destination into view even when the
+    // browser has not yet scrolled the keyboard launcher into frame.
+    let follow=owned,show=!owned||navigating||elementPlacement(active)?.full;
     const location=reading?auth:actions;
     if(message.nextElementSibling!==location)box.insertBefore(message,location);
     showProgress(message,initial,slow,{announce:false});
@@ -845,7 +831,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     visual?.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
-      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();},
+      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();return show;},
       finish(target=message){
         window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
         visual?.removeEventListener("resize",resized);visual?.removeEventListener("scroll",rawScroll);
@@ -863,10 +849,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const remaining=expires()-Date.now();
     if(remaining>0)timer=setTimeout(controls,remaining+1);
     auth.hidden=remaining>0;
+    let retiring;
     if(team&&team!==signature(members())&&!loading&&!stale){
+      const active=document.activeElement;
+      if(access&&body.querySelector("#service-permission fieldset")?.contains(active)&&
+         !active.matches(":disabled")&&elementPlacement(active)?.full)retiring=active;
       stale=true;
       message.textContent="The team changed. Refresh and check the selected member before continuing.";
     }
+    if(!stale)refresh.removeAttribute("aria-describedby");
     // Keep the actual keyboard-owned passive launcher visible while busy.
     // The read's existing loading guard still rejects repeat activation.
     const retain=box.id==="experiments"&&keyboardRead&&loading&&!saving&&document.activeElement===refresh;
@@ -878,8 +869,22 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(pending&&!loading&&!saving&&!stale&&!sameScope(pending))
       message.textContent="The team or target changed. Check existing permissions, then clear the retry.";
     forget.disabled=loading||saving;
+    pages.hidden=access||!studyPage&&!olderStudies;
+    latest.hidden=!studyPage;older.hidden=!olderStudies;
+    latest.disabled=older.disabled=loading||saving||!!pending;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
+    // A visible field just lost its authority. Keep the existing recovery
+    // action and the actual reason together; never refresh or retarget a draft.
+    if(retiring&&!refresh.disabled&&[retiring,document.body].includes(document.activeElement)){
+      message.id="permission-stale-status";box.insertBefore(message,auth);
+      refresh.setAttribute("aria-describedby",message.id);
+      refresh.focus({preventScroll:true});
+      if(document.activeElement===refresh){
+        if(message.getBoundingClientRect().bottom-refresh.getBoundingClientRect().top<=innerHeight)revealControl(message);
+        if(!elementPlacement(refresh)?.full)revealControl(refresh);
+      }
+    }
   }
   function sharingControls(state=sharingState()){
     if(!here())return;
@@ -908,6 +913,14 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const row=control?.tagName==="SUMMARY"?control.closest("details[data-study-id]"):null;
     return row?.parentElement===body?row:null;
   }
+  function reportControl(){
+    const active=document.activeElement;
+    if(active?.tagName!=="SUMMARY"||!body.contains(active))return null;
+    // Only exact read-only reports participate, at any disclosure depth.
+    for(let row=active.parentElement;row!==body;row=row.parentElement)
+      if(reportKeys.has(row))return active;
+    return null;
+  }
   function show(data,saved=null,scrollOwner=null,nestedReveal=false){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
@@ -930,8 +943,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const focused=document.activeElement;
     const focusedStudyRow=reading?studyDisclosure(focused):null;
     const focusedStudy=focusedStudyRow?.dataset.studyId;
-    const focusedReport=reading&&focused?.tagName==="SUMMARY"&&focused.parentElement?.parentElement===body&&
-      reportKeys.has(focused.parentElement)?focused.parentElement:null;
+    const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight&&
       (focused.parentElement===focusedStudyRow||nestedReveal);
@@ -949,18 +961,18 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const reportRect=focusedReport?focused.getBoundingClientRect():null;
     const revealReport=focused!==scrollOwner&&reportRect&&reportRect.width>0&&reportRect.height>0&&reportRect.top>=0&&
       reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
-    const report=reading?reportPlan(body,data):null;
+    const report=reading?reportPlan(body,data,people):null;
     stale=false;dirty=false;
     let retained=false;
     if(!staticReport(body,data,report)){
       if(report?.rows.some(Boolean)){
         const next=node("div");
-        draw(next,data,people,commit,now,ask);
+        draw(next,data,people,commit,now,ask,[],report.cost,report.objective);
         retained=reconcileReport(body,report,next);
       }
       if(!retained){
         body.replaceChildren();
-        draw(body,data,people,commit,now,ask,report?.rows);
+        draw(body,data,people,commit,now,ask,report?.rows,report?.cost,report?.objective);
       }
     }
     if(openStudies){
@@ -995,7 +1007,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     }
     if(focusedReport&&(document.activeElement===document.body||document.activeElement===focused)){
-      const target=focusedReport.isConnected?focusedReport.querySelector(":scope > summary"):box.querySelector(":scope > summary");
+      const target=focusedReport.isConnected?focusedReport:box.querySelector(":scope > summary");
       if(document.activeElement!==target)target.focus({preventScroll:true});
       if(revealReport&&document.activeElement===target){
         const prior=target.getBoundingClientRect();
@@ -1048,17 +1060,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(next.width>0&&next.height>0&&next.bottom<=0)
       scrollBy({top:next.top-rect.top,behavior:"instant"});
   }
-  async function read(manual=false,action=manual?refresh:null){
-    if(!here()||loading||saving)return;
-    if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
-    const seq=++serial;
+  async function read(manual=false,action=manual?refresh:null,page=null){
+    if(!here()||loading||saving||page!==null&&pending)return;
+    if(manual&&dirty&&!pending&&!confirm(page===null?"Discard unsaved changes and refresh?":"Discard unsaved changes and change experiment page?"))return;
+    const seq=++serial,before=access?"":page??studyPage;
+    const movingPage=page!==null&&document.activeElement===action;
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
-    const reportControl=()=>{
-      const active=document.activeElement;
-      return active?.tagName==="SUMMARY"&&active.parentElement?.parentElement===body&&
-        reportKeys.has(active.parentElement)?active:null;
-    };
     const rememberMotion=()=>{
       if(readerMotion&&reportControl()===readerMotion.control&&scrollY!==readerMotion.y)
         scrollOwner=readerMotion.control;
@@ -1133,14 +1141,28 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
     let revealReader=false;
     loading=true;
-    const progress=access&&action?actionProgress(action,true,"Loading…","Still loading access…"):null;
+    const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…",movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
-    let clearMessage=false;
+    let clearMessage=false,readingY;const readingAnchors=[];
     try{
-      const data=await api("learning");
+      const data=await studyRead(before);
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      rememberMotion();progress?.beforeApply();
+      if(!valid(data))throw Error();
+      studyPage=before;olderStudies=typeof data.older_studies==="string"?data.older_studies:"";
+      rememberMotion();
+      const revealPage=progress?.beforeApply();
+      // Once the reader moves away, keep their position through synchronous
+      // report replacement. A newly focused control owns its own placement.
+      if(movingPage&&!revealPage&&(document.activeElement===document.body||document.activeElement===message)){
+        readingY=scrollY;
+        for(const row of body.children){
+          const heading=row.tagName==="H3",marker=heading?row:reportKeys.has(row)?row.querySelector(":scope > summary"):null;
+          const place=elementPlacement(marker);
+          if(!place?.full||place.rect.top<0||place.rect.bottom>innerHeight)continue;
+          readingAnchors.push({row,heading:heading?row.textContent:null,marker,top:place.rect.top});
+        }
+      }
       // A first successful timestamp can wrap the toolbar and move the
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
@@ -1161,7 +1183,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       scrollGuard.abort();readerScroll?.close();nestedReader?.close();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
-        loading=false;leaveReader();controls();progress?.finish(refresh);
+        loading=false;leaveReader();controls();
+        // Page reads use the same owned status/reader handoff as access
+        // reads. A deliberate scroll or newer focus cannot reclaim it.
+        const target=movingPage?(stale?action:body.querySelector(":scope > details[data-study-id] > summary")||(!latest.hidden?latest:refresh)):refresh;
+        progress?.finish(target);
         if(reveal&&here()&&document.activeElement===refresh){
           const place=elementPlacement(refresh),r=place?.rect;
           if(r&&(!place.full||r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth)){
@@ -1176,6 +1202,20 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           // safe launcher when that particular status is about to disappear.
           if(document.activeElement===message)refresh.focus({preventScroll:true});
           message.textContent="";
+        }
+        if(readingY!==undefined){
+          // A stable visible section or exact report can move above/below a
+          // different page of studies. Keep its position, not the old pixels.
+          let top=readingY;
+          for(const anchor of readingAnchors){
+            let marker=anchor.marker;
+            if(anchor.heading){
+              const matches=[...body.children].filter(row=>row.tagName==="H3"&&row.textContent===anchor.heading);
+              marker=matches.length===1?matches[0]:null;
+            }else if(anchor.row.parentElement!==body)marker=null;
+            if(marker?.isConnected){top=scrollY+marker.getBoundingClientRect().top-anchor.top;break;}
+          }
+          if(scrollY!==top)scrollTo({top,behavior:"instant"});
         }
       }else progress?.finish(null);
       refresh.removeEventListener("blur",leaveReader);
@@ -1197,13 +1237,26 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const progress=actionProgress(action,false,"Saving…","Still saving…");
     controls();
     try{
-      const data=await api("learning_action",request);
+      let data=await api("learning_action",request);
       if(!valid(data))throw Error();
-      const copy=receipt(data,intent);
+      let copy=receipt(data,intent);
       if(pending!==intent)return;
       pending=null;
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
+      // The receipt is settled already. Refresh the selected older page as
+      // a separate GET; if it fails, retain the confirmed latest snapshot.
+      if(!access&&studyPage){
+        try{
+          const current=await studyRead(studyPage);
+          if(!valid(current))throw Error();
+          copy=receipt({...current,result:data.result,request_id:data.request_id},intent);
+          data=current;
+        }catch{if(seq===serial){studyPage="";copy+=" Latest experiments shown.";}}
+        if(seq!==serial)return;
+        if(!here()){refreshOnReturn=true;return;}
+      }
+      olderStudies=typeof data.older_studies==="string"?data.older_studies:"";
       progress.beforeApply();show(data,request);
       message.textContent=copy;
     }catch(error){
@@ -1222,8 +1275,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   function reset(){
     serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;
-    loading=stale=dirty=refreshOnReturn=false;team="";board=null;asOf.textContent=message.textContent="";
-    body.replaceChildren();
+    loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;asOf.textContent=message.textContent="";
+    pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }
   body.oninput=event=>{
     const form=event.target.closest("form");

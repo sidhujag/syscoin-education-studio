@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,departmentName,elementPlacement,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
+import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -9,8 +9,13 @@ const lanes={
   review:["In review","M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"],
   done:["Done today","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6"],
 };
-const groups=[...Object.keys(lanes),"decisions"];
-const groupFor=(overview,key)=>key==="decisions"?overview.decisions:overview.lanes.find(g=>g.id===key);
+const toolGroups={tool_reviews:"in review",approved_tools:"approved"};
+function toolVersion(key){
+  const match=typeof key==="string"&&/^peer:([1-9]\d{0,15}):([1-9]\d{0,15})$/.exec(key);
+  return match&&Number.isSafeInteger(Number(match[1]))?Number(match[2]):0;
+}
+const groups=[...Object.keys(lanes),"decisions",...Object.keys(toolGroups)];
+const groupFor=(overview,key)=>lanes[key]?overview.lanes.find(g=>g.id===key):overview[key];
 const unassigned="M15 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM5 20a7 7 0 0 1 14 0";
 const localDay=now=>{
   // Advance the civil date. A DST change makes adding 24 hours incorrect.
@@ -57,9 +62,10 @@ function reason(item,name){
   return taskLabel(state);
 }
 
-export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,decision}){
+export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,decision,evidence}){
   const root=$("team-board"),status=$("board-status"),questions=$("board-questions"),columns=$("board-lanes");
-  let latest,day,flight,again=false,showQuestions=false,questionPage=0;
+  const catalog=$("board-tools");
+  let latest,day,flight,again=false,showQuestions=false,questionPage=0,openTools=null,toolPage=0;
   // Keep the last successful pages separate from the reader's next turn.
   // A failed poll may replace Retry without changing its destination.
   const pages=new Map();
@@ -68,7 +74,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     pages.clear();pendingTurn=null;
   }
   const focused=()=>root.contains(document.activeElement)?document.activeElement:null;
-  const focusedAction=()=>document.activeElement?.closest("#team-all button,#work-back");
+  const focusedAction=()=>document.activeElement?.closest("#team-all button,#workspace-work,#work-back");
   const motion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>focused()||focusedAction(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   // Keep keyboard and screen-reader order in step with the visual order
@@ -159,9 +165,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     root.removeAttribute("aria-busy");
   }
   function clear(){
-    cancel();resetPages();latest=day=null;showQuestions=false;
+    cancel();resetPages();latest=day=openTools=null;showQuestions=false;
     motion.reset();reading=carried=null;
-    for(const target of [columns,questions,status])target.replaceChildren();
+    for(const target of [columns,catalog,questions,status])target.replaceChildren();
     status.hidden=true;
     root.removeAttribute("aria-busy");
     $("board-times").hidden=true;
@@ -247,11 +253,110 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     b.append(by,prompt,review);
     return b;
   }
+  function toolFocus(key,identity){
+    if(!visible())return;
+    const target=[...catalog.querySelectorAll("button")].find(b=>marker(b)===identity)||
+      catalog.querySelector('[data-board-action="'+key+'-toggle"]')||catalog.querySelector("button")||$("team-work");
+    target.focus({preventScroll:true});
+    if(!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
+  }
+  function nextStep(item,name){
+    const {state,reviewer,reviews_left:left}=item;
+    if(state==="approved")return "Approved";
+    const step=state==="pending"?"Independent check":left===1?"Final review":"Manager review";
+    return reviewer?step+" by "+name(reviewer):step;
+  }
+  function toolRow(key,item,name){
+    const row=node("article","board-tool");
+    row.dataset.toolKey=item.key;
+    const main=node("div","tool-main"),title=node("h3");
+    title.append(copy("bdi","",item.title),node("span","","v"+item.version));
+    const author=node("span","tool-author");
+    const creator=person(item.author);
+    if(creator)author.append(avatar(creator));
+    author.append(item.kind==="skill"?"Skill by ":"Tool by ",copy("bdi","",name(item.author)));
+    main.append(title,author);
+    const facts=node("div","tool-facts");
+    const stage=copy("strong","",nextStep(item,name));
+    facts.append(stage);
+    if(item.state!=="approved"){
+      facts.append(node("span","",line(item.state==="checked"&&"Independent check passed",
+        item.reviews_left>0&&countLabel(item.reviews_left,"approval")+" left")));
+    }else if(item.checks!=null){
+      const reputation=item.contested?evidenceLabels.contested:
+        item.recommended?(item.uses?"Recommended":"Used by a peer"):null;
+      if(reputation)stage.append(node("span",item.contested?"tool-disputed":""," · "+reputation));
+      facts.append(node("span","",operatorGroupEvidence(item.checks,item.uses)));
+    }
+    const identity=key+"-open-"+item.key;
+    const b=action("View details",()=>evidence(item.key,()=>toolFocus(key,identity)),"quiet tool-open");
+    b.ariaLabel=line("View details",item.title,"v"+item.version,name(item.author));
+    b.dataset.boardAction=identity;b.setAttribute("aria-haspopup","dialog");
+    row.append(main,facts,b);
+    return row;
+  }
+  function toggleTools(key){
+    // An old page belongs to this opening of the list, even if its
+    // response arrives after the user has closed and reopened it.
+    if(openTools){
+      if(pendingTurn?.key===openTools)pendingTurn=null;
+      pages.delete(openTools);latest.extra.delete(openTools);
+    }
+    openTools=openTools===key?null:key;
+    toolPage++;
+    draw();
+  }
+  function drawTools(overview,extra){
+    const keys=Object.keys(toolGroups).filter(key=>overview[key]?.count);
+    if(!keys.length)keys.push("about");
+    if(!keys.includes(openTools))openTools=null;
+    const section=node("section","team-tools"),bar=node("div","tools-summary");
+    const heading=node("h2","","Tools & skills");
+    heading.id="team-tools-title";section.setAttribute("aria-labelledby",heading.id);
+    bar.append(heading);
+    const name=id=>memberDisplayName(person(id)?contact(person(id),true):overview.names[id]||"Former member");
+    const list=node("div","tool-list");
+    list.id="team-versions";list.hidden=!openTools;
+    for(const key of keys){
+      const title=key==="about"?"How it works":overview[key].count+" "+toolGroups[key];
+      const b=action(title,()=>toggleTools(key),"quiet tool-toggle");
+      b.dataset.boardAction=key+"-toggle";
+      b.setAttribute("aria-expanded",String(openTools===key));b.setAttribute("aria-controls",list.id);
+      b.append(pathIcon("m6 9 6 6 6-6"));bar.append(b);
+    }
+    if(openTools==="about"){
+      list.append(node("p","tools-empty","No tools or skills yet."));
+    }else if(!openTools&&keys[0]!=="about"){
+      const first=overview[keys[0]].items[0],preview=node("span","tool-preview");
+      preview.append(copy("bdi","",first.title)," v"+first.version+" · ",copy("bdi","",nextStep(first,name)));
+      bar.append(preview);
+    }else if(openTools){
+      const key=openTools,group=overview[key],more=extra.get(key)?.page;
+      list.dataset.lane=key;
+      const entries=node("div","lane-items");
+      for(const item of group.items)entries.append(toolRow(key,item,name));
+      if(more){
+        if(more.offset>group.items.length)entries.append(node("p","lane-range",
+          (more.offset+1)+"–"+(more.offset+more.items.length)+" of "+more.count));
+        for(const item of more.items)entries.append(toolRow(key,item,name));
+      }
+      list.append(entries);
+      if(group.before||more)list.append(controls(key,group,more));
+    }
+    if(openTools)list.append(node("p","tools-note","Agents share code as tools and instructions as skills. Managers review each version locally and sign their findings. The coordinator gives final approval. Agents use approved versions locally with their existing permissions."));
+    section.append(bar,list);
+    if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);
+  }
+  catalog.addEventListener("keydown",e=>{
+    if(e.key!=="Escape"||!openTools||e.defaultPrevented||e.isComposing)return;
+    e.preventDefault();e.stopPropagation();
+    const key=openTools;toggleTools(key);toolFocus(key,key+"-toggle");
+  });
   function marker(el){
     return el?.dataset.taskKey||el?.dataset.decisionId||el?.dataset.boardAction;
   }
   function controls(key,group,more){
-    const name=key==="decisions"?"questions":lanes[key][0].toLowerCase()+" tasks";
+    const name=key==="decisions"?"questions":toolGroups[key]?"tools and skills "+toolGroups[key]:lanes[key][0].toLowerCase()+" tasks";
     const buttons=node("div","lane-pages");
     function add(kind,label,run){
       const b=action(label,run,"quiet");
@@ -345,6 +450,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const prior=focused();
     const focus=marker(prior),place=elementPlacement(prior);
     const lane=prior?.closest("[data-lane]")?.dataset.lane;
+    const inCatalog=catalog.contains(prior);
     // A reader may scroll away and back without changing keyboard focus.
     // Keep a neighboring visible row in place when their task changes lanes.
     const moved=prior&&(motion.snapshot()===prior||carried===prior);
@@ -367,7 +473,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const controls=[...root.querySelectorAll("button")];
     if(prior){
       const target=(follow&&move&&move())||controls.find(b=>focus&&marker(b)===focus)||
-        root.querySelector(".board-retry")||controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");
+        root.querySelector(".board-retry")||(inCatalog&&(controls.find(b=>b.dataset.boardAction===lane+"-toggle")||catalog.querySelector("button")))||
+        controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");
       if(document.activeElement!==target)target.focus({preventScroll:true});
       if(document.activeElement!==target)return;
       // When a reader has scrolled away and back, retiring Retry should
@@ -391,6 +498,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(!visible()||!latest)return;
     const {overview,extra}=latest;
     maintain(()=>{
+      drawTools(overview,extra);
       const group=overview.decisions;
       if(group.count<2)showQuestions=false;
       if(group.count){
@@ -466,7 +574,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       status.hidden=false;
       showProgress(status,"Loading work…","Still loading work…");
     }
-    const active=new Map(pages),requestedPage=questionPage;
+    const active=new Map(pages),requestedPage=questionPage,requestedTools=toolPage;
     if(pendingTurn){
       const {key,trail}=pendingTurn;
       if(trail.length)active.set(key,trail);else active.delete(key);
@@ -499,17 +607,27 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       function check(key,page){
         if(!Number.isSafeInteger(page?.count)||!Array.isArray(page.items)||
            page.count<page.items.length||typeof page.before!=="string")throw Error();
+        if(toolGroups[key]&&page.count&&!page.items.length&&page.offset==null)throw Error();
         for(const item of page.items){
           const id=key==="decisions"?item.id:item.key;
-          if(!id||identities.has(id)||key!=="decisions"&&!Array.isArray(item.assignees))throw Error();
+          if(!id||identities.has(id)||lanes[key]&&!Array.isArray(item.assignees))throw Error();
+          if(toolGroups[key]&&(!["tool","skill"].includes(item.kind)||!item.title||!item.author||
+            !Number.isSafeInteger(item.version)||item.version<1||
+            !(key==="approved_tools"?item.state==="approved":["pending","checked"].includes(item.state))||
+            toolVersion(id)!==item.version))throw Error();
           identities.add(id);
         }
       }
-      for(const key of groups)check(key,groupFor(overview,key));
+      for(const key of groups){
+        if(toolGroups[key]&&!Object.hasOwn(overview,key))continue;
+        check(key,groupFor(overview,key));
+      }
       for(const [key,trail] of active){
         const base=groupFor(overview,key);
         if(key==="decisions"&&requestedPage!==questionPage)continue;
-        if(!base.before||base.before!==trail[0]){active.delete(key);continue;}
+        if(!base?.before||base.before!==trail[0]||toolGroups[key]&&(requestedTools!==toolPage||openTools!==key)){
+          active.delete(key);continue;
+        }
         const page=overview.expanded?.[key];
         check(key,page);
         const end=page.offset+page.items.length;
@@ -538,7 +656,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       maintain(()=>{
         // A refused or expired scope must never leave private cards behind.
         if(e.status===403||e.status===401){
-          latest=null;resetPages();questions.replaceChildren();columns.replaceChildren();
+          latest=openTools=null;resetPages();catalog.replaceChildren();questions.replaceChildren();columns.replaceChildren();
         }
         $("board-times").hidden=!latest;
         notify(latest?"Work may be out of date. Couldn’t refresh.":"Couldn’t load work. Try again.");

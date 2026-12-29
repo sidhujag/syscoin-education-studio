@@ -1,13 +1,12 @@
-"""Resolve one record before using an extractor and one provider before dispatch."""
+"""Resolve one record before executing the selected local reader."""
 import json
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests.tool_signatures import sign_release
-from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm, org_store, org_portable_tools as registry
+from studio import agent_decisions, agent_discovery, agent_local, agent_models, agent_tools, agent_wasm
 from studio import agent_synthesis, source_ref
 from studio.agent import Agent
-from tests import test_agent_decisions as fixture, test_agent_discovery as shared
+from tests import test_agent_decisions as fixture
 from tests.test_agent_tools import copy_tool
 
 
@@ -685,191 +684,136 @@ class Records(TestCase):
                         self.assertEqual(answer["text"], "East")
 
 
-@fixture.ENGINE
-class Providers(TestCase):
-    packet = "build crate[driver] package[ledger] @3"
-
+class ReaderFixture(TestCase):
     def setUp(self):
-        self.t = t = shared.Methods()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
-        t.native()
+        self.h = fixture.Decisions()
+        self.addCleanup(self.h.doCleanups)
+        self.h.setUp()
+        self.agent = self.h.a
 
-        def examples(a, b):
-            return [dict(input=f"q package[{a}] @3", output=a), dict(input=f"z:package[{b}]!", output=b)]
+    def reopen(self):
+        self.agent = Agent(self.agent.path)
 
-        tool=t.publish_tool("protocol",name=shared.NAME,examples=examples("sun","moon"),
-                            purpose="Read a crate name",objective=shared.NAME,request_id="second")
-        pair=tool["id"],tool["version"]
-        reviewer=tool["reviewer"]
-        with org_store.database(t.team, write=True) as db:
-            result = registry.evaluate(db, reviewer, *pair, examples("star", "planet"),
-                                          objective=shared.NAME, request_id="second-review", now=t.now)
-            self.assertTrue(result["ok"])
-            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.",registry=registry)
-        goal = self.goal()
-        with t.agent.store() as db:
-            row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
-            self.options = agent_decisions._methods(db, t.agent.actor, row, self.packet, t.agent)
-            choices = agent_decisions.Choices(self.options, {}, {}, 0, 0, "")
-            self.menu = json.loads(agent_decisions._prompt(row, choices))["methods"]
-        self.assertEqual(t.agent.run(goal=goal, steps=3)["state"], "help")
+    def decision(self, goal):
+        return self.agent.run(goal=goal, route=fixture.LLAMA, decide=True)
 
-    def goal(self):
-        return self.t.goal(**source_ref.record(self.packet), contacts={})
+    def import_tested(self, author, tool):
+        with author.store() as db:
+            artifact = agent_tools.publish(db, author.actor, tool["id"], tool["version"])
+        with self.agent.store(write=True) as db:
+            checked = agent_tools.import_candidate(db, self.agent.actor, artifact, objective="Read a record",
+                                                   request_id=tool["id"], now=1800000000)
+            self.assertTrue(checked["ok"], checked)
+        return checked
 
-    def test_matching_descriptions_show_only_public_distinguishers_and_keep_their_provider(self):
-        t = self.t
-        self.assertEqual({m["provider"] for m in self.menu.values()}, {"protocol", "auxpow"})
-        for key, method in self.menu.items():
-            self.assertEqual(set(method), {"provider", "name", "purpose", "shared", "version", "contract"})
-            goal = self.goal()
-            t.h.reply(key)
-            pin = t.decision(goal)["tool"]
-            expected = self.options[key]
-            for field in ("actor", "id", "version", "digest", "operation", "revision"):
-                self.assertEqual(pin[field], expected[field])
-            self.assertEqual(pin["actor"], method["provider"])
-            wire = str(t.h.llama.request.call_args)
-            for private in (self.packet, "package[sun]", "package[planet]", "crate[zip]", pin["operation"]):
-                self.assertNotIn(private, wire)
-            t.reopen()
-            result = t.agent.run(goal=goal, steps=2)
-            self.assertEqual(result["text"], {"protocol": "ledger", "auxpow": "driver"}[pin["actor"]])
 
-    def test_withdrawal_of_selected_provider_cannot_redirect_to_an_identical_title(self):
-        t = self.t
-        goal = self.goal()
-        t.h.reply(next(key for key, method in self.menu.items() if method["provider"] == "protocol"))
-        pin = t.decision(goal)["tool"]
-        with org_store.database(t.team, write=True) as db:
-            registry.withdraw(db, "protocol", pin["id"], pin["version"], now=t.now, reason="Retired.")
-        t.reopen()
-        with patch.object(t.reader, "use_shared", side_effect=AssertionError("Switched provider")):
-            self.assertEqual(t.agent.run(goal=goal, steps=2)["state"], "help")
-        self.assertEqual(t.agent.run(goal=self.goal(), steps=3)["text"], "driver")
+@fixture.ENGINE
+class Readers(ReaderFixture):
+    def setUp(self):
+        super().setUp()
+        self.provider = self.agent.synthesize("Crate", fixture.CASES,
+                                               purpose="Read a crate name", objective="Diagnostics")
+        self.assertTrue(self.provider["ok"])
 
-    def test_shared_execution_receives_only_the_verified_model_selection(self):
-        t = self.t
+    def test_execution_receives_only_the_verified_model_selection(self):
         record = "run 23: crate[driver] package[ledger] @3"
         packet = "run 22: crate[other] package[elsewhere] @4. " + record
-        goal = t.agent.goal("Which crate name failed on run 23?", text=packet,
-                            tool="auto", shared=True, exact=True, contacts={})
-        with t.agent.store() as db:
+        goal = self.agent.goal("Which crate name failed on run 23?", text=packet,
+                            tool="auto", exact=True, contacts={})
+        package = [dict(input="q package[sun] @3", output="sun"), dict(input="z:package[moon]!", output="moon")]
+        self.assertTrue(self.agent.synthesize("Package", package, objective="Diagnostics")["ok"])
+        with self.agent.store() as db:
             row = db.execute("SELECT * FROM goals WHERE id=?", (goal,)).fetchone()
-            methods = agent_decisions._methods(db, t.agent.actor, row, None, t.agent)
-        self.assertEqual({m["actor"] for m in methods.values()}, {"protocol", "auxpow"})
-        action = next(k for k, m in methods.items() if m["actor"] == "auxpow")
-        t.h.reply(action.replace("use:", "select:"), body=record)
-        decision = t.decision(goal)
+            methods = agent_decisions._methods(db, self.agent.actor, row, None)
+        self.assertEqual({m["name"] for m in methods.values()}, {"Crate", "Package"})
+        action = next(k for k, m in methods.items() if m["id"] == self.provider["id"])
+        self.h.reply(action.replace("use:", "select:"), body=record)
+        decision = self.decision(goal)
         self.assertEqual(decision["state"], "ready", decision)
-        t.reopen()
-        with patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
-            result = t.agent.run(goal=goal, steps=2)
+        self.reopen()
+        with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as invoke:
+            result = self.agent.run(goal=goal, steps=2)
             self.assertEqual(result["text"], "driver")
             invoke.assert_called_once()
-            self.assertEqual(invoke.call_args.args[2], record)
+            self.assertEqual(invoke.call_args.args[4], record)
 
     def test_missing_literal_heading_never_sends_a_similar_or_incidental_record(self):
-        t = self.t
-        provider = next(c for c in self.options.values() if c["actor"] == "auxpow")
+        provider = self.provider
         question = "Which crate name failed on run A?"
         for heading in ("job A", "crate name", "name failed"):
             for exact in (True, False):
                 with self.subTest(heading=heading, exact=exact):
-                    goal = t.agent.goal(question, text=f"{heading}: crate[archive].", tool=provider["id"],
-                                        shared=True, contacts={}, exact=exact)
-                    t.reopen()
-                    with patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
-                        self.assertEqual(t.agent.run(goal=goal, steps=3)["state"], "help")
+                    goal = self.agent.goal(question, text=f"{heading}: crate[archive].", tool=provider["id"],
+                                        contacts={}, exact=exact)
+                    self.reopen()
+                    with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as invoke:
+                        self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
                         invoke.assert_not_called()
 
-    def test_shared_whole_document_operation_keeps_the_complete_argument(self):
-        t = self.t
+    def test_whole_document_operation_keeps_the_complete_argument(self):
         methods = dict(copy_tool(), tests=[dict(input=s, output=s) for s in ("one", "two")])
-        tool=t.publish_tool("protocol",proposal=methods,objective="echo",request_id="all")
-        pair=tool["id"],tool["version"]
-        reviewer=tool["reviewer"]
-        with org_store.database(t.team, write=True) as db:
-            blind = [dict(input=s, output=s) for s in ("three", "four")]
-            result = registry.evaluate(db, reviewer, *pair, blind, objective="echo",
-                                          request_id="all-review", now=t.now)
-            self.assertTrue(result["ok"])
-            sign_release(db, reviewer, *pair, now=t.now, reason="Independent tests passed.",registry=registry)
+        self.assertTrue(self.agent.author(methods, objective="echo", request_id="all")["ok"])
         packet = "run 22: crate[other].\nrun 23: crate[driver]"
-        goal = t.agent.goal("Return the full report about run 23.", args=packet,
-                            tool="echo", shared=True, exact=True, contacts={})
-        self.assertEqual(t.agent.run(goal=goal, steps=3)["text"], packet)
+        goal = self.agent.goal("Return the full report about run 23.", args=packet,
+                            tool="echo", exact=True, contacts={})
+        self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], packet)
 
-    def test_shared_reader_stops_at_a_different_heading_and_never_borrows_a_field(self):
-        t = self.t
-        provider = next(c for c in self.options.values() if c["actor"] == "auxpow")
+    def test_reader_stops_at_a_different_heading_and_never_borrows_a_field(self):
+        provider = self.provider
         chosen = "run Blue: crate[driver]."
         for structured in (False, True):
             for middle in (chosen, "run Blue: status[waiting].", "run Red: crate[other]."):
                 with self.subTest(structured=structured, middle=middle), \
-                        patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
+                        patch.object(agent_tools, "execute", wraps=agent_tools.execute) as invoke:
                     packet = middle if "Red" in middle else middle + " shipment 3: crate[private]."
                     source = {"args": packet} if structured else {"text": packet}
-                    goal = t.agent.goal("Read the crate name for run Blue.", tool=provider["id"],
-                                        shared=True, contacts={}, exact=True, **source,
+                    goal = self.agent.goal("Read the crate name for run Blue.", tool=provider["id"],
+                                        contacts={}, exact=True, **source,
                                         selection=source_ref.locate(packet, chosen) if middle==chosen else None)
                     if structured:
-                        t.h.reply("use:1")
-                    plan = t.decision(goal) if structured else t.agent.run(goal=goal)
+                        self.h.reply("use:1")
+                    plan = self.decision(goal) if structured else self.agent.run(goal=goal)
                     if middle != chosen:
                         self.assertEqual(plan["state"], "help", plan)
                         invoke.assert_not_called()
                         continue
                     self.assertEqual(plan["state"], "ready")
-                    t.reopen()
-                    self.assertEqual(t.agent.run(goal=goal, steps=2)["text"], "driver")
+                    self.reopen()
+                    self.assertEqual(self.agent.run(goal=goal, steps=2)["text"], "driver")
                     invoke.assert_called_once()
-                    self.assertEqual(invoke.call_args.args[2], chosen)
+                    self.assertEqual(invoke.call_args.args[4], chosen)
 
-    def test_shared_reader_stays_bounded_even_when_no_record_contains_the_field(self):
-        t = self.t
-        provider = next(c for c in self.options.values() if c["actor"] == "auxpow")
+    def test_reader_stays_bounded_even_when_no_record_contains_the_field(self):
+        provider = self.provider
         row = "run Blue: state[queued]."
         packet = "run Red: status[waiting]. " + row + " job White: priority[first]."
-        goal = t.agent.goal("Which crate failed on run Blue?", text=packet, tool=provider["id"],
-                            shared=True, contacts={}, exact=True)
-        with patch.object(t.reader, "use_shared", wraps=t.reader.use_shared) as invoke:
-            result = t.agent.run(goal=goal, steps=3)
+        goal = self.agent.goal("Which crate failed on run Blue?", text=packet, tool=provider["id"],
+                            contacts={}, exact=True)
+        with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as invoke:
+            result = self.agent.run(goal=goal, steps=3)
             self.assertIn(result["state"], ("help", "failed"))
             if invoke.called:
                 invoke.assert_called_once()
-                self.assertEqual(invoke.call_args.args[2], row)
+                self.assertEqual(invoke.call_args.args[4], row)
 
 
 @fixture.ENGINE
-class PortableReader(shared.Connected):
+class PortableReader(ReaderFixture):
     def setUp(self):
         super().setUp()
-        from studio.agent_connector import Studio
         author = Agent.create(self.h.root / "author", "Flint")
-        host = Studio(self.team, "protocol", clock=lambda: self.now)
-        host.authorize(author, kinds=["tool"], expires=self.now + 60)
-        author.connect(host)
 
         def samples(a, b):
             return [dict(input=f"a target[{a}]!", output=a), dict(input=f"b:target[{b}]?", output=b)]
 
         tool = author.synthesize("Architecture", samples("amd64", "armv7"), objective="Architecture",
                                  purpose="Read hardware identifier")
-        author.share("tool", tool["id"], version=tool["version"])
-        transfer, = author.sync()
-        self.assertEqual(self.agent.search("Architecture"), [])
-        reviewer = transfer["reviewer"]
-        pair = transfer["id"], transfer["version"]
-        with org_store.database(self.team, write=True) as db:
-            result = registry.evaluate(db, reviewer, *pair, samples("riscv", "mips"),
-                                          objective="Architecture", request_id="check", now=self.now)
-            self.assertTrue(result["ok"])
-            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.",registry=registry)
+        self.import_tested(author, tool)
+        self.reopen()
 
     def test_verified_field_with_unrelated_title_survives_transfer_and_restart(self):
-        card, = self.agent.search("Architecture")
+        with self.agent.store() as db:
+            card, = agent_tools.discover(db, self.agent.actor, "Architecture")
         self.assertEqual(card["reader"], dict(field="target", scope="record", bounded=True,
                                               version=2, forms=[["target[", "]"]]))
         for private in ("tests", "source", "armv7", "mips", "riscv", "amd64"):
@@ -879,7 +823,7 @@ class PortableReader(shared.Connected):
                         "build 8: target[arm64] previous_target[x86]."):
                 goal = self.agent.goal(Records.question, args=(doc := "build 81: target[wrong]. " + row),
                                        tool=card["id"], selection=source_ref.locate(doc,row),
-                                       exact=True, shared=True, contacts={})
+                                       exact=True, contacts={})
                 if structured:
                     self.h.reply("use:1")
                     first = self.decision(goal)
@@ -888,16 +832,16 @@ class PortableReader(shared.Connected):
                     first = self.agent.run(goal=goal)
                 self.assertEqual(first["state"], "ready")
                 self.reopen()
-                with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as send:
+                with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as send:
                     self.assertEqual(self.agent.run(goal=goal, steps=2)["text"], "arm64")
                     send.assert_called_once()
-                    self.assertEqual(send.call_args.args[2], row)
+                    self.assertEqual(send.call_args.args[4], row)
 
     def test_missing_and_repeated_fields_stop_before_invocation(self):
-        with patch.object(self.reader, "use_shared", side_effect=AssertionError("Misrouted call")):
+        with patch.object(agent_tools, "execute", side_effect=AssertionError("Misrouted call")):
             for bad in ("previous_target[x86]", "target[x86] target[mips]"):
                 goal = self.agent.goal(Records.question, args="build 7: target[wrong]. build 8: " + bad,
-                                       tool="auto", exact=True, shared=True, contacts={})
+                                       tool="auto", exact=True, contacts={})
                 self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
 
     def test_changed_executable_never_inherits_a_field_from_examples(self):
@@ -908,28 +852,20 @@ class PortableReader(shared.Connected):
 
 
 @fixture.ENGINE
-class FormattedReaders(shared.Connected):
-    def compare(self, title, purpose, question, source, key, missing, expected, samples, *, remote):
-        if remote:
-            tool=self.publish_tool("auxpow",name=title,examples=samples("aaa","bbb"),
-                                   purpose=purpose,objective=title,request_id="train")
-            pair=tool["id"],tool["version"]
-            reviewer=tool["reviewer"]
-            with org_store.database(self.team, write=True) as db:
-                checked = registry.evaluate(db, reviewer, *pair, samples("ccc", "ddd"),
-                                               objective=title, request_id="review", now=self.now)
-                self.assertTrue(checked["ok"])
-                sign_release(db, reviewer, *pair, now=self.now, reason="Checked.",registry=registry)
-        else:
-            result = self.agent.synthesize(title, samples("aaa", "bbb"), objective=title, purpose=purpose)
-            self.assertTrue(result["ok"])
+class FormattedReaders(ReaderFixture):
+    def compare(self, title, purpose, question, source, key, missing, expected, samples, *, imported):
+        owner = Agent.create(self.h.root / "author", "Flint") if imported else self.agent
+        result = owner.synthesize(title, samples("aaa", "bbb"), objective=title, purpose=purpose)
+        self.assertTrue(result["ok"])
+        if imported:
+            self.import_tested(owner, result)
         for packet in (source + " " + key, key + " " + source, missing):
-            with self.subTest(title=title, remote=remote, packet=packet):
-                goal = self.agent.goal(question, tool=title, args=packet, exact=True, shared=remote, contacts={},
+            with self.subTest(title=title, imported=imported, packet=packet):
+                goal = self.agent.goal(question, tool=title, args=packet, exact=True, contacts={},
                                        selection=source_ref.locate(packet,key) if packet!=missing else None)
                 step = self.agent.run(goal=goal)
                 self.reopen()
-                with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as sent:
+                with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as sent:
                     if packet == missing:
                         self.assertEqual(step["state"], "help")
                         sent.assert_not_called()
@@ -937,8 +873,8 @@ class FormattedReaders(shared.Connected):
                     self.assertEqual(step["state"], "ready")
                     answer = self.agent.run(goal=goal, steps=2)
                     self.assertEqual(answer.get("text"), expected, answer)
-                    if remote:
-                        self.assertEqual(sent.call_args.args[2], key)
+                    sent.assert_called_once()
+                    self.assertEqual(sent.call_args.args[4], key)
 
     def test_verified_prose_extractor_gets_only_the_requested_booking(self):
         def examples(a, b):
@@ -948,26 +884,26 @@ class FormattedReaders(shared.Connected):
         # field delimiter is needed to recognize a generated extractor.
         first = "booking 1: status is cancelled."
         second = "booking 2: status is confirmed."
-        for remote in (True, False):
+        for imported in (True, False):
             self.compare("Booking status", "Read the status", "Read the status for booking 2.",
-                         first, second, first, "confirmed", examples, remote=remote)
+                         first, second, first, "confirmed", examples, imported=imported)
 
-            self.check_ambiguous(remote, "status is cancelled.", "status is confirmed.", "previous ")
+            self.check_ambiguous(imported, "status is cancelled.", "status is confirmed.", "previous ")
             for subject in ("the", "its", "the booking’s", "the\u00a0booking’s"):
                 source = f"booking 2: {subject} status is confirmed."
                 key = self.agent.goal("Read the status for booking 2.", tool="Booking status", args=source,
                                       selection=source_ref.locate(source,source),
-                                      shared=remote, exact=True, contacts={})
+                                      exact=True, contacts={})
                 self.assertEqual(self.agent.run(goal=key, steps=3).get("text"), "confirmed")
 
-    def check_ambiguous(self, remote, old, current, prefix):
+    def check_ambiguous(self, imported, old, current, prefix):
         for line in (prefix + old, prefix + old + " " + current, old + " " + current):
             for heading in ("", "booking 2: "):
-                with self.subTest(shared=remote, line=heading + line):
+                with self.subTest(imported=imported, line=heading + line):
                     question = "Read the status" + (" for booking 2." if heading else ".")
                     goal = self.agent.goal(question, tool="auto", args=heading + line, exact=True,
-                                           shared=remote, contacts={})
-                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Ambiguous selection")):
+                                           contacts={})
+                    with patch.object(agent_tools, "execute", side_effect=AssertionError("Ambiguous selection")):
                         self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
 
     def test_custom_markers_do_not_use_an_earlier_or_qualified_value(self):
@@ -975,10 +911,10 @@ class FormattedReaders(shared.Connected):
             return [dict(input=f"p status~{a};.", output=a), dict(input=f"q:status~{b};!", output=b)]
         first = "booking 1: status~cancelled;."
         second = "booking 2: status~confirmed;."
-        for remote in (True, False):
+        for imported in (True, False):
             self.compare("Booking status", "Read the status", "Read the status for booking 2.",
-                         first, second, first, "confirmed", examples, remote=remote)
-            self.check_ambiguous(remote, "status~cancelled;", "status~confirmed;", "previous_")
+                         first, second, first, "confirmed", examples, imported=imported)
+            self.check_ambiguous(imported, "status~cancelled;", "status~confirmed;", "previous_")
 
     def test_explicit_key_separators_survive_lookup_and_execution(self):
         def examples(a, b):
@@ -986,35 +922,35 @@ class FormattedReaders(shared.Connected):
                     dict(input=f"q:build.id[{b}] build_id[east]!", output=b)]
         earlier = "job 1: build_id[older] build.id[earlier]."
         selected = "job 2: build_id[BI75] build.id[CD17]."
-        for remote in (True, False):
-            with self.subTest(shared=remote):
+        for imported in (True, False):
+            with self.subTest(imported=imported):
                 self.compare("Build log", None, "Return only the build.id for job 2.", earlier,
-                             selected, "job 2: build_id[BI75].", "CD17", examples, remote=remote)
+                             selected, "job 2: build_id[BI75].", "CD17", examples, imported=imported)
                 for field in ("build_id", "build-id", "build id"):
                     task = self.agent.goal(f"Return only the {field} for job 2.", tool="auto",
-                                           args=earlier+" "+selected, shared=remote, exact=True, contacts={})
-                    with patch.object(self.reader, "use_shared", side_effect=AssertionError("Wrong key")):
+                                           args=earlier+" "+selected, exact=True, contacts={})
+                    with patch.object(agent_tools, "execute", side_effect=AssertionError("Wrong key")):
                         self.assertEqual(self.agent.run(goal=task, steps=3)["state"], "help")
 
     def test_common_sentence_ending_never_extends_the_field_to_a_sibling(self):
         def examples(a, b):
             return [dict(input=f"p build.id[{a}].", output=a),
                     dict(input=f"q:build.id[{b}].", output=b)]
-        for remote in (True,False):
-            with self.subTest(shared=remote):
+        for imported in (True,False):
+            with self.subTest(imported=imported):
                 self.compare("Build log", "Read build id", "Read the build.id for job 2.",
                              "job 1: build.id[B12].", "job 2: build.id[B68] build_id[C22].",
-                             "job 2: build_id[C22].", "B68", examples, remote=remote)
+                             "job 2: build_id[C22].", "B68", examples, imported=imported)
 
     def check_padding(self, opening, closing):
         def examples(a, b):
             return [dict(input=f"{p}build.id{opening} {v} {closing}.", output=v)
                     for p,v in (("p ",a),("q:",b))]
-        for remote in (True,False):
+        for imported in (True,False):
             self.compare("Build log", "Read build id", "Read the build.id for job 2.",
                          f"job 1: build.id{opening} B12 {closing}.",
                          f"job 2: build.id{opening}B68{closing} owner{opening} C22 {closing}.",
-                         f"job 2: owner{opening} C22 {closing}.", "B68", examples, remote=remote)
+                         f"job 2: owner{opening} C22 {closing}.", "B68", examples, imported=imported)
 
     def test_incomplete_pairs_do_not_take_their_closer_from_the_next_value(self):
         for start,stop in (("[","]"),('="','"'),("(",")"),("{","}"),("<",">")):
@@ -1113,24 +1049,11 @@ class FormattedReaders(shared.Connected):
         with self.agent.store() as db:
             card, = agent_tools.discover(db, self.agent.actor, "Architecture")
         self.assertTrue(card["manual_only"])
-        from studio.agent_connector import Studio
-        author = Agent.create(self.h.root / "transfer", "Flint")
-        host = Studio(self.team, "protocol", clock=lambda: self.now)
-        host.authorize(author, kinds=["tool"], expires=self.now+60)
-        author.connect(host)
-        with patch.object(agent_synthesis, "proposal", return_value=method):
-            old = author.synthesize("Architecture", examples, objective="Architecture")
-        author.share("tool", old["id"], version=old["version"])
-        transfer, = author.sync()
-        pair = transfer["id"], transfer["version"]
-        reviewer = transfer["reviewer"]
-        with org_store.database(self.team, write=True) as db:
-            independent = [dict(input=f"{label}[mips]", output="mips"),
-                           dict(input=f"{label}[riscv]", output="riscv")]
-            self.assertTrue(registry.evaluate(db, reviewer, *pair, independent, objective="Architecture",
-                                                request_id="review", now=self.now)["ok"])
-            sign_release(db, reviewer, *pair, now=self.now, reason="Fresh tests passed.",registry=registry)
-        released, = self.agent.search("Architecture")
+        recipient = Agent.create(self.h.root / "transfer", "Flint")
+        author, self.agent = self.agent, recipient
+        self.import_tested(author, card)
+        with self.agent.store() as db:
+            released, = agent_tools.discover(db, self.agent.actor, "Architecture")
         self.assertTrue(released["manual_only"])
         row = f"build 8: prior_successful_build_architecture_id[east] {label}[west]."
         goal = self.agent.goal(f"Report the {label} for build 8.", args=row, tool="auto", exact=True)
@@ -1150,7 +1073,7 @@ class FormattedReaders(shared.Connected):
 
 
 @fixture.ENGINE
-class QualifiedFields(shared.Connected):
+class QualifiedFields(ReaderFixture):
     question = "Read the target for build 8."
     shadowed = "build 8: previous_target[x86] target[arm64]."
     other = "build 7: previous_target[old] target[other]."
@@ -1166,43 +1089,35 @@ class QualifiedFields(shared.Connected):
         proposal = agent_synthesis.proposal("Target", examples("armv7", "amd64"),
                                             purpose="Read hardware identifier")
         proposal["source"] = agent_synthesis._compile([("target[", "]")])
-        self.assertTrue(self.agent.author(proposal, objective="Target")["ok"])
-        tool=self.publish_tool("auxpow",proposal=proposal,request_id="train",objective="Target")
-        pair=tool["id"],tool["version"]
-        reviewer=tool["reviewer"]
-        with org_store.database(self.team, write=True) as db:
-            checked = registry.evaluate(db, reviewer, *pair, examples("riscv", "mips"),
-                                           objective="Target", request_id="review", now=self.now)
-            self.assertTrue(checked["ok"])
-            sign_release(db, reviewer, *pair, now=self.now, reason="Checked.",registry=registry)
-        self.shared_id = tool["id"]
+        tool = self.agent.author(proposal, objective="Target")
+        self.assertTrue(tool["ok"])
+        self.tool_id = tool["id"]
 
-    def test_qualified_sibling_cannot_answer_for_either_provider_after_reopen(self):
-        for remote in (True, False):
+    def test_qualified_sibling_cannot_answer_by_name_or_id_after_reopen(self):
+        for tool in (self.tool_id, "Target"):
             for exact in (True, False):
                 for selected in (self.shadowed, "build 8: target[arm64] previous_target[x86].",
                                  "build 8: previous_target[x86]."):
                     for pair in ((self.other, selected), (selected, self.other)):
-                        with self.subTest(remote=remote, exact=exact, first=pair[0], selected=selected):
-                            goal = self.agent.goal(self.question, tool=self.shared_id if remote else "Target",
+                        with self.subTest(tool=tool, exact=exact, first=pair[0], selected=selected):
+                            goal = self.agent.goal(self.question, tool=tool,
                                                selection=source_ref.locate(" ".join(pair),selected),
-                                                   shared=remote, exact=exact, args=" ".join(pair), contacts={})
-                            with patch.object(self.reader, "use_shared", wraps=self.reader.use_shared) as sent:
+                                                   exact=exact, args=" ".join(pair), contacts={})
+                            with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as sent:
                                 first = self.agent.run(goal=goal)
                                 self.reopen()
                                 result = self.agent.run(goal=goal, steps=2) if first["state"] == "ready" else first
                             if selected.startswith("build 8: target"):
                                 self.assertEqual(result.get("text"), "arm64", result)
-                                if remote:
-                                    sent.assert_called_once()
-                                    self.assertEqual(sent.call_args.args[2], selected)
+                                sent.assert_called_once()
+                                self.assertEqual(sent.call_args.args[4], selected)
                             else:
                                 self.assertEqual(result["state"], "help", result)
                                 sent.assert_not_called()
 
     def test_offered_reader_never_discloses_its_training_data_or_private_input(self):
         goal = self.agent.goal(self.question, args=self.other + "\n" + self.shadowed,
-                               shared=True, tool="auto", contacts={})
+                               tool="auto", contacts={})
         self.h.reply("clarify", "Please provide the target by itself.")
         result = self.decision(goal)
         self.assertEqual((result["state"], result["action"]), ("help", "clarify"))
@@ -1211,11 +1126,11 @@ class QualifiedFields(shared.Connected):
         for hidden in ( "armv7", "riscv", "previous_target"):
             self.assertNotIn(hidden, sent)
 
-    def test_old_shared_plan_and_observation_hold_without_another_dispatch(self):
+    def test_old_plan_and_observation_hold_without_another_dispatch(self):
         for steps in (1, 2):
-            goal = self.agent.goal(self.question, shared=True, exact=True, tool=self.shared_id, text=self.shadowed)
+            goal = self.agent.goal(self.question, exact=True, tool=self.tool_id, text=self.shadowed)
             with patch.object(agent_discovery, "projection", return_value=slice(None)):
                 self.assertEqual(self.agent.run(goal=goal, steps=steps)["state"], "ready")
             self.reopen()
-            with patch.object(self.reader, "use_shared", side_effect=AssertionError("Unexpected invocation")):
+            with patch.object(agent_tools, "execute", side_effect=AssertionError("Unexpected invocation")):
                 self.assertEqual(self.agent.run(goal=goal, steps=2)["state"], "help")

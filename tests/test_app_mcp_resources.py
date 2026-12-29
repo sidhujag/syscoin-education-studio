@@ -268,6 +268,53 @@ class Wire(unittest.TestCase):
         self.assertEqual(app.api(call)["item"], answer)
         self.assertEqual(self.methods, before)
 
+    def test_completed_unavailable_resource_keeps_original_receipt_after_reopen(self):
+        from tests.native_pg_fixture import reopen_workspace
+
+        app = self.workspace()
+        client = app.client
+        profile, = client.catalog(NAME)["items"]
+        client.preferences(profile, enabled=True)
+        tool, = client.tools(profile)["items"]
+        saved = []
+
+        def check(content, state):
+            self.content = content
+            key = agent_apps.request_id()
+            result = client.call(profile, tool, {}, request_id=key)
+            self.assertEqual(result["state"], state)
+            if state != "succeeded":
+                self.assertNotIn("summary", result)
+                self.assertNotIn("data", result)
+            saved.append((key, tool, result))
+
+        check(dict(contents=[dict(uri=URI, text="Open")]), "succeeded")
+        # The first exceeds the encoded result limit, the second the raw limit.
+        for length in (32768, 32769):
+            check(dict(contents=[dict(uri=URI, text="a"*length)]), "withheld")
+        check(dict(contents=[]), "withheld")
+        check(dict(contents=[dict(uri=URI, blob="YQ==")]), "withheld")
+        check(dict(contents=[dict(uri=URI+"/other", text="Private")]), "withheld")
+        check(dict(contents=[dict(uri=URI, mimeType="text/html", text="Private")]), "withheld")
+        check(dict(resultType="input_required", requestState="ask"), "failed")
+        check(None, "unconfirmed")
+        self.pages[0][0]["mimeType"] = "application/json"
+        tool, = client.tools(profile)["items"]
+        check(dict(contents=[dict(uri=URI, text="not valid JSON")]), "withheld")
+        self.assertEqual(self.reads, [{"uri": URI}]*len(saved))
+
+        previous = app.p.path
+        app.p.path = app.service.swarm.db_path = reopen_workspace(self, previous)
+        if hasattr(app.service, "pool"):
+            app.service.pool = app.p.path.pool
+        previous.pool.close()
+        reopened = agent_apps.Client(app.agent, app.p.exchange)
+        before = self.methods.copy()
+        for key, item, result in saved:
+            self.assertEqual(reopened.receipt(profile, key), result)
+            self.assertEqual(reopened.call(profile, item, {}, request_id=key), result)
+        self.assertEqual(self.methods, before)
+
     def test_loss_and_grant_reissue_never_trigger_another_read(self):
         app = self.workspace()
         target = app.open()

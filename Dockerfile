@@ -17,7 +17,6 @@ USER 10001:10001
 RUN python -B scripts/setup_org_models.py \
     && python -B -c "from studio import org_multilingual as m; assert len(m.Multilingual(m.location()).encode(['memory'])[0][1]) == 1536"
 COPY studio/*.py ./studio/
-COPY sources/ ./sources/
 # Keep large, short-lived allocations on separate mappings so glibc
 # can return them when a worker goes idle. Keep smaller allocations pooled.
 ENV HOME=/home/studio PYTHONUNBUFFERED=1 MALLOC_MMAP_THRESHOLD_=2097152

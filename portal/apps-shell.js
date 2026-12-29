@@ -44,7 +44,10 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       now.revision===o.revision&&now.readOnly===o.readOnly;
   }
   const panel=createApps({root,origin,current,show,hide,pins,changed,paint,questionRead,revision:()=>revision,
-    owner,knowledge,openReference,openPerson,rememberApp,members,memberLabel,
+    owner,knowledge,openReference,rememberApp,members,memberLabel,
+    openPerson:(id,profile,restore)=>openPerson(id,profile,restore&&(()=>{
+      if(alive()&&!chat.open&&!root.open)restore(directory);
+    })),
     api:data=>alive()?api(data):Promise.reject(Error("Session ended."))});
 
   // One directory and one shortcut per explicit pin. Move this same row
@@ -63,13 +66,49 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   // Native focus can leave a partially visible shortcut clipped. Keep a
   // pressed target still and respect the reader's scroll on catalog refresh.
-  let restoringPin=false;
+  let restoringPin=false,readingPin;
+  const mast=owner?$("nav"):null;
+  // Team scrolls the nested row; other mast views scroll the outer nav.
+  // Sample the current port while the mast captures either reader's input.
+  const pinPort=()=>nav.parentNode===mast&&getComputedStyle(nav).overflowX==="auto"?nav:mast;
+  const pinLayout=()=>{const port=pinPort();return [innerWidth,innerHeight,port===nav,port.clientWidth,port.scrollWidth].join();};
+  const pinLimit=(port=pinPort())=>Math.max(0,port.scrollWidth-port.clientWidth);
+  const pinPosition=()=>{const port=pinPort();return port.scrollLeft+(getComputedStyle(port).direction==="rtl"?pinLimit(port):0);};
+  const pinFocused=()=>readingPin&&alive()&&mast.contains(readingPin.pin)&&document.activeElement===readingPin.pin&&readingPin.pin.matches(":focus-visible")?readingPin.pin:null;
+  const pinMotion=mast?watchReaderScroll({events:mast,focused:pinFocused,horizontal:true,
+    position:pinPosition,limit:pinLimit,
+    sampled:(_,motion)=>{
+      // The reader may already have moved when a catalog refresh samples
+      // the position, before the browser delivers the scroll event.
+      if(readingPin&&(motion||readingPin.layout===pinLayout()))readingPin=null;
+    }}):null;
   function revealPin(pin){
     pin.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    if(!mast||!mast.contains(pin)||!pin.matches(":focus-visible"))return;
+    const place=elementPlacement(pin);
+    if(place&&place.rect.width<=place.clip.right-place.clip.left){
+      const {rect,clip}=place,delta=rect.left<clip.left?Math.floor(rect.left-clip.left):rect.right>clip.right?Math.ceil(rect.right-clip.right):0;
+      if(delta)pinPort().scrollLeft+=delta;
+    }
+  }
+  function rememberPin(pin){
+    if(!mast)return;
+    readingPin=pin&&mast.contains(pin)&&pin.matches(":focus-visible")&&elementPlacement(pin)?.full?{pin,layout:pinLayout()}:null;
+    pinMotion.reset();
+  }
+  function followPin(){
+    const visit=readingPin;
+    if(!visit||!pinFocused()||pinMotion.focused()||visit!==readingPin||visit.layout===pinLayout())return;
+    revealPin(visit.pin);visit.layout=pinLayout();pinMotion.reset();
   }
   nav.addEventListener("focusin",({target})=>{
-    if(!restoringPin&&target.matches(".apps-pin:not(:active)"))revealPin(target);
+    if(restoringPin)return;
+    const pin=target.matches(".apps-pin:not(:active)")?target:null;
+    if(pin)revealPin(pin);
+    rememberPin(pin);
   });
+  nav.addEventListener("focusout",({target})=>{if(target===readingPin?.pin)readingPin=null;});
+  nav.addEventListener("pointerdown",e=>{if(e.isTrusted)readingPin=null;});
   function pins(items){
     if(!alive())return;
     const key=JSON.stringify(items);
@@ -78,6 +117,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const seen=new Set(),shortcuts=[];
     const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
     const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
+    const visit=readingPin,follow=visit?.pin===focused&&!pinMotion.focused()&&visit===readingPin;
     const prior=elementPlacement(focused);
     for(const app of items){
       const id=String(app.id);
@@ -108,16 +148,14 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
           restoringPin=true;
           try{next.focus({preventScroll:true});}finally{restoringPin=false;}
         }
-        if(prior?.visible){
+        // A label change can move a partially visible pin without the
+        // reader asking to follow it. Keep their scroll across that reflow.
+        if(prior?.visible&&(next!==focused||prior.full||follow)){
           const now=elementPlacement(next);
-          const displaced=now&&["left","right","top","bottom"].some(edge=>
-            Math.abs(prior.rect[edge]-now.rect[edge])>.5);
-          // A reader may intentionally leave even a sliver of the focused
-          // shortcut in view. Unrelated refreshes must not realign it.
-          if(now&&!now.full&&(next!==focused||prior.full||displaced))
-            revealPin(next);
+          if(now&&!now.full)revealPin(next);
         }
       }
+      if(follow)rememberPin(next===focused&&document.activeElement===next?next:null);
     }
   }
   function placeNav(){
@@ -566,25 +604,46 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     }));
   }
   function show(wide,launcher){
-    if(launcher){returnTo={launcher};active=origin(launcher);}
+    if(launcher){
+      const slot=launcher.closest(".apps-inline");
+      returnTo={launcher,inline:slot?{event:slot.dataset.appEvent,stamp:slot.dataset.appStamp,key:launcher.dataset.returnKey}:null};
+      active=origin(launcher);
+    }
     expanded=wide;layout();
   }
+  function inlineReturn(prior,context){
+    if(!prior?.event||!prior.stamp||!prior.key||!context?.destination||!current(context))return null;
+    const same=el=>{
+      const now=origin(el);
+      return current(now)&&now.destination?.thread===context.destination.thread&&
+        now.destination?.root===context.destination.root&&now.revision===context.revision&&now.readOnly===context.readOnly;
+    };
+    const available=el=>el&&!el.disabled&&el.ariaDisabled!=="true"&&el.getClientRects().length;
+    const matches=[...document.querySelectorAll(".apps-inline")].filter(slot=>
+      slot.dataset.appEvent===prior.event&&slot.dataset.appStamp===prior.stamp&&same(slot))
+      .flatMap(slot=>[...slot.querySelectorAll("[data-return-key]")].filter(el=>el.dataset.returnKey===prior.key&&available(el)));
+    if(matches.length===1)return matches[0];
+    const composers=[...document.querySelectorAll(".apps-add")].filter(el=>available(el)&&same(el));
+    return composers.length===1?composers[0]:null;
+  }
   function hide(){
-    const {launcher:focus,reveal}=returnTo||{};
+    const {launcher:focus,reveal,inline}=returnTo||{},context=active;
     const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
     returnTo=active=null;
     preserve(()=>{closeLayer(root,focus);document.body.append(root);});
     if(restore&&!leaving&&alive()){
       const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
-      const target=focus?.getClientRects().length?focus:fallback;
+      const replacement=focus?.getClientRects().length?null:inlineReturn(inline,context);
+      const target=focus?.getClientRects().length?focus:replacement||fallback;
       if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
       else{
         target?.focus({preventScroll:true});
-        if(target?.matches(".apps-add")||reveal&&target===focus)revealLauncher(target);
+        if(replacement||target?.matches(".apps-add")||reveal&&target===focus)revealLauncher(target);
       }
     }
   }
-  function leave(){
+  function leave(replacing){
+    if(replacing&&!panel.canDiscard(replacing))return false;
     ++epoch;leaving=true;dismiss();panel.close();leaving=false;
   }
   function check(){
@@ -601,7 +660,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     if(active&&!full()&&!dockTarget())leave();
     placeNav();
   }
-  function resize(){syncMentions();layout();position();}
+  function resize(){syncMentions();layout();position();followPin();}
   function escape(e){
     if(e.key!=="Escape"||e.isComposing||e.defaultPrevented||!root.open||menu.open)return;
     if(e.target.matches?.('input[role="combobox"][aria-expanded="true"]'))return;
@@ -706,7 +765,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
   }
   check();panel.catalog().catch(()=>{});
   return {
-    composer,leave,check,earlier,find:(launcher,author,name)=>{if(alive())panel.find(launcher,author,name);},obscured:()=>full()||menu.open,
+    composer,leave,check,earlier,find:(launcher,author)=>{if(alive())panel.find(launcher,author);},obscured:()=>full()||menu.open,
     workspace(view){
       if(guest?.space===view?.space)return;
       leave();
@@ -718,7 +777,8 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     },
     // A workspace with no preferences yet omits its revision. Keep that
     // first snapshot distinct from a shell that has never had a snapshot.
-    watchContacts:panel.watchContacts,
+    watchContacts:panel.watchContacts,hasDraft:panel.hasDraft,canReplace:panel.canReplace,rememberResponses:panel.rememberResponses,
+    needsResponseCheck:panel.needsResponseCheck,
     updateQuestion(page,retained){panel.updateQuestion(page,retained,orders);},
     changed(value=null,reader){
       const stale=revision!==undefined&&revision!==value;
@@ -744,7 +804,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
       // have scrolled away while the launcher itself still had focus.
       const field=document.activeElement;
       const launcher=menu.contains(field)?picker?.plus:full()&&root.contains(field)?returnTo?.launcher:null;
-      retired=true;observer.disconnect();leave();panel.clear();
+      retired=true;observer.disconnect();pinMotion?.close();readingPin=null;leave();panel.clear();
       window.removeEventListener("resize",resize);
       window.visualViewport?.removeEventListener("resize",position);
       window.visualViewport?.removeEventListener("scroll",position);

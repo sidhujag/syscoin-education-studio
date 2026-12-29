@@ -148,7 +148,7 @@ class Client:
     def ready(self,candidate,*,media_id=None):
         """Confirm the exact installed renderer from the actor's own adapter.
 
-        Reference workers check the encrypted slot inventory. Independent
+        Reference workers check the worker’s local inventory. Independent
         SDK clients may attest the exact approved ID from their own adapter;
         the signed server still enforces current placement and readiness.
         """

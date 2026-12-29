@@ -2,12 +2,13 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_models
-from studio.agent_cooperation import Challenge, Problem
+from tests.portable_challenge import Challenge, Problem
 from studio.agent_volunteer import Volunteer
+from tests.agent_fixture import operator_directory
 from tests import seeded_roster
 from tests.test_agent_cooperation import charter, OBJECTIVE
 
@@ -25,8 +26,8 @@ class VolunteerAllowance(TestCase):
     def reopen(self):
         original = charter(self.root, **self.terms)
         return Challenge(original.board.coordinator, "unused-reservation", objective=OBJECTIVE,
-                         problems={"retired": Problem("oldcheck", "oldcheck", []),
-                                   "remaining": Problem("freshcheck", "freshcheck", [])},
+                         problems={"retired": Problem("oldcheck", "oldcheck"),
+                                   "remaining": Problem("freshcheck", "freshcheck")},
                          volunteers=[Volunteer(original.people["auxpow"].agent, 1)], limit=2)
 
     def reserve(self, challenge):
@@ -86,9 +87,7 @@ class VolunteerAllowance(TestCase):
         self.assertEqual(self.reopen().board.inspect()["active"], saved["active"])
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-class PostgresVolunteerAllowance(VolunteerAllowance):
+class HostedVolunteerAllowance(VolunteerAllowance):
     def prepare(self):
         from studio.agent_cloud import Fleet
-        from tests.pg_fixture import pg_pool
-        self.terms.update(slots=Fleet(self.enterContext(pg_pool()), os.urandom(32)))
+        self.terms.update(slots=Fleet(operator_directory(self), os.urandom(32)))

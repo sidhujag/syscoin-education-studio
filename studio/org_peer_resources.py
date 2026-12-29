@@ -58,6 +58,11 @@ def install(db):
         ON org_peer_rulings(event,id DESC)""")
 
 
+def _limits(db, members):
+    return {(r["actor"],r["resource"]):r for r in db.execute("""SELECT * FROM org_peer_limits
+        WHERE actor = ANY(%s::text[])""",(list(members),))}
+
+
 def _limit(db, actor, resource, *, current=None):
     if current is not None:
         row = current.get((actor,resource))
@@ -86,10 +91,10 @@ def _binding(scope, actor, resource, limit):
         return digest([seat.grant, resource, limit["revision"]])
 
 
-def _token(db, scope, resource, *, actor=None):
+def _token(db, scope, resource, *, actor=None, current=None):
     if scope and resource in _RESOURCES:
         member = scope.actor if actor is None else actor
-        return _binding(scope, member, resource, _limit(db, member, resource))
+        return _binding(scope, member, resource, _limit(db, member, resource, current=current))
 
 
 def token(db, now, actor, resource):
@@ -177,8 +182,11 @@ def tools(db, scope, signed, purpose, result):
     row = result["record"]
     # Only the intended audience can read a team artifact. The use ledger
     # records the identifier and version, never its source or test data.
+    release = row.get("release")
+    reference = row["id"] if not release or release.startswith("peer:") else 0
+    summary = f"Fetched {release}" if release else f"Fetched contribution #{reference}"
     return _record(db,scope,"tools",signed,_purpose(purpose),
-                   f"Fetched method #{row['id']} · {row['fingerprint'][:16]}",result,row["id"],operation=operation)
+                   f"{summary} · {row['fingerprint'][:16]}",result,reference,operation=operation)
 
 
 def _knowledge(db, scope, signed, data, *, vector=None):
@@ -270,7 +278,7 @@ def _summary(view, row, active, *, detail=False):
     return item
 
 
-def _current_overview(db, view, members):
+def _current_overview(db, view, members, *, maximum=None):
     """Latest current use per authorized category, not a page of history."""
     if not seats.installed(db, "org_peer_use"):
         return dict(events=[], before=0)
@@ -281,8 +289,7 @@ def _current_overview(db, view, members):
                and any(p["id"]==view.actor for p in org_roster._lineage(db,member,members=view._members)[1:])]
     if not members:
         return dict(events=[], before=0)
-    limits = {(r["actor"],r["resource"]):r for r in db.execute("""SELECT * FROM org_peer_limits
-        WHERE actor = ANY(%s::text[])""",(members,))}
+    limits = _limits(db, members)
     # The same current actor/category pairs share one snapshot. Preserve the
     # bounded newest-ID fast path and exact time/clock fallback.
     current = """at>%(after)s AND at<=%(now)s
@@ -313,21 +320,22 @@ def _current_overview(db, view, members):
                 actors=[pair[0] for pair in batch],resources=[pair[1] for pair in batch],
                 bindings=[pair[2] for pair in batch])
     active={(actor,resource):(binding,limit) for actor,resource,binding,limit in batch}
-    rows=[]
-    for row in db.execute(f"""WITH pairs(actor,resource,binding) AS (
+    candidates=db.execute(f"""WITH pairs(actor,resource,binding) AS (
         SELECT * FROM unnest(%(actors)s::text[],%(resources)s::text[],%(bindings)s::text[]))
         SELECT r.id,r.actor,r.name,r.resource,r.purpose,r.summary,r.at,r.reference,r.binding,r.supervisors
-        FROM pairs p CROSS JOIN LATERAL ({head}) newest JOIN org_peer_use r ON r.id={selected}""",args):
-        if _can_review(db,view,row,members=view._members):
-            rows.append(_summary(view,row,active))
+        FROM pairs p CROSS JOIN LATERAL ({head}) newest JOIN org_peer_use r ON r.id={selected}""",args)
+    # Current pairs already bind exactly one eligible category, its current
+    # grant and the time window. Authorize and order before opening service
+    # receipts; a supervisor's three-card prompt never needs older details.
+    rows=sorted((r for r in candidates if _can_review(db,view,r,members=view._members)),
+                key=lambda r:r["id"],reverse=True)
+    return dict(events=[_summary(view,r,active) for r in rows[:maximum]],before=0)
 
-    return dict(events=sorted(rows,key=lambda r:r["id"],reverse=True),before=0)
 
-
-def overview(db, actor, now, *, before=0, current=None, scope=None):
+def overview(db, actor, now, *, before=0, current=None, scope=None, current_limit=None):
     if current is not None:
         view, members = current
-        return _current_overview(db, view, members)
+        return _current_overview(db, view, members, maximum=current_limit)
     before=store.integer(before,0,2**53-1,"page")
     if not seats.installed(db,"org_peer_use") or not (view:=_reviewer(db,now,actor,scope=scope)):
         return dict(events=[],before=0)

@@ -20,7 +20,7 @@ const shot=async(p,name)=>{
   if(process.env.STUDIO_TEST_SHOTS)
     await p.screenshot({path:path.join(process.env.STUDIO_TEST_SHOTS,name+".png")});
 };
-async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,channelTitles=["Infrastructure"]}={}){
+async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=true,paged=false,styleGate,summary,builtinsOnly=false,team=false,channelTitles=["Infrastructure"]}={}){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(3500);
   const errors=[],assets=[],requests=[],writes=[],now=Math.floor(Date.now()/1000);
@@ -31,7 +31,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
   const channels=channelTitles.map((title,i)=>({id:8+i,title,latest:39,revision:7,updated_at:now,app_revision:1}));
   const [channel]=channels;
   const human={id:"human-"+"7".repeat(32),name:"Janet Li"};
-  const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true};
+  const user={role,apps,email:role+"@example.invalid",expires_at:now+3600,channels:role!=="owner",conversations:true,...(team?{team_board:true}:{})};
   const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio",independent:true},
     {id:"eng",name:"Sam",role:"Engineer",sector:"engineering",manager_id:"coordinator",independent:true}];
   const app={id:"lab",revision:"r1",name:"Build status",provider:"Test Lab",description:"Find a build and inspect checks.",
@@ -104,6 +104,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
       case "snapshot":json={now,members,version:1,usage:{calls:0,budget:1},enabled:false,projects:[],activity:[],cases:[],
         app_revision:channel.app_revision};break;
       case "conversations":json={channels};break;
+      case "team-board":assert.ok(team);json={now,day_start:+u.searchParams.get("start"),day_end:+u.searchParams.get("end"),names:{},decisions:{items:[],count:0,before:""},lanes:["ready","working","attention","review","done"].map(id=>({id,items:[],count:0,before:""}))};break;
       case "messages":json={member,items:history,media_previews:previews};break;
       case "channel-list":json={...human,channels,members,tasks:[]};break;
       case "channel-read":case "conversation":
@@ -137,7 +138,7 @@ async function mount(t,{role="owner",width=1320,height=846,apps=true,previews=tr
     await p.locator(".ap-form input").first().fill("735");
     await button(p,"Run privately").click();await p.getByText("Only you in Studio",{exact:true}).waitFor();
   };
-  return {p,dm,pick,run,requests,writes,assets,app,card,state,channel,user,history,human};
+  return {p,dm,pick,run,requests,writes,assets,app,card,state,channel,user,history,human,tool};
 }
 function fits(p){
   return p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
@@ -800,6 +801,27 @@ test("Apps chooser · participant actions stay in reach during "+method,async t=
   assert.deepEqual(requests.filter(r=>["call","share","vote","tools"].includes(r.action)),[]);
 });
 
+for(const width of [320,1180])test("Participant mention editor · modified vertical arrows keep native editing at "+width,async t=>{
+ const {p,writes,requests}=await mount(t,{role:"participant",width,height:680});
+ const pane=p.locator(".ph-main"),draft=pane.locator("textarea"),menu=pane.locator(".ph-choices");
+ const text="First line for review.\nSecond line for notes.\nPlease ask @";
+ const selection=()=>draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]);
+ async function reopen(){
+   await draft.fill("");await draft.fill(text);await menu.waitFor();
+   assert.deepEqual((await selection()).slice(0,3),[text,text.length,text.length]);
+ }
+ for(const key of ["Shift+ArrowUp","Control+ArrowUp"]){
+   await reopen();await draft.press("Escape");await menu.waitFor({state:"hidden"});
+   await draft.press(key);const native=await selection();
+   assert.ok(native[1]<text.length,JSON.stringify({key,native}));
+   await reopen();await draft.press(key);assert.deepEqual(await selection(),native,JSON.stringify({key,native}));
+   await menu.waitFor({state:"hidden"});
+ }
+ await reopen();const before=await selection(),selected=await menu.locator(".ph-selected").textContent();
+ await draft.press("ArrowDown");assert.deepEqual(await selection(),before);
+ if(await menu.locator("button").count()>1)assert.notEqual(await menu.locator(".ph-selected").textContent(),selected);
+ assert.deepEqual(writes,[]);assert.ok(!requests.some(r=>["call","share","vote"].includes(r.action)));
+});
 for(const [width,height,reply] of [[320,180,false],[390,640,true]])
 test("Apps chooser · mention an agent at the participant caret in a "+(reply?"reply":"message"),async t=>{
   const {p,writes,requests}=await mount(t,{role:"participant",width,height});
@@ -1385,6 +1407,133 @@ for(const [limitation,name] of [
   assert.equal(requests.filter(d=>d.action==="call").length,1);
 });
 
+for(const [role,width] of [["owner",320],["participant",1180],["viewer",320]])
+test("Apps inputs · declining exit keeps a closed form for "+role,async t=>{
+  const {p,pick,requests,writes}=await mount(t,{role,width});
+  const field=p.locator(".apps-host").getByLabel("Build",{exact:true}),warnings=[];
+  async function open(){
+    if(role==="owner"){
+      await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    }else await pick(".ph-main");
+    await field.waitFor();
+  }
+  let approve=false;
+  p.on("dialog",d=>{warnings.push(d.message());return approve?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  await open();await field.fill("Keep this private");await button(p,"Close Apps").press("Enter");
+  await p.locator("header .brand").press("Enter");await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,2);assert.match(warnings[0],/reload Studio/);assert.match(warnings[1],/sign out/);
+  if(role==="viewer"){
+    const warning=p.waitForEvent("dialog");await p.locator('#nav [data-view="team"]').press("Enter");await warning;
+    assert.match(warnings[2],/leave this section/);await p.waitForURL("**/#channels");
+  }
+  await open();assert.equal(await field.inputValue(),"Keep this private");
+  await button(p,"Close Apps").press("Enter");assert.deepEqual(writes,[]);
+  assert.doesNotMatch(JSON.stringify(requests),/Keep this private/);
+  const before=warnings.length;approve=true;await p.locator("#logout").press("Enter");
+  await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+  assert.equal(warnings.length,before+1);assert.equal(warnings.at(-1),warnings[1]);
+  assert.equal(await p.locator(".apps-host").count(),0);assert.deepEqual(writes,["logout"]);
+});
+
+async function presetTool(t,width=1180){
+  const {p,tool,state,requests,writes}=await mount(t,{width}),warnings=[];
+  tool.inputSchema.required=[];
+  tool.inputSchema.properties.build.default="Monday";
+  const field=p.locator(".apps-host").getByLabel("Build",{exact:true});
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  async function open(){
+    await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    await field.waitFor();
+  }
+  async function exit(warn){
+    await button(p,"Close Apps").press("Enter");
+    const before=warnings.length;
+    await p.locator("#logout").press("Enter");
+    if(warn){
+      assert.equal(warnings.length,before+1);assert.match(warnings.at(-1),/sign out/);
+      assert.deepEqual(writes,[]);
+    }else{
+      await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+      assert.equal(warnings.length,before);assert.deepEqual(writes,["logout"]);
+    }
+  }
+  await open();assert.equal(await field.inputValue(),"Monday");
+  return {p,field,open,exit,state,requests};
+}
+
+for(const mode of ["untouched","cleared","restored"])
+test("Apps inputs · signing out with an optional preset "+mode,async t=>{
+  const {field,open,exit,requests}=await presetTool(t,mode==="cleared"?320:1180);
+  if(mode!=="untouched")await field.fill("");
+  if(mode==="restored")await field.fill("Monday");
+  await exit(mode==="cleared");
+  if(mode==="cleared"){
+    await open();assert.equal(await field.inputValue(),"");
+    await field.fill("Monday");await exit(false);
+  }
+  assert.deepEqual(requests.filter(r=>r.action==="call"),[]);
+});
+
+test("Apps inputs · a default-only request protects its exact receipt until recovery",async t=>{
+  const {p,field,open,exit,state,requests}=await presetTool(t);
+  state.hook=body=>{
+    if(body.action==="call")return {item:{state:"unconfirmed"}};
+    if(body.action==="receipt")return {item:{state:"succeeded",summary:"Build checked.",request_id:body.request_id}};
+  };
+  await button(p,"Run privately").press("Enter");await button(p,"Check receipt").waitFor();
+  await exit(true);await open();assert.equal(await field.inputValue(),"Monday");
+  await button(p,"Check receipt").press("Enter");await p.getByText("Build checked.",{exact:true}).waitFor();
+  await exit(false);
+  const actions=requests.filter(r=>["call","receipt"].includes(r.action));
+  assert.deepEqual(actions.map(r=>r.action),["call","receipt"]);
+  assert.deepEqual(actions[0].arguments,{build:"Monday"});
+  assert.ok(actions[0].request_id);assert.equal(actions[0].request_id,actions[1].request_id);
+});
+
+for(const clear of [false,true])
+test("Apps inputs · definite refusal with an optional preset "+(clear?"cleared":"unchanged"),async t=>{
+  const {p,field,open,exit}=await presetTool(t),sent=[];
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="call")return route.fallback();
+    sent.push(data.arguments);return route.fulfill({status:422,json:{error:"Check this build."}});
+  });
+  if(clear)await field.fill("");
+  await button(p,"Run privately").press("Enter");await p.getByText("Check this build.",{exact:true}).waitFor();
+  await exit(clear);
+  if(clear){await open();assert.equal(await field.inputValue(),"");assert.ok(await button(p,"Run privately").isEnabled());}
+  assert.deepEqual(sent,[clear?{}:{build:"Monday"}]);
+});
+
+test("Apps inputs · a recovered receipt releases only its own exit warning",async t=>{
+  const {p,state,requests,writes}=await mount(t),warnings=[];
+  const open=async()=>{
+    await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    await p.locator(".ap-form input").first().waitFor();
+  };
+  state.hook=body=>{
+    if(body.action==="call")return {item:{state:"unconfirmed"}};
+    if(body.action==="receipt")return {item:{state:"succeeded",summary:"Build checked.",request_id:body.request_id}};
+  };
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await open();await p.locator(".ap-form input").first().fill("735");
+  await button(p,"Run privately").click();await button(p,"Check receipt").waitFor();
+  await button(p,"Close Apps").click();await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/sign out/);assert.deepEqual(writes,[]);
+  await open();await button(p,"Check receipt").click();await p.getByText("Build checked.",{exact:true}).waitFor();
+  await button(p,"Close Apps").click();
+  const loaded=p.waitForEvent("domcontentloaded");await p.locator("header .brand").press("Enter");await loaded;
+  assert.equal(warnings.length,1);assert.deepEqual(writes,[]);
+  const actions=requests.filter(r=>["call","receipt"].includes(r.action));
+  assert.deepEqual(actions.map(r=>r.action),["call","receipt"]);assert.equal(actions[0].request_id,actions[1].request_id);
+});
+
 test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
   const {p,dm,run,writes,requests}=await mount(t);
   await shot(p,"owner-directory-entry");
@@ -1548,6 +1697,72 @@ test("An unrelated catalog refresh does not realign a deliberately clipped focus
   await p.waitForFunction(()=>document.querySelector('#nav .apps-pin[data-app="pin-8"]')?.title.includes("Updated provider"));
   assert.ok(await pin.evaluate(el=>document.activeElement===el));
   assert.equal(await nav.evaluate(el=>el.scrollLeft),initial.scroll);
+});
+
+for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · Team keeps a partial reader scroll when a duplicate name disappears · "+dir,async t=>{
+  const {p,app,channel,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  items.at(-1).name=items[1].name;
+  state.hook=data=>data.action==="catalog"?{items,pins:items.filter(item=>item.pinned),next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const row=p.locator("#nav .apps-nav"),pins=row.locator(".apps-pin");
+  await pins.nth(5).focus();await nextAction(p);
+  const pin=await pins.nth(6).elementHandle();
+  const sample=target=>target.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),port=el.parentElement;
+    let stable=0,last=port.scrollLeft;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(requestAnimationFrame);
+      stable=last===port.scrollLeft?stable+1:0;last=port.scrollLeft;
+    }
+    const {rect,clip,full,visible}=elementPlacement(el);
+    return {focused:el===document.activeElement&&el.matches(":focus-visible"),full,visible,raw:last,stable,
+      delta:getComputedStyle(port).direction==="rtl"?rect.right-clip.left-rect.width/4:rect.left-clip.right+rect.width/4};
+  });
+  const before=await sample(pin);
+  assert.ok(before.focused&&before.full&&before.stable===8);
+  const box=await row.boundingBox();
+  await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(Math.round(before.delta),0);
+  await p.waitForFunction(raw=>document.querySelector("#nav .apps-nav").scrollLeft!==raw,before.raw);
+  const clipped=await sample(pin);
+  assert.ok(clipped.focused&&clipped.visible&&!clipped.full&&clipped.stable===8,JSON.stringify(clipped));
+  // Unpinning a later twin in another session shortens an earlier label.
+  assert.notEqual(await pins.nth(1).textContent(),items[1].name);
+  items.at(-1).pinned=false;
+  const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+  channel.app_revision++;await p.clock.fastForward(6500);await response;
+  await pins.nth(8).waitFor({state:"detached"});
+  assert.equal(await pins.nth(1).textContent(),items[1].name);
+  const after=await sample(pin);
+  assert.ok(after.focused&&after.stable===8);assert.equal(after.raw,clipped.raw);
+  await nextAction(p);
+  const next=await sample(pins.nth(7));
+  assert.ok(next.focused&&next.full&&next.stable===8,JSON.stringify(next));
+  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · Team keeps the last keyboard shortcut visible after narrowing · "+dir,async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:8},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const pins=p.locator("#nav .apps-nav .apps-pin"),last=await pins.last().elementHandle();
+  await pins.nth(6).focus();await nextAction(p);
+  const sample=()=>last.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),{full,rect,clip}=elementPlacement(el);
+    return {focused:document.activeElement===el&&el.matches(":focus-visible"),full,
+      rect:[rect.left,rect.right],clip:[clip.left,clip.right],raw:el.parentElement.scrollLeft};
+  });
+  const before=await sample();assert.ok(before.focused&&before.full,JSON.stringify(before));
+  await resizeViewport(p,320,640);
+  const after=await sample();assert.ok(after.focused&&after.full,JSON.stringify(after));
+  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
 });
 
 test("An app picker stays inside a short panned visual viewport",async t=>{
@@ -2197,6 +2412,10 @@ test("Thread cards · first read and private retry from the "+place+" at "+width
   if(width===320)await choice.tap();else await choice.press("Enter");
   const field=row.getByLabel("Build",{exact:true});
   assert.equal(await field.count(),1);await field.selectOption({label:"B"});
+  const warnings=[];
+  p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await p.locator("#side-close").press("Enter");assert.equal(warnings.length,1);
+  assert.equal(await field.evaluate(el=>el.selectedOptions[0].label),"B");
   assert.equal(responses().length,0);
   await button(row,"Send privately").click();
   await button(row,"Retry same response").press("Enter");
@@ -2967,6 +3186,523 @@ function signedPrivateCard(card,history){
       build:{type:"string",title:"Build",enum:["A","B"]}},required:["build"],additionalProperties:false}}]});
   history.at(-1).body="Shared an interactive message.";
 }
+for(const [role,width,other] of [["owner",1180,false],["owner",320,true],["participant",1180,false],["participant",390,true]])
+test("Private response · exit with an inline answer and "+(other?"a chat draft":"no chat draft")+" · "+role+" "+width,async t=>{
+  const {p,dm,card,history,channel,writes,requests}=await mount(t,{role,width});
+  const owner=role==="owner",row=p.locator((owner?"#messages":".ph-main .ph-feed")+' [data-message="39"]');
+  const draft=p.locator(owner?"#draft":".ph-main textarea"),answer=row.getByLabel("Build",{exact:true});
+  if(!owner)await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  if(owner)await dm();
+  else{card.audience="#Infrastructure · 3 people";channel.app_revision++;await p.clock.fastForward(6100);}
+  if(other)await draft.fill("Separate message");
+  await button(row,"Choose build").press("Enter");await answer.fill("Review on Monday");
+  const warnings=[];let discard=false;
+  p.on("dialog",d=>{warnings.push(d.message());return discard?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  async function exit(){
+    if(owner)return p.keyboard.press("Escape");
+    const logout=button(p,"Sign out"),back=button(p,"Back to workspace");
+    if(!await logout.isVisible())await button(p,"Workspace").press("Enter");
+    await logout.focus();assert.ok(await logout.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    if(await back.isVisible())await back.press("Enter");
+  }
+  await Promise.all([p.waitForEvent("dialog"),exit()]);
+  assert.equal(warnings.length,1);assert.match(warnings[0],owner?/private response/:/sign out/);
+  assert.equal(await answer.inputValue(),"Review on Monday");
+  assert.equal(await draft.inputValue(),other?"Separate message":"");assert.deepEqual(writes,[]);
+  if(owner){
+    discard=true;
+    await p.locator("#close").press("Enter");await p.locator("#detail").waitFor({state:"hidden"});
+    assert.equal(warnings.length,2);await dm();await button(row,"Choose build").press("Enter");
+    assert.equal(await answer.inputValue(),"");assert.equal(await draft.inputValue(),other?"Separate message":"");
+    await exit();await p.locator("#detail").waitFor({state:"hidden"});assert.equal(warnings.length,2);
+  }else{
+    await button(row,"Cancel").press("Enter");
+    if(other){
+      await exit();assert.equal(warnings.length,2);assert.deepEqual(writes,[]);
+      await draft.fill("");
+    }
+    await exit();await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+    assert.equal(warnings.length,other?2:1);assert.deepEqual(writes,["logout"]);
+  }
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+for(const width of [320,1180])test("Private response · exit protects each copy until canceled or sent at "+width,async t=>{
+  const {p,dm,card,history,state,requests,writes}=await mount(t,{width});
+  signedPrivateCard(card,history);await dm();
+  const row=p.locator('#messages [data-message="39"]'),panel=p.locator(".apps-host"),warnings=[];
+  const field=scope=>scope.getByLabel("Build",{exact:true});
+  await button(row,"Choose build").press("Enter");await field(row).selectOption({label:"A"});
+  await button(row,"Open").press("Enter");await button(panel,"Choose build").press("Enter");
+  await field(panel).selectOption({label:"B"});
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await button(panel,"Close Apps").press("Enter");
+  assert.equal(warnings.length,1);assert.equal(await field(panel).evaluate(el=>el.selectedOptions[0].label),"B");
+  state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+  await button(panel,"Send privately").press("Enter");await panel.getByText("Sent privately.",{exact:true}).waitFor();
+  await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});assert.equal(warnings.length,1);
+  await p.locator("#close").press("Enter");assert.equal(warnings.length,2);
+  assert.equal(await field(row).evaluate(el=>el.selectedOptions[0].label),"A");
+  await button(row,"Cancel").press("Enter");await p.locator("#close").press("Enter");
+  await p.locator("#detail").waitFor({state:"hidden"});assert.equal(warnings.length,2);
+  assert.deepEqual(requests.filter(r=>r.action==="respond").map(r=>r.values),[{build:"B"}]);assert.deepEqual(writes,[]);
+});
+
+test("Private response · navigation protects the owner log before paging",async t=>{
+  const {p,dm,card,history,requests,writes}=await mount(t,{width:1180,paged:true});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
+  await dm();
+  const channel=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await channel.isVisible())await p.locator("#rail-toggle").click();
+  await channel.click();
+  const row=p.locator('#messages [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  const earlier=p.locator("#older"),latest=p.locator("#latest"),warnings=[];
+  let accept=false;
+  p.on("dialog",d=>{warnings.push(d.message());return accept?d.accept():d.dismiss();});
+  await button(row,"Choose build").click();await field.fill("Monday");
+  await earlier.click();
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
+  assert.equal(await field.inputValue(),"Monday");assert.equal(await latest.isVisible(),false);
+  accept=true;await earlier.click();await p.locator('#messages [data-message="8"]').waitFor();
+  await latest.click();await button(row,"Choose build").click();
+  assert.equal(await field.inputValue(),"");
+  await earlier.click();await p.locator('#messages [data-message="8"]').waitFor();
+  assert.equal(warnings.length,2);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+for(const [full,width] of [[false,320],[true,1180]])
+test("Private response · cleared default · "+(full?"Apps":"inline")+" at "+width,async t=>{
+  const {p,dm,card,history,state,requests,writes}=await mount(t,{width});
+  signedPrivateCard(card,history);
+  card.actions[0].inputSchema.properties.build={type:"string",title:"Build",default:"Monday"};
+  await dm();
+  const row=p.locator('#messages [data-message="39"]'),scope=full?p.locator(".apps-host"):row;
+  const field=scope.getByLabel("Build",{exact:true}),warnings=[];
+  const close=()=>full?button(scope,"Close Apps").press("Enter"):p.locator("#close").press("Enter");
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  if(full)await button(row,"Open").press("Enter");
+  await button(scope,"Choose build").press("Enter");assert.equal(await field.inputValue(),"Monday");
+  await field.fill("");await close();
+  assert.equal(warnings.length,1);assert.equal(await field.inputValue(),"");
+  if(full){
+    state.hook=body=>body.action==="respond"?{event:card.event,submitted:true}:undefined;
+    await button(scope,"Send privately").press("Enter");await scope.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.deepEqual(requests.filter(r=>r.action==="respond").map(r=>r.values),[{build:""}]);
+  }else{
+    await button(scope,"Cancel").press("Enter");
+    await button(scope,"Choose build").press("Enter");assert.equal(await field.inputValue(),"Monday");
+    assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+  }
+  await close();await (full?scope:p.locator("#detail")).waitFor({state:"hidden"});
+  assert.equal(warnings.length,1);assert.deepEqual(writes,[]);
+});
+
+async function ownerPrivateThread(t,width,preset,{beforeChat,channelDraft="Channel draft"}={}){
+  const data=await mount(t,{width,height:760}),{p,dm,history,channel,human,card}=data;
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  if(preset!==undefined)card.actions[0].inputSchema.properties.build.default=preset;
+  card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
+  const reads=[],warnings=[],posts=[],state={};
+  p.on("dialog",d=>{warnings.push(d.message());return state.accept?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=conversation**",route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(!q.has("root"))return route.fallback();
+    const before=q.get("before");reads.push(before);
+    if(state.fail){state.fail=false;return route.fulfill({status:503,json:{error:"Unavailable"}});}
+    const root=history.at(-1),item={...history[16],id:before?40:41,body:before?"Earlier":"Latest",
+      reply:{id:root.id,member_id:root.member_id,body:root.body}};
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name,...state.names},root,items:[item],before:before?null:41}});
+  });
+  await p.route("**/api/studio?op=group-message",route=>{
+    posts.push(route.request().postDataJSON());return route.fulfill({json:{event_id:42}});
+  });
+  await beforeChat?.(data);
+  await dm();
+  const room=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await room.isVisible())await p.locator("#rail-toggle").click();
+  await room.click();if(channelDraft)await p.fill("#draft",channelDraft);
+  const source=p.locator('#messages [data-message="39"]');
+  await chooseMessageAction(source,"Reply in thread");
+  const log=p.locator(".discussion-list"),row=log.locator('[data-message="39"]');
+  const choice=button(row,"Choose build"),field=row.getByLabel("Build",{exact:true});
+  await choice.waitFor();
+  return {...data,source,state,reads,warnings,posts,log,field,choice,reply:p.locator("#discussion-draft")};
+}
+
+for(const [width,reload] of [[1180,false],[390,true]])
+test("Private response · unchanged answer refusal · "+(reload?"thread reload":"byline redraw"),async t=>{
+  const {p,log,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,width);
+  const root=log.locator('[data-message="39"]'),reason=root.getByText("Check this answer.",{exact:true});
+  const attempts=[];
+  await p.route("**/api/studio?op=apps",route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);
+    return attempts.length===1?route.fulfill({status:reload?400:422,json:{error:"Check this answer."}}):
+      route.fulfill({json:{event:data.event,submitted:true}});
+  });
+  await choice.click();assert.equal(await field.inputValue(),"");
+  if(reload){await field.fill("Friday");await field.fill("");}
+  await button(root,"Send privately").press("Enter");await reason.waitFor();
+  const prior=await root.elementHandle();
+  if(reload)state.fail=true;
+  else state.names={eng:"Sam Rivera"};
+  await p.clock.fastForward(9000);
+  await p.waitForFunction(el=>!el.isConnected,prior);
+  if(reload)await button(log,"Reload thread").press("Enter");
+  await reason.waitFor();assert.equal(await field.inputValue(),"");
+  assert.equal(attempts.length,1);assert.deepEqual(attempts[0].values,{build:""});
+  if(reload){
+    await button(log,"Earlier replies").press("Enter");await log.locator('[data-message="40"]').waitFor();
+    assert.equal(await field.count(),0);assert.equal(await reason.count(),0);
+  }else{
+    await field.fill("Tuesday");await button(root,"Send privately").press("Enter");
+    await root.getByText("Sent privately.",{exact:true}).waitFor();
+    assert.equal(attempts.length,2);assert.notEqual(attempts[0].request_id,attempts[1].request_id);
+    assert.deepEqual(attempts[1].values,{build:"Tuesday"});assert.equal(await reason.count(),0);
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+});
+
+test("Private response · cleared default · thread retry and undo",async t=>{
+  const {p,log,state,field,choice,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,390,"Monday");
+  const earlier=button(log,"Earlier replies");
+  await choice.click();assert.equal(await field.inputValue(),"Monday");await field.fill("");
+  state.fail=true;await p.clock.fastForward(9000);
+  await button(log,"Reload thread").press("Enter");await choice.waitFor();
+  assert.equal(await field.inputValue(),"");assert.deepEqual(warnings,[]);
+  const count=reads.length;await earlier.press("Enter");
+  assert.equal(reads.length,count);assert.equal(await field.inputValue(),"");assert.equal(warnings.length,1);
+  await field.fill("Monday");await earlier.press("Enter");await log.locator('[data-message="40"]').waitFor();
+  assert.equal(warnings.length,1);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+for(const [width,mode] of [[390,"while offline"],[1180,"after reload"],[390,"retry from chat"]])
+test("Private response · thread delayed refusal · "+mode,async t=>{
+  // A narrow thread occupies the whole chat. Use the wide layout when
+  // interacting with its sibling, and the target width for the thread.
+  const {p,log,source,state,choice,field,warnings,posts,writes}=await ownerPrivateThread(t,1180,"Monday");
+  const resize=width=>p.setViewportSize({width,height:760});
+  const root=log.locator('[data-message="39"]'),other=source.getByLabel("Build",{exact:true});
+  const attempts=[],started=Promise.withResolvers(),release=Promise.withResolvers(),retry=mode==="retry from chat";
+  t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);
+    if(attempts.length===1){started.resolve();await release.promise;}
+    if(attempts.length===(retry?3:2))return route.fulfill({json:{event:data.event,submitted:true}});
+    const status=retry&&attempts.length===1?503:mode==="while offline"?400:422;
+    return route.fulfill({status,json:{error:"Check this answer."}});
+  });
+  await button(source,"Choose build").click();await other.fill("Independent answer");
+  await resize(width);
+  await choice.click();await field.fill("");
+  await button(root,"Send privately").press("Enter");await started.promise;
+  state.fail=true;await p.clock.fastForward(9000);
+  const reload=button(log,"Reload thread");await reload.waitFor();assert.equal(await root.count(),0);
+  if(mode!=="while offline"){
+    await reload.press("Enter");await root.getByText("Sending privately…",{exact:true}).waitFor();
+    assert.equal(await field.count(),0);
+  }
+  release.resolve();
+  if(retry||mode==="while offline")await resize(1180);
+  if(retry){
+    await button(source,"Retry same response").press("Enter");
+    assert.deepEqual(attempts[1],attempts[0]);
+  }
+  if(mode==="while offline"){
+    await source.getByText(/other response was declined/).waitFor();
+  }
+  await resize(width);
+  if(mode==="while offline")await reload.press("Enter");
+  await field.waitFor();assert.equal(await field.inputValue(),"");
+  await root.getByText("Check this answer.",{exact:true}).waitFor();
+  assert.equal(await source.getByText("Check this answer.",{exact:true}).count(),0);
+  assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(warnings,[]);
+  await button(log,"Earlier replies").press("Enter");assert.equal(warnings.length,1);
+  await field.fill("Tuesday");await button(root,"Send privately").press("Enter");
+  await root.getByText("Sent privately.",{exact:true}).waitFor();
+  assert.equal(attempts.length,retry?3:2);assert.deepEqual(attempts[0].values,{build:""});
+  assert.deepEqual(attempts.at(-1).values,{build:"Tuesday"});
+  assert.notEqual(attempts[0].request_id,attempts.at(-1).request_id);
+  assert.equal(await other.inputValue(),"Independent answer");assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+});
+
+for(const [hidden,redraw] of [[false,true],[true,true],[true,false]])
+test("Private response · participant "+(redraw?"remount after "+(hidden?"hidden":"visible")+" refusal":
+  "returns to an unchanged channel after a hidden refusal"),async t=>{
+  const {p,card,history,channel,writes}=await mount(t,{role:"participant",width:390});
+  const row=p.locator('.ph-main .ph-feed [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  await row.locator(".ap-card").waitFor();
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.audience="#Infrastructure · 3 people";channel.app_revision++;await p.clock.fastForward(6100);
+  const answer=Promise.withResolvers(),page=Promise.withResolvers(),attempts=[];
+  t.after(()=>{answer.resolve();page.resolve();});
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);await answer.promise;
+    return route.fulfill({status:422,json:{error:"Check this answer."}});
+  });
+  await button(row,"Choose build").click();await field.fill("Monday");
+  const prior=await row.elementHandle(),reads=[];
+  p.on("request",r=>{if(r.url().includes("op=channel-read"))reads.push(r.url());});
+  await button(row,"Send privately").press("Enter");
+  const sending=row.getByText("Sending privately…",{exact:true});await sending.waitFor();
+  if(redraw){
+    await p.route("**/api/studio?op=channel-read**",async route=>{await page.promise;return route.fallback();});
+    const started=p.waitForRequest(r=>r.url().includes("op=channel-read"));
+    history.at(-1).discussion={root:39,count:1,latest:40,participants:["eng"],member_id:"eng",body:history.at(-1).body};
+    channel.app_revision++;await p.clock.fastForward(6100);await started;
+  }
+  if(hidden)await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  answer.resolve();await sending.waitFor({state:"detached"});
+  if(redraw){page.resolve();await row.getByText("1 reply",{exact:true}).waitFor();}
+  assert.equal(await prior.evaluate(n=>n.isConnected),!redraw);
+  if(hidden){
+    assert.equal(await field.count(),0);
+    // No further channel change. A fresh read must still confirm this card.
+    const read=p.waitForResponse(r=>r.url().includes("op=channel-read"));
+    await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
+    await (await read).finished();
+  }
+  await field.waitFor();assert.equal(await field.inputValue(),"Monday");
+  await row.getByText("Check this answer.",{exact:true}).waitFor();
+  if(!redraw){await p.clock.fastForward(6100);assert.equal(reads.length,1);}
+  assert.deepEqual(attempts.map(a=>a.values),[{build:"Monday"}]);assert.deepEqual(writes,[]);
+});
+
+for(const change of ["same","replaced"])
+test("Private response · background refusal · "+change,async t=>{
+  const {p,dm,card,history,writes}=await mount(t,{width:390});
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  const row=p.locator('#messages [data-message="39"]'),field=row.getByLabel("Build",{exact:true});
+  const release=Promise.withResolvers(),attempts=[];t.after(()=>release.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const data=route.request().postDataJSON();
+    if(data.action!=="respond")return route.fallback();
+    attempts.push(data);await release.promise;
+    return route.fulfill({status:422,json:{error:"Check this answer."}});
+  });
+  await dm();await button(row,"Choose build").click();await field.fill("Monday");
+  await button(row,"Send privately").press("Enter");
+  const sending=row.getByText("Sending privately…",{exact:true});await sending.waitFor();
+  await p.evaluate(()=>{
+    Object.defineProperty(document,"hidden",{configurable:true,value:true});
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  release.resolve();await sending.waitFor({state:"detached"});
+  assert.equal(await field.count(),0);
+  if(change==="replaced")card.stamp="replacement";
+  const read=p.waitForResponse(r=>r.url().includes("op=messages"));
+  await p.evaluate(()=>{delete document.hidden;document.dispatchEvent(new Event("visibilitychange"));});
+  await (await read).finished();
+  if(change==="same"){
+    await field.waitFor();assert.equal(await field.inputValue(),"Monday");
+    await row.getByText("Check this answer.",{exact:true}).waitFor();
+  }else{
+    await row.locator('[data-app-stamp="replacement"]').waitFor();
+    assert.equal(await field.count(),0);
+    await button(row,"Choose build").click();assert.equal(await field.inputValue(),"");
+  }
+  assert.deepEqual(attempts.map(a=>a.values),[{build:"Monday"}]);assert.deepEqual(writes,[]);
+});
+
+for(const [width,fail] of [[1180,false],[390,true]])test("Private response · thread page discard and recovery at "+width,async t=>{
+  const {p,log,state,field,choice,reply,reads,warnings,posts,requests,writes}=await ownerPrivateThread(t,width);
+  const earlier=button(log,"Earlier replies"),latest=button(log,"Back to latest");
+  await choice.click();await field.fill("Monday");await reply.fill("Reply draft");
+  state.fail=fail;await earlier.press("Enter");
+  assert.deepEqual(reads,[null]);assert.equal(await field.inputValue(),"Monday");
+  state.accept=true;await earlier.press("Enter");
+  if(fail)await button(log,"Reload thread").press("Enter");
+  await log.locator('[data-message="40"]').waitFor();
+  await choice.click();assert.equal(await field.inputValue(),"");await field.fill("Tuesday");
+  state.accept=false;await latest.press("Enter");
+  assert.deepEqual(reads,fail?[null,"41","41"]:[null,"41"]);assert.equal(await field.inputValue(),"Tuesday");
+  assert.equal(await reply.inputValue(),"Reply draft");assert.equal(await p.inputValue("#draft"),"Channel draft");
+  // Saving plain text while reading an older page must not replace its editor.
+  await p.locator("#discussion-send").press("Enter");
+  await p.waitForFunction(()=>!document.querySelector("#discussion-draft").value);
+  assert.equal(await field.inputValue(),"Tuesday");assert.ok(await latest.isVisible());
+  assert.deepEqual(posts.map(r=>[r.reply_to,r.body]),[[39,"Reply draft"]]);
+  state.accept=true;await latest.press("Enter");await log.locator('[data-message="41"]').waitFor();
+  await choice.click();assert.equal(await field.inputValue(),"");
+  assert.deepEqual(warnings,Array(4).fill("Discard unsent private responses?"));
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+async function visitWorkAndReturn({p,history}){
+  await p.route("**/api/studio?op=worklog**",route=>{
+    assert.equal(route.request().method(),"GET");
+    return route.fulfill({json:{now:history.at(-1).created_at,member:"",items:[],before:0,names:{}}});
+  });
+  await p.locator("#workspace-work").click();
+  await p.locator("#work-back").click();
+  await p.locator("#workspace-work").waitFor();
+  assert.equal(new URL(p.url()).hash,"#team");
+}
+
+for(const scope of ["thread","channel","reply","replaced","retry"])
+test("Private response · browser Back beneath chat · "+scope,async t=>{
+  const {p,source,field,reply,choice,log,reads,state,card,warnings,posts,requests,writes}=await ownerPrivateThread(
+    t,1180,undefined,{beforeChat:visitWorkAndReturn,channelDraft:""});
+  const target=scope==="reply"?reply:scope==="channel"?source.getByLabel("Build",{exact:true}):field;
+  if(scope==="channel")await button(source,"Choose build").click();
+  else if(scope!=="reply")await choice.click();
+  const draft="Unsent "+scope;
+  await target.fill(draft);
+  const count=reads.length;
+  if(scope==="replaced")card.stamp="new projection";
+  if(scope==="retry")state.fail=true;
+  await p.goBack();
+  await p.waitForFunction(()=>!document.getElementById("work-back").hidden);
+  if(scope==="retry"){
+    const reload=button(log,"Reload thread");await reload.waitFor();
+    assert.equal(await field.count(),0);
+    await reload.press("Enter");
+  }
+  await log.locator('[data-message="41"]').waitFor();await choice.waitFor();
+  assert.equal(new URL(p.url()).hash,"#activity");
+  assert.ok(await p.locator("#detail").evaluate(el=>el.open));
+  assert.ok(reads.length>count);
+  if(scope==="replaced"){
+    assert.equal(await field.count(),0);await choice.click();
+    assert.equal(await field.inputValue(),"");
+  }else assert.equal(await target.inputValue(),draft);
+  assert.equal(await p.inputValue("#draft"),"");
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+for(const change of ["unchanged","replaced","membership"])
+test("Private response · thread passive read and retry · "+change,async t=>{
+  const {p,log,state,field,choice,source,card,channel,warnings,posts,requests,writes}=await ownerPrivateThread(t,1180);
+  await button(source,"Choose build").click();const other=source.getByLabel("Build",{exact:true});await other.fill("Channel only");
+  await choice.click();await field.fill("Thread only");
+  state.fail=true;await p.clock.fastForward(9000);
+  const reload=button(log,"Reload thread");await reload.waitFor();assert.equal(await field.count(),0);
+  assert.equal(await other.inputValue(),"Channel only");
+  if(change==="membership"){
+    channel.revision++;await p.clock.fastForward(9000);
+  }else{
+    if(change==="replaced")card.stamp="new projection";
+    await reload.press("Enter");
+  }
+  await choice.waitFor();
+  if(change==="unchanged"){
+    assert.equal(await field.inputValue(),"Thread only");assert.equal(await other.inputValue(),"Channel only");
+  }else{
+    assert.equal(await field.count(),0);assert.equal(await other.count(),0);
+    await choice.click();assert.equal(await field.inputValue(),"");
+  }
+  assert.deepEqual(warnings,[]);assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));
+});
+
+test("Private response · thread metadata and older participant rows keep separate answers",async t=>{
+  const {p,card,history,channel,requests,writes}=await mount(t,{role:"participant",width:390,paged:true});
+  const main=p.locator(".ph-main"),current=main.locator('[data-message="39"]'),old=main.locator('[data-message="8"]');
+  await current.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";history[7].app_card={...card,event:8,stamp:"another question"};
+  channel.app_revision++;await p.clock.fastForward(6100);
+  const field=row=>row.getByLabel("Build",{exact:true});
+  const answer=row=>field(row).evaluate(el=>el.selectedOptions[0].label);
+  await button(current,"Choose build").click();await field(current).selectOption({label:"A"});
+  await button(main,"Earlier messages").click();
+  await button(old,"Choose build").click();await field(old).selectOption({label:"B"});
+  history.at(-1).discussion={root:39,count:1,latest:40,participants:["eng"],member_id:"eng",body:history.at(-1).body};
+  channel.app_revision++;await p.clock.fastForward(6100);
+  await current.getByText("1 reply",{exact:true}).waitFor();
+  assert.equal(await answer(current),"A");assert.equal(await answer(old),"B");
+  channel.revision++;await p.clock.fastForward(6100);
+  await field(current).waitFor({state:"detached"});assert.equal(await field(old).count(),0);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+async function privateReply(t,width){
+  const data=await mount(t,{role:"participant",width,height:760});
+  const {p,history,card,human,channel}=data,main=p.locator(".ph-main"),side=p.locator(".ph-side");
+  await main.locator('[data-message="39"] .ap-card').waitFor();
+  signedPrivateCard(card,history);delete card.actions[0].inputSchema.properties.build.enum;
+  card.destination={thread:"group:8",root:38};card.audience="#Infrastructure · 3 people";
+  const root=history[37],reply=history[38];
+  root.discussion=reply.discussion={root:root.id,count:1,latest:reply.id,participants:["eng"],
+    member_id:root.member_id,body:root.body,updated_at:reply.created_at};
+  reply.reply={id:root.id,member_id:root.member_id,body:root.body};
+  await p.route("**/api/studio?op=channel-read**",route=>{
+    if(!new URL(route.request().url()).searchParams.has("root"))return route.fallback();
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name},root,items:[reply]}});
+  });
+  channel.app_revision++;await p.clock.fastForward(6100);
+  await main.locator('[data-message="38"] .ph-reply').click();
+  const row=side.locator('[data-message="39"]'),choice=button(row,"Choose build");
+  await choice.waitFor();
+  return {...data,main,side,row,choice,field:row.getByLabel("Build",{exact:true})};
+}
+
+for(const width of [390,1180])for(const transfer of [false,true])
+test("Private response · navigation "+(transfer?"reviews a refused reply":"inspects the thread author")+" at "+width,async t=>{
+  const {p,main,side,row,choice,field,writes,requests}=await privateReply(t,width);
+  const reply=side.locator("textarea"),channel=main.locator("textarea"),sends=[],warnings=[];
+  await p.route("**/api/studio?op=channel-post",route=>{
+    sends.push(route.request().postDataJSON());
+    return route.fulfill({status:409,json:{error:"Reply unavailable",code:"thread_unavailable"}});
+  });
+  const leave=transfer?button(side,"Review as channel post"):row.locator("button.ph-author");
+  await reply.fill("Thread only");
+  if(transfer){await button(side,"Send message").click();await leave.waitFor();}
+  await choice.click();await field.fill("Monday");
+  let accept=false;
+  p.on("dialog",d=>{warnings.push(d.message());return accept?d.accept():d.dismiss();});
+  await leave.click();await p.clock.fastForward(6100);
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
+  assert.equal(await field.inputValue(),"Monday");assert.equal(await reply.inputValue(),"Thread only");
+  assert.equal(await channel.inputValue(),"");
+  accept=true;await leave.click();await row.waitFor({state:"detached"});
+  if(transfer){
+    await side.waitFor({state:"hidden"});assert.equal(await channel.inputValue(),"Thread only");
+  }else{
+    await button(side,"Back").click();await choice.click();
+    assert.equal(await field.inputValue(),"");assert.equal(await reply.inputValue(),"Thread only");
+    await leave.click();await row.waitFor({state:"detached"});
+  }
+  assert.equal(warnings.length,2);assert.deepEqual(sends.map(r=>r.reply_to),transfer?[38]:[]);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+test("Private response · changing the guest workspace protects only a current answer",async t=>{
+  const {p,card,history,channel,requests,writes}=await mount(t,{role:"participant",width:1180});
+  const main=p.locator(".ph-main"),row=main.locator('[data-message="39"]'),warnings=[];
+  const field=row.getByLabel("Build",{exact:true}),tasks=p.locator('.ph-list [data-anchor="tasks"]');
+  await row.locator(".ap-card").waitFor();signedPrivateCard(card,history);
+  card.audience="#Infrastructure · 3 people";channel.app_revision++;await p.clock.fastForward(6100);
+  await button(row,"Choose build").press("Enter");await field.selectOption({label:"A"});
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await main.locator(".ph-head .ph-people").press("Enter");await button(p.locator(".ph-side"),"Back").press("Enter");
+  assert.deepEqual(warnings,[]);
+  await tasks.press("Enter");assert.equal(warnings.length,1);
+  assert.equal(await field.evaluate(el=>el.selectedOptions[0].label),"A");
+  card.can_respond=false;card.actions=[];channel.app_revision++;await p.clock.fastForward(6100);
+  await field.waitFor({state:"detached"});await tasks.press("Enter");
+  await main.locator(".ph-feed").waitFor({state:"detached"});assert.equal(warnings.length,1);
+  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
 for(const [role,width,inline=false] of [["owner",1180],["owner",1180,true],["owner",320],["participant",390]])
 test("Private response · a refusal "+(inline?"in chat":"in Apps")+" keeps both answers · "+role+" "+width,async t=>{
   const {p,dm,card,channel,history,requests,writes}=await mount(t,{role,width,height:width>500?760:640});
@@ -3001,7 +3737,10 @@ test("Private response · a refusal "+(inline?"in chat":"in Apps")+" keeps both 
   held.resolve();await source.getByText(refusal,{exact:true}).waitFor();
   assert.equal(await note(panel).inputValue(),"Check on Friday");
   if(inline)await note(panel).focus();
+  const warnings=[];
+  p.once("dialog",d=>{warnings.push(d.message());return d.accept();});
   await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});
+  assert.deepEqual(warnings,["Discard unsent private responses?"]);
   assert.ok(await open.evaluate(el=>el===document.activeElement));
   assert.equal(await note(row).inputValue(),"Review on Monday");
   assert.ok(await note(row).isEditable());
@@ -3200,9 +3939,13 @@ for(const [older,change] of [
     if(change==="503")return route.fulfill({status:503,json:{error:"Unavailable"}});
     return route.fulfill({json:chat?{member:"eng",items:page,media_previews:true}:{items:change==="empty"?[]:[old],next:null}});
   });
-  const pending=p.waitForRequest(match);
-  if(chat)await p.clock.fastForward(6600);else await open();
-  const request=await pending;
+  if(!chat){
+    // Let the real Open become actionable before timing the shared read.
+    await button(row,"Open").click({trial:true});
+    assert.ok(!seen&&!requests.some(r=>r.action==="shared"));
+  }
+  const [request]=await Promise.all([p.waitForRequest(match),chat?p.clock.fastForward(6600):open()]);
+  if(!chat)assert.deepEqual(request.postDataJSON().events,[card.event]);
   if(change==="other page")history.pop();
   else if(change==="withdrawal"){card.actions=[];card.can_respond=false;}
   else{
@@ -3221,6 +3964,10 @@ for(const [older,change] of [
   else if(change!=="other page"){
     await button(source,"Publish replacement").click();await field.fill(answer);
   }
+  const shared=r=>r.url().endsWith("?op=apps")&&r.request().postDataJSON().action==="shared";
+  // Finish the old chat page’s passive recheck against the replacement.
+  // Otherwise it can see the next server state and mask a cancelled Open.
+  const recheck=chat&&change==="replacement"&&p.waitForResponse(shared);
   first.resolve();await (await request.response()).finished();
   await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   if(change==="other page"){
@@ -3239,8 +3986,21 @@ for(const [older,change] of [
   for(const r of queued)await (await r.response()).finished();
   if(change==="replacement"){
     // A genuinely newer read may return to the original question.
-    Object.assign(card,old);
-    await open();await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
+    if(recheck){
+      await (await recheck).finished();
+      const warnings=[],reads=()=>requests.filter(r=>r.action==="shared"),before=reads().length;
+      p.once("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+      await Promise.all([p.waitForEvent("dialog"),open()]);
+      assert.deepEqual(warnings,["Discard unsent private responses?"]);
+      assert.equal(await field.inputValue(),answer);assert.ok(await field.isEditable());
+      assert.equal(reads().length,before);
+      Object.assign(card,old);
+      p.once("dialog",d=>{warnings.push(d.message());return d.accept();});
+      await Promise.all([p.waitForResponse(shared),open()]);
+      assert.deepEqual(warnings,Array(2).fill("Discard unsent private responses?"));
+      assert.deepEqual(reads().slice(before).map(r=>r.events),[[39]]);
+    }else{Object.assign(card,old);await open();}
+    await button(panel,"Choose build").waitFor();await button(row,"Choose build").waitFor();
     assert.equal(await field.count(),0);
   }
   assert.equal(await p.inputValue("#draft"),"Separate chat draft");assert.deepEqual(writes,[]);
@@ -5377,4 +6137,269 @@ test("Channel and discussion · later root read wins · "+change+(opened?" after
   if(editing){assert.equal(await field.inputValue(),"My revised answer");assert.ok(await field.isEditable());}
   assert.equal(await draft.inputValue(),"Unsent discussion reply");assert.deepEqual(writes,[]);
   assert.ok(requests.every(b=>["catalog","shared"].includes(b.action)));
+});
+async function discussionReturnDesk(t,width){
+  const data=await mount(t,{width,height:760}),{p,dm,history,channel,human,card}=data;
+  signedPrivateCard(card,history);card.destination={thread:"group:8",root:0};card.audience="#Infrastructure · 3 people";
+  const posts=[],state={};
+  await p.route("**/api/studio?op=conversation**",route=>{
+    const q=new URL(route.request().url()).searchParams;if(!q.has("root"))return route.fallback();
+    const root=history.at(-1),item={...history[16],id:41,body:"Latest",reply:{id:root.id,member_id:root.member_id,body:root.body}};
+    return route.fulfill({json:{thread:"group:8",group:{...channel,members:["eng"],people:[human]},
+      names:{[human.id]:human.name,...state.names},root,items:[item],before:null}});
+  });
+  await p.route("**/api/studio?op=group-message",route=>{posts.push(route.request().postDataJSON());return route.fulfill({json:{event_id:42}});});
+  await dm();const room=p.locator('#chat-rail [data-thread="group:8"]');
+  if(!await room.isVisible())await p.locator("#rail-toggle").click();
+  await room.click();await p.fill("#draft","Channel draft");
+  await chooseMessageAction(p.locator('#messages [data-message="39"]'),"Reply in thread");
+  const log=p.locator(".discussion-list");await button(log.locator('[data-message="39"]'),"Choose build").waitFor();
+  return {...data,log,state,posts,reply:p.locator("#discussion-draft")};
+}
+
+for(const width of [390,1180])for(const repaint of [false,"row","card"])test('Agent2 owner discussion launcher return '+width+' repaint='+repaint,async t=>{
+  const {p,log,state,posts,writes,requests,reply,card,channel}=await discussionReturnDesk(t,width);
+  await reply.fill('Separate discussion draft');
+  const row=log.locator('[data-message="39"]'),open=button(row,'Open'),old=await open.elementHandle();
+  const slot=await row.locator('.apps-inline').elementHandle();
+  await open.press('Enter');const panel=p.locator('.apps-host');await button(panel,'Choose build').waitFor();
+  if(repaint){
+    if(repaint==='row')state.names={eng:'Sam Rivera'};else{card.author='Sam Rivera';channel.app_revision++;}
+    await p.clock.fastForward(9000);await p.waitForFunction(el=>!el.isConnected,old);await open.waitFor();
+    assert.equal(await slot.evaluate(el=>el.isConnected),repaint==='card');
+  }
+  assert.ok(await panel.isVisible());await button(panel,'Close Apps').press('Enter');await panel.waitFor({state:'hidden'});
+  const actual=await p.evaluate(()=>{const el=document.activeElement,r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {tag:el.tagName,id:el.id,text:el.textContent.slice(0,100),side:!!el.closest('#side-discussion'),full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:h===el||el.contains(h)}});
+  console.log('AGENT2_APPS_DISCUSSION_RETURN',JSON.stringify({width,repaint,actual}));
+  assert.equal(await reply.inputValue(),'Separate discussion draft');assert.equal(await p.locator('#draft').inputValue(),'Channel draft');assert.deepEqual(posts,[]);assert.deepEqual(writes,[]);assert.ok(requests.every(r=>['catalog','shared'].includes(r.action)));
+  assert.ok(actual.side&&actual.full&&actual.hit&&actual.tag==="BUTTON"&&actual.text==="Open",JSON.stringify(actual));
+});
+for(const width of [390,1180])for(const repaint of [false,"row","card"])test('Agent2 participant discussion launcher return '+width+' repaint='+repaint,async t=>{
+  const {p,history,channel,human,card,requests,writes}=await mount(t,{role:'participant',width,height:760});
+  const main=p.locator('.ph-main'),side=p.locator('.ph-side'),panel=p.locator('.apps-host');
+  const row=main.locator('[data-message="39"]'),root=side.locator('[data-message="39"]');
+  await row.locator('.ap-card').waitFor();signedPrivateCard(card,history);card.audience='#Infrastructure · 3 people';
+  channel.app_revision++;await p.clock.fastForward(6100);await button(row,'Choose build').waitFor();
+  await main.locator('textarea').fill('Keep the channel draft.');await row.locator('.ph-reply').click();
+  const reply=side.locator('textarea');await reply.fill('Keep the discussion draft.');
+  const open=button(root,'Open');await open.waitFor();const prior=await open.elementHandle(),slot=await root.locator('.apps-inline').elementHandle();
+  await open.press('Enter');await button(panel,'Choose build').waitFor();
+  if(repaint){
+    if(repaint==='row'){human.name='Sam Rivera';history.at(-1).discussion={root:39,count:1,latest:40,participants:['eng'],member_id:'eng',body:history.at(-1).body};}
+    else card.author='Sam Rivera';
+    channel.app_revision++;await p.clock.fastForward(6100);await p.waitForFunction(el=>!el.isConnected,prior);await open.waitFor();
+    assert.equal(await slot.evaluate(el=>el.isConnected),repaint==='card');
+  }
+  await button(panel,'Close Apps').press('Enter');await panel.waitFor({state:'hidden'});
+  const state=await open.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return {owned:el===document.activeElement,full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:h===el||el.contains(h),actual:document.activeElement.outerHTML.slice(0,180)}});
+  console.log('AGENT2_PARTICIPANT_DISCUSSION_RETURN',JSON.stringify({width,repaint,state}));assert.ok(state.owned&&state.full&&state.hit,JSON.stringify(state));
+  assert.equal(await reply.inputValue(),'Keep the discussion draft.');assert.equal(await main.locator('textarea').inputValue(),'Keep the channel draft.');assert.deepEqual(writes,[]);assert.ok(requests.every(r=>['catalog','shared'].includes(r.action)));
+});
+
+for(const [width,target] of [[1320,320],[320,1180]])for(const dir of ["ltr","rtl"])
+test("Agent2 Apps pin · exact keyboard shortcut follows responsive navigation "+width+"→"+target+" "+dir,async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width,height:640});
+  await p.evaluate(value=>document.documentElement.dir=value,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const index=6,pin=p.locator('#nav .apps-pin[data-app="pin-'+index+'"]'),old=await pin.elementHandle();
+  await p.locator('#nav .apps-pin[data-app="pin-'+(index-1)+'"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import('/ui.js'),r=el.getBoundingClientRect(),placement=elementPlacement(el),nav=el.closest('#nav');return {
+    focus:document.activeElement===el,focusVisible:el.matches(':focus-visible'),rect:[r.left,r.right,r.top,r.bottom],clip:placement?.clip,
+    full:placement?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:nav.scrollLeft};});
+  const before=await sample();assert.ok(before.focus&&before.focusVisible&&before.full&&before.hit,JSON.stringify(before));
+  const count=requests.length;await resizeViewport(p,target,640);
+  const after=await sample();console.log("AGENT2_APPS_PIN_ROTATE",JSON.stringify({width,target,dir,before,after}));
+  assert.equal(requests.length,count);assert.ok(await old.evaluate(el=>el.isConnected&&el.dataset.app==="pin-6"));
+  assert.ok(after.focus&&after.focusVisible&&after.full&&after.hit,"The same current keyboard shortcut must stay visible on resize: "+JSON.stringify(after));
+  await p.keyboard.press("Enter");await p.locator(".apps-host[open] .ap-form").waitFor();
+  assert.deepEqual(requests.slice(count).filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[["pin-6",app.revision]]);
+  assert.ok(!requests.some(r=>["call","vote","respond","preferences"].includes(r.action)));assert.deepEqual(writes,[]);
+  await button(p,"Close Apps").click();assert.ok(await pin.evaluate(el=>document.activeElement===el));
+});
+
+for(const [dir,mode] of [["ltr","wheel"],["rtl","wheel"],["ltr","newer focus"],["rtl","remove"],["ltr","reorder"],["rtl","reorder"]])
+test("Agent2 Apps pin · responsive current reader ownership "+dir+" "+mode,async t=>{
+  const {p,app,state,channel,requests,writes}=await mount(t,{width:1320,height:640});
+  await p.evaluate(value=>document.documentElement.dir=value,dir);
+  let items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await mast.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import('/ui.js'),r=el.getBoundingClientRect(),place=elementPlacement(el);return {
+    focus:document.activeElement===el,focusVisible:el.matches(':focus-visible'),rect:[r.left,r.right],clip:[place.clip.left,place.clip.right],full:place.full,
+    hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:el.closest('#nav').scrollLeft};});
+  const before=await sample();assert.ok(before.focus&&before.focusVisible&&before.full&&before.hit,JSON.stringify(before));
+  const directory=button(p,"Find & apps"),logout=p.locator("#logout");let scrolled;
+  if(mode==="wheel"){
+    assert.notEqual(before.scroll,0);const bounds=await mast.boundingBox();
+    await p.evaluate(()=>{window.pinWheel=[];document.getElementById('nav').addEventListener('wheel',e=>{if(e.isTrusted)pinWheel.push(e.deltaX);},{passive:true});});
+    await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(-before.scroll,0);
+    await p.waitForFunction(()=>document.getElementById('nav').scrollLeft===0);await p.waitForFunction(()=>pinWheel.length>0);
+    // Reaching an RTL edge can precede native compositor settlement. A
+    // resize during that final scroll may preserve the old normalized
+    // coordinate instead of the raw edge. Measure the settled reader here.
+    assert.ok(await mast.evaluate(async el=>{
+      let stable=0;
+      for(let i=0;i<120&&stable<8;i++){
+        await new Promise(requestAnimationFrame);
+        stable=el.scrollLeft===0?stable+1:0;
+      }
+      return stable===8;
+    }),"Actual wheel settles at the selected edge before resizing");
+    scrolled=await sample();assert.ok(scrolled.focus&&!scrolled.hit&&!scrolled.full,JSON.stringify(scrolled));
+  }else if(mode==="newer focus"){
+    await logout.focus();assert.ok(await logout.evaluate(el=>el===document.activeElement));
+  }else{
+    const first=items.find(item=>item.id==="pin-6");
+    items=items.filter(item=>item!==first);
+    if(mode==="reorder")items.push({...first,name:"Updated build status"});
+    const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;await p.clock.fastForward(6500);await response;
+    if(mode==="remove"){
+      await pin.waitFor({state:"detached"});assert.ok(await directory.evaluate(el=>el===document.activeElement));
+    }else{
+      await p.waitForFunction(()=>document.querySelector('#nav .apps-pin[data-app="pin-6"]')?.textContent==="Updated build status");
+      assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok((await sample()).full);
+    }
+  }
+  const count=requests.length;await resizeViewport(p,320,640);
+  const after=mode==="remove"?null:await sample();console.log("AGENT2_APPS_PIN_OWNERSHIP",JSON.stringify({dir,mode,before,scrolled,after,active:await p.evaluate(()=>document.activeElement.outerHTML.slice(0,180))}));
+  if(mode==="wheel"){
+    assert.ok(after.focus&&!after.hit&&!after.full);assert.equal(after.scroll,0,"Deliberate horizontal reading must not jump back on resize: "+JSON.stringify({before,scrolled,after}));
+  }else if(mode==="newer focus")assert.ok(await logout.evaluate(el=>el===document.activeElement));
+  else if(mode==="remove")assert.ok(await directory.evaluate(el=>el===document.activeElement));
+  else assert.ok(after.focus&&after.full&&after.hit);
+  assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+test("Agent2 Apps pin · immediate RTL resize uses native reading position without revealing the pin",async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:1320,height:640});
+  await p.evaluate(()=>document.documentElement.dir="rtl");
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await mast.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),placement=elementPlacement(el),nav=el.closest("#nav");
+    return {focus:document.activeElement===el,keyboard:el.matches(":focus-visible"),full:placement.full,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),raw:nav.scrollLeft,limit:nav.scrollWidth-nav.clientWidth};});
+  const before=await sample();assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&before.raw<0,JSON.stringify(before));
+  const changed=Promise.withResolvers();let boundary;
+  await p.exposeFunction("resizeAtPinEdge",async value=>{
+    boundary=value;
+    try{await p.setViewportSize({width:320,height:640});changed.resolve();}
+    catch(error){changed.reject(error);}
+  });
+  await mast.evaluate(el=>{
+    const pin=el.querySelector('[data-app="pin-6"]'),desc=Object.getOwnPropertyDescriptor(Element.prototype,"scrollLeft"),reveal=pin.scrollIntoView;
+    window.pinEdgeSent=false;window.pinWheel=[];window.pinRevealWrites=[];window.pinViewportChanged=false;
+    Object.defineProperty(el,"scrollLeft",{configurable:true,get(){return desc.get.call(this);},
+      set(value){pinRevealWrites.push(["scrollLeft",value]);desc.set.call(this,value);}});
+    pin.scrollIntoView=function(...args){pinRevealWrites.push(["scrollIntoView",args]);return reveal.apply(this,args);};
+    el.addEventListener("wheel",e=>{if(e.isTrusted)pinWheel.push(e.deltaX);},{passive:true});
+    // Take the real native edge event, not an artificial scroll position.
+    // The compositor may still be settling when this resize reaches it.
+    el.addEventListener("scroll",()=>{
+      if(pinEdgeSent||el.scrollLeft!==0||!pinWheel.length)return;
+      pinEdgeSent=true;const r=pin.getBoundingClientRect(),b=el.getBoundingClientRect();
+      window.resizeAtPinEdge({raw:el.scrollLeft,limit:el.scrollWidth-el.clientWidth,focus:document.activeElement===pin,width:innerWidth,
+        hidden:r.right<=b.left+el.clientLeft});
+    },{passive:true});
+    window.addEventListener("resize",()=>{if(innerWidth===320)pinViewportChanged=true;});
+  });
+  const count=requests.length,bounds=await mast.boundingBox();
+  await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(-before.raw,0);
+  await p.waitForFunction(()=>window.pinEdgeSent);await changed.promise;await p.waitForFunction(()=>window.pinViewportChanged);
+  assert.deepEqual(await p.evaluate(()=>pinWheel),[-before.raw]);
+  assert.deepEqual(boundary,{raw:0,limit:before.limit,focus:true,width:1320,hidden:true});
+  assert.ok(await mast.evaluate(async el=>{
+    let last=el.scrollLeft,stable=0;
+    for(let i=0;i<120&&stable<8;i++){
+      await new Promise(requestAnimationFrame);const raw=el.scrollLeft;
+      stable=raw===last?stable+1:0;last=raw;
+    }
+    return stable===8;
+  }),"Native resized viewport settles");
+  const after=await sample(),explicit=await p.evaluate(()=>pinRevealWrites);
+  console.log("AGENT2_APPS_PIN_NATIVE_EDGE",JSON.stringify({before,boundary,after,explicit,
+    requestDelta:requests.length-count,nonCatalog:requests.filter(r=>r.action!=="catalog").length,writes:writes.length}));
+  assert.deepEqual(explicit,[],"No application reveal or scroll write may move a deliberately scrolled-away pin");
+  assert.ok(after.focus&&after.keyboard&&!after.hit&&!after.full&&await old.evaluate(el=>el.isConnected&&el===document.activeElement),JSON.stringify(after));
+  assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+  // A native in-flight RTL reflow can keep the exact raw edge or the old
+  // normalized coordinate (within one CSS pixel of rounded native widths).
+  // Neither can reveal the scrolled-away pin. Settled wheel tests stay exact.
+  assert.ok(after.raw===0||Math.abs(after.raw+after.limit-boundary.limit)<=1,JSON.stringify({boundary,after}));
+});
+
+for(const dir of ["ltr","rtl"])for(const mode of ["stationary","wheel","canceled wheel"])
+test("Agent2 Apps pin · Team nested "+dir+" "+mode+" owns nested scrollport",async t=>{
+  const {p,app,state,requests,writes}=await mount(t,{width:480,height:640,team:true});
+  await p.locator(".team-overview").waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const items=Array.from({length:9},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+  state.hook=data=>data.action==="catalog"?{items,pins:items,next:null}:null;
+  await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+  const mast=p.locator("#nav"),nested=mast.locator(".apps-nav"),pin=nested.locator('.apps-pin[data-app="pin-6"]'),old=await pin.elementHandle();
+  await nested.locator('.apps-pin[data-app="pin-5"]').focus();await nextAction(p);
+  const sample=()=>pin.evaluate(async el=>{
+    const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),place=elementPlacement(el),inner=el.parentElement,outer=inner.parentElement;
+    return {focus:document.activeElement===el,keyboard:el.matches(":focus-visible"),full:place?.full,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      raw:inner.scrollLeft,limit:inner.scrollWidth-inner.clientWidth,outer:outer.scrollLeft,
+      outerLimit:outer.scrollWidth-outer.clientWidth,overflow:getComputedStyle(inner).overflowX,
+      rect:[r.left,r.right],clip:[place.clip.left,place.clip.right]};
+  });
+  const before=await sample();
+  assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&before.raw!==0&&before.outer===0&&before.overflow==="auto",JSON.stringify(before));
+  let scrolled;
+  if(mode!=="stationary"){
+    await nested.evaluate((el,cancel)=>{
+      window.teamPinWheel=[];
+      el.addEventListener("wheel",e=>{if(e.isTrusted)teamPinWheel.push(e.deltaX);if(cancel)e.preventDefault();},{passive:false});
+    },mode==="canceled wheel");
+    const bounds=await nested.boundingBox();
+    await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+    await p.mouse.wheel(-before.raw,0);
+    await p.waitForFunction(()=>teamPinWheel.length>0);
+    if(mode==="wheel")await p.waitForFunction(()=>document.querySelector("#nav .apps-nav").scrollLeft===0);
+    const expect=mode==="wheel"?0:before.raw;
+    assert.ok(await nested.evaluate(async(el,expect)=>{
+      let stable=0;for(let i=0;i<120&&stable<8;i++){await new Promise(requestAnimationFrame);stable=el.scrollLeft===expect?stable+1:0;}return stable===8;
+    },expect),"Trusted native horizontal motion has settled");
+    assert.deepEqual(await p.evaluate(()=>teamPinWheel),[-before.raw]);
+    scrolled=await sample();assert.ok(scrolled.focus&&scrolled.keyboard);
+    assert.equal(scrolled.raw,expect);assert.equal(scrolled.outer,0);
+    if(mode==="wheel")assert.ok(!scrolled.full&&!scrolled.hit,JSON.stringify(scrolled));
+    else assert.ok(scrolled.full&&scrolled.hit,JSON.stringify(scrolled));
+  }
+  // Distinguish explicit application restoration from native reflow.
+  await nested.evaluate(el=>{
+    window.teamPinRevealWrites=[];
+    for(const [label,port] of [["inner",el],["outer",el.parentElement]]){
+      const desc=Object.getOwnPropertyDescriptor(Element.prototype,"scrollLeft");
+      Object.defineProperty(port,"scrollLeft",{configurable:true,get(){return desc.get.call(this)},set(value){teamPinRevealWrites.push([label,value]);desc.set.call(this,value)}});
+    }
+    const pin=el.querySelector('[data-app="pin-6"]'),reveal=pin.scrollIntoView;
+    pin.scrollIntoView=function(...args){teamPinRevealWrites.push(["reveal",args]);return reveal.apply(this,args);};
+  });
+  const count=requests.length;await resizeViewport(p,320,640);
+  const after=await sample(),explicit=await p.evaluate(()=>teamPinRevealWrites);
+  console.log("AGENT2_TEAM_PIN",JSON.stringify({dir,mode,before,scrolled,after,explicit,requestDelta:requests.length-count,writes:writes.length}));
+  assert.ok(after.focus&&after.keyboard&&await old.evaluate(el=>el.isConnected&&el===document.activeElement));
+  if(mode==="wheel"){
+    assert.deepEqual(explicit,[],"A deliberate nested-reader scroll must not be overridden");
+    assert.ok(!after.full&&!after.hit);assert.equal(after.raw,0);
+  }else{
+    assert.ok(after.full&&after.hit,"The owned exact shortcut must remain visible: "+JSON.stringify(after));
+  }
+  assert.equal(after.outer,0);assert.equal(requests.length,count);assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+  if(mode==="stationary"){
+    await p.keyboard.press("Enter");await p.locator(".apps-host[open] .ap-form").waitFor();
+    assert.deepEqual(requests.slice(count).filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[["pin-6",app.revision]]);
+    assert.ok(!requests.some(r=>["call","vote","respond","preferences"].includes(r.action)));assert.deepEqual(writes,[]);
+    await button(p,"Close Apps").click();assert.ok(await pin.evaluate(el=>document.activeElement===el));
+  }
 });

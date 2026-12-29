@@ -327,13 +327,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
   };
   function closeBoardReader(){boardReader?.close();boardReader=boardMotion=null;}
   const boardMoved=control=>boardMotion===control||boardReader?.snapshot()===control;
-  function boardIdentity(control){
+  const actionIdentity=(key,item)=>item&&JSON.stringify([key,item.author,item.job]);
+  function controlIdentity(control){
     const key=control&&rowKeys.get(control.closest("article"));
-    if(!key||[...panel.querySelectorAll("button[data-action]")].filter(b=>b.dataset.action===control.dataset.action).length!==1)return;
-    const [item]=JSON.parse(key);
-    // The scope's revision and display label may change. A different
-    // selected historical job, author or action is not the same control.
-    return JSON.stringify([control.dataset.action,item.author,item.job]);
+    return key?actionIdentity(control.dataset.action,JSON.parse(key)[0]):undefined;
+  }
+  function boardIdentity(control){
+    const identity=controlIdentity(control);
+    // Revisions and labels can change; an exact different job or author
+    // cannot inherit the old action, including rows sharing a scope ID.
+    if(identity&&[...panel.querySelectorAll("button[data-action]")].filter(b=>
+      b.dataset.action===control.dataset.action&&controlIdentity(b)===identity).length===1)return identity;
   }
   panel.addEventListener("focusin",()=>{
     closeBoardReader();
@@ -357,6 +361,9 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(dialog&&!dialog.open){dialog.remove();dialog=null;}
     if(dialog||!ready()||!item)return;
     const amend=decision==="amend",decline=decision==="decline",verify=decision==="verify";
+    // The authoritative list may contain line breaks inside a single subject.
+    // One visible editor line must still stand for one exact original entry.
+    const subjectLines=!decline&&!verify?item.subjects.map(subject=>subject.replace(/[\r\n\u0085\u2028\u2029]+/g," ")):[];
     const caption={confirm:"Confirm subjects",amend:"Save new version",decline:"Close assignment",verify:"Confirm original terms"}[decision];
     const modal=dialog=node("dialog","learn review-editor research-editor"),form=node("form"),fields=node("fieldset");
     const body=node("div","review-body"),title=node("h2","",caption);
@@ -391,7 +398,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(!decline&&!verify){
       // HTML maxlength counts UTF-16 units. Allow room for eight 60-character
       // subjects even when every character is a supplementary Unicode point.
-      field("Required subjects · one per line, up to eight","subjects",1000,item?.subjects.join("\n"));
+      field("Required subjects · one per line, up to eight","subjects",1000,subjectLines.join("\n"));
       if(amend)fields.append(node("small","","If removing a subject, update the brief or criterion to match."));
     }
     const evidence=!decline&&evidenceEditor(fields,item,amend,benchmarks,registry);
@@ -414,7 +421,10 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       if(receiptDialog===modal)receiptDialog=null;
       if(dialog!==modal)return;
       dialog=null;
-      if(document.activeElement===document.body)restore(decision+"-"+(item?.scope_id||0));
+      if(document.activeElement===document.body){
+        const key=decision+"-"+(item?.scope_id||0);
+        restore(key,actionIdentity(key,item));
+      }
     };
     modal.oncancel=e=>{if(waiting)e.preventDefault();};
     const at=version();
@@ -438,12 +448,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       if(!pending){
         status.textContent="";
         const body=Object.fromEntries(new FormData(form));
-        for(const k in body)body[k]=body[k].trim();
+        for(const k in body)if(k!=="subjects")body[k]=body[k].trim();
         if(verify){
           body.job=item.job;
           if(!evidence.apply(body))return;
         }else if(!decline){
-          body.subjects=body.subjects.split(/\r?\n/).map(v=>v.trim()).filter(Boolean);
+          body.subjects=body.subjects.split(/\r?\n/).map(v=>{
+            const i=subjectLines.indexOf(v);
+            // Match the exact displayed entry before cleaning a new line.
+            // JavaScript trim also erases U+FEFF, which is not server whitespace.
+            return i<0?v.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,""):item.subjects[i];
+          }).filter(Boolean);
           const names=body.subjects.map(plainSubjectKey),plain=names.filter(name=>name!==null);
           if(!names.length||names.length>8||new Set(body.subjects).size!==names.length||
              new Set(plain).size!==plain.length||body.subjects.some(v=>[...v].length>60)){
@@ -544,8 +559,10 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     };
     document.body.append(modal);modal.showModal();
   }
-  function restore(key){
-    const action=Array.from(panel.querySelectorAll("button")).find(b=>b.dataset.action===key);
+  function restore(key,identity){
+    const matches=[...panel.querySelectorAll("button[data-action]")].filter(b=>
+      b.dataset.action===key&&(identity===undefined||controlIdentity(b)===identity));
+    const action=identity===undefined||matches.length===1?matches[0]:null;
     (action||panel.querySelector("summary"))?.focus({preventScroll:true});
   }
   function draw(items,names=benchmarks,measurements=registry){
@@ -595,23 +612,27 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
     rendered=null;
     const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
-    const moved=focusedBoardAction()===active&&boardMoved(active)?boardIdentity(active):null;
+    // A fresh card can still offer the same action. Remember its reader
+    // independently of whether the old evidence can stay on screen.
+    const previous=focusedBoardAction(),owner=boardIdentity(previous),readerMoved=owner&&boardMoved(active);
+    const focusAt=owner&&!readerMoved&&document.hasFocus()&&active.matches(":focus-visible:not(:active)")?
+      elementPlacement(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
-    // An unrelated assignment can change while a reader selects this exact
-    // card. Leave only that owned, unambiguous card physically connected.
-    const reading=(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
-      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)))||prior.find(row=>row.contains(active));
-    const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
+    // A genuine newer keyboard focus owns its exact card even when the
+    // browser retains an older text range. With no focused card, preserve
+    // the same unambiguous selection for the reader.
+    const reading=prior.find(row=>row.contains(active))||(selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
+      row.contains(selection.anchorNode)&&row.contains(selection.focusNode)));
+    const key=rowKeys.get(reading),candidate=key&&
       prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
-    // Keep an exact visible selection at its reader-chosen position when the
-    // retained card is reordered. Layout may already have anchored it.
-    const range=anchor&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
-      !selection.isCollapsed&&anchor.contains(selection.anchorNode)&&anchor.contains(selection.focusNode)?
+    let anchor=renderedContext===context?candidate:null;
+    const range=candidate&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
+      !selection.isCollapsed&&candidate.contains(selection.anchorNode)&&candidate.contains(selection.focusNode)?
       selection.getRangeAt(0):null;
-    const placement=range&&elementPlacement(anchor),fragments=range&&Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
+    const placement=range&&elementPlacement(candidate),fragments=range&&Array.from(range.getClientRects()).filter(r=>r.width>0&&r.height>0);
     const fragment=placement?fragments.findIndex(r=>
       r.top>=placement.clip.top&&r.bottom<=placement.clip.bottom&&r.left>=placement.clip.left&&r.right<=placement.clip.right&&
-      anchor.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))):-1;
+      candidate.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))):-1;
     const selected=fragment>=0?{top:fragments[fragment].top,start:range.startContainer,end:range.endContainer,
       from:range.startOffset,to:range.endOffset}:null;
     function action(label,decision,item,cls){
@@ -623,6 +644,12 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     panel.hidden=false;
     const heading=node("summary","","Earlier research assignments"+(review?" · "+review+" awaiting review":""));
     heading.dataset.action="heading";const desired=[heading];
+    function appendRow(row,identity){
+      // The registry may change another card without changing this exact
+      // reader's evidence or controls. Compare the freshly rendered row.
+      if(!anchor&&candidate&&identity===key&&candidate.isEqualNode(row))anchor=candidate;
+      desired.push(anchor&&identity===key?anchor:row);
+    }
     for(const {item,author,reviewer,key:identity} of entries){
       if(anchor&&identity===key){desired.push(anchor);continue;}
       const row=node("article","initiative"),buttons=node("div","buttons");
@@ -632,14 +659,14 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       if(item.decision==="verify"){
         row.append(node("small","needed","Past work #"+item.job+" · Confirm the original requirements to check credit."),
           action("Review earlier evidence","verify",item));
-        desired.push(row);
+        appendRow(row,identity);
         continue;
       }
       if(outdated.has(item.scope_id)){
         const retry=button("Refresh assignments",()=>refresh());
         retry.dataset.action="refresh-"+item.scope_id;
         row.append(node("small","","Assignment changed. Refresh to see the latest version."),retry);
-        desired.push(row);
+        appendRow(row,identity);
         continue;
       }
       if(item.decision==="unavailable"){
@@ -656,7 +683,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         buttons.append(action("Amend scope","amend",item));
       }
       buttons.append(action("Close assignment","decline",item));
-      row.append(buttons);desired.push(row);
+      row.append(buttons);appendRow(row,identity);
     }
     if(anchor){
       for(const child of [...panel.children])if(child!==anchor)child.remove();
@@ -665,7 +692,7 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     }else{
       panel.replaceChildren();for(const row of desired)panel.append(row);
     }
-    if(selected&&document.hasFocus()&&document.activeElement===active&&anchor.isConnected&&
+    if(selected&&document.hasFocus()&&document.activeElement===active&&anchor?.isConnected&&
        selection.rangeCount===1&&selection.getRangeAt(0)===range&&
        range.startContainer===selected.start&&range.endContainer===selected.end&&
        range.startOffset===selected.from&&range.endOffset===selected.to){
@@ -675,13 +702,17 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
       }
     }
-    if(focused&&document.activeElement!==active){
-      const retired=document.activeElement===document.body;
-      restore(focused);
-      const next=focusedBoardAction();
-      // Only our own restoration of the same unique current action can
-      // inherit motion. Genuine focus changes already close its reader.
-      if(retired&&moved&&boardIdentity(next)===moved)boardMotion=next;
+    const retired=focused&&!active.isConnected&&document.activeElement===document.body;
+    if(retired)restore(focused,previous?owner??null:undefined);
+    const current=focusedBoardAction();
+    if(owner&&(retired||current===active)&&boardIdentity(current)===owner){
+      // Only our own restoration inherits motion. Layout may already
+      // have anchored a retained button at its previous position.
+      if(retired&&readerMoved)boardMotion=current;
+      if(focusAt?.full&&document.hasFocus()){
+        const delta=current.getBoundingClientRect().top-focusAt.rect.top;
+        if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+      }
     }
     rendered=projection;renderedContext=context;
   }

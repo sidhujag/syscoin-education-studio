@@ -468,7 +468,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function showMenu(open){
     menu=open;layout();
-    focusNavigation(open?identity.querySelector(".ph-mobile"):base.querySelector(".ph-mobile"));
+    focusNavigation(open?identity.querySelector(".ph-mobile"):
+      compact.matches&&detail?side.querySelector(".ph-head button"):base.querySelector(".ph-mobile"));
   }
   function heading(title,sub="",inset=false){
     const h=node("div","ph-head"),copy=node("div","ph-heading");
@@ -481,22 +482,27 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return h;
   }
   function choose(next,event){
-    apps()?.leave();
+    if(apps()?.leave(next===main?side:space)===false)return false;
     menu=false;stack=[];detail=null;
     main=next;directoryVersion=null;layout();
     // Keyboard activation should skip the rest of a long directory. Pointer
     // selection and passive updates leave the reader's focus alone.
     if(event?.detail===0)focusNavigation(base);
+    return true;
   }
   function inspect(next){
-    if(detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread)return;
-    apps()?.leave();
-    if(detail)stack.push(detail);
-    detail=next;menu=false;layout();
+    const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
+    if(same&&!menu)return;
+    if(!same){
+      if(apps()?.leave(side)===false)return;
+      if(detail)stack.push(detail);
+      detail=next;
+    }
+    menu=false;layout();
     focusNavigation(side.querySelector(".ph-head button"));
   }
   function back(){
-    apps()?.leave();
+    if(apps()?.leave(side)===false)return;
     detail=stack.pop()||null;layout();
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
@@ -529,6 +535,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Opening a detail moves focus into it. Keep the channel anchored to
     // its first visible post even if the old launcher moves as text wraps.
     const restore=feed?.getClientRects().length&&side.hidden===!!detail?rememberPosition(feed,{requireAnchor:!!detail}):null;
+    // Keep the directory that owns focus when the compact drawer takes over.
+    if(event&&compact.matches&&sidebar.contains(document.activeElement))menu=true;
     if(!compact.matches)menu=false;
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
@@ -1065,6 +1073,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         items=page.items;before=page.before;
       }
       apps()?.updateQuestion(page,items);
+      const answers=apps()?.rememberResponses(feed);
       const rows=thread||items.length?[write.skip]:[],next=new Map();
       function keep(key,version,create){
         const prior=drawn.get(key);
@@ -1105,6 +1114,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
         "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
       updateRows(feed,rows);drawn=next;
+      answers?.();
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
       write.el.hidden=false;write.sync();
@@ -1148,6 +1158,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);
+      // Recheck a deferred answer on return even if the question and
+      // channel revision stayed the same while this tab was hidden.
+      if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
       if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
     }
     async function read(cursor=0,stamp=snapshot){
@@ -1463,6 +1476,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       if(!choices.hidden){
         if(e.key==="Escape"){dismiss();return;}
         if(["ArrowUp","ArrowDown"].includes(e.key)){
+          // Modified arrows belong to native textarea editing, not recipient choice.
+          if(e.shiftKey||e.ctrlKey||e.altKey||e.metaKey){dismiss();return;}
           e.preventDefault();
           preview.clear();
           choices.children[option].classList.remove("ph-selected");
@@ -1593,9 +1608,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
             note.textContent=item.error+" Finish your existing channel draft first.";
             return;
           }
+          // The destination changes only after the reader accepts leaving the thread.
+          if(!choose(main.id===panel.id?main:chat(panel.id),e))return;
           drafts.set(target,{body:item.body,revision:item.revision,mentions:item.mentions,audience:item.audience});
           forget(key);
-          choose(main.id===panel.id?main:chat(panel.id),e);
           main.sync();
         }));
       }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";

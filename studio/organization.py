@@ -33,12 +33,6 @@ def _cursor(query, name):
     return int(value)
 
 
-def _bool(value):
-    if type(value) is not bool:
-        raise ValueError("Make an explicit choice.")
-    return value
-
-
 def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
     action = data.get("action")
     from . import org_founder
@@ -115,9 +109,6 @@ def act(swarm, data, *, now=None, validate_previews=None):
     if not isinstance(request,str) or not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}",request):
         raise ValueError("Use a stable request ID.")
     digest = hashlib.sha256(json.dumps(data,sort_keys=True,allow_nan=False).encode()).hexdigest()
-    if data.get("action") == "calculation_check":
-        from . import org_repairs
-        checked = org_repairs.prepare_owner(swarm.db_path, data)
     with database(swarm.db_path,write=True) as db:
         existing = db.execute("SELECT * FROM org_receipts WHERE request_id=%s",(request,)).fetchone()
         if existing:
@@ -137,10 +128,7 @@ def act(swarm, data, *, now=None, validate_previews=None):
         if type(data.get("version")) is not int or (
                 ctl["version"] != data["version"] and data.get("action") not in ("cancel_coding",)):
             raise Conflict("The organization changed. Review the latest state before trying again.")
-        if data.get("action") == "calculation_check":
-            result=org_repairs.owner(db,now,data,checked)
-        else:
-            result=_modify(db,ctl,data,now,validate_previews=validate_previews,directory_text=directory_text)
+        result=_modify(db,ctl,data,now,validate_previews=validate_previews,directory_text=directory_text)
         response = {**result, "ok":True,"version":settings(db)["version"]}
         if type(response.get("event_id")) is int and not db.execute(
                 "SELECT to_regclass('org_owner_receipt_event')").fetchone()[0]:

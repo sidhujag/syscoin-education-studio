@@ -81,7 +81,7 @@ class IndependentRecall(TestCase):
         c=f.ctx
         withdrawn=f.note()
         with f.p.db() as db:
-            other=org_knowledge.remember(db,now=f.p.now,sector="engineering",kind="note",
+            other=org_knowledge.remember(db,now=f.p.now,sector="studio",kind="note",
                 title="Compiler independent check",body="Compiler build 714 requires review.",
                 source="https://example.org/control",shared=True)
         local=c.actor.history("compiler")
@@ -101,7 +101,7 @@ class IndependentRecall(TestCase):
         f.p.service.pool=f.p.path.pool
         previous.pool.close()
         f.p.now+=2
-        c.f.fleet=agent_cloud.Fleet(c.f.fleet._pool,c.f.fleet._key)
+        c.f.fleet=agent_cloud.Fleet(c.f.fleet.directory,c.f.fleet._key)
         actor=Agent(c.f.fleet.slot("agent"))
         after=actor.history("compiler",transport=f.p.exchange)
         self.assertEqual(after["personal"],local["personal"])

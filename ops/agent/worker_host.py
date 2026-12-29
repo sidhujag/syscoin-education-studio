@@ -25,6 +25,7 @@ def serve(args, interval, stop):
 
 
 def main(args):
+    os.umask(0o077)
     if not args:
         return 2
     mode, *options = args

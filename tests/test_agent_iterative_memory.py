@@ -1,11 +1,12 @@
 """Ordinary terminal iterative evidence and reflection use only existing local receipts."""
 import json
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_inference as ai, agent_iterative, agent_local, agent_memory, agent_recall
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_iterative as loops, test_agent_personal_reflections as memories
 
 
@@ -56,9 +57,9 @@ def receipt_scale(test, agent, goal):
         db.execute("DELETE FROM reserved_goals WHERE goal=?", (goal,))
         test.assertEqual(read(), expected)
         agent_discovery._install(db)
-        excluded("INSERT INTO goal_collaboration VALUES(?,'foreign','actor',1,1,'[]',0)",
+        excluded("INSERT INTO goal_collaboration VALUES(?,'foreign','actor',1,'[]',0)",
                  (goal,), "DELETE FROM goal_collaboration WHERE goal=?")
-        db.execute("INSERT INTO goal_collaboration VALUES(?,'','actor',1,0,'[]',0)",(goal,))
+        db.execute("INSERT INTO goal_collaboration VALUES(?,'','actor',1,'[]',0)",(goal,))
         test.assertEqual(read(), expected)
         db.execute("DELETE FROM goal_collaboration WHERE goal=?", (goal,))
         db.execute("""CREATE TABLE IF NOT EXISTS goal_operations(operation TEXT PRIMARY KEY,
@@ -67,7 +68,7 @@ def receipt_scale(test, agent, goal):
                  (goal,), "DELETE FROM goal_operations WHERE goal=?")
         db.execute("INSERT INTO goal_operations VALUES('ordinary:fixture','signature',?)",(goal,))
         test.assertEqual(read(), expected)
-        excluded("INSERT INTO selected VALUES('fixture-selection','result',?,1,'digest','workspace',1,'withdrawing','',1)",
+        excluded("INSERT INTO selected VALUES('fixture-selection','result',?,'digest','workspace',1,'withdrawing','',1)",
                  (goal,), "DELETE FROM selected WHERE ref=?")
         test.assertEqual(read(), expected)
     with agent.store() as db:
@@ -100,7 +101,7 @@ def progress_scale(test, agent, goal):
             # A dense current scope with many withdrawal receipts must remain a
             # set selection, not one scan of the receipt ledger per current goal.
             db.executemany("INSERT INTO agent_goal_scope VALUES(?,?)",((key,scope) for key in ids[:1000]))
-            db.executemany("INSERT INTO selected VALUES(?,'result',?,1,'digest','workspace',1,'withdrawn','',1)",
+            db.executemany("INSERT INTO selected VALUES(?,'result',?,'digest','workspace',1,'withdrawn','',1)",
                            ((f"progress-selected-{key}",key) for key in ids[:1000:2]))
             db.executemany("INSERT INTO agent_goal_scope VALUES(?,?)",
                            ((key,"owner:former-placement") for key in ids[1000:1100]))
@@ -569,13 +570,11 @@ class Boundaries(TestCase):
 
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL")
-class EncryptedMemory(TestCase):
+class HostedMemory(TestCase):
     def test_exact_receipt_does_not_materialize_unrelated_personal_goals(self):
-        from tests.pg_fixture import pg_pool
-        from studio.agent_postgres import Postgres
-        pool = self.enterContext(pg_pool())
-        a = Agent.create(Postgres(pool,"receipt-scale",os.urandom(32)),"Builder")
+        from studio.agent_store import Slot
+        directory = operator_directory(self)
+        a = Agent.create(Slot(directory,"receipt-scale",os.urandom(32)),"Builder")
         from studio import agent_arrival, org_arrivals
         from tests.test_peer_placement import Placement, PROFILE
         p=Placement()
@@ -597,20 +596,14 @@ class EncryptedMemory(TestCase):
         receipt_scale(self,a,goal)
         self.assertEqual(model.call_count,1)
 
-    def test_terminal_reflection_and_receipt_reopen_new_encrypted_pool(self):
-        from tests.pg_fixture import pg_pool
-        from studio.agent_postgres import Postgres
-        from studio.pg_store import Pool
+    def test_terminal_reflection_and_receipt_reopen_same_operator_slot(self):
+        from studio.agent_store import Slot
         from studio import agent_models
-        pool=self.enterContext(pg_pool())
-        with pool.connection() as pg:
-            schema=pg.execute("SELECT current_schema()").fetchone()[0]
+        directory=operator_directory(self)
         key=os.urandom(32)
-        a=Agent.create(Postgres(pool,"memory-loop",key),"Builder")
+        a=Agent.create(Slot(directory,"memory-loop",key),"Builder")
         def reopen():
-            fresh=Pool(pool.fixture_dsn,schema=schema)
-            self.addCleanup(fresh.close)
-            return Agent(Postgres(fresh,"memory-loop",key))
+            return Agent(Slot(directory,"memory-loop",key))
         with a.store(write=True) as db:
             ai.grant(db,a.actor,route=loops.A,payer="own",calls=4,private=True)
         a.memory(enabled=True)

@@ -77,7 +77,7 @@ def snapshot_from_db(db, origin=""):
             or not wire._hex(row["workspace"], 64) or not wire._hex(row["reference"], 32)
             or wire.https(origin or row["origin"]).studio_origin != row["origin"]):
         raise ValueError(_INVALID)
-    key = wire.Ed25519PrivateKey.from_private_bytes(row["signer"])
+    key = wire._signer(db, row)
     return Snapshot(row["origin"], identity, wire._public(key), row["workspace"], row["reference"],
                     row["member"], row["id"], epoch, key, row["serial"])
 

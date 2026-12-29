@@ -42,7 +42,7 @@ def _order(card):
     return card["updated"], card["key"]
 
 
-def _candidates(scope, before, *, public, search="", historical=False):
+def _candidates(scope, before, *, public, search="", historical=False, member=""):
     """Bound each visible timestamp. A newer private output can only increase the estimate."""
     # Owner Work also merges projects and other work, so its tie is the
     # complete string key. Participant pages tie on the numeric peer ID.
@@ -61,17 +61,40 @@ def _candidates(scope, before, *, public, search="", historical=False):
         from .org_agent_library import title_key
         params["search"] = title_key(search)
         cursor += " AND strpos(e.title_key,%(search)s)>0"
-    # Rank only outputs belonging to roots inside the cursor. The existing
-    # target index makes this an exact seek instead of materializing every
-    # contribution in the shared goal before excluding younger roots.
-    outputs = """coalesce((SELECT max(greatest(r.created,r.changed))
-        FROM org_peer_entries r
-        WHERE r.goal=e.goal AND r.kind='contribution' AND r.target=e.id),0)"""
-    rows = scope.db.execute(f"""SELECT e.id,e.actor,e.seat,e.state,
-        greatest(e.created,e.changed,{history},{outputs}) AS updated,{key} AS sort_key
-        FROM org_peer_entries e WHERE e.goal=%(goal)s AND e.kind='opportunity'
-        {states} {audience} {cursor}
+    if member:
+        # A task may name its assignee in any of the four receipt streams.
+        # Aggregate each stream once over the remaining goal roots; the
+        # exact branch projection below decides current membership.
+        params.update(member=member, authors=[member, *(key for key, row in scope._members.items()
+                                                        if row["parent_id"] == member)])
+        rows = scope.db.execute(f"""WITH roots AS MATERIALIZED (
+            SELECT e.id,e.actor,e.seat,e.state,e.created,e.changed,{key} AS sort_key
+            FROM org_peer_entries e WHERE e.goal=%(goal)s AND e.kind='opportunity'
+            {states} {audience} {cursor}
+        ), history AS (
+            SELECT t.target,max(t.at) AS updated,bool_or(t.actor=%(member)s OR t.member=%(member)s) AS involved
+            FROM roots r JOIN org_peer_task_events t ON t.target=r.id GROUP BY t.target
+        ), outputs AS (
+            SELECT c.target,max(greatest(c.created,c.changed)) AS updated,bool_or(c.actor=%(member)s) AS involved
+            FROM roots r JOIN org_peer_entries c ON c.target=r.id
+            WHERE c.goal=%(goal)s AND c.kind='contribution' GROUP BY c.target
+        ) SELECT e.id,e.actor,e.seat,e.state,greatest(e.created,e.changed,coalesce(h.updated,0),coalesce(o.updated,0)) AS updated,e.sort_key
+        FROM roots e LEFT JOIN history h ON h.target=e.id LEFT JOIN outputs o ON o.target=e.id
+        LEFT JOIN org_peer_claims c ON c.entry=e.id
+        WHERE e.actor=ANY(%(authors)s::text[]) OR c.actor=%(member)s OR h.involved OR o.involved
         ORDER BY updated DESC,sort_key DESC""", params)
+    else:
+        # Rank only outputs belonging to roots inside the cursor. The existing
+        # target index makes this an exact seek instead of materializing every
+        # contribution in the shared goal before excluding younger roots.
+        outputs = """coalesce((SELECT max(greatest(r.created,r.changed))
+            FROM org_peer_entries r
+            WHERE r.goal=e.goal AND r.kind='contribution' AND r.target=e.id),0)"""
+        rows = scope.db.execute(f"""SELECT e.id,e.actor,e.seat,e.state,
+            greatest(e.created,e.changed,{history},{outputs}) AS updated,{key} AS sort_key
+            FROM org_peer_entries e WHERE e.goal=%(goal)s AND e.kind='opportunity'
+            {states} {audience} {cursor}
+            ORDER BY updated DESC,sort_key DESC""", params)
     for ref, actor, seat, state, stamp, sort_key in rows:
         # A transfer invalidates open work. Only owner pages retain history.
         if (state == "closed" or state in ("open","claimed") and scope.current(actor, seat) or not public and (
@@ -339,6 +362,27 @@ class View:
                 return board, items
         return self.board, cards(self.board)
 
+    def _owner_candidates(self, member, cursor, query=""):
+        """Project only possible current or retained task branches, in bounded batches."""
+        limit = _PAGE+1
+        items = [self._stamp(c) for c in org_activity.cards(self.db,self.now,member,
+                                                           before=cursor,limit=limit,search=query)]
+        if self._scope:
+            rows = _candidates(self._scope,cursor,public=False,search=query,historical=bool(member),member=member)
+            while batch := list(islice(rows,2*limit)):
+                board = org_peers.Board(self._scope, opportunities=[key for key, _ in batch], task_order=True)
+                for entry in board.records.values():
+                    card = self._peer(entry,board)
+                    if (card and (not cursor or _order(card)<cursor)
+                            and (not member or member in (card["creator"],card["supervisor"],*card["assignees"]))
+                            and (not query or org_activity.title_matches(card,query))):
+                        items.append(self._stamp(card,board))
+                items = sorted(items,key=_order,reverse=True)[:limit]
+                # Candidate timestamps bound each unseen card's actual order.
+                if len(items)==limit and _order(items[-1])>=batch[-1][1]:
+                    break
+        return sorted(items,key=_order,reverse=True)[:limit]
+
     def _search(self, member, before, search):
         """Keep current title search bounded to candidate task branches."""
         from .org_agent_library import title_key
@@ -357,24 +401,8 @@ class View:
         if before and (not isinstance(before,str) or not before.startswith(pin) or len(before)==len(pin)):
             raise ValueError("Refresh the task search.")
         cursor = _cursor(before[len(pin):] if before else None)
-        limit = _PAGE+1
-        items = [self._stamp(c) for c in org_activity.cards(self.db,self.now,member,
-                                                           before=cursor,limit=limit,search=query)]
-        if self._scope:
-            rows = _candidates(self._scope,cursor,public=False,search=query,historical=bool(member))
-            while batch := list(islice(rows,2*limit)):
-                board = org_peers.Board(self._scope, opportunities=[key for key, _ in batch], task_order=True)
-                for entry in board.records.values():
-                    card = self._peer(entry,board)
-                    if (card and (not cursor or _order(card)<cursor)
-                            and (not member or member in (card["creator"],card["supervisor"],*card["assignees"]))
-                            and org_activity.title_matches(card,query)):
-                        items.append(self._stamp(card,board))
-                items = sorted(items,key=_order,reverse=True)[:limit]
-                # Candidate timestamps bound each unseen card's actual order.
-                if len(items)==limit and _order(items[-1])>=batch[-1][1]:
-                    break
-        shown=sorted(items,key=_order,reverse=True)[:_PAGE]
+        items = self._owner_candidates(member,cursor,query)
+        shown=items[:_PAGE]
         next_cursor=pin+"%s:%s" % _order(shown[-1]) if len(items)>_PAGE else ""
         return dict(now=self.now,member=member,search=search,items=shown,names=self._names(shown),before=next_cursor)
 
@@ -387,6 +415,11 @@ class View:
                 raise ValueError("Choose an authorized task list.")
             return self._search(member,before,search)
         cursor = _cursor(before)
+        if self.owner and member and self._board is None:
+            items = self._owner_candidates(member,cursor)
+            shown = items[:_PAGE]
+            next_cursor = "%s:%s" % _order(shown[-1]) if len(items) > _PAGE else ""
+            return dict(now=self.now,member=member,items=shown,names=self._names(shown),before=next_cursor)
         cards = list(self._legacy(member, cursor))
         if member or not self.owner:
             board = self.board

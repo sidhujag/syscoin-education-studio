@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -14,23 +14,6 @@ const states={
   connected:"Calendar and the two-way audio connection checked in. The meeting host controls admission.",
   stopped:"The worker released the connection."
 };
-
-// A temporarily disabled or replaced control can lose focus to the body.
-// An actual newer interaction cancels the original operation's handoff.
-function followFocus(prior,wheel=false){
-  let moved=false;
-  const interact=()=>{moved=true;};
-  const focused=e=>{if(e.target!==prior&&e.target!==document.body)moved=true;};
-  const events=wheel?["pointerdown","keydown","wheel"]:["pointerdown","keydown"];
-  for(const type of events)document.addEventListener(type,interact,true);
-  document.addEventListener("focusin",focused,true);
-  const finish=()=>{
-    for(const type of events)document.removeEventListener(type,interact,true);
-    document.removeEventListener("focusin",focused,true);
-    return !moved;
-  };
-  return Object.assign(finish,{owns:()=>!moved});
-}
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
 export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,goalChanged}){
@@ -56,7 +39,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   const say=message=>text("assembly-message",message);
   const address=$("invite-address"), suggestion=$("invite-proposal"), invitations=$("email-invitations");
   const message=$("invite-message"), send=$("email-send");
-  const invitationAction=new WeakMap();
+  const invitationAction=new WeakMap(),invitationRows=new WeakMap();
   const mail=()=>team?.state==="active"&&team.batch&&Array.isArray(team.email?.invites)?team.email:null;
   const emailPending=()=>founder()&&mail()?.invites.some(i=>i.state==="pending");
   const maySend=()=>mayInvite()&&mail()?.enabled===true&&!manualPending();
@@ -141,7 +124,32 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous links will stop working.");
     if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
     if(actions.childElementCount)card.append(actions);
+    invitationRows.set(card,{ref:item.ref,revision:item.revision,
+      readOnly:valid&&Object.hasOwn(terminal,item.state)&&!actions.childElementCount});
     return card;
+  }
+  function drawInvitations(current,previous){
+    const rows=(current?.invites||[]).map(item=>inviteRow(item,current));
+    const prior=[...invitations.children],selection=document.getSelection();
+    // Only the exact current read-only receipt may remain attached. All
+    // actionable cards retain freshly bound handlers from this response.
+    const selected=current&&previous?.batch===team.batch&&canView()&&document.hasFocus()&&
+      selection?.rangeCount===1&&!selection.isCollapsed&&prior.find(row=>
+        row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    const stamp=invitationRows.get(selected);
+    if(stamp?.readOnly){
+      const same=row=>invitationRows.get(row)?.ref===stamp.ref;
+      const fresh=rows.filter(same),next=invitationRows.get(fresh[0]);
+      if(prior.filter(same).length===1&&fresh.length===1&&next?.readOnly&&
+         next.revision===stamp.revision&&selected.isEqualNode(fresh[0])){
+        const at=rows.indexOf(fresh[0]);
+        for(const row of prior)if(row!==selected)row.remove();
+        selected.before(...rows.slice(0,at));
+        selected.after(...rows.slice(at+1));
+        return;
+      }
+    }
+    invitations.replaceChildren(...rows);
   }
   function drawMail(previous){
     const current=mail(), prior=previous?.batch===team?.batch?suggestion.value:"";
@@ -164,7 +172,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     if(previous?.batch!==team?.batch||!newEmail()||prior!==suggestion.value||previous?.founder_pending!==team?.founder_pending||
        previous?.founder_revision!==team?.founder_revision)clearDraft();
     offer();
-    invitations.replaceChildren(...(current?.invites||[]).map(item=>inviteRow(item,current)));
+    drawInvitations(current,previous);
     invitations.hidden=!invitations.childElementCount;
   }
   function lockMail(){
@@ -553,7 +561,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     };
     return Object.assign(finish,{owns});
   }
-  function captureInvitationFocus(kind,body){
+  function capturePanelFocus(kind,body){
     const prior=document.activeElement,action=invitationAction.get(prior);
     const firstRetry=prior===refresh&&(founder()||!team&&settings()?.founder_pending===true);
     if(kind==="read"&&independent()&&(prior===$("sharing-title")||firstRetry)){
@@ -562,6 +570,24 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }
     if(kind==="assembly"&&panel.contains(prior)&&(body?.founder||["invite","succession_invite"].includes(body?.action)))
       return captureFocus(()=>!team||!recent()?focusSetup():focusOn(secret?reveal:heading,secret?invitation:assembly));
+    if(kind==="pulse"&&[pick,toggle].includes(prior)){
+      // The read lock can blur a still-current Meet action. Never restore
+      // focus to a different host, proof or revision after polling.
+      const stamp=()=>{
+        const option=selected();
+        return JSON.stringify([host?.slot,host?.revision,host?.reader,option?.slot,option?.proof,option?.label]);
+      };
+      const before=stamp(),stayed=followFocus(prior,true);
+      return current=>{
+        const owned=stayed();
+        if(!current)return;
+        // A disabled control can keep native focus through the lock. Retire
+        // that exact stop even if a newer gesture already cancelled restoration.
+        if(!owned||prior.disabled||!prior.getClientRects().length||stamp()!==before){
+          if(document.activeElement===prior)prior.blur();
+        }else if(document.activeElement===document.body)prior.focus({preventScroll:true});
+      };
+    }
     if(kind==="pulse"&&[suggestion,send].includes(prior)){
       // Locking a pending read can blur an unchanged invitation draft action.
       const stamp=()=>{
@@ -575,19 +601,24 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
            prior.getClientRects().length&&stamp()===before)prior.focus({preventScroll:true});
       });
     }
-    if(kind==="pulse"&&action)return captureFocus(()=>{
-      if(!recent()||!settings()||document.activeElement!==document.body)return;
-      const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
-        const next=invitationAction.get(b);
-        return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
+    if(kind==="pulse"&&action){
+      const reveal=elementPlacement(prior)?.full;
+      return captureFocus(()=>{
+        if(!recent()||!settings()||document.activeElement!==document.body)return;
+        const target=[...invitations.querySelectorAll("button:not(:disabled)")].find(b=>{
+          const next=invitationAction.get(b);
+          return next?.ref===action.ref&&next.revision===action.revision&&next.action===action.action;
+        });
+        if(!target)return;
+        if(reveal&&!elementPlacement(target)?.full)focusOn(target);
+        else target.focus({preventScroll:true});
       });
-      target?.focus({preventScroll:true});
-    });
+    }
   }
   async function request(kind="read",body=null,beforeInspect){
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
-    const restore=captureInvitationFocus(kind,body);
+    const restore=capturePanelFocus(kind,body);
     const restoreCPU=kind==="pulse"?cpu.captureFocus():null;
     const reader=full&&!restore?ownedReader(refresh,{current:()=>call===generation&&active()}):null;
     const parking=reader&&panel.querySelector(":scope > summary");

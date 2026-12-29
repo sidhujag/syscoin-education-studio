@@ -1,4 +1,4 @@
-"""A personal deployment starts with a database URL and key, even on a different worker."""
+"""Fresh workers reopen the operator’s personal files with their own key, independently of Studio."""
 import base64
 from importlib.util import find_spec
 import json
@@ -10,14 +10,10 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from tests.pg_fixture import pg_pool
-from tests.native_signed_checks import stored_text
-
-import psycopg
-
 from studio.agent import Agent
 from studio import agent_cloud as cloud, agent_models, source_ref
 from tests import seeded_roster
+from tests.agent_fixture import operator_directory
 
 ROOT = Path(__file__).resolve().parents[1]
 ROUTE = "openai:gpt-6.3-astra"
@@ -28,13 +24,10 @@ VALUE = "synthetic-slot-credential-one"
 
 class Worker(TestCase):
     def setUp(self):
-        self.pool = self.enterContext(pg_pool())
-        with self.pool.connection() as pg:
-            schema = pg.execute("SELECT current_schema()").fetchone()[0]
+        self.directory = operator_directory(self)
         self.key = os.urandom(32)
-        self.fleet = cloud.Fleet(self.pool, self.key)
-        self.env = dict(AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
-            self.pool.fixture_dsn, options="-csearch_path=" + schema),
+        self.fleet = cloud.Fleet(self.directory, self.key)
+        self.env = dict(AGENT_DATA_DIR=str(self.directory),
             AGENT_KEY=base64.b64encode(self.key).decode(),
             PYTHONPATH=os.pathsep.join([str(ROOT)] + [str(Path(p).resolve()) for p in sys.path if p]))
 
@@ -76,8 +69,9 @@ with deployment() as f:
         self.assertEqual([c["phase"] for c in state["checkpoints"]], ["input", "learn", "plan", "tool", "summarize"])
         self.assertEqual(self.cli("run")["state"], "idle")
         self.assertFalse(state["connected"])
-        self.assertIn("verified", self.cli("inspect", env={"AGENT_KEY": base64.b64encode(os.urandom(32)).decode()},
-                                             code=2)["reason"])
+        wrong = dict(AGENT_KEY=base64.b64encode(os.urandom(32)).decode())
+        self.assertIn("operator key", self.cli("inspect", env=wrong, code=2)["reason"])
+        self.assertEqual(self.cli("inspect")["person"]["identity"], identity)
 
     def test_per_agent_connections_and_per_provider_binding(self):
         a = Agent.create(self.fleet.slot("one"), "One")
@@ -104,7 +98,7 @@ with deployment() as f:
         with TemporaryDirectory() as folder:
             path = Path(folder) / "copy"
             a.export(path)
-            self.assertNotIn(VALUE.encode(), path.read_bytes())
+            self.assertFalse(VALUE.encode() in path.read_bytes())
             self.assertNotIn(b"@paid", path.read_bytes())
             c = Agent.restore(self.fleet.slot("new"), path)
             self.assertEqual(len(c.inspect()["models"]), 2)
@@ -117,7 +111,7 @@ with deployment() as f:
         self.assertEqual(len(a.inspect()["models"]), 3)
         self.assertFalse(cloud.forget_secret(a, "paid", "openai"))
 
-    def test_real_pg_key_rotation_cannot_reanimate_other_route_grant(self):
+    def test_key_rotation_cannot_reanimate_other_route_grant(self):
         from studio import agent_inference as ai
         from tests.test_agent_model_pool import MODEL,OTHER as SECOND,LIMITS as terms,USAGE
         a=Agent.create(self.fleet.slot("one"),"One")
@@ -172,38 +166,44 @@ with deployment() as fleet:
             state = a.inspect()
             self.assertEqual(state["goals"][0]["result"], f"My name is {name}.")
             self.assertEqual(state["checkpoints"][0]["receipt"]["route"], agent_models.LOCAL[n%2])
-        with self.pool.connection() as pg:
-            self.assertEqual(pg.execute("SELECT count(*) FROM agent_snapshots").fetchone()[0], 42)
-            self.assertFalse(any(VALUE.encode() in row[0] for row in pg.execute(
-                "SELECT payload FROM agent_snapshot_blocks")))
+        files = {self.fleet.slot(name).file for name in names}
+        self.assertEqual(len(files), 42)
+        self.assertFalse(self.fleet.slot("absent").file.exists())
+        for path in files:
+            self.assertTrue(path.is_file() and path.is_relative_to(self.directory))
+            self.assertFalse(VALUE.encode() in path.read_bytes())
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     @seeded_roster.workspace()
-    def test_cooperation_reopens_encrypted_slots_with_a_separate_studio(self):
+    def test_cooperation_reopens_operator_files_with_a_separate_studio(self):
+        from tests.pg_fixture import pg_pool
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance
 
         with pg_pool(shared=True) as team:
-            app = Workspace(team, ROOT / "sources")
-            charter(None, workspace=app, slots=self.fleet, create=True)
+            app = Workspace(team)
+            charter(None, workspace=app, slots=self.fleet, create=True, independent=True)
             def reopen():
-                return charter(None, workspace=app, slots=cloud.Fleet(self.pool, self.key))
+                return charter(None, workspace=app, slots=cloud.Fleet(self.directory, self.key), independent=True)
             result = advance(reopen)
             self.assertEqual(len([j for j in result["jobs"] if j["state"] == "verified"]), 4)
-            self.assertEqual([r["trace"]["review"]["passed"] for r in result["jobs"]
-                              if "review" in r["trace"]], [True, False])
+            authors = {r["member"] for r in result["jobs"] if r["trace"].get("tool")}
+            self.assertEqual(authors, {"auxpow", "protocol"})
+            for participant in reopen().people.values():
+                self.assertFalse(participant.agent.inspect()["selected"])
             self.assertEqual(reopen().tick()["state"], "completed")
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     @seeded_roster.workspace()
-    def test_slot_adapter_discovers_shared_tools_without_draining_the_outbox(self):
+    def test_slot_adapter_discovers_local_tools_without_draining_the_outbox(self):
         from studio.agent_connector import Studio
+        from tests.pg_fixture import pg_pool
         from studio.pg_workspace import Workspace
         from tests.test_agent_cooperation import charter, advance, OBJECTIVE, example
 
         with pg_pool(shared=True) as team:
-            app = Workspace(team, ROOT / "sources")
-            terms = dict(workspace=app, slots=self.fleet, include_update=False)
+            app = Workspace(team)
+            terms = dict(workspace=app, slots=self.fleet, include_update=False, independent=True)
             charter(None, create=True, **terms)
             advance(lambda: charter(None, **terms))
             person = Agent(self.fleet.slot("protocol"))
@@ -212,9 +212,9 @@ with deployment() as fleet:
             op = person.message("auxpow", "Independent pending question.")
             record = example("proof", "z")["input"]
             task = person.goal(OBJECTIVE, text=record, selection=source_ref.records(record, by_format=True),
-                               tool="auto", shared=True, exact=True)
+                               tool="auto", exact=True)
             def wake():
-                return cloud.Fleet(self.pool, self.key).tick(
+                return cloud.Fleet(self.directory, self.key).tick(
                     ["protocol"], studios={"protocol": adapter}, steps=3)
             self.assertEqual(wake(), {"protocol": "completed"})
             with person.store() as db:
@@ -228,12 +228,8 @@ with deployment() as fleet:
                                  "The local build succeeded.")
 
     def _peer_cli(self,team,index,*args):
-        # Each real independently operated slot retains its own encrypted DB
-        # access and key. Exercise a fresh process against exactly that slot.
-        with team.pools[index].connection() as pg:
-            schema=pg.execute("SELECT current_schema()").fetchone()[0]
-        env=dict(AGENT_DATABASE_URL=psycopg.conninfo.make_conninfo(
-            team.pools[index].fixture_dsn,options="-csearch_path="+schema),
+        # A fresh process receives only this operator's directory and key.
+        env=dict(AGENT_DATA_DIR=str(team.directories[index]),
             AGENT_KEY=base64.b64encode(team._keys[index]).decode())
         return self.cli(*args,slot="worker",env=env)
 
@@ -242,6 +238,7 @@ with deployment() as fleet:
         from studio import agent_arrival_mail as mail, cloud_assembly, cloud as studio_cloud, sdk
         from studio.pg_store import Pool
         from tests.peer_workspace import peer_workspace
+        from tests.native_signed_checks import stored_text
         team=self.enterContext(peer_workspace())
         a,b=team.agents
         with team.service.pool.connection() as pg:
@@ -292,6 +289,7 @@ with deployment() as fleet:
     def test_owner_aster_personal_worker_aster_owner(self):
         from studio import agent_arrival_mail as mail, org_chat, org_store, organization, sdk
         from tests.peer_workspace import peer_workspace
+        from tests.native_signed_checks import stored_text
         team=self.enterContext(peer_workspace())
         worker=team.reopen(0)
         with team.db() as db:

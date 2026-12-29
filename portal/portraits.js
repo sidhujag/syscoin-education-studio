@@ -1,4 +1,4 @@
-import { $, node, avatarInitials, button, ownedReader } from "./ui.js";
+import { $, node, avatarInitials, button, ownedReader, elementPlacement } from "./ui.js";
 import {portraitImage,portraitStyle} from "./portrait-image.js";
 export {portraitImage,portraitStyle};
 
@@ -23,6 +23,24 @@ const descriptions=[
   "Red hair with bangs","Short dark hair, white top","Wavy silver hair and beard","Rose headscarf",
   "Dark curls and goatee","Silver hair, dark glasses","Long braids, gold hoops","Black curls and moustache"
 ];
+
+// A fitting Save button can be rounded fractionally outside the dialog.
+// Preserve its reader handoff only for a one-pixel edge with readable,
+// actually hit-testable text, not for a deliberately clipped control.
+function portraitSaveVisible(control){
+  const placement=elementPlacement(control);
+  if(!placement?.visible)return false;
+  if(placement.full)return true;
+  const {rect,clip}=placement;
+  const fits=(r,edge)=>r.top>=clip.top-edge&&r.bottom<=clip.bottom+edge&&
+    r.left>=clip.left-edge&&r.right<=clip.right+edge;
+  if(!fits(rect,1))return false;
+  const range=document.createRange();
+  range.selectNodeContents(control);
+  const lines=[...range.getClientRects()].filter(r=>r.width&&r.height);
+  return lines.length>0&&lines.every(r=>fits(r,0)&&
+    control.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+}
 
 // The caller supplies only people in the current signed-in view. The server
 // makes the same check and compares the prior portrait on each explicit save.
@@ -98,7 +116,7 @@ export function portraitPicker({api,refresh,person,members}){
         note.textContent="Portrait changed. Close and reopen to review.";
         cancel.textContent="Close";cancel.focus();return;
       }
-      const reader=holding=ownedReader(save,{port:modal,current:()=>active===modal});
+      const reader=holding=ownedReader(save,{port:modal,current:()=>active===modal,revealOrigin:portraitSaveVisible(save)});
       note.textContent="Saving…";
       // Pending leaves no enabled control. Keep the current modal status
       // reachable until the receipt or read-back restores the next action.
@@ -123,7 +141,6 @@ export function portraitPicker({api,refresh,person,members}){
       if(now===chosen){close();return;}
       const statusFocused=document.hasFocus()&&document.activeElement===note;
       if(statusFocused)reader?.beforeApply();else reader?.close();
-      note.removeAttribute("tabindex");
       cancel.disabled=pending=false;
       let next;
       if(status===409||now!==previous||[401,403,404].includes(status)){
@@ -141,6 +158,9 @@ export function portraitPicker({api,refresh,person,members}){
         if(document.activeElement===note||document.hasFocus()&&document.activeElement===document.body)
           next.focus({preventScroll:true});
       }
+      // Removing tabindex can blur the connected status in Chromium.
+      // It belongs to the pending reader until its current handoff finishes.
+      note.removeAttribute("tabindex");
       reader?.close();holding=null;
     }
   }

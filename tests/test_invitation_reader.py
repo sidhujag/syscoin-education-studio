@@ -271,6 +271,33 @@ class Changes(TestCase):
         self.assertEqual((notice["title"],notice["change"]),("Design review","cancelled"))
         self.assertEqual(self.poll(result,other,self.gone,after=60),result)
 
+    def test_same_title_and_time_distinct_recurring_occurrence_remains_separate(self):
+        start, end = NOW + 600, NOW + 4200
+        original = event(id="series-one_20270115T081000Z", recurringEventId="series-one", start=start, end=end)
+        other = event(id="series-two_20270115T081000Z", recurringEventId="series-two", start=start, end=end)
+        gone = dict(id=original["id"], status="cancelled")
+        all_day = dict(event(id="all-day"), start={"date":"2027-01-15"}, end={"date":"2027-01-16"})
+        previous = self.poll({}, original, other, all_day, after=0)
+        self.assertEqual(len(previous["_watch"]["verified"]), 2)
+        self.assertEqual(len(previous["verified"]), 2)
+        for rows in ((gone, other, all_day), (other, all_day)):
+            result = self.poll(previous, *rows, changed=True)
+            self.assertEqual(result["verified"], [[start,end,"Design review"]])
+            notice, = result["_changes"]["verified"].values()
+            self.assertEqual((notice["title"],notice["change"]),
+                             ("Design review","cancelled" if gone in rows else "no longer listed"))
+            self.assertEqual(self.poll(result, *rows, after=60), result)
+            self.assertNotIn("series-one", json.dumps(result))
+            self.assertNotIn("series-two", json.dumps(result))
+        # A true new replacement or contradictory copies of the exact original
+        # do not confirm a cancellation merely because their titles match.
+        new = dict(original, id="series-three_20270115T081000Z", recurringEventId="series-three")
+        self.assertNotIn("_changes", self.poll(previous, gone, other, new))
+        for copies in ((gone,original),(original,gone)):
+            result = self.poll(previous, other, *copies)
+            self.assertEqual(result["verified"], [[start,end,"Design review"]])
+            self.assertNotIn("_changes", result)
+
     def test_replacement_mailbox_cannot_receive_the_old_change(self):
         missing=self.poll(self.initial,changed=True)
         self.roster={"member":(EMAIL,"replacement")}

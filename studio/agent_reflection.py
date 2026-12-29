@@ -78,12 +78,10 @@ def _recent(db,route,*,exclude_events=(),exclude=()):
     if not approval:
         return None
     selected=[]; pins={}
-    # All currently authorized source adapters feed the same private brain.
-    # Include received speech and receipt-qualified own drafts with playback
-    # uncertainty. Forwarded context is already a communication source; an
-    # external reply draft keeps its stricter separate contract.
+    # Use the same authorized sources as live reasoning. An attended peer
+    # caption may be the listener's only observation of that contribution.
     rows,omitted=agent_context.recent(db,agent,approval[1],limit=memory.RECENT_OBSERVATIONS,
-                                     speech_only=True,exclude_events=exclude_events,prompt_ids=exclude)
+                                     exclude_events=exclude_events,prompt_ids=exclude)
     remaining=3600-2  # JSON array brackets and one comma per additional item.
     for item in rows:
         size=len(encode(agent_context.payload(item)).encode())+int(bool(selected))

@@ -225,12 +225,20 @@ class Conversation:
         if self.shutdown and not self.shutdown.done():
             self.shutdown.cancel()
 
+    def _draft(self, text):
+        self.history.append([dict(role="assistant", content=client_live.voice_draft(text))])
+
     def _cancel(self,*,output=None):
         # Recognition, microphone activity and a provider interruption may
         # race. None can acknowledge the unheard end of a pending reply.
         final=None
         if output and (pending:=self.caption or self.output_partial):
             key,value=pending
+            if output==agent_call_memory.OUTPUT_INTERRUPTED:
+                # The captured prefix belongs before the next caller turn.
+                # Never complete it from the model's unrendered text.
+                self.seen.add(key)
+                self._draft(value)
             start,end=self.said or (0,0)
             if not self.caption and output==agent_call_memory.OUTPUT_PROVIDER:
                 output=agent_call_memory.OUTPUT_PARTIAL
@@ -263,7 +271,7 @@ class Conversation:
             key, text = self.caption
             start, end = self.said
             self.stream = self.said = self.caption = None
-            self.history.append([dict(role="assistant", content=client_live.voice_draft(text))])
+            self._draft(text)
             await self._enqueue(_caption(client_live.OUTPUT_DRAFT, key, text, start, end))
 
     async def _speaking(self, *args):
@@ -354,17 +362,17 @@ class Conversation:
         # An interruption can end the provider message mid-direction.
         spoken=self._spoken_text(value,partial=event.interrupted or not event.end_of_speech)
         start,end=self.said or (0,0)
-        if spoken:
-            self.output_partial=(key,spoken)
         if event.interrupted:
             self.seen.add(key)
             # The provider transcript may report interruption before the
             # separate stream signal. Stop this exact turn now; merely
             # clearing playback would let an active model send another chunk.
-            self._cancel()
-        if spoken:
-            kind=agent_call_memory.OUTPUT_INTERRUPTED if event.interrupted else agent_call_memory.OUTPUT_PARTIAL
-            await self._enqueue(_caption(kind,key,spoken,start,end))
+            if spoken:
+                self.caption = key, spoken
+            await self._end_reply()
+        elif spoken:
+            self.output_partial=(key,spoken)
+            await self._enqueue(_caption(agent_call_memory.OUTPUT_PARTIAL,key,spoken,start,end))
 
     async def _message_chunk(self,event):
         """Normalize authenticated provider chunks, not the SDK append-only history."""
@@ -425,15 +433,15 @@ class Conversation:
             start,end=self.said or (0,0)
             if msg.interrupted:
                 if chunks or msg.utterances:
-                    self._cancel()
-                else:
+                    if value:
+                        self.caption = msg.id, value
+                    await self._end_reply()
+                elif value:
                     # An older renderer can emit a delayed identical echo
                     # without an utterance ID. Its text is unconfirmed, but
                     # neither this turn's timing nor cancellation follows
                     # from that match. Keep the exact playback signal live.
-                    start=end=0
-                if value:
-                    await self._enqueue(_caption(agent_call_memory.OUTPUT_INTERRUPTED,msg.id,value,start,end))
+                    await self._enqueue(_caption(agent_call_memory.OUTPUT_INTERRUPTED,msg.id,value,0,0))
                 return
             if not value:
                 return
@@ -492,14 +500,16 @@ class Conversation:
             instructions += _DIRECTION
         private={row.get("call_id") for row in items if row.get("type")=="function_call_output"
                  and row.get("call_id") in self.private_tools}
+        pending={row["_chat_event"] for row in items if "_chat_event" in row}
         current=set()
         if self.private_input_context:
             # Ambient and explicit tool sources share one actual reasoning
             # boundary. A later observer cannot invalidate an earlier read.
             query=" ".join(row.get("content","") for row in reversed(items)
-                           if row.get("role")=="user" and isinstance(row.get("content"),str))[:2000]
+                           if row.get("role")=="user" and "_chat_event" not in row
+                           and isinstance(row.get("content"),str))[:2000]
             try:
-                _,_,admit=await asyncio.to_thread(self.private_input_context,query,private)
+                _,_,admit=await asyncio.to_thread(self.private_input_context,query,private|pending)
                 # A completed proof may wait on the event loop while the
                 # local owner withdraws a selected source. Consume only
                 # its current local pins immediately before the provider
@@ -518,6 +528,12 @@ class Conversation:
                    for row in items]
         if not self._reply_current(turn):
             return
+        if pending:
+            # A queued call update becomes ordinary call history only on
+            # its first actual request. Keep local IDs out of model input.
+            items=[row for row in items if "_chat_event" not in row or row["_chat_event"] in current]
+            for row in items:
+                row.pop("_chat_event",None)
         self.preparing = None
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
                                                     store=False, stream=True)
@@ -610,7 +626,10 @@ class Conversation:
             # Do not remember an expired invitation as a new turn. Its
             # preceding context remains available for a later natural reply.
             if not invite or idle:
-                self.history.append([dict(role="user", content="[Call context] " + event["content"])])
+                row=dict(role="user", content="[Call context] " + event["content"])
+                if not invite and (chat:=client_live.CHAT_FRAME.fullmatch(event.get("event_id") or "")):
+                    row["_chat_event"]=int(chat[1])
+                self.history.append([row])
                 if invite:
                     self.answer()
             if key := event.get("event_id"):

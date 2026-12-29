@@ -850,7 +850,7 @@ class UnifiedExperience(TestCase):
 
     def test_direction_comes_from_original_sender_and_call_role_not_text(self):
         from studio import agent_arrival,agent_chat,agent_call_memory,agent_memory,agent_recall,agent_store
-        dm,_,amended=self.seed_shared()
+        dm,original,amended=self.seed_shared()
         message,=agent_messages.poll(self.agent,self.transport)["result"]["messages"]
         self.assertEqual(message["id"],dm)
         own_dm="I sent the DM reply."
@@ -909,16 +909,25 @@ class UnifiedExperience(TestCase):
             for text,(direction,audience) in expected.items():
                 item=by_text[text]; body=item["body"]
                 self.assertEqual((body["direction"],body["audience"]),(direction,audience))
-                old_body={k:v for k,v in body.items() if k!="direction"}
+                if text==CORRECTION:
+                    self.assertEqual(body["supersedes"],attention.qualify("studio_chat",original,item["scope"],{}))
+                else:
+                    self.assertNotIn("supersedes",body)
+                old_body={k:v for k,v in body.items() if k not in ("direction","supersedes")}
                 self.assertEqual(item["body_stamp"],agent_store.digest(old_body))
                 self.assertTrue(attention.open_observation(db,self.agent,attention.pin_item(item)))
                 record=agent_recall.exact_record(db,item["id"],self.agent)
-                old_stamp=agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction")})
+                old_stamp=agent_store.digest({k:v for k,v in record.items() if k not in ("pending","direction","supersedes")})
                 self.assertEqual(agent_recall.record_pin(db,item["id"],self.agent),old_stamp)
                 selector=dict(query="",cursor="",open=[item["id"]])
                 _,pin=agent_recall.capture_page(db,self.agent,selector)
                 self.assertEqual(pin["rows"],[[item["id"],old_stamp]])
                 self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin)["items"][0]["direction"],direction)
+                if text==CORRECTION:
+                    self.assertIn("supersedes",pin["labels"])
+                    previous=dict(pin,labels=["direction"])
+                    restored=agent_recall.restore_page(db,self.agent,selector,previous)["items"][0]
+                    self.assertEqual(restored,{k:v for k,v in record.items() if k!="supersedes"})
                 if text in (own_voice,own_meet,unknown):
                     self.assertEqual((body["role"],body["speech"]),("draft","playback_unconfirmed"))
         for text,(direction,audience) in expected.items():
@@ -927,7 +936,9 @@ class UnifiedExperience(TestCase):
         goal=self.agent.goal("Consider recent conversation and speech.",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
         def decide(route,prompt,**kw):
             recent=json.loads(prompt)["your_memory"]["recent_observations"]
-            self.assertNotIn(forwarded,str(recent))
+            context,=[item for item in recent if item.get("text")==forwarded]
+            self.assertEqual((context["direction"],context["audience"],context["speech"]),
+                             ("context","meeting","context_sent"))
             for text in (own_dm,own_group,own_voice,own_meet,unknown):
                 row,=[item for item in recent if item.get("text")==text]
                 self.assertEqual(row["direction"],"outgoing")
@@ -937,7 +948,7 @@ class UnifiedExperience(TestCase):
         with patch.object(agent_models,"complete",side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             self.assertEqual(model.call_count,1)
-        self.assertFalse(any(speech in str(self.team.sent) for speech in (CAPTION,own_voice,heard_meet,own_meet,unknown)))
+        self.assertFalse(any(text in str(self.team.sent) for text in (CAPTION,own_voice,heard_meet,own_meet,unknown,forwarded)))
         # Retained source cards and reflections reopening exact original
         # observations use the same direction and unconfirmed speech labels.
         self.agent.consume_observations([by_text[own_voice]["id"]],retain=True)

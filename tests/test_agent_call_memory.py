@@ -506,7 +506,7 @@ class CallMemory(IsolatedAsyncioTestCase):
             self.assertEqual([r[0] for r in db.execute("SELECT dispatches FROM agent_model_runs")],[1])
         self.assertNotIn(output.delta,str((sent,self.f.f.sent)))
 
-    async def test_only_admitted_speech_can_finish_writing_after_unknown_end(self):
+    async def test_only_admitted_observations_can_finish_writing_after_unknown_end(self):
         grant=self.open(channel="Meet")
         sid="delayed-output"
         grant.dispatch()
@@ -516,8 +516,9 @@ class CallMemory(IsolatedAsyncioTestCase):
         partial=dict(type=agent_call_memory.OUTPUT_PARTIAL,event_id="own",start_ms=0,end_ms=0,delta="My fragment")
         forwarded=dict(partial,type=agent_call_memory.MEET_TEXT,event_id="other",delta="Broker text")
         grant.remember_captions(sid,[partial,forwarded])
-        draft,=self.agent.observations()["items"]
+        draft,context=self.agent.observations()["items"]
         self.assertEqual(draft["delivery"],"provider_fragment")
+        self.assertEqual((context["direction"],context["text"]),("context",forwarded["delta"]))
         with self.agent.store() as db:
             pin=agent_recall.record_pin(db,draft["id"],self.agent)
             self.assertTrue(pin)
@@ -529,16 +530,24 @@ class CallMemory(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             grant.remember_captions(sid,[interrupted])
         with self.assertRaises(ValueError):
+            grant.remember_captions(sid,[dict(forwarded,event_id="not-admitted")])
+        with self.assertRaises(ValueError):
             grant.remember_captions("another-session",[interrupted],admitted=True)
         await relay._remember()
-        item,=self.agent.observations()["items"]
+        rows={row["id"]:row for row in self.agent.observations()["items"]}
+        item=rows.pop(draft["id"])
+        self.assertEqual(rows.pop(context["id"]),context)
+        later,=rows.values()
+        self.assertNotEqual(later["id"],context["id"])
+        self.assertEqual((later["direction"],later["text"]),("context",forwarded["delta"]))
         self.assertEqual((item["id"],item["observed"],item["text"],item["delivery"],item["speech"]),
                          (draft["id"],draft["observed"],interrupted["delta"],"interrupted","playback_unconfirmed"))
         with self.agent.store() as db:
             updated=agent_recall.record_pin(db,item["id"],self.agent)
             self.assertTrue(updated)
             self.assertNotEqual(updated,pin)
-            self.assertEqual([r[0] for r in db.execute("SELECT role FROM agent_private_captions")],["draft_interrupted"])
+            self.assertEqual([r[0] for r in db.execute("SELECT role FROM agent_private_captions ORDER BY rowid")],
+                             ["draft_interrupted","context","context"])
         self.agent.consume_observations([item["id"]],retain=False)
         grant.remember_captions(sid,[interrupted],admitted=True)
         self.assertFalse(self.agent.open_observations([item["id"]])["items"])

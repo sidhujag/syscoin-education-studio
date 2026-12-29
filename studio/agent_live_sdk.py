@@ -457,6 +457,11 @@ class _Relay:
             if end:
                 return
 
+    def _chat_source(self,event):
+        from . import agent_observation_turn as attention
+        seat=[self.grant._record[k] for k in ("workspace","reference","member")]
+        return attention.qualify("studio_chat",event,seat,{})
+
     async def incoming(self,receive):
         # The sender serializes each DM, but signed history can catch up
         # between its fragments. Admit one complete message on one path.
@@ -513,9 +518,7 @@ class _Relay:
                 chat=(kind=="session.thinking.append" and
                       client_live.CHAT_FRAME.fullmatch(event.get("event_id","")))
                 if chat:
-                    from . import agent_observation_turn as attention
-                    seat=[self.grant._record[k] for k in ("workspace","reference","member")]
-                    ident=attention.qualify("studio_chat",int(chat[1]),seat,{})
+                    ident=self._chat_source(int(chat[1]))
                     if pending!=ident:
                         pending,parts,size=ident,[],0
                     if ident in self.context_seen or ident in self._chat_inputs:
@@ -536,6 +539,7 @@ class _Relay:
                         if await self.live.send(part) is False:
                             if not index:
                                 self._chat_inputs.discard(ident)
+                                self.context_seen.pop(ident,None)
                             break
                     parts.clear()
                     continue
@@ -1295,6 +1299,19 @@ class _Relay:
         """One exact fresh input boundary for ambient and private tool data."""
         return self._probe(self._renderer_context,_query,ids)
 
+    def _pending_chat(self,db,keys):
+        """A routed message may precede the signed history copy. A discarded one has a row."""
+        from . import agent_observation_turn as attention
+        actor=self.grant._agent
+        pins={item["id"]:item["body_stamp"] for item in attention.open_ids(db,actor,list(keys))
+              if not item["body"].get("withheld") and not attention.stale(item["body"])}
+        seat=[self.grant._record[k] for k in ("workspace","reference","member")]
+        for ident,event in keys.items():
+            if ident not in pins and not attention._row(db,actor,dict(
+                    scope=seat,source="studio_chat",source_id=event)):
+                pins[ident]=None
+        return pins
+
     def _renderer_context(self,_query,ids):
         from .agent_studio_turn import read_current
         context,sources,ambient,shared=self.renderer_context or ("",set(),{}, {})
@@ -1312,6 +1329,14 @@ class _Relay:
                 _require(self._current() and self._can_deliver())
                 return "",set()
             return "",set(),admit_empty
+        # The provider's tool IDs are strings. The visit's event numbers
+        # name messages still waiting for their first reasoning request.
+        events={self._chat_source(key):key for key in ids if type(key) is int}
+        ids=ids.difference(events.values())
+        direct={}
+        if events:
+            with self.grant._agent.store() as db:
+                direct=self._pending_chat(db,events)
         recall=self.recall_results.copy()
         native=ids-recall.keys()
         # Identical ordered pages and exact source/body pins share checks
@@ -1321,6 +1346,8 @@ class _Relay:
             entry=recall[call]
             groups.setdefault(agent_store.encode(entry), (entry,set()))[1].add(call)
         required=[shared if context else {},*(entry[2] for entry,_ in groups.values())]
+        if direct:
+            required.append({key:pin for key,pin in direct.items() if pin is not None})
         records=self.native.selected_results(native) if self.native and native else {}
         visible,valid=({},set())
         if (self.native and native) or any(required) or (self.grant.context=="meet" and (context or groups)):
@@ -1332,6 +1359,10 @@ class _Relay:
             # complete; no provider or workspace I/O occurs in this read.
             with self.grant._agent.store() as db:
                 allowed=set()
+                if direct:
+                    now=self._pending_chat(db,events)
+                    allowed.update(events[key] for key,stamp in direct.items() & now.items()
+                                   if stamp is None or visible.get(key)==stamp)
                 for (page,pins,shared_pins,_),calls in groups.values():
                     current=self.grant.recall_current(page,pins,
                          {key:stamp for key,stamp in shared_pins.items() if visible.get(key)==stamp},db=db)
@@ -1495,8 +1526,11 @@ class _Relay:
     async def _local_current(self):
         if not await asyncio.to_thread(self._current):
             return False
-        if self.recalled or self.context_seen:
-            sources=self.recall_sources | {ident.partition(":")[0] for ident in self.context_seen}
+        # Direct visit inputs have their own call authority. Only actual
+        # memory exposure requires continuing personal-memory access.
+        sources=self.recall_sources | {key.partition(":")[0] for key in self.context_seen
+                                       if key not in self._chat_inputs}
+        if self.recalled or sources:
             if not await asyncio.to_thread(self._current,self.grant.context_access,sources):
                 # This native provider run cannot forget previously exposed
                 # input after its authority is withdrawn.
@@ -1643,9 +1677,10 @@ class _Relay:
         # This does not acknowledge a source until actual provider dispatch.
         reused=self._context_read is not None
         if not reused:
-            seen=agent_call_memory.ContextPins({} if renderer else self.context_seen)
+            seen=agent_call_memory.ContextPins(self.context_seen)
             seen.presented=frozenset(self._chat_inputs)
-            seen.resuming=not renderer and tail is not None
+            if not renderer and tail is not None:
+                seen.resuming=tail[1]
             self._context_read=(asyncio.create_task(self._signed(
                 self.grant.live_context,"",seen)),seen)
         task,seen=self._context_read
@@ -1659,41 +1694,48 @@ class _Relay:
         if not self._can_deliver() or not await asyncio.to_thread(self._current) or not self._can_deliver():
             self._context_read=None
             return
+        if not seen.presented<=self._chat_inputs:
+            self._context_read=None
+            return
+        # Carry the rotated order of inputs already presented, even when
+        # this read produced no new text. A direct frame has no body stamp.
+        # A prepared renderer window itself is never a presented input.
         if renderer:
+            self.context_seen={key:seen[key] for key in seen if key in seen.presented}
             self.renderer_context=seen.renderer_view(context,self._chat_inputs)
             if not getattr(self.live,"private_input_context",None):
                 self.live.private_input_context=self.current_renderer_context
             self._context_read=None
             return
+        self.context_seen={key:self.context_seen.get(key) for key in seen
+                           if key in self.context_seen or key in seen.presented}
         if (self._chat_inputs-seen.presented).intersection(seen):
             self._context_read=None
             return
-        # Keep the independently rechecked key order even when there was
-        # no new provider input. Never commit changed stamps before sending.
-        self.context_seen={ident:self.context_seen[ident] for ident in seen if ident in self.context_seen}
         # New observations or withdrawals take precedence. Only an uninterrupted
         # call can continue an unattempted suffix on the next ordinary wake.
         sources={ident.partition(":")[0] for ident in seen}
         resume=None
         if context:
-            raw=context.encode()
+            parts=tuple(seen.native_parts(context))
             pins={ident:stamp for ident,stamp in seen.items()
                   if stamp!="withdrawn" and self.context_seen.get(ident)!=stamp}
         else:
             self._context_read=None
             if tail is None or seen.incomplete:
                 return
-            raw,pins,original=tail
-            if not original<=sources or not pins.items()<=seen.items():
+            parts,pins,original=tail
+            pending={key for _,updates in parts for key in updates}
+            sources.update(key.partition(":")[0] for key in pending)
+            if not original<=sources or any(seen.get(k)!=stamp for k,stamp in pins.items() if k not in pending):
                 return
             resume=agent_call_memory.ContextPins(pins)
             resume.recent=seen.recent
         shared={ident:stamp for ident,stamp in pins.items()
                 if ident.partition(":")[0] in ("studio_chat","studio_callbacks")}
-        attempted=not context
         def current():
             return self._current() and (resume is None or self.grant.context_access(sources,pins=resume))
-        while raw:
+        for index,(part,updates) in enumerate(parts):
             if not self._can_deliver() or not await asyncio.to_thread(self.grant.context_access,sources,pins=pins):
                 self._context_read=None
                 return
@@ -1705,13 +1747,12 @@ class _Relay:
                 if not fresh or not self._can_deliver():
                     self._context_read=None
                     # One chance to obtain a missing proof, never to repeat a send.
-                    if (fresh is None and attempted and context and self._can_deliver()
+                    if (fresh is None and index and context and self._can_deliver()
                             and await asyncio.to_thread(self._current)
                             and await asyncio.to_thread(self.grant.context_access,sources,pins=pins)
                             and self._can_deliver()):
-                        self._context_tail=raw,pins,sources
+                        self._context_tail=parts[index:],pins,sources
                     return
-            part=raw[:client_live.HINT_BYTES].decode(errors="ignore")
             # An executor result can wait behind a withdrawal. Reopen only
             # local evidence at dispatch, without holding a read over send.
             if (not self._can_deliver() or not await asyncio.to_thread(current)
@@ -1720,18 +1761,19 @@ class _Relay:
                     or not self._can_deliver()):
                 self._context_read=None
                 return
-            if not attempted:
-                if (self._chat_inputs-seen.presented).intersection(pins):
-                    self._context_read=None
-                    return
-                # Commit only at the first actual attempt (even if a later
-                # fragment is withheld). Never replay an ambiguous append.
-                self._context_read=None
-                self.context_seen.update(seen)
-                attempted=True
-            await self.live.send(dict(type="session.thinking.append",delegation_id=None,
-                event_id="hint-"+secrets.token_hex(16),content=part))
-            raw=raw[len(part.encode()):]
+            self._context_read=None
+            if self._chat_inputs.intersection(pins):
+                return
+            # Ambiguous sends cannot replay an attempted record. A later
+            # body that never reached a frame stays eligible on the next read.
+            previous={key:self.context_seen[key] for key in updates if key in self.context_seen}
+            self.context_seen.update(updates)
+            if await self.live.send(dict(type="session.thinking.append",delegation_id=None,
+                    event_id="hint-"+secrets.token_hex(16),content=part)) is False:
+                for key in updates:
+                    self.context_seen.pop(key,None)
+                self.context_seen.update(previous)
+                return
 
     async def pump(self,receive):
         # The room transports audio. Only the worker's own reasoning

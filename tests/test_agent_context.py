@@ -36,7 +36,7 @@ class AgentContextTests(TestCase):
         self.assertIs(rows[3],group)
         self.assertTrue(omitted)
         self.rows.assert_called_once_with(self.db,self.agent,self.sources,limit=10,per_source=True,
-                                          speech_only=False,exclude_ticket="ongoing")
+                                          exclude_ticket="ongoing")
 
     def test_exact_exclusions_and_hidden_rows_do_not_displace_valid_records(self):
         meet=observation(4,None,source="meet_calls",reply_allowed=True,reply_purpose="mail")
@@ -54,7 +54,7 @@ class AgentContextTests(TestCase):
         self.assertTrue(meet["body"]["reply_allowed"])
 
     def test_bounded_text_window_is_chronological_and_pinned_only_to_included_rows(self):
-        meet=observation(1,None,source="meet_calls")
+        meet=observation(1,None,source="meet_calls",role="context",direction="context",audience="meeting")
         group=observation(2,"group:3")
         self.rows.return_value=[meet,group,*[observation(i,text="é"*600) for i in range(3,9)]]
         with patch.object(agent_call_memory,"natural_authority",return_value=(1,self.sources)), \
@@ -64,7 +64,7 @@ class AgentContextTests(TestCase):
         self.assertLessEqual(len(encode(records).encode()),3600)
         self.assertEqual([r["at"] for r in records],[1,2,7,8])
         self.assertEqual(pins,{r["id"]:("pin",r["id"]) for r in records})
-        self.assertTrue(self.rows.call_args.kwargs["speech_only"])
+        self.assertEqual(records[0],meet["body"])
 
     def test_text_prompt_omission_hint_only_for_a_partial_window(self):
         frame=agent_memory.Context(revision=1,scope="personal",profile="",source="received",draft_context=True)

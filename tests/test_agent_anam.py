@@ -347,7 +347,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(sends,["Larch initial "])
                     await self.session.client._handle_talk_stream_interrupted(talk.correlation_id)
                     self.assertEqual(sends,["Larch initial "])
-                    self.assertNotIn("Larch initial",str(self.live.history))
+                    self.assertEqual(self.history_drafts(), [client_live.voice_draft("Larch initial")] * (i + 1))
                     invoke.assert_awaited_once()
 
     async def test_camera_start_and_stop_use_approved_call_result(self):
@@ -836,7 +836,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Check the native catalog.",str(self.requests[2]["input"]))
         self.assertEqual(checked,[{"t0"},{"t0"}])
 
-    async def _direct_after_cache(self,discard):
+    async def _direct_after_cache(self,discard=False,*,denial=None,refresh=False,route_both=False):
         from tests.test_live_context_private import Context, accounts
         from studio import agent_live, agent_messages, agent_observation_turn as attention, cloud_live_chat
         from unittest.mock import AsyncMock
@@ -863,15 +863,39 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
             self.assertIn(text,relay.renderer_context[0])
         direct=dict(type="session.thinking.append",delegation_id=None,
                     content=cloud_live_chat._parts(first,"",owner=True)[0],event_id=f"chat-{event}-end-"+"a"*32)
+        frames=[direct]
+        if route_both:
+            frames.append(dict(direct,event_id=f"chat-{sibling}-end-"+"b"*32,
+                               content=cloud_live_chat._parts(other,"",owner=True)[0]))
         with self.assertRaises(StopAsyncIteration):
-            await relay.incoming(AsyncMock(side_effect=[direct,StopAsyncIteration()]))
+            await relay.incoming(AsyncMock(side_effect=[*frames,StopAsyncIteration()]))
         if discard:
             f.agent.consume_observations([items[sibling]["id"]],retain=False)
+        ident=items[event]["id"]
+        if denial=="discard":
+            f.agent.consume_observations([ident],retain=False)
+        if denial=="corrected":
+            f.f.act("message",member_id=f.f.actor,body="Use the new schedule.",supersedes=event)
+            agent_messages.catch_up(f.agent,f.f.team.exchange)
+        if denial in ("signed","race"):
+            def proof(pins,native):
+                visible,current=f.grant.source_snapshot(pins,native)
+                if denial=="signed":
+                    visible.pop(ident,None)
+                else:
+                    f.agent.consume_observations([ident],retain=False)
+                return visible,current
+            self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=proof))
+        if refresh:
+            await relay.refresh_context()
         self.assertFalse(self.requests)
         await self.hear("Any updates?")
         await until(lambda:len(self.requests)==1 and self.live.reply.done())
-        self.assertEqual(str(self.requests[0]).count(first),1)
+        self.assertEqual(str(self.requests[0]).count(first),int(not denial))
         self.assertEqual(str(self.requests[0]).count(other),int(not discard))
+        self.assertNotIn("_chat_event",str(self.requests[0]))
+        if denial:
+            return
         updated="The Aspen panel begins at seven."
         f.f.act("message",member_id=f.f.actor,body=updated,supersedes=event)
         await relay.refresh_context()
@@ -879,6 +903,27 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await until(lambda:len(self.requests)==2 and self.live.reply.done())
         self.assertEqual(str(self.requests[1]).count(updated),1)
         self.assertIn("corrected or withdrawn",self.requests[1]["instructions"])
+
+    async def test_direct_discard_before_first_prompt(self):
+        await self._direct_after_cache(denial="discard")
+
+    async def test_direct_discard_before_refreshed_first_prompt(self):
+        await self._direct_after_cache(denial="discard",refresh=True)
+
+    async def test_direct_deny_before_first_prompt(self):
+        await self._direct_after_cache(denial="signed")
+
+    async def test_direct_deny_before_refreshed_first_prompt(self):
+        await self._direct_after_cache(denial="signed",refresh=True)
+
+    async def test_direct_signed_denial_keeps_other_routed_message(self):
+        await self._direct_after_cache(denial="signed",route_both=True)
+
+    async def test_direct_correction_before_first_prompt(self):
+        await self._direct_after_cache(denial="corrected",route_both=True)
+
+    async def test_direct_discard_after_first_proof(self):
+        await self._direct_after_cache(denial="race")
 
     async def test_direct_after_cache_keeps_both_messages_once(self):
         await self._direct_after_cache(False)
@@ -1162,7 +1207,13 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.wait_for("session.output_draft.delta")).delta, "All done")
         self.assertIsNone(self.live.playback)
 
-    async def test_cut_off_speech_stays_out_of_the_next_request_in_either_event_order(self):
+    def history_drafts(self):
+        return [r["content"] for group in self.live.history for r in group if r.get("role") == "assistant"]
+
+    def request_drafts(self):
+        return [r["content"] for r in self.requests[-1]["input"] if r.get("role") == "assistant"]
+
+    async def test_cut_off_speech_is_a_draft_in_the_next_request_in_either_event_order(self):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
         self.enterContext(patch.object(self.live.far, "active", side_effect=any))
         await self.start()
@@ -1198,8 +1249,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                         captions.append(event.delta)
                 expected = [text] if order == "stale" else []
                 self.assertEqual(captions, expected)
-                self.assertEqual([r["content"] for r in self.requests[-1]["input"]
-                                  if r.get("role") == "assistant"], [client_live.voice_draft(v) for v in expected])
+                self.assertEqual(self.request_drafts(), [client_live.voice_draft(f"Reply {n}") for n in range(i + 1)])
 
     async def test_missing_packets_and_timestamp_jumps_are_not_silence(self):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
@@ -1220,7 +1270,7 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         await until(self.session.sound.empty)
         await self.hear("Please stop.", "second")
         await self.wait_for("response.event")
-        self.assertFalse(any(row.get("role") == "assistant" for row in self.requests[-1]["input"]))
+        self.assertEqual(self.request_drafts(), [client_live.voice_draft("In progress.")])
 
     async def test_unsettled_speech_cannot_be_confirmed_by_the_next_request(self):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
@@ -1246,10 +1296,11 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.media_recv()).type, agent_call_memory.INPUT_COMPLETE)
                 await self.wait_for("response.event")
                 await self.session.client._handle_talk_stream_interrupted(key)
-                self.assertNotIn("Partly played.", str(self.live.history))
-                self.assertFalse(any(r.get("role") == "assistant" for r in self.requests[-1]["input"]))
+                expected = [client_live.voice_draft("Partly played.")] * (i + 1)
+                self.assertEqual(self.history_drafts(), expected)
+                self.assertEqual(self.request_drafts(), expected)
 
-    async def test_caller_and_media_must_both_settle_before_the_next_request(self):
+    async def test_draft_survives_interruption_but_next_request_waits_for_the_caller(self):
         self.enterContext(patch.object(agent_anam, "pcm", lambda track: track))
         self.enterContext(patch.object(self.live.far, "active", side_effect=any))
         await self.start()
@@ -1264,11 +1315,12 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                 await self.wait_for("session.output_audio.delta")
                 await self.session.words(f"possible-{i}", "Interrupted.", role="persona", utterance_id=key)
                 await self.session.data("userSpeechStarted")
+                expected = [client_live.voice_draft("Interrupted.")] * (i + 1)
                 if order in ("awaiting recognition", "unplayed tail"):
                     await self.session.data("userSpeechEnded")
                     await asyncio.sleep(.5)
                     self.assertTrue(await self.media_empty())
-                    self.assertNotIn("Interrupted.", str(self.live.history))
+                    self.assertEqual(self.history_drafts(), expected)
                     if order == "unplayed tail":
                         self.session.sound.put_nowait((b"y"*960, i+.02))
                         await until(self.session.sound.empty)
@@ -1295,8 +1347,8 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
                     await self.session.words(f"correction-{i}", "Stop.")
                 self.assertEqual((await self.media_recv()).type, agent_call_memory.INPUT_COMPLETE)
                 await self.wait_for("response.event")
-                self.assertFalse(any(r.get("role") == "assistant" for r in self.requests[-1]["input"]))
-                self.assertNotIn("Interrupted.", str(self.live.history))
+                self.assertEqual(self.request_drafts(), expected)
+                self.assertEqual(self.history_drafts(), expected)
 
     async def test_wrong_binding_does_not_contact_either_provider(self):
         config=profile()

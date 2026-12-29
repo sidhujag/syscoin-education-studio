@@ -187,7 +187,7 @@ def _shared_source(source, *, recent=False):
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
-def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None,count_only=False,exists_only=False):
+def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exclude_ticket=None,count_only=False,exists_only=False):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
@@ -202,7 +202,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         rows=calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
-                            recent=recent,retained_only=pending is False,speech_only=speech_only,
+                            recent=recent,retained_only=pending is False,
                             exclude_ticket=exclude_ticket,all_pending=True,count_only=count_only,exists_only=exists_only)
         if count_only or exists_only:
             yield rows
@@ -327,12 +327,12 @@ def _source_items(db,agent,binding,source,**options):
         yield dict(_item(actual,binding,key,original,observed),pending=is_pending)
 
 
-def _items(db,agent,config,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None):
+def _items(db,agent,config,*,pending=True,exact=None,recent=None,exclude_ticket=None):
     for source in sources(config):
         if not (binding:=_source_scope(db,agent,source)):
             continue
         yield from _source_items(db,agent,binding,source,pending=pending,exact=exact,recent=recent,
-                                 speech_only=speech_only,exclude_ticket=exclude_ticket)
+                                 exclude_ticket=exclude_ticket)
 
 
 def _pending_sources(db,agent,config):
@@ -621,13 +621,13 @@ def _dispose(db,agent,item,retain,*,discard_retained=False):
             (*item["scope"],event))
 
 
-def iter_observations(db,agent,approved,*,retained=None,recent=None,speech_only=False,exclude_ticket=None):
+def iter_observations(db,agent,approved,*,retained=None,recent=None,exclude_ticket=None):
     """One current-source iterator; do not silently cap old searchable history."""
     return _items(db,agent,dict(observation_sources=list(approved)),
-                  pending=None if retained is None else not retained,recent=recent,speech_only=speech_only,exclude_ticket=exclude_ticket)
+                  pending=None if retained is None else not retained,recent=recent,exclude_ticket=exclude_ticket)
 
 
-def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only=False,exclude_ticket=None,literal=True,
+def observations(db,agent,approved,query="",limit=20,retained=None,*,exclude_ticket=None,literal=True,
                  per_source=False):
     """Generic source-labelled local recall. No provider, network or shared projection.
 
@@ -656,7 +656,7 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
         text=" ".join([*(str(body.get(k,"")) for k in ("title","name","text","claimed_sender")),
                        *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
         return client_terms._match_score(text,terms,identifiers,soft)
-    items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,speech_only=speech_only,exclude_ticket=exclude_ticket)
+    items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,exclude_ticket=exclude_ticket)
     if not terms:
         return list(items) if per_source else nlargest(limit,items,key=_chronological)
     scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))

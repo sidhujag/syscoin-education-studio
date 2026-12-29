@@ -579,6 +579,8 @@ class Board:
             raise ValueError("Choose a supported action.")
         state = "closed" if action=="close" else "withdrawn"
         reason = store.clean(request.get("reason",""),300,"reason",optional=True)
+        if target["kind"]=="contribution" and state_before=="active" and entry not in self._drafts:
+            org_peer_tasks.publication_event(db,entry,now,"withdraw")
         db.execute("UPDATE org_peer_entries SET state=%s,reason=%s,changed=%s WHERE id=%s",
                    (state,reason,now,entry))
         db.execute("DELETE FROM org_peer_claims WHERE entry=%s",(entry,))

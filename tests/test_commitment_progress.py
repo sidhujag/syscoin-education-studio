@@ -101,6 +101,147 @@ class Progress(TestCase):
             self.assertFalse(previous["task"]["offers"])
             self.assertFalse(previous["task"]["commitments"])
 
+    def test_revising_an_earlier_output_keeps_only_the_current_commitment_report(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        accepted=self.act(self.bob,"accept")
+        progress=report(requested=True)
+        saved=self.update(self.bob,progress)
+        first=self.post(self.bob,fixture.recipe(self.key))
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Check the dependencies."))
+        revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=first),body="Check the revised build."))
+        current=self.worker(self.bob)
+        self.assertEqual((current["accepted_id"],current["output"]),(accepted["id"],revised))
+        self.assertEqual(current["progress"],progress)
+        self.assertEqual(current["progress_source"]["id"],saved["id"])
+
+        # Replacing another output after a fresh acceptance cannot revive the old report.
+        self.bob.withdraw(revised,grant=self.bob.sync()["grant"],operation="withdraw-revision")
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.post(self.bob,dict(fixture.recipe(self.key,replaces=second),body="Check new dependencies."))
+        current=self.worker(self.bob)
+        self.assertEqual(current["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress_source",current)
+
+    def test_interleaved_revisions_keep_the_newer_report(self):
+        self._revise_both(approve=False)
+
+    def test_withdraw_older_sibling_after_approved_replacement(self):
+        self._withdraw_sibling(before=False)
+
+    def test_withdraw_current_output_before_replacing_older_sibling(self):
+        self._withdraw_sibling(before=True)
+
+    def _withdraw_sibling(self, *, before):
+        # Same clock and final publication states. Only the order tells us
+        # whether the withdrawal ended the assignment or retired an old file.
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        accepted=self.act(self.bob,"accept")
+        saved=self.update(self.bob,report())
+        first=self.post(self.bob,fixture.recipe(self.key))
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Check dependencies."))
+        def withdraw():
+            self.bob.withdraw(second,grant=self.bob.sync()["grant"],operation="withdraw-sibling")
+        if before:
+            withdraw()
+            self.assertFalse(self.view(self.ada)["commitments"])
+        revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=first),body="Revised sample."))
+        reviewed=self.act(self.ada,"approve",self.bob)
+        if not before:
+            withdraw()
+        self.bob=Client(Agent(self.bob.agent.path),self.p.exchange)
+        item=self.worker(self.bob)
+        self.assertEqual((item["state"],item["output"],item["review_id"]),("approved",revised,reviewed["id"]))
+        self.assertEqual(item.get("accepted_id"),None if before else accepted["id"])
+        for viewer in (self.bob,self.ada,self.aster):
+            current=next(c for c in self.view(viewer)["commitments"] if c["member"]==item["member"])
+            self.assertEqual(current["progress"],tasks.unknown_progress() if before else report())
+            self.assertEqual(current.get("progress_source"),None if before else dict(id=saved["id"],at=self.p.now))
+        self.assertEqual([e["step"] for e in self.history(self.bob)["events"]],["approve","update","accept","offer"])
+
+    def test_approved_output_then_revision_of_an_earlier_output(self):
+        self._revise_both(approve=True)
+
+    def test_revise_approved_output_before_the_earlier_output(self):
+        self._revise_both(approve=True,newest_first=True)
+
+    def test_reconcile_lost_revision_after_approval(self):
+        self._revise_both(approve=True,lose_first=True)
+
+    def _revise_both(self, *, approve, newest_first=False, lose_first=False):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.update(self.bob,report())
+        first=self.post(self.bob,fixture.recipe(self.key))
+        self.act(self.ada,"changes",self.bob,body="Check the deployment instructions.")
+        latest=report(next_action="Validate deployment.")
+        saved=self.update(self.bob,latest)
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Test deployment."))
+        if approve:
+            self.act(self.ada,"approve",self.bob)
+        for original in ((second,first) if newest_first else (first,second)):
+            item=dict(fixture.recipe(self.key,replaces=original),body="Confirmed.")
+            if lose_first:
+                def lost(packet):
+                    reply=self.p.exchange(packet)
+                    if packet["data"]["action"]=="publish":
+                        raise TimeoutError
+                    return reply
+                args=dict(grant=self.bob.sync()["grant"],operation="revise-output")
+                with self.assertRaises(TimeoutError):
+                    Client(Agent(self.bob.agent.path),lost).publish(item,**args)
+                self.bob=Client(Agent(self.bob.agent.path),self.p.exchange)
+                receipt=self.bob.reconcile(args["operation"])
+                self.assertEqual(self.bob.publish(item,**args),receipt)
+                revised=receipt["id"]
+                lose_first=False
+            else:
+                revised=self.post(self.bob,item)
+            current=self.worker(self.bob)
+            self.assertEqual((current["output"],current["progress"]),(revised,latest))
+            self.assertEqual(current["progress_source"]["id"],saved["id"])
+            self.assertNotIn("review_id",current)
+
+    def test_replacing_a_current_contribution_keeps_the_accepted_report(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        first=report(requested=True)
+        saved=self.update(self.bob,first)
+        member=self.bob.sync()["actor"]
+        def commitment(viewer):
+            return next(c for c in self.view(viewer)["commitments"] if c["member"]==member)
+        def check(output):
+            for viewer in (self.bob,self.ada,self.aster):
+                item=commitment(viewer)
+                self.assertEqual((item["state"],item["output"]),("submitted",output))
+                self.assertEqual(item["progress"],first)
+                self.assertEqual(item["progress_source"],dict(id=saved["id"],at=at))
+                self.assertNotIn("review_id",item)
+        at=self.p.now
+        original=self.post(self.bob,fixture.recipe(self.key))
+        check(original)
+        self.act(self.ada,"approve",self.bob)
+        self.p.now+=1
+        replacement=self.post(self.bob,fixture.recipe(self.key,replaces=original)|dict(body="Revised sample."))
+        check(replacement)
+        self.p.now+=1
+        newest=self.post(self.bob,fixture.recipe(self.key,replaces=replacement)|dict(body="Second revision."))
+        check(newest)
+        # A colleague cannot reuse the original contributor's replacement.
+        with self.assertRaises(ValueError):
+            self.post(self.ada,fixture.recipe(self.key,replaces=newest))
+        self.bob.withdraw(newest,grant=self.bob.sync()["grant"],operation="retire-commitment")
+        for viewer in (self.bob,self.ada,self.aster):
+            self.assertFalse(any(c["member"]==member for c in self.view(viewer)["commitments"]))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.assertEqual(self.worker(self.bob)["progress"],tasks.unknown_progress())
+        self.assertNotIn("progress_source",self.worker(self.bob))
+
     def test_only_new_explicit_help_consumes_manager_notice(self):
         self.close_public()
         self.key=self.post(self.bob,fixture.need(audience="team"))

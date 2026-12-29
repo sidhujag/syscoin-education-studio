@@ -1525,6 +1525,10 @@ class _Relay:
             await asyncio.gather(*tasks,return_exceptions=True)
 
     async def prime_context(self):
+        # Private media primes before entering pump. Keep that task, even
+        # after admission times out, for the first refresh or teardown to join.
+        if self._opening_context is not None:
+            return
         # Admission is bounded, not the already-started append. A timeout
         # must not strand an unattempted tail behind committed source pins.
         if getattr(self.grant,"media",None):

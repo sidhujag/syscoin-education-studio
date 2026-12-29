@@ -18099,6 +18099,31 @@ for(const width of [320,1280])test("Shared work · a pause in another tab retire
   assert.equal(posts.length,1);
 });
 
+for(const width of [320,1180])test("Shared goal overview · keyboard reads long saved direction and retires focus stop at "+width,async t=>{
+ const suffix=" Confirm the final distinct evidence.",goal=("Review each retained result before proceeding. ".repeat(40)).slice(0,1200-suffix.length)+suffix;
+ const access={...accessView,enabled:true,explicit:true,goal};
+ const {p,posts,team,config}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ const reader=p.locator("#shared-overview"),edit=p.locator("#jump-goal");
+ await p.setViewportSize({width,height:440});
+ await reader.evaluate(e=>e.style.fontSize="2rem");
+ await reader.waitFor();assert.equal(await reader.textContent(),goal);
+ const overflow=()=>reader.evaluate(e=>e.scrollHeight>e.clientHeight+1);
+ assert.ok(await overflow());
+ assert.equal(await reader.getAttribute("role"),"region");assert.equal(await reader.getAttribute("aria-label"),"Shared work overview");
+ assert.equal(await reader.getAttribute("tabindex"),"0");
+ await edit.focus();await nextAction(p,true);assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ await reader.press("End",{delay:100});await p.waitForFunction(()=>{const e=document.getElementById("shared-overview");return e.scrollHeight-e.clientHeight-e.scrollTop<=2;});
+ assert.deepEqual(posts,[]);
+ // A background update can shorten the text while its reader owns focus.
+ commitAccess(team,{enabled:true,goal:"Review the next result."});config.shared_work=team.access;
+ await p.clock.fastForward(5100);await p.waitForFunction(()=>document.getElementById("shared-overview").textContent==="Review the next result.");
+ assert.equal(await overflow(),false);assert.ok(await reader.evaluate(e=>e===document.activeElement));
+ assert.equal(await reader.getAttribute("tabindex"),"-1");
+ await nextAction(p);assert.ok(await edit.evaluate(e=>e===document.activeElement));
+ assert.equal(await reader.getAttribute("tabindex"),null);assert.equal(await reader.getAttribute("role"),"paragraph");
+ assert.deepEqual(posts,[]);
+});
+
 // The current shared goal limit is Unicode code points, not UTF-16 units.
 // Real insertion must not change a valid draft or its exact saved direction.
 for(const width of [320,1180])for(const mode of ["unicode","padded Unicode","ASCII","overlimit Unicode","overlimit ASCII"])test("Shared goal authoring exact characters · "+mode+" at "+width,async t=>{

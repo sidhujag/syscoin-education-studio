@@ -1,13 +1,4 @@
 /*
-# Retain only the Git inputs needed to pack the pinned commit during the build.
-!/.git
-/.git/*
-!/.git/HEAD
-!/.git/packed-refs
-!/.git/objects
-!/.git/objects/**
-!/.git/refs
-!/.git/refs/**
 !/LICENSE
 !/.python-version
 !/.dockerignore

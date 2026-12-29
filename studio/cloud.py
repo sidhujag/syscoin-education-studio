@@ -89,7 +89,7 @@ class Service:
             org_deployment=config.deployment,org_parallelism=config.workers,
             org_shutdown=threading.Event(),
             org_server_capacity=self.server_capacity)
-        from . import cloud_services, cloud_snapshot, org_private_records
+        from . import cloud_services, org_private_records
         namespace=self.swarm.db_path.record_namespace
         inventory,hosted=cloud_vault.record_keys(config.encryption,namespace)
         self.private_records=org_private_records.Records(inventory,namespace=namespace,
@@ -101,7 +101,6 @@ class Service:
             self.swarm.org_calendar=self.calendar_reader.member
         self.swarm.org_private_records=self.private_records
         self.swarm.org_setup_status=self.setup_status
-        self.swarm.org_deployment_source=lambda repo,folder:cloud_snapshot.unpack(self,repo,folder)
         self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
         from . import cloud_people
         self.identity.participant = cloud_people.resolve(self.swarm.db_path)

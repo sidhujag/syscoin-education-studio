@@ -4045,11 +4045,9 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     held.resolve();
     await button(panel,label(failed?initial:!initial)).waitFor();
     if(failed){
-      await live.filter({hasText:"Couldn’t save. See below."}).waitFor();
-      const detail=panel.locator(".ap-setting-detail").filter({hasText:missing?/connection/:refusal});
+      const detail=live.getByRole("region",{name:"Save error"}).filter({hasText:missing?/connection/:refusal});
       await detail.waitFor();
-      assert.ok(await detail.evaluate(el=>el.previousElementSibling.dataset.returnKey==="disable"));
-      assert.equal(await live.getAttribute("aria-description"),await detail.locator("span").textContent());
+      assert.ok(await detail.evaluate(el=>el.tabIndex===0&&el.scrollHeight>el.clientHeight));
     }else await live.filter({hasText:status(!initial)}).waitFor();
     await paint();
     if(result==="lost reply"||missing)assert.ok(lookups()>0,"The lost reply required a matching read");
@@ -4143,6 +4141,122 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
   }
   assert.deepEqual(saves,expected);
   assert.deepEqual(writes,[]);assert.ok(requests.slice(before).every(d=>["catalog","shared"].includes(d.action)));
+});
+
+for(const [width,height,scale] of [[360,600,2],[360,240,2],[390,844,1]])
+for(const result of ["saved","refused"])
+test("App settings · Follow settles during Run privately press · "+width+"×"+height+" · "+result,async t=>{
+  const {p,dm,pick,app,requests,writes}=await mount(t,{width,height});
+  app.preference_stamp="reviewed";
+  await dm();await pick();
+  const panel=p.locator(".apps-host"),pane=panel.locator(".ap-scroll"),run=button(panel,"Run privately");
+  await panel.locator(".ap-settings summary").press("Enter");
+  await panel.locator(".ap-form input").first().fill("245");
+  const saves=[],held=Promise.withResolvers(),refusal="You can’t follow this app until the provider restores access. Please try again later.";
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);await held.promise;
+    if(result==="refused")return route.fulfill({status:403,json:{error:refusal}});
+    app.subscribed=body.subscribed;
+    return route.fulfill({json:{item:app}});
+  });
+  await button(panel,"Follow updates").press("Enter");
+  await panel.locator(".ap-follow + [role=status]").filter({hasText:/Saving/}).waitFor();
+  if(scale>1)await enlargeComposerText(p,scale,".apps-host .ap-settings");
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  await paint();
+  const box=await pane.boundingBox(),start=await run.boundingBox();
+  const travel=Math.round(start.y+start.height/2-box.y-box.height/2);
+  if(travel>0&&await pane.evaluate(el=>el.scrollTop+el.clientHeight<el.scrollHeight)){
+    await p.mouse.move(box.x+22,box.y+box.height/2);
+    await pane.evaluate(el=>el.addEventListener("scrollend",()=>window.runScrollDone=true,{once:true}));
+    await p.mouse.wheel(0,travel+60);await p.waitForFunction(()=>window.runScrollDone);await paint();
+  }
+  // Release at the original coordinates, even if the message above the form grows.
+  const point=await run.evaluate(el=>{
+    const b=el.getBoundingClientRect(),view=document.querySelector(".apps-host .ap-scroll").getBoundingClientRect();
+    const x=b.x+b.width/2,y=b.y+b.height/2;
+    window.runPress=[];
+    for(const type of ["pointerdown","pointerup"])document.addEventListener(type,event=>{
+      window.runPress.push({type,at:[event.clientX,event.clientY],trusted:event.isTrusted,hit:el.contains(event.target)});
+    },{capture:true,once:true});
+    return {x,y,top:b.top,ready:!el.disabled&&el.contains(document.elementFromPoint(x,y))&&
+      b.top>=view.top&&b.bottom<=view.bottom&&b.left>=view.left&&b.right<=view.right};
+  });
+  assert.ok(point.ready);
+  const calls=()=>requests.filter(d=>d.action==="call").map(d=>[d.app,d.tool,d.arguments]);
+  await p.mouse.move(point.x,point.y);await p.mouse.down();await paint();
+  assert.equal(await run.evaluate(el=>el.getBoundingClientRect().top),point.top);
+  held.resolve();
+  if(result==="saved")await button(panel,"Unfollow updates").waitFor();
+  else await panel.getByText(refusal,{exact:true}).waitFor();
+  await paint();assert.deepEqual(calls(),[]);
+  await p.mouse.up();
+  const events=await p.evaluate(()=>window.runPress);
+  assert.deepEqual(events.map(e=>[e.type,e.trusted,e.hit]),[["pointerdown",true,true],["pointerup",true,true]]);
+  assert.deepEqual(events[0].at,events[1].at);
+  await panel.locator(".ap-answer").waitFor();
+  assert.deepEqual(saves,[{action:"preferences",app:app.id,revision:app.revision,preference_stamp:"reviewed",subscribed:true}]);
+  assert.deepEqual(calls(),[[app.id,"check",{build:"245"}]]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>["share","respond","vote"].includes(d.action)));
+});
+
+for(const [role,width,height] of [["owner",320,180],["participant",360,600]])
+for(const closed of [false,true])
+test("App settings · read the whole refusal and retry · "+role+(closed?" · reopened":""),async t=>{
+  const {p,dm,pick,app,requests,writes}=await mount(t,{role,width,height});
+  app.preference_stamp="reviewed";
+  if(role==="owner")await dm();
+  await pick(role==="owner"?"#send":".ph-main");
+  const panel=p.locator(".apps-host"),summary=panel.locator(".ap-settings summary");
+  const follow=button(panel,"Follow updates"),notice=panel.locator(".ap-follow + [role=status]");
+  const reason="You can’t follow this app until the provider restores access. Please try again later. Changes already saved won’t be lost.";
+  const held=Promise.withResolvers(),saves=[];
+  t.after(()=>held.resolve());
+  await p.route("**/api/studio?op=apps",async route=>{
+    const body=route.request().postDataJSON();
+    if(body.action!=="preferences")return route.fallback();
+    saves.push(body);
+    if(saves.length===1){
+      await held.promise;
+      return route.fulfill({status:403,json:{error:reason}});
+    }
+    app.subscribed=body.subscribed;
+    return route.fulfill({json:{item:app}});
+  });
+  await summary.press("Enter");await nextAction(p);
+  assert.ok(await follow.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await notice.filter({hasText:/Saving/}).waitFor();
+  await enlargeComposerText(p,2,".apps-host .ap-settings");
+  if(closed)await summary.press("Enter");
+  held.resolve();
+  const detail=notice.getByRole("region",{name:"Save error",includeHidden:true});
+  await detail.waitFor({state:"attached"});
+  if(closed){
+    assert.equal(await detail.isVisible(),false);
+    await summary.press("Enter");await nextAction(p);
+  }
+  await nextAction(p);
+  assert.ok(await detail.evaluate(el=>el===document.activeElement));
+  assert.equal(await detail.innerText(),reason);
+  await p.keyboard.press("End");
+  await p.waitForFunction(()=>{const el=document.activeElement;return el.scrollTop>0&&el.scrollTop+el.clientHeight>=el.scrollHeight-1;});
+  assert.ok(await detail.evaluate(el=>{
+    const r=document.createRange();r.selectNodeContents(el);
+    const last=Array.from(r.getClientRects()).at(-1);
+    const b=el.getBoundingClientRect(),port=el.closest(".ap-scroll").getBoundingClientRect();
+    return last.top>=Math.max(b.top,port.top)&&last.bottom<=Math.min(b.bottom,port.bottom);
+  }));
+  await nextAction(p);
+  assert.ok(await button(panel,"Disable app").evaluate(el=>el===document.activeElement));
+  await nextAction(p,true);await nextAction(p,true);
+  assert.ok(await follow.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await button(panel,"Unfollow updates").waitFor();
+  assert.equal(await detail.count(),0);
+  assert.equal(saves.length,2);assert.deepEqual(saves[1],saves[0]);
+  assert.deepEqual(writes,[]);assert.ok(!requests.some(d=>d.action==="call"));
 });
 
 for(const mode of ["touch","follow","scroll away","failed read","failed read after Tab"])

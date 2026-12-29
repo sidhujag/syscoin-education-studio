@@ -1144,27 +1144,23 @@ export function createApps(host){
     return !on?"No longer following.":app.native?
       "Following new changes privately.":"Following shared updates.";
   }
-  const saveFailed="Couldn’t save. See below.";
   function updateSettingNotice(note,text,{error=false}={}){
-    const visible=document.hasFocus()&&note===document.activeElement&&main.contains(note)&&elementPlacement(note)?.full;
+    const focused=note.contains(document.activeElement)&&main.contains(note);
+    const visible=focused&&document.hasFocus()&&elementPlacement(note)?.full;
     const value=note.querySelector(".ap-setting-value")||note;
-    const settings=value!==note&&note.closest(".ap-settings");
-    if(settings){
-      settings.querySelector(".ap-setting-detail")?.remove();
-      note.removeAttribute("aria-description");
+    if(focused&&note!==document.activeElement){
+      note.tabIndex=-1;
+      note.focus({preventScroll:true});
     }
-    // A service error has no length limit. When it needs more space,
-    // put the full reason after the actions so none of them move.
-    const room=error&&settings&&note.offsetHeight;
-    value.textContent=text;
-    if(room&&note.offsetHeight>room){
-      const detail=hint("");
-      detail.classList.add("ap-setting-detail");
-      detail.append(node("strong","",note.previousElementSibling.textContent+" · "),node("span","",text));
-      settings.append(detail);
-      note.ariaDescription=text;
-      value.textContent=saveFailed;
-    }
+    // An error may arrive while Settings is closed. Keep the complete
+    // reason in the same reserved row without measuring a hidden element.
+    if(error&&value!==note){
+      const detail=node("span","ap-setting-detail",text);
+      detail.setAttribute("role","region");
+      detail.setAttribute("aria-label","Save error");
+      detail.tabIndex=0;
+      value.replaceChildren(detail);
+    }else value.textContent=text;
     if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
   }
   function syncPreferences(app){
@@ -1179,8 +1175,8 @@ export function createApps(host){
       note.onkeydown=event=>{
         if(event.key!=="Tab"||!event.isTrusted)return;
         requestAnimationFrame(()=>{
-          if(!event.defaultPrevented&&note.isConnected&&note!==document.activeElement&&
-            !note.closest(".ap-settings")?.querySelector("button:active"))note.remove();
+          if(!event.defaultPrevented&&note.isConnected&&!note.contains(document.activeElement)&&
+            !main.querySelector(":active"))note.remove();
         });
       };
     }
@@ -1899,9 +1895,8 @@ export function createApps(host){
     const matches=()=>Object.keys(values).every(key=>app[key]===values[key]);
     const info=status(),saving="Saving…",slow="Still saving. Please wait…";
     const checking="Checking the current setting…",changed="This setting changed again.";
-    if("subscribed" in values)control.closest(".ap-settings").querySelector(".ap-setting-detail")?.remove();
     const value="subscribed" in values?settingSlot(info,[
-      saving,slow,checking,changed,saveFailed,followStatus(app,false),followStatus(app,true)
+      saving,slow,checking,changed,followStatus(app,false),followStatus(app,true)
     ],slow):info;
     progressInStatus(value,saving,slow);
     if(control.nextElementSibling?.getAttribute("role")==="status")control.nextElementSibling.remove();
@@ -1964,7 +1959,7 @@ export function createApps(host){
         // The previously reviewed grant no longer matches. Read the current
         // settings before a new deliberate choice, never resend this one.
         if(live(token)){
-          feedback(message(e));
+          updateSettingNotice(info,message(e),{error:true});
           if(view.kind==="app")view.preferenceRefusal={token,info};
         }
         try{

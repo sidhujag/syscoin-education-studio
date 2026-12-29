@@ -2364,6 +2364,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 /* With the keyboard up, keep the conversation and return path together.
    The usual tools open on demand without moving the draft. */
 #thread-context,#side-close .thread-back{display:none}
+/* The compact thread Back arrow follows the logical navigation edge. */
+#side-close:dir(rtl) .thread-back{transform:scaleX(-1);transform-origin:center;transform-box:view-box}
 .chat-options,#chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
 /* A second header would crowd out the reader beside a reply and its status. */

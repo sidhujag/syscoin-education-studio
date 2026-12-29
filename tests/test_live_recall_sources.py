@@ -303,9 +303,17 @@ class HistoricalRecall(TestCase):
         with patch.object(agent_models,"complete",side_effect=choose):
             goal=self.agent.goal("Review the prior local observation.",loop=dict(
                 route=self.route,effort="low",steps=2,budget_micros=5000))
-            result=self.agent.run(goal=goal)
+            first=self.agent.run(goal=goal,steps=1)
+            self.assertEqual((first["state"],first["remaining_steps"]),("ready",1),first)
+            result=self.agent.run(goal=goal,steps=1)
             self.assertEqual(result["state"],"completed",result)
-        self.assertEqual(prompts[-1]["local_history"],ordinary)
+        self.assertEqual(len(prompts),2)
+        # Ordinary reflection frames move the exact selected records into
+        # source-labelled reminders; the page metadata stays in local_history.
+        last=prompts[-1]
+        self.assertEqual(last["local_history"],{k:v for k,v in ordinary.items() if k!="items"})
+        history=[card["record"] for card in last["your_memory"]["reminders"] if card["kind"]=="history"]
+        self.assertEqual(history,ordinary["items"])
         self.signed.clear()
         self.assertEqual(self.recall(ids=[key,other]),ordinary)
         self.assertEqual(self.signed,[])  # No historical group re-fetch.

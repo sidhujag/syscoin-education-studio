@@ -2048,8 +2048,12 @@ def _remember(db, key, scope, draft, now):
         return
     topic, body = draft["topic"], draft["insight"]
     origins = encode(draft["origins"])
-    same = db.execute("""SELECT id FROM agent_insights WHERE scope=? AND topic=? AND insight=?
-        AND origins=?""", (scope, topic, body, origins)).fetchone()
+    # Independently learned conclusions can share normalized origins. Only
+    # the same parent set reinforces one derivation; keep its link order.
+    parent_set = set(parents)
+    same = next((row for row in db.execute("""SELECT id,parents FROM agent_insights
+        WHERE scope=? AND topic=? AND insight=? AND origins=?""", (scope, topic, body, origins))
+        if set(json.loads(row["parents"])) == parent_set), None)
     if same:
         db.execute("UPDATE agent_insights SET last_used=max(last_used,?) WHERE id=?", (now,same[0]))
         return

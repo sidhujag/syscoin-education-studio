@@ -64,3 +64,66 @@ class ReflectionDecay(TestCase):
             self.assertNotEqual(agent_recall.record_pin(db,"reflection:parent"),original)
             self.assertIsNotNone(agent_recall.exact_record(db,"reflection:child"))
         self.assertEqual(agent.forget_reflection("parent"),2)
+
+    def test_same_learned_conclusion_retains_distinct_parent_derivations(self):
+        agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Reader")
+        agent.memory(enabled=True)
+        note=agent.remember("Compiler calibration experiment.")
+        now=1800000000
+        with agent.store(write=True) as db:
+            direct=dict(notes={note:memory.digest(memory._seed(db,note))})
+            def learn(key, insight, origins, at=now):
+                memory._remember(db,key,"personal",dict(topic="Compiler",insight=insight,
+                    summary="",importance=2,origins=origins,parents=[]),at)
+            learn("parent-a","Calibration observation A.",direct)
+            learn("parent-b","Calibration observation B.",direct)
+            def derived(*keys):
+                links={"reflection:"+key:agent_recall.record_pin(db,"reflection:"+key) for key in keys}
+                self.assertTrue(all(links.values()))
+                return dict(local_records=links)
+            conclusion="Retain the validated calibration."
+            learn("child-a",conclusion,derived("parent-a"))
+            learn("child-b",conclusion,derived("parent-b"))
+            rows=list(db.execute("SELECT id,parents,origins FROM agent_insights WHERE insight=? ORDER BY id",(conclusion,)))
+            self.assertEqual([r["id"] for r in rows],["child-a","child-b"])
+            self.assertEqual(rows[0]["origins"],rows[1]["origins"])
+            self.assertEqual([r["parents"] for r in rows],['["parent-a"]','["parent-b"]'])
+            self.assertEqual(agent_recall.exact_record(db,"reflection:child-b")["links"],
+                [dict(id="reflection:parent-b",relation="parent"),dict(id=note,relation="source")])
+            learn("child-a-repeat",conclusion,derived("parent-a"),now+1)
+            self.assertEqual(db.execute("SELECT last_used FROM agent_insights WHERE id='child-a'").fetchone()[0],now+1)
+            self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id='child-a-repeat'").fetchone())
+        cold=Agent(agent.path)
+        self.assertEqual(cold.forget_reflection("parent-a"),2)
+        with cold.store() as db:
+            self.assertIsNone(agent_recall.exact_record(db,"reflection:child-a"))
+            self.assertIn(conclusion,agent_recall.exact_record(db,"reflection:child-b")["text"])
+            self.assertIsNotNone(agent_recall.exact_record(db,"reflection:parent-b"))
+            self.assertIsNotNone(agent_recall.exact_record(db,note))
+
+    def test_same_parent_set_reinforces_without_reordering_links(self):
+        agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker","Reader")
+        agent.memory(enabled=True)
+        note=agent.remember("Compiler calibration experiment.")
+        now=1800000000
+        with agent.store(write=True) as db:
+            direct=dict(notes={note:memory.digest(memory._seed(db,note))})
+            def learn(key, insight, origins, at=now, parents=()):
+                memory._remember(db,key,"personal",dict(topic="Compiler",insight=insight,
+                    summary="",importance=2,origins=origins,parents=list(parents)),at)
+            learn("parent-a","Observation A.",direct)
+            learn("parent-b","Observation B.",direct)
+            pins={key:agent_recall.record_pin(db,"reflection:"+key) for key in ("parent-a","parent-b")}
+            self.assertTrue(all(pins.values()))
+            def origins(order):
+                return dict(local_records={"reflection:"+key:pins[key] for key in order})
+            learn("child","One conclusion.",origins(("parent-b","parent-a")),parents=("parent-b","parent-a"))
+            learn("child-repeat","One conclusion.",origins(("parent-a","parent-b")),now+1,parents=("parent-a","parent-b"))
+            row,=db.execute("SELECT id,parents,last_used FROM agent_insights WHERE insight='One conclusion.'")
+            self.assertEqual(tuple(row),("child",'["parent-b","parent-a"]',now+1))
+            links=agent_recall.exact_record(db,"reflection:child")["links"]
+            self.assertEqual([r["id"] for r in links],["reflection:parent-b","reflection:parent-a",note])
+            learn("direct","Unlinked conclusion.",direct)
+            learn("direct-repeat","Unlinked conclusion.",direct,now+2)
+            row,=db.execute("SELECT id,parents,last_used FROM agent_insights WHERE insight='Unlinked conclusion.'")
+            self.assertEqual(tuple(row),("direct","[]",now+2))

@@ -280,6 +280,11 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #service-health>.row{flex-wrap:wrap}
 #service-health>.scope{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:20px;padding-top:18px;border-top:1px solid var(--hair)}
 @media(max-width:760px){#service-health>.scope{grid-template-columns:1fr}}
+/* Preserve whole words at enlarged text sizes, but bound individual long tokens to the row. */
+@media(width > 760px){
+ #service-health>.scope{display:flex;flex-wrap:wrap}
+ #service-health>.scope>div{flex:1 1 0;min-width:auto;max-width:100%;overflow-wrap:break-word}
+}
 #shared-work h3{margin-bottom:12px}
 #shared-work{margin:0;padding:0}
 #shared-work label{margin-top:0;font-weight:600}

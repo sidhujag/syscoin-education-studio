@@ -351,12 +351,12 @@ class OwnerUnified(TestCase):
         request=self.begin_tool("resources")
         key=request.split(":",1)[1]
         operation_request="mail-tool:"+key
-        entry=dict(key="check",method="calibrate",description="Calibration check")
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
         outcome=dict(state="succeeded",data=dict(body=self.provider_body))
         calls=[]
         def select(route,prompt,**kw):
             self.assertNotIn("your_memory",json.loads(prompt))
-            return json.dumps(dict(action="check",text="Check calibration",arguments="{}")),(30,10)
+            return json.dumps(dict(action=entry["key"],text="Check calibration",arguments="{}")),(30,10)
         def use(*args,**kwargs):
             calls.append(args[5])
             return outcome
@@ -370,6 +370,8 @@ class OwnerUnified(TestCase):
         def report(route,prompt,**kw):
             self.prompt=prompt
             self.assertIn(self.provider_body,prompt)
+            packet=json.loads(prompt)
+            self.assertEqual((packet["kind"],packet["method"]),("host","calibrate"))
             fields=kw["schema"]["properties"]["reflection"]["properties"]
             draft=dict(topic="Marigold controller",insight=self.lesson,summary="",importance="high",
                        aspect="lesson",feeling="",performance=None,replaces=0,parents=[],used=[])

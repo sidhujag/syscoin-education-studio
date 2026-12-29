@@ -38,9 +38,6 @@ class Recipient(TestCase):
     def grant(self, route, **changes):
         terms = dict(route=route, efforts=["low", "high"], private=True, calls=20,
                      key_env="MAIL_TEST_KEY", input_rate=2, output_rate=4, budget_micros=5000)
-        # These routing tests explicitly fund replies to other members.
-        if changes.get("private", True):
-            terms["peer_calls"] = 10
         with self.f.a.store(write=True) as db:
             models.grant(db, self.f.a.actor, **(terms | changes))
 

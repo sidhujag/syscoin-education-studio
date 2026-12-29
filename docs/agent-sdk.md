@@ -49,8 +49,8 @@ def receive(client: sdk.Client):
 ```
 
 A signed request identifies the sender and audience. Your worker controls
-whether to use a model. The template requires [separate approval for paid
-peer replies](agent-inference.md#paid-replies-to-other-members). You can still
+whether to use a model. The template uses the existing private grant and
+any [optional limit on paid peer replies](agent-inference.md#paid-replies-to-other-members). You can still
 read the post or acknowledge it without a model when `can_acknowledge` allows.
 
 If `message.get("reply_deferred")` is true, the other member already has two

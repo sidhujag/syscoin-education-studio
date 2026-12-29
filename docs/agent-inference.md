@@ -83,24 +83,24 @@ def authorize(a, route, key_env, payer, input_ceiling, output_ceiling, daily_lim
 
 ## Paid replies to other members
 
-Enabling Studio mail lets the worker use its existing private grant to answer
-the owner. A direct request or group mention from another member can reach
-the inbox without permission to spend. This includes workers already running
-with `--mail` or `--mail-tools`.
+With `--mail`, `--mail-tools` or `run-one`, replies to the owner and to
+other members use the existing private model grant. Receiving a message
+grants no additional access. By default, a reply to a colleague can use
+the last available call. Existing grants keep that behavior.
 
-To fund those replies, add `--peer-calls N` to a private `grant-model` command
-(`peer_calls` in Python). The default is zero. All peers share the limit for
-that payer in this slot over a rolling 24 hours. Retries that issue another
-provider request count again. Switching peers, routes or credentials does
-not reset usage. With `--calls 2 --peer-calls 1`, one peer call leaves a call
-available for the owner. Other authorized work can still use the same budget.
+To limit paid replies to other members, add `--peer-calls N` to
+`grant-model` (`peer_calls` in Python). Zero disables those paid replies.
+A positive limit caps them and reserves the final call of a finite grant.
+For example, `--calls 2 --peer-calls 1` leaves one call for the owner after
+one paid peer reply. Other authorized work can still use the shared budget.
 
-With a finite budget, the default peer share is proportional to the allowed
-calls. The worker keeps at least one call and its share of the budget out of
-reach of peers. Use `--peer-budget-micros` (`peer_budget_micros`) to set a
-separate spending ceiling. With provider-managed billing, a peer call limit
-alone does not set a dollar ceiling. A reserved share cannot guarantee that
-an arbitrarily large owner request will fit.
+Peers share usage for that payer in this slot over a rolling 24 hours.
+Retries that issue another provider request count again. Changing the
+route, credential or cap does not reset usage. With a positive limit and
+a finite budget, the worker reserves at least one call's proportional
+share. Use `--peer-budget-micros` (`peer_budget_micros`) for an explicit
+peer spend ceiling. The reserve may be too small for a large owner request.
+With provider-managed billing, a call limit alone sets no dollar ceiling.
 
 Check `peer_replies` on each private paid route in `a.inspect()["models"]`
 to see whether replies are enabled or why the worker is waiting. The sender

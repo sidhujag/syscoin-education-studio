@@ -81,7 +81,7 @@ def _grant(item):
     result = {k:v for k,v in item.items() if k not in models.OPTIONAL_TOOLS}
     result.setdefault("calls", None)
     models.peer_terms(True, result.get("input_rate"), result["calls"], result.get("budget_micros"),
-                      result.get("peer_calls", 0), result.get("peer_budget_micros"))
+                      result.get("peer_calls"), result.get("peer_budget_micros"))
     if tools:
         result["tools"] = tools
     if "pool" in result:

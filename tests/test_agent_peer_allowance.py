@@ -52,7 +52,39 @@ class SignedMail(TestCase):
         return mail.post(self.f.p.agent, self.f.member, f"Check release {number}?", self.send,
                          operation=f"ask-{number}", needs_reply=True)["result"]["event"]
 
-    def test_mentions_default_off_plain_and_decide_with_manual_read(self):
+    def operator_grant(self, *limits):
+        with patch.object(agent_cloud, "deployment", return_value=nullcontext(self.f.fleet)), redirect_stdout(StringIO()):
+            self.assertEqual(agent_cli.main(Agent, [
+                "--cloud", "agent", "grant-model", ROUTE, "--private", "--label", "mail-fixture",
+                "--calls", "2", "--budget-micros", "10000", "--input-rate", "5", "--output-rate", "5",
+                *limits]), 0)
+
+    def test_one_call_grant_can_answer_a_manager_once(self):
+        self.grant(calls=1)
+        event = self.ask(1)
+        request, = mail.poll(self.f.a, self.send)["result"]["messages"]
+        with self.f.p.db() as db:
+            manager, = db.execute("SELECT parent_id FROM org_members WHERE id=%s", (self.f.member,)).fetchone()
+        self.assertEqual((request["id"], request["sender"]), (event, manager))
+        self.assertEqual(self.f.wake(), "completed")
+        self.reopen()
+        self.f.owner()
+        self.assertEqual(self.f.wake(), "held")
+        self.model.assert_called_once()
+        self.assertEqual([(r["peer_reply"], r["cost"]) for r in self.f.runs()], [(1, 10)])
+
+    def test_ordinary_explicit_dm_and_automatic_group_share_the_grant(self):
+        self.operator_grant()
+        self.ask(1)
+        self.assertEqual(mail.run_one(self.f.a, self.send, route=ROUTE)["state"], "delivered")
+        sender, room = self.group()
+        sender.post(sender.get(room), "Review the figures.", mentions=[self.f.member], operation="review")
+        self.assertEqual(self.f.wake(), "completed")
+        self.assertEqual(self.f.wake(), "idle")
+        self.assertEqual([(r["peer_reply"], r["cost"]) for r in self.f.runs()], [(1, 10), (1, 10)])
+
+    def test_mentions_explicitly_off_plain_and_decide_with_manual_read(self):
+        self.grant(peer_calls=0)
         sender, room = self.group()
         for number, decide in enumerate((False, True)):
             event = sender.post(sender.get(room), f"Weekly update {number}.", mentions=[self.f.member],
@@ -67,7 +99,8 @@ class SignedMail(TestCase):
         self.assertEqual(self.f.wake(), "completed")
         self.model.assert_called_once()
 
-    def test_two_direct_questions_wait_for_consent_then_reserve_last_call(self):
+    def test_explicit_zero_then_positive_limit_reserves_last_call(self):
+        self.operator_grant("--peer-calls", "0")
         self.ask(1)
         self.ask(2)
         self.assertEqual(self.f.wake(mail_tools=True), "held")
@@ -78,11 +111,7 @@ class SignedMail(TestCase):
             return next(g["peer_replies"] for g in self.f.a.inspect()["models"] if g["route"] == ROUTE)
         self.assertEqual(status(), refused["reason"])
         self.model.assert_not_called()
-        with patch.object(agent_cloud, "deployment", return_value=nullcontext(self.f.fleet)), redirect_stdout(StringIO()):
-            self.assertEqual(agent_cli.main(Agent, [
-                "--cloud", "agent", "grant-model", ROUTE, "--private", "--label", "mail-fixture",
-                "--calls", "2", "--budget-micros", "10000", "--input-rate", "5", "--output-rate", "5",
-                "--peer-calls", "2", "--peer-budget-micros", "4000"]), 0)
+        self.operator_grant("--peer-calls", "2", "--peer-budget-micros", "4000")
         self.assertIn("approved", status())
         self.assertEqual(self.f.wake(), "completed")
         self.reopen()
@@ -98,6 +127,7 @@ class SignedMail(TestCase):
         self.assertEqual([r["peer_reply"] for r in self.f.runs()], [0])
 
     def test_group_read_decision_and_dm_share_one_allowance_across_restart(self):
+        self.grant(peer_calls=0)
         sender, room = self.group()
         event = sender.post(sender.get(room), "New totals available.", mentions=[self.f.member],
                             operation="notes")["event_id"]
@@ -140,7 +170,7 @@ class PushedMail(TestCase):
         host.place()
         agent_arrival.call(child, "status", {}, host.send)
         terms = dict(calls=2, input_rate=5, output_rate=5, private=True, budget_micros=10000)
-        agent_cloud.grant_model(fixture.agent, "mail", ROUTE, value="synthetic-push-key", **terms)
+        agent_cloud.grant_model(fixture.agent, "mail", ROUTE, value="synthetic-push-key", peer_calls=0, **terms)
         fixture.agent.prefer(ROUTE)
         peer = fixture.connect("inbox")
         mail.post(child, "coordinator", "Which build?", host.send, operation="request", needs_reply=True)
@@ -180,7 +210,7 @@ class Accounting(TestCase):
         self.assertEqual(self.invoke("two", other, now=86410)["state"], "completed")
         self.assertEqual(self.model.call_count, 3)
 
-    def test_provider_managed_needs_consent_even_with_no_local_ceiling(self):
+    def test_provider_managed_respects_optional_limits_without_a_local_ceiling(self):
         terms = dict(calls=None, budget_micros=None, provider_managed=True)
         self.grant(**terms, peer_calls=0)
         self.assertEqual(self.invoke("one")["state"], "held")
@@ -206,12 +236,24 @@ class Accounting(TestCase):
         self.grant(input_rate=100, output_rate=100, peer_budget_micros=20)
         ai.prefer(self.f.db, "alice", objective="build", route=ROUTE, now=2)
         other = "openai:alternative"
-        for terms in (dict(peer_calls=0), dict(peer_calls=2, peer_budget_micros=20),
+        for terms in (dict(peer_calls=None), dict(peer_calls=0), dict(peer_calls=2, peer_budget_micros=20),
                       dict(peer_budget_micros=40)):
             self.grant(other, **terms)
             self.assertEqual(self.invoke("first", route="")["state"], "held")
             self.model.assert_not_called()
         self.grant(other, peer_budget_micros=20)
+        reply = self.invoke("first", route="")
+        self.assertEqual((reply["state"], reply["route"]), ("completed", other))
+        self.model.assert_called_once()
+
+    def test_ordinary_route_cannot_use_a_cheaper_route_with_replies_disabled(self):
+        self.grant(input_rate=100, output_rate=100, budget_micros=20, peer_calls=None)
+        ai.prefer(self.f.db, "alice", objective="build", route=ROUTE, now=2)
+        other = "openai:alternative"
+        self.grant(other, budget_micros=20, peer_calls=0)
+        self.assertEqual(self.invoke("first", route="")["state"], "held")
+        self.model.assert_not_called()
+        self.grant(other, budget_micros=20, peer_calls=None)
         reply = self.invoke("first", route="")
         self.assertEqual((reply["state"], reply["route"]), ("completed", other))
         self.model.assert_called_once()
@@ -242,13 +284,14 @@ class Accounting(TestCase):
         db.execute("ALTER TABLE agent_model_grants DROP COLUMN peer_budget")
         return db
 
-    def test_old_slots_default_closed_and_regrant_keeps_history(self):
+    def test_old_slots_keep_their_existing_grant_and_regrant_keeps_history(self):
         db = self.legacy_slot()
-        self.assertEqual(self.invoke("peer")["state"], "held")
+        self.assertEqual(self.invoke("peer")["state"], "completed")
         self.assertEqual(self.invoke("owner", peer=False)["state"], "completed")
         self.grant()
         self.assertEqual(self.invoke("peer")["state"], "completed")
-        self.assertEqual([r[0] for r in db.execute("SELECT peer_reply FROM agent_model_runs ORDER BY rowid")], [0, 1])
+        self.assertEqual(self.invoke("another")["state"], "held")
+        self.assertEqual([r[0] for r in db.execute("SELECT peer_reply FROM agent_model_runs ORDER BY rowid")], [1, 0])
 
     def upgrade_during_owner_request(self, *, before_post):
         self.legacy_slot()
@@ -265,8 +308,9 @@ class Accounting(TestCase):
         reply = self.invoke("owner", peer=False)
         self.assertEqual((reply["state"], reply["text"], reply["cost_micros"]), ("completed", "Checked.", 10))
         self.assertEqual(self.invoke("owner", peer=False), reply)
-        self.assertEqual(self.invoke("peer")["state"], "held")
         self.model.assert_called_once()
+        self.model.side_effect = None
+        self.assertEqual(self.invoke("peer")["state"], "completed")
 
     def test_another_grant_upgrades_schema_before_owner_dispatch(self):
         self.upgrade_during_owner_request(before_post=True)
@@ -307,6 +351,15 @@ class Accounting(TestCase):
 
 
 class AccountGroup(TestCase):
+    def test_default_retry_can_use_the_last_approved_call(self):
+        f = setup_fixture(self, accounts.Accounts())
+        f.client.getresponse.side_effect = [accounts.reply(accounts.BUSY, 503), accounts.success()]
+        f.f.grant(f.a, private=True, calls=2)
+        first = f.send("peer", context="private", peer_reply=True)
+        self.assertEqual((first["state"], first["dispatches"], first["cost_micros"]), ("completed", 2, 7))
+        self.assertEqual(f.send("more", context="private", peer_reply=True)["state"], "held")
+        self.assertEqual(len(f.auth()), 2)
+
     def test_retry_uses_two_peer_slots_but_one_charge(self):
         f = setup_fixture(self, accounts.Accounts())
         f.client.getresponse.side_effect = [accounts.reply(accounts.BUSY, 503), accounts.success(), accounts.success()]

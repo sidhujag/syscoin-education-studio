@@ -31,7 +31,7 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS agent_model_grants(
        actor TEXT,route TEXT,payer TEXT,private INTEGER,calls INTEGER,budget INTEGER,
        input_rate INTEGER,output_rate INTEGER,key_env TEXT,pin TEXT,port INTEGER,
-       efforts TEXT,tools TEXT,delegate INTEGER,generation TEXT,peer_calls INTEGER NOT NULL DEFAULT 0,
+       efforts TEXT,tools TEXT,delegate INTEGER,generation TEXT,peer_calls INTEGER,
        peer_budget INTEGER,PRIMARY KEY(actor,route))""",
     """CREATE TABLE IF NOT EXISTS agent_model_preferences(
        id INTEGER PRIMARY KEY,actor TEXT,objective TEXT,route TEXT,effort TEXT,
@@ -141,12 +141,12 @@ def _credentials(db, env, route):
 
 
 def peer_terms(private, paid, calls, budget, peer_calls, peer_budget_micros):
-    """Only an explicit operator choice can fund a non-owner Studio reply."""
-    if type(peer_calls) is not int or not 0 <= peer_calls <= 10**12:
+    """An optional restriction within the existing model grant."""
+    if peer_calls is not None and (type(peer_calls) is not int or not 0 <= peer_calls <= 10**12):
         raise ValueError("Choose a nonnegative peer call limit.")
     if not peer_calls:
         if peer_budget_micros is not None:
-            raise ValueError("Approve peer calls before setting a peer spend limit.")
+            raise ValueError("Choose a positive peer call limit before setting a peer spend limit.")
         return None
     if not private or not paid:
         raise ValueError("Approve a private paid grant for peer calls.")
@@ -162,7 +162,7 @@ def peer_terms(private, paid, calls, budget, peer_calls, peer_budget_micros):
 def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
           calls=_UNSET, budget_micros=None, input_rate=None, output_rate=None, port=8080,
           efforts=None, tools=(), delegate=False, provider_managed=False,
-          peer_calls=0, peer_budget_micros=None):
+          peer_calls=None, peer_budget_micros=None):
     """Owner-only. Rate ceilings are USD micros per 1,000 input or output tokens.
 
     Attempts and spend windows are shared across routes on the same payer.
@@ -214,16 +214,20 @@ def grant(db, actor, *, route=_DEFAULT, payer="self", key_env="", private=None,
     if pools.separate(pin):
         pools.install(db)
     db.execute(_WINDOW_INDEX)
-    # Existing grants remain closed. Read-only previews never migrate the store.
+    # Omitted limits preserve the existing grant. Explicit zero closes paid peer replies.
     if not any(c[1] == "peer_calls" for c in db.execute("PRAGMA table_info(agent_model_grants)")):
-        db.execute("ALTER TABLE agent_model_grants ADD COLUMN peer_calls INTEGER NOT NULL DEFAULT 0")
+        db.execute("ALTER TABLE agent_model_grants ADD COLUMN peer_calls INTEGER")
         db.execute("ALTER TABLE agent_model_grants ADD COLUMN peer_budget INTEGER")
-    if peer_calls and not any(c[1] == "peer_reply" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
-        db.execute("ALTER TABLE agent_model_runs ADD COLUMN peer_reply INTEGER NOT NULL DEFAULT 0 CHECK(peer_reply IN (0,1))")
+    _peer_column(db)
     db.execute("INSERT OR REPLACE INTO agent_model_grants VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                (actor, route, payer, private, calls, budget_micros, input_rate, output_rate,
                 key_env, pin, port if cap["provider"] == "llama" else 0,
                 _json(efforts), _json(tools), delegate, uuid4().hex, peer_calls, peer_budget))
+
+
+def _peer_column(db):
+    if not any(c[1] == "peer_reply" for c in db.execute("PRAGMA table_info(agent_model_runs)")):
+        db.execute("ALTER TABLE agent_model_runs ADD COLUMN peer_reply INTEGER NOT NULL DEFAULT 0 CHECK(peer_reply IN (0,1))")
 
 
 def revoke(db, actor, route):
@@ -240,7 +244,7 @@ def _ready(db, row):
 def _grant_terms(row):
     # A grant on another route can add columns while this one is in flight.
     # A legacy grant already has the same restrictions as the schema defaults.
-    return {"peer_calls": 0, "peer_budget": None, **row}
+    return {"peer_calls": None, "peer_budget": None, **row}
 
 
 def _grant_current(db, row):
@@ -503,8 +507,16 @@ def preference_anchor(db, actor, objective):
                            "LEFT JOIN agent_model_grants g USING(actor,route)")
 
 
+def peer_limits(grant, options):
+    """Only apply extra limits if the payer has any, including on alternatives."""
+    return grant["input_rate"] and any(c["payer"] == grant["payer"] and c["peer_calls"] is not None
+                                       for c in options)
+
+
 def _peer_capacity(grant, window, peers):
     """Apply each grant's terms to the same payer-wide usage, including reservations."""
+    if grant["peer_calls"] is None:
+        return None, None
     calls, budget = grant["calls"], grant["budget_micros"]
     total = None if calls is None else max(0, calls - window[0] - 1)
     peer = max(0, grant["peer_calls"] - peers[0])
@@ -523,7 +535,8 @@ def peer_offer(option, anchor):
     if not option["input_rate"]:
         return True
     cap = anchor["peer_budget_micros"]
-    return (0 < option["peer_calls"] <= anchor["peer_calls"]
+    return (option["peer_calls"] != 0
+            and call_ceiling(option["peer_calls"], anchor["peer_calls"]) == option["peer_calls"]
             and (cap is None or option["peer_budget_micros"] is not None and option["peer_budget_micros"] <= cap))
 
 
@@ -538,7 +551,10 @@ def inspect_grants(db, actor, now):
     for grant in grants:
         if not grant["input_rate"] or not grant["private"]:
             continue
-        if not grant["peer_calls"]:
+        if grant["peer_calls"] is None:
+            grant["peer_replies"] = "Uses the model's ordinary call and spend limits."
+            continue
+        if grant["peer_calls"] == 0:
             grant["peer_replies"] = _PEER_OFF
             continue
         payer = grant["payer"]
@@ -588,8 +604,8 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     # Resolve the configured default once, before pricing alternatives.
     # A different order of the same approved efforts must not change it.
     effort = effort or selected["efforts"][0]
-    paid_peer = peer_reply and bool(selected["input_rate"])
-    if paid_peer and not selected["peer_calls"]:
+    paid_peer = peer_reply and peer_limits(selected, routes.values())
+    if paid_peer and selected["peer_calls"] == 0:
         return dict(base, reason=_PEER_OFF)
     if paid_peer or input_bound is not None:
         now = int(time.time()) if now is None else now
@@ -611,7 +627,7 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
             if not peer_offer(c, selected):
                 return "This model grant is outside the approved peer reply limits."
             calls, money = _peer_capacity(c, window, peers)
-            if not calls or money is not None and money <= 0:
+            if calls == 0 or money is not None and money <= 0:
                 return _PEER_LIMIT
         if modality not in c["modalities"]:
             return "The selected model cannot process this modality."
@@ -706,8 +722,9 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
         ceiling = call_ceiling(anchor["calls"], candidates[chosen]["calls"])
         candidates[chosen].update(calls=ceiling, remaining_calls=remaining_calls(ceiling, window[0]))
         if paid_peer and candidates[chosen]["input_rate"]:
-            candidates[chosen]["remaining_calls"] = min(
-                _peer_capacity(c, window, peers)[0] for c in (anchor, candidates[chosen]))
+            candidates[chosen]["remaining_calls"] = call_ceiling(
+                candidates[chosen]["remaining_calls"], _peer_capacity(anchor, window, peers)[0],
+                _peer_capacity(candidates[chosen], window, peers)[0])
     return dict(candidates[chosen], tools=list(tools), delegate=delegate, context=context, reason=reason)
 
 
@@ -1091,7 +1108,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     return dict(_hold(target, "Wait for the provider cooldown before starting more work."),
                                 retry_at=retry_at)
                 ceiling = decision["calls"]
-                if peer_reply and ceiling is not None:
+                if peer_reply and decision["peer_calls"] is not None and ceiling is not None:
                     ceiling -= 1
                 grant = dict(key_env=row["key_env"], calls=ceiling)
                 ticket = pools.reserve(db, actor, request_id, grant, keys.index(key), decision["remaining_calls"])
@@ -1108,6 +1125,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             db.execute("UPDATE agent_model_runs SET plan_digest=? WHERE actor=? AND request_id=?",
                        (plan_digest, actor, request_id))
         if peer_reply and row["input_rate"]:
+            if "peer_calls" not in row.keys():
+                _peer_column(db)
             db.execute("UPDATE agent_model_runs SET peer_reply=1 WHERE actor=? AND request_id=?",
                        (actor, request_id))
         if goal:
@@ -1168,7 +1187,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 at = now + (time.monotonic_ns() - start) // 1_000_000_000
                 # The same pending charge covers a definite refusal. A second
                 # dispatch still needs a fresh slot under both call ceilings.
-                if peer_reply and _window(db, row["payer"], at, paid_peers=True)[0] >= row["peer_calls"]:
+                if (peer_reply and decision["peer_calls"] is not None
+                        and _window(db, row["payer"], at, paid_peers=True)[0] >= decision["peer_calls"]):
                     raise
                 alternate = ticket.retry(db, keys, authorized, _window(db, row["payer"], at)[0], at)
             if not alternate:

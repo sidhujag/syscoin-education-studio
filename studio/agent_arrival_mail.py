@@ -219,12 +219,13 @@ def _offers(db, actor, default, objective, material, note, *, peer_reply=False):
     now = agent_local.now()
     bound = _plain_bound(db, objective, material, note)
     window = agent_inference._window(db, default["payer"], now)
-    paid_peer = peer_reply and default["input_rate"]
+    routes = agent_inference.discover(db, actor)
+    paid_peer = peer_reply and agent_inference.peer_limits(default, routes)
     if paid_peer:
         peers = agent_inference._window(db, default["payer"], now, paid_peers=True)
     grants = {r["route"]: r for r in db.execute("SELECT * FROM agent_model_grants WHERE actor=?", (actor,))}
     options = {}
-    for item in agent_inference.discover(db, actor):
+    for item in routes:
         # A hint cannot change payer, enable a paid/external route, lift a
         # standing ceiling or bypass a cooldown on this account.
         if (not item["available"] or not item["private"] or item["payer"] != default["payer"]
@@ -239,7 +240,7 @@ def _offers(db, actor, default, objective, material, note, *, peer_reply=False):
             continue
         if paid_peer and item["input_rate"]:
             remaining, money = agent_inference._peer_capacity(item, window, peers)
-            if not remaining or money is not None and agent_inference._price(item, bound, 1024) > money:
+            if remaining == 0 or money is not None and agent_inference._price(item, bound, 1024) > money:
                 continue
         grant = grants[item["route"]]
         if agent_model_pool.separate(grant["pin"]) and agent_model_pool.cooling(db, actor, grant["key_env"], now):

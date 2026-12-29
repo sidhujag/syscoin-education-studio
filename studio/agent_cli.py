@@ -49,9 +49,9 @@ def _parser():
     grant.add_argument("--calls", type=int, metavar="N",
                        help="Limit model calls. Required with --budget-micros. Omit with "
                             "--provider-managed to allow ongoing calls.")
-    grant.add_argument("--peer-calls", type=int, default=0, metavar="N",
-                       help="Allow up to N paid non-owner Studio reply calls per payer in 24 hours "
-                            "(default off). The last finite call stays available for the owner.")
+    grant.add_argument("--peer-calls", type=int, metavar="N",
+                       help="Optionally limit paid replies to other members per payer in 24 hours. "
+                            "Zero disables them. A positive cap reserves the last finite call for the owner.")
     grant.add_argument("--peer-budget-micros", type=int, metavar="M",
                        help="Cap paid peer replies in USD micros. Defaults to the peer share of "
                             "a finite call budget. Leave one call's share for the owner.")
@@ -195,7 +195,7 @@ def _dispatch(factory, a):
         from .agent_cloud import grant_model, grant_pool
         limits = dict(private=a.private, payer=a.payer, calls=a.calls, budget_micros=a.budget_micros,
                       input_rate=a.input_rate, output_rate=a.output_rate)
-        if a.peer_calls or a.peer_budget_micros is not None:
+        if a.peer_calls is not None or a.peer_budget_micros is not None:
             limits.update(peer_calls=a.peer_calls, peer_budget_micros=a.peer_budget_micros)
         flags = {k:True for k in agent_inference.OPTIONAL_TOOLS if getattr(a,k)}
         if flags:

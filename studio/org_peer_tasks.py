@@ -213,6 +213,13 @@ def _project(board,entry,*,actions=True):
             receipts.pop((key,member),None)
             board.task_steps.pop((key,member),None)
 
+    def latest_report(prior, linked):
+        # Interleaved revisions can surface reports in a different order
+        # from the task events that supplied them.
+        if linked and linked["progress_source"]["id"]>prior.get("progress_source",{}).get("id",0):
+            return linked
+        return prior
+
     def put(member, status, row, *, previous_progress=None, **extra):
         if status not in ("working","submitted") or row["step"] in ("accept","volunteer"):
             superseded_progress.pop(member,None)
@@ -246,7 +253,7 @@ def _project(board,entry,*,actions=True):
             # declined offer, previous submission, or different worker.
             if row["step"] in ("accept","volunteer") or prior.get("state") not in ("working","changes","submitted"):
                 prior={}
-            report_prior=prior if prior.get("progress_source") else previous_progress or prior
+            report_prior=latest_report(prior,previous_progress)
             progress=report_prior.get("progress",participation.unknown_progress())
             source=report_prior.get("progress_source")
             help_id=prior.get("help_id")
@@ -293,8 +300,8 @@ def _project(board,entry,*,actions=True):
                 # current commitment report only to its actual replacement.
                 # A held/withdrawn output cannot revive the old commitment.
                 if superseded:
-                    report=prior if prior.get("progress_source") else previous_progress
-                    if report and report.get("progress_source"):
+                    report=latest_report(prior,previous_progress)
+                    if report.get("progress_source"):
                         superseded_progress.setdefault(actor,{})[row["id"]]={
                             k:report[k] for k in ("progress","progress_source")}
                 # Supersession changes the published version, not the

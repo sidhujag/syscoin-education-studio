@@ -124,6 +124,22 @@ class Progress(TestCase):
         self.assertEqual(current["progress"],tasks.unknown_progress())
         self.assertNotIn("progress_source",current)
 
+    def test_interleaved_revisions_keep_the_newer_report(self):
+        self.key=self.post(self.ada,fixture.need(audience="team"))
+        self.act(self.ada,"offer",self.bob)
+        self.act(self.bob,"accept")
+        self.update(self.bob,report())
+        first=self.post(self.bob,fixture.recipe(self.key))
+        self.act(self.ada,"changes",self.bob,body="Check the deployment instructions.")
+        latest=report(next_action="Validate deployment.")
+        saved=self.update(self.bob,latest)
+        second=self.post(self.bob,dict(fixture.recipe(self.key),body="Test deployment."))
+        for original in (first,second):
+            revised=self.post(self.bob,dict(fixture.recipe(self.key,replaces=original),body="Confirmed."))
+            current=self.worker(self.bob)
+            self.assertEqual((current["output"],current["progress"]),(revised,latest))
+            self.assertEqual(current["progress_source"]["id"],saved["id"])
+
     def test_replacing_a_current_contribution_keeps_the_accepted_report(self):
         self.key=self.post(self.ada,fixture.need(audience="team"))
         self.act(self.ada,"offer",self.bob)

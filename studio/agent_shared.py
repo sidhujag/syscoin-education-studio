@@ -297,7 +297,7 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             # its original operation receipt, even if the draft is now stale.
             try:
                 item=_invoke(agent,transport,current,row,entry["method"],arguments,purpose,receipt_only=True)
-            except OSError:
+            except (OSError,wire.Superseded):
                 return _disconnected(agent,row)
             except ValueError:
                 pass  # Missing/not available; never treat this as permission to start.
@@ -307,7 +307,11 @@ def use(agent, transport, entry, purpose, arguments, operation, *, current, owne
             try:
                 dispatch=current if row["job"] else fresh
                 item=_invoke(agent,transport,dispatch,row,entry["method"],arguments,purpose)
-            except OSError:
+            except (OSError,wire.Superseded) as error:
+                # Host and service requests can read the original operation
+                # after a verified reply is superseded by a newer local serial.
+                if isinstance(error,wire.Superseded) and kind not in ("host","service"):
+                    raise
                 return _disconnected(agent,row)
         job = item.get("id")
         with agent.store(write=True) as db:

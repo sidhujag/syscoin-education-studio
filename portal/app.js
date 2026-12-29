@@ -416,11 +416,8 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
     if(thread==="group:"+room.id&&audience?.id===room.id&&audience.title===room.title)
       chat.channelIdentity(room.title,identity);
   },
-  choose(row,keyboard){
-    if(!canLeaveChat())return;
-    showConversation(row);
-    if(keyboard)chat.focusComposer();
-  },
+  choose(row){if(canLeaveChat())showConversation(row);},
+  focusComposer:chat.focusComposer,
   createReason,
   create:()=>picker.open(null),
   close:leaveChat,

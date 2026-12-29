@@ -50,6 +50,17 @@ def _keys(grant):
     return (grant.api_key,account.key) if account else (grant.api_key,)
 
 
+def _contains_key(value,keys):
+    """Check known local keys in decoded JSON names and values."""
+    if isinstance(value,str):
+        return any(key and key in value for key in keys)
+    if isinstance(value,dict):
+        return any(_contains_key(k,keys) or _contains_key(v,keys) for k,v in value.items())
+    if isinstance(value,list):
+        return any(_contains_key(v,keys) for v in value)
+    return False
+
+
 def _bounded(packet,key,limit=MAX_PACKET):
     raw = agent_store.encode(packet)
     keys=(key,) if isinstance(key,str) else key
@@ -1321,7 +1332,8 @@ class _Relay:
         try:
             try:
                 raw=agent_store.text(item["arguments"],8192)
-                if any(key and key in raw for key in _keys(self.grant)):
+                keys=_keys(self.grant)
+                if _contains_key(raw,keys):
                     raise ValueError
                 args=json.loads(raw,object_pairs_hook=client_json.unique,parse_float=client_json.number,
                                 parse_constant=client_json.number)
@@ -1333,6 +1345,8 @@ class _Relay:
                                       parse_float=client_json.number,parse_constant=client_json.number)
                            if args["arguments"] else None)
                 if args["arguments"] and type(selection) is not dict:
+                    raise ValueError
+                if _contains_key(args["choice"],keys) or _contains_key(selection,keys):
                     raise ValueError
             except (ValueError,TypeError,KeyError,RecursionError):
                 value=dict(state="unavailable")

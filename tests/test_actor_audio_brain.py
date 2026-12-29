@@ -679,7 +679,24 @@ class ActorAudio(IsolatedAsyncioTestCase):
                     self.assertEqual(await self.native_result(call),{"state":"unavailable"})
                     self.assertFalse(self.native_reader.stopped.is_set())
                     self.assertEqual(len(self.native_reader.records),before)
-                self.assertFalse(any(p["data"]["action"]=="call" for p in signed))
+                # Use only the synthetic fixture's assigned local marker.
+                # Each JSON layer can encode an identical value differently.
+                marker=self.grant.api_key
+                plain=json.dumps({"query":marker})
+                escaped="\\u%04x" % ord(marker[0])+marker[1:]
+                outer=json.dumps(dict(choice=choice["id"],arguments=plain))
+                for raw,call in ((outer,"private-key-plain"),
+                                 (outer.replace(marker,escaped,1),"private-key-outer"),
+                                 (json.dumps(dict(choice=choice["id"],arguments=plain.replace(marker,escaped,1))),"private-key-inner")):
+                    self.assertEqual(json.loads(json.loads(raw)["arguments"]),{"query":marker})
+                    if call!="private-key-plain":
+                        self.assertNotIn(marker,raw)
+                    await self.provider.incoming.put(NS(type="response.event",event=dict(type="response.output_item.done",
+                        item=dict(type="function_call",name="studio_native",call_id=call,arguments=raw))))
+                    self.assertEqual(await self.native_result(call),{"state":"unavailable"})
+                    self.assertFalse(self.native_reader.stopped.is_set())
+                    self.assertEqual(len(self.native_reader.records),before)
+                    self.assertFalse(any(p["data"]["action"]=="call" for p in signed))
                 query={"query":"release checklist"}
                 await self.native_choice(choice["id"],"knowledge-read",query)
                 page=await self.native_result("knowledge-read")

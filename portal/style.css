@@ -124,6 +124,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
  #work-archive :is(summary,button){min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary{min-height:44px;align-content:center}
+ /* Reuse the existing closed disclosure spacing as part of its native target. */
+ #work-tools>details[data-work-tool]:not([open]){padding-block:0}
+ #work-tools>details[data-work-tool]:not([open])>summary{padding-block:13px}
  .workspace-goal{align-items:center}
  .workspace-goal a{display:inline-flex;align-items:center}
 }

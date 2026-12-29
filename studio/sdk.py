@@ -202,6 +202,10 @@ class Client:
     def public_key(self) -> str:
         return wire.public_key(self, create=False)
 
+    def welcome(self, invitation: str, query: str = "") -> Packet:
+        """Read public starter guidance without applying or advancing the signing serial."""
+        return wire.welcome(self, invitation, self.transport, query)
+
     def request_email_proof(self, invitation: str) -> Packet:
         """Request the key-bound second code to the original invitation inbox."""
         from . import agent_email_invite

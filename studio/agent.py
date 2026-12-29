@@ -23,7 +23,10 @@ class Agent:
         self.path = agent_store.location(path)
         self._studio = None
         with agent_store.database(self.path) as db:
-            self.identity, self.actor, self.name = db.execute("SELECT identity,actor,name FROM person").fetchone()
+            person = db.execute("SELECT identity,actor,name FROM person").fetchone()
+            if person is None:
+                raise agent_store.StoreError("The agent identity is missing. Restore a verified backup.")
+            self.identity, self.actor, self.name = person
             self._audience = agent_relay.audience(db)
 
     @classmethod
@@ -561,6 +564,9 @@ class Agent:
             if goals and db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
                 policies = {r["goal"]:r for r in db.execute("SELECT goal,config,route,effort FROM agent_goal_loops")}
             loop_spend = agent_iterative._spent_by_goal(db,self.actor,policies)
+            checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
+                           for r in db.execute("SELECT * FROM checkpoints ORDER BY rowid")]
+            failed_receipts = {(c["goal"], c["step"]): c["receipt"] for c in checkpoints if c["phase"] == "failed"}
             for goal in goals:
                 if spec := policies.get(goal["id"]):
                     config = json.loads(spec["config"])
@@ -570,7 +576,8 @@ class Agent:
                     if goal["state"] == agent_iterative.READY:
                         goal["state"] = "ready"
                 elif agent_iterative.active(goal):
-                    goal.update(state="held", reason="The original device's loop authorization is unavailable.")
+                    if goal["state"] not in ("help", "failed"):
+                        goal.update(state="held", reason="The original device's loop authorization is unavailable.")
                 elif goal["id"] in local:
                     goal["local_only"] = True
                 elif goal["state"] == "ready" and goal["step"]:
@@ -583,7 +590,7 @@ class Agent:
                     goal["request_id"] = agent_local._step(self.identity, goal).key
                     # A named ordinary run can follow a failed decision at
                     # the same step. Its receipt then owns recovery.
-                    retry = agent_local.decision_retry(db, goal)
+                    retry = failed_receipts.get((goal["id"], goal["step"] - 1), {}).get("decision") if goal["step"] else None
                     if ((retry or goal["state"] != "ready" and agent_local.initial_plan(db, goal))
                             and not agent_inference.receipt(db, self.actor, goal["request_id"])):
                         key = agent_local.decision_key(self.identity, goal["id"], goal["step"])
@@ -597,8 +604,6 @@ class Agent:
                         goal.update(state="running", reason="A step is active. Use resume --recover only after a crash.")
                     else:
                         goal.update(state="ready",retry_at=goal["deadline"])
-            checkpoints = [dict(r, value=json.loads(r["value"]), receipt=json.loads(r["receipt"]))
-                           for r in db.execute("SELECT * FROM checkpoints ORDER BY rowid")]
             from . import agent_relay
             agent_relay.describe_replies(db, self, goals, checkpoints)
             # A delivered Studio message keeps its charge ID, not its original prompt.

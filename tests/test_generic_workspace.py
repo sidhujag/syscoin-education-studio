@@ -4,13 +4,15 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_voice, org_direction, org_founder, org_store
+from studio import cloud_voice, org_founder, org_store
 from studio.agent_peers import Client
 from tests.peer_workspace import peer_workspace
 from tests.native_pg_fixture import native_workspace,reopen_workspace
 
 FIRST = "Catalog wetlands and coordinate volunteer restoration."
 NEXT = "Compare the accessibility of trail maps."
+CONFIGURED = "Help the organization build public goods on Syscoin."
+RETIRED_DEFAULT = "Build public goods that help people and agents work together on Syscoin."
 
 
 class GenericWorkspace(TestCase):
@@ -24,12 +26,12 @@ class GenericWorkspace(TestCase):
             self.assertEqual((person["personality"],person["interests"]),("",""))
 
         with org_store.database(path,write=True) as db:
-            db.execute("UPDATE org_control SET goal=%s", (org_direction.HISTORICAL_GOAL,))
+            db.execute("UPDATE org_control SET goal=%s", (CONFIGURED,))
             db.execute("UPDATE org_members SET name='Aster Venn',personality='Historical.',interests='Old interests.'")
             prior = tuple(org_store.member(db,"coordinator"))
         path=reopen_workspace(self,path)
         with org_store.database(path) as db:
-            self.assertEqual(org_store.settings(db)["goal"],org_direction.HISTORICAL_GOAL)
+            self.assertEqual(org_store.settings(db)["goal"],CONFIGURED)
             self.assertEqual(tuple(org_store.member(db,"coordinator")),prior)
 
     def test_signed_direction_rotation_and_agent_owned_profile(self):
@@ -47,7 +49,7 @@ class GenericWorkspace(TestCase):
             page = peer.sync()
             self.assertEqual(page["direction"],expected)
             self.assertEqual(page["organization"]["purpose"],expected)
-            self.assertNotIn(org_direction.PURPOSE,str(page))
+            self.assertNotIn(RETIRED_DEFAULT,str(page))
             self.assertEqual(w.reopen(0).preferences(),{"voice":"ash","recall":3})
             with w.db(write=True) as db:
                 who = org_store.member(db,actor)
@@ -66,6 +68,6 @@ class GenericWorkspace(TestCase):
                 self.assertEqual(cloud_voice._status(db,who,w.now)["member"]["current_priority"],expected)
                 self.assertNotIn("current_priority",cloud_voice._status(db,who,w.now,meeting_call=True)["member"])
                 for packet in (private,shared):
-                    for unwanted in (org_direction.PURPOSE,"Old fabricated style","Old fabricated interests",
+                    for unwanted in (RETIRED_DEFAULT,"Old fabricated style","Old fabricated interests",
                                      "open in English","Latin American","immediately in English"):
                         self.assertNotIn(unwanted,str(packet))

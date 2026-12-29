@@ -26,6 +26,28 @@ def install(db):
         actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, request BIGINT NOT NULL)""")
     db.execute("""CREATE INDEX IF NOT EXISTS org_group_history
         ON org_group_actions(room,revision,after_event)""")
+    install_archive_index(db)
+
+
+def install_archive_index(db):
+    """Build the exact current native archive seek once at workspace startup."""
+    if db.relation_kinds("org_group_archive_head").get("org_group_archive_head") != "i":
+        db.execute("""CREATE INDEX IF NOT EXISTS org_group_archive_head
+            ON org_group_actions(room,id DESC) WHERE action IN ('archived','restored')""")
+
+
+def native_archive(db, room):
+    """Current native archive pin, without replaying unrelated room actions."""
+    projection = "false AS archived,0 AS archive_serial"
+    head = ""
+    if _installed(db):
+        projection = "coalesce(a.action='archived',false) AS archived,coalesce(a.id,0) AS archive_serial"
+        head = """ LEFT JOIN LATERAL (SELECT id,action FROM org_group_actions
+            WHERE room=g.id AND action IN ('archived','restored')
+            ORDER BY id DESC LIMIT 1) a ON TRUE"""
+    row = db.execute("SELECT "+projection+" FROM org_chat_groups g"+head+" WHERE g.id=%s"
+                     +org_chat_cleanup.exclude_closed(db,"g.id"),(room,)).fetchone()
+    return dict(row) if row else dict(archived=True,archive_serial=0)
 
 
 def _record(db, now, group, actor, action, target="", request=0):

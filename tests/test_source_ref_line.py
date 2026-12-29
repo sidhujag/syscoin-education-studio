@@ -4,11 +4,12 @@ import os
 from pathlib import Path
 import random
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_models, source_ref
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_tools import TRAIN
 
 
@@ -56,12 +57,11 @@ class LineSelection(TestCase):
         with self.assertRaisesRegex(ValueError, "Choose a text source"):
             source_ref.line(None, 1)
 
-    def _dense(self, postgres=False):
+    def _dense(self, hosted=False):
         root = Path(self.enterContext(TemporaryDirectory()))
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "worker", os.urandom(32))
         else:
             path = root / "worker"
         agent = Agent.create(path, "Local source worker")
@@ -101,6 +101,5 @@ class LineSelection(TestCase):
     def test_dense_literal_line(self):
         self._dense()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_dense_literal_line_postgres(self):
-        self._dense(postgres=True)
+    def test_dense_literal_line_hosted(self):
+        self._dense(hosted=True)

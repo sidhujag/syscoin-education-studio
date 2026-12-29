@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud_learning as desk, cloud_snapshot, cloud_source
+from studio import cloud_learning as desk
 from studio import org_fleet, org_grants, org_learning, org_store as store
 from tests.test_org_grants import payload, REPO
 from tests.test_org_learning import DESIGN, SAMPLE, NOW
@@ -28,7 +28,7 @@ class Fixture(TestCase):
         self.path=seeded_roster.init(self,NOW)
         self.enterContext(patch.dict(os.environ,{"STUDIO_TEST_PG_URL":os.environ["STUDIO_TEST_PG_URL"]},clear=True))
         for method in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen",
-                       "studio.cloud_github._send","studio.project_channels._https"):
+                       "studio.project_channels._https"):
             guard=self.enterContext(patch(method,side_effect=AssertionError("Desk must stay local")))
             self.addCleanup(guard.assert_not_called)
         self.swarm=SimpleNamespace(db_path=self.path)
@@ -80,7 +80,7 @@ class Permissions(Fixture):
             self.assertFalse(store.settings(db)["enabled"])
 
     def test_retired_central_draft_registration_never_offers_new_authority(self):
-        registration(REPO,"example/research",cloud_snapshot.REPO.upper())
+        registration(REPO,"example/research","EXAMPLE/STUDIO")
         with patch("builtins.open",side_effect=AssertionError("No credential reads")):
             before=self.read()
         self.assertEqual(before["targets"],[])
@@ -244,8 +244,12 @@ class Studies(Fixture):
             with store.database(self.path) as db:
                 with patch.object(org_outcome_costs,"snapshot",side_effect=without_page):
                     expected=desk.view(db,self.now)
-                with patch.object(org_learning,"_report",wraps=org_learning._report) as report:
+                with patch.object(org_learning,"_report",wraps=org_learning._report) as report, \
+                     patch.object(db,"execute",wraps=db.execute) as reads:
                     actual=desk.view(db,self.now)
+                coordinator_reads=sum("SELECT id FROM org_members WHERE active=1 AND rank='coordinator'" in call.args[0]
+                                      for call in reads.call_args_list)
+                self.assertLessEqual(coordinator_reads,1)
                 self.assertEqual(actual,expected)
                 self.assertEqual(len(actual["studies"]),min(count,100))
                 self.assertEqual(report.call_count,count)
@@ -337,7 +341,7 @@ class Studies(Fixture):
         self.path=f.path
         control,treatment=f.viewers[:6],f.viewers[6:]
         baseline=f.invite(control[0])
-        trial.period(control,baseline,completions=2,resolved=3,returns=1)
+        trial.period(control,baseline,resolved=3,returns=1)
         f.now+=7*store.DAY
         project=f.invite(treatment[0],baseline=baseline)
         study=trial.begin(project)
@@ -345,7 +349,7 @@ class Studies(Fixture):
         with self.assertRaises(PermissionError):
             self.post(dict(action="observe",request_id="manual",id=study["id"],
                            revision=study["revision"],**SAMPLE))
-        trial.period(treatment,project,completions=5,resolved=5,returns=4)
+        trial.period(treatment,project,resolved=5,returns=4)
         self.now=f.now+7*store.DAY
         before=self.read()
         for hidden in ("Private question","Private guidance","Private name","example.invalid","community_receipts"):
@@ -393,6 +397,58 @@ class OwnerRoute(Fixture):
         self.assertEqual(reply.status_code,status,reply.text[:200])
         self.assertEqual(reply.headers["cache-control"],"private, no-store")
         return reply.json()
+
+    def test_older_studies_remain_reachable_with_full_desk_totals(self):
+        from tests.test_org_learning import LEARN, with_control
+        from urllib.parse import quote
+        with self.write() as db:
+            design=with_control(db,NOW,dict(DESIGN,subject="Old comparison",end=NOW+10))
+            old=org_learning.act(db,NOW,"rpc",dict(design,action="propose"))
+            old=org_learning.act(db,NOW,"rpc",dict(action="start",id=old["id"],revision=old["revision"]))
+            org_learning.act(db,NOW,"owner",dict(SAMPLE,action="observe",id=old["id"],revision=old["revision"]))
+            org_learning.tick(db,NOW+10)
+            old=org_learning.get(db,NOW+10,old["id"])
+            old=org_learning.act(db,NOW+10,"developers",dict(action="review",id=old["id"],revision=old["revision"],
+                decision="verify",receipt=old["receipt"],reason="Checked both cohorts.",evidence_ref="review-old"))
+            old=org_learning.act(db,NOW+10,"rpc",dict(action="decide",id=old["id"],revision=old["revision"],**LEARN))
+            self.assertTrue(old["verified"] and old["shared"])
+            for i in range(101):
+                row=org_learning.act(db,NOW+20,"rpc",dict(DESIGN,action="propose",subject=f"Later comparison {i}"))
+                if i%20==0:
+                    row=org_learning.act(db,NOW+20,"rpc",dict(action="start",id=row["id"],revision=row["revision"]))
+                    org_learning.act(db,NOW+20,"owner",dict(SAMPLE,action="observe",id=row["id"],revision=row["revision"],
+                        source_ref=f"Later report {i}",cost_micros=None if i%40 else 0))
+        self.now=NOW+21;revision=self.path.revision()
+        first=self.http();self.assertEqual(len(first["studies"]),100)
+        cursor=first["older_studies"];self.assertTrue(cursor)
+        second=self.http(op="learning&study_before="+quote(cursor,safe=""))
+        self.assertFalse(second["older_studies"])
+        ids=[r["id"] for page in (first,second) for r in page["studies"]]
+        with store.database(self.path) as db:
+            expected=[r[0] for r in db.execute("""SELECT id FROM org_studies
+                ORDER BY status IN ('proposed','running','review') DESC,updated DESC,id DESC""")]
+            with patch.object(org_learning,"_report",wraps=org_learning._report) as reports:
+                self.assertEqual(desk.view(db,self.now,study_before=cursor),second)
+            # Control lineage is a separate evidence read, not a page lookahead.
+            normal=[call.args[2]["id"] for call in reports.call_args_list if call.kwargs.get("ancestors",True)]
+            self.assertCountEqual(normal,expected)
+            controls=[call.args[2]["id"] for call in reports.call_args_list if not call.kwargs.get("ancestors",True)]
+            self.assertEqual(controls,[int(design["baseline_ref"].split(":")[1])])
+        self.assertEqual(ids,expected);self.assertEqual(len(ids),len(set(ids)))
+        self.assertEqual(self.path.revision(),revision)
+        def totals(page):return {k:v for k,v in page.items() if k not in ("studies","older_studies")}
+        self.assertEqual(totals(first),totals(second))
+        found=next(row for row in second["studies"] if row["id"]==old["id"])
+        self.assertTrue(found["verified"]);self.assertEqual(found["revision"],old["revision"])
+        request=dict(action="stop_study",id=old["id"],revision=old["revision"],request_id="withdraw-older-study",reason="The source counted one person twice.")
+        receipt=self.http(request);self.assertEqual(receipt["result"],dict(id=old["id"],revision=old["revision"]+1))
+        self.assertEqual(self.http(request),receipt)
+        after=self.http(op="learning&study_before="+quote(cursor,safe=""))
+        withdrawn=next(row for row in after["studies"] if row["id"]==old["id"])
+        self.assertEqual((withdrawn["status"],withdrawn["revision"]),("withdrawn",old["revision"]+1))
+        self.assertEqual([r["id"] for r in first["studies"]],[r["id"] for r in receipt["studies"]])
+        with store.database(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_receipts WHERE request_id=%s",(request["request_id"],)).fetchone()[0],1)
 
     def test_owner_read_only_and_fresh_write_gate_without_dispatch(self):
         decision=self.registered()

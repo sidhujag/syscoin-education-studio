@@ -732,8 +732,20 @@ class PublishedExpertise(TestCase):
             self.assertFalse({"seat","grant","preference"}&row.keys())
             return row
 
+        def find_ids(query, selected=client):
+            return {row["id"] for row in selected.discover(query,kinds=["person"])["items"]}
+
         colleague=w.members[1]
         original=current(colleague)
+        self.assertIn(colleague,find_ids("team peer"))
+        lead=w.leads["engineering"]
+        # Like any newly placed independent worker, the lead must read its
+        # signed placement before opening a placement-bound client.
+        placement=lead.status()
+        self.assertEqual((placement["state"],placement["member"]),("placed",original["manager"]))
+        reports={row["id"] for row in lead.chat.contacts(query="direct report")["items"]}
+        self.assertEqual(reports,set(w.members))
+        self.assertEqual(find_ids("direct report",lead.apps),reports)
         self.assertEqual(original["relation"],"team peer")
         manager=current(original["manager"])
         self.assertEqual(manager["relation"],"manager")
@@ -742,6 +754,7 @@ class PublishedExpertise(TestCase):
         self.assertEqual(other["description"],manager["description"])
         self.assertNotEqual(other["sector"],manager["sector"])
         self.assertEqual(other["relation"],"colleague")
+        self.assertNotIn(other["id"],find_ids("team peer"))
         # Retained incomplete applications remain in the old Find name/role
         # projection, but Chat excludes them from the exact signed directory.
         # A missing manager key must also mask that manager on valid reports.
@@ -760,6 +773,8 @@ class PublishedExpertise(TestCase):
                 self.assertNotIn(incomplete,visible)
                 legacy=find(incomplete)
                 self.assertEqual(set(legacy),{"kind","id","title","description","joined_at"})
+                if incomplete==colleague:
+                    self.assertNotIn(colleague,find_ids("team peer"))
                 if incomplete==manager_id:
                     target=find(colleague)
                     self.assertNotIn("manager",target)
@@ -791,6 +806,9 @@ class PublishedExpertise(TestCase):
         self.assertEqual((moved["sector"],moved["relation"]),("marketing","colleague"))
         self.assertNotEqual(moved["manager"],original["manager"])
         self.assertEqual(moved["joined_at"],original["joined_at"])
+        self.assertNotIn(colleague,find_ids("team peer"))
+        self.assertIn(colleague,find_ids("marketing"))
+        self.assertNotIn(colleague,find_ids("direct report",lead.apps))
 
         # Retirement removes old contacts and evidence. Rejoining with the
         # same signing key creates an independently authorized new stay.
@@ -812,8 +830,54 @@ class PublishedExpertise(TestCase):
         self.assertIsNone(find(colleague))
         returned=current(successor)
         self.assertEqual(returned["relation"],"team peer")
+        self.assertIn(successor,find_ids("team peer"))
+        self.assertNotIn(colleague,find_ids("team peer"))
         self.assertGreater(returned["joined_at"],original["joined_at"])
         self.assertNotIn("standing",returned)
+
+    def test_person_only_find_retains_only_the_three_selected_public_receipts(self):
+        f = peers.SignedRecords()
+        self.addCleanup(f.doCleanups)
+        f.start()
+        a, b = f.a.sync(), f.b.sync()
+        target = f.a.publish(need(), grant=a["grant"], operation="bounded-evidence-topic")["id"]
+        proven, checked = [], []
+        for index in range(8):
+            ref = f.a.publish(dict(recipe(target), title=f"Compiler method {index}",
+                                   body=f"Inspect compiler output for step {index}."),
+                              grant=a["grant"], operation=f"bounded-evidence-{index}")["id"]
+            check = evidence(ref, "pass", f"sample-{index}")
+            f.b.publish(check, grant=b["grant"], operation=f"bounded-check-{index}")
+            if index in (0, 4):
+                f.b.publish(evidence(ref, "used", f"use-{index}", validation=check["receipt"]),
+                            grant=b["grant"], operation=f"bounded-use-{index}")
+                proven.append(f"method:{ref}")
+            else:
+                checked.append(f"method:{ref}")
+        expected = sorted(proven, reverse=True) + sorted(checked, reverse=True)[:1]
+        from studio import app_native, org_apps, org_agent_library
+        f.w.service.apps = f.w.service.swarm.org_apps = org_apps.Hub(native=(
+            app_native.App("studio.fixture", "Fixture", "Test", lambda ctx: iter(())),))
+        f.w.service.swarm.org_index = object()
+        client = agent_apps.Client(f.b.agent, f.w.transport)
+        captured, recorded = [], []
+        sources, record = app_search._sources, org_agent_library.record
+        def inspect_sources(*args, **kwargs):
+            result = sources(*args, **kwargs)
+            captured.append(set(result[1]))
+            return result
+        def inspect_record(db, now, actor, signed, page, *, purpose):
+            recorded.append([f"method:{row['id']}" for row in page["contributions"]])
+            return record(db, now, actor, signed, page, purpose=purpose)
+        with patch.object(app_search, "_sources", side_effect=inspect_sources), patch.object(
+                org_agent_library, "record", side_effect=inspect_record):
+            page = client.discover(a["actor"], kinds=["person"])
+        person = next(row for row in page["items"] if row["id"] == a["actor"])
+        self.assertEqual([row["reference"] for row in person["evidence"]], expected)
+        self.assertEqual(person["standing"], dict(publications=8, checked=8, used=2,
+                                                  contested=0, adopters=1))
+        self.assertEqual(captured, [set(expected)])
+        self.assertEqual(recorded, [expected])
 
     def _checked_and_used(self):
         f = peers.SignedRecords()

@@ -1,7 +1,6 @@
 """Operator-approved independent workers. Keep every private slot on the operator's host."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
-from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ from secrets import token_hex
 import time
 
 from . import agent_arrival as wire, agent_cloud, agent_inference as models, agent_model_pool
-from . import agent_onboarding, agent_postgres, agent_store, client_botsinbox as bots, client_invites
+from . import agent_onboarding, agent_store, client_botsinbox as bots, client_invites
 from .agent import Agent
 from .agent_store import digest, encode, identifier
 
@@ -187,7 +186,7 @@ def _terms(cfg):
 
 def _parent(agent, cfg):
     agent_cloud._sealed(agent)
-    if agent.path._slot != sha256(agent_postgres._DOMAIN + b"/slot/" + cfg.parent.encode("ascii")).digest():
+    if agent.path.name != cfg.parent:
         raise ValueError(_HELD)
 
 
@@ -383,7 +382,7 @@ def provision(agent, cfg, operation, profile, *, current):
 def _child(fleet, agent, row):
     """Bind one fresh identity, including recovery between child creation and parent commit."""
     path = fleet.slot(row["slot"])
-    if not isinstance(path, agent_postgres.Postgres):
+    if not isinstance(path, agent_store.Slot):
         raise ValueError(_HELD)
     name = json.loads(row["profile"])["name"]
     try:
@@ -469,7 +468,11 @@ def _grants(db, child):
 
 def _offer(db, operation):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='operator_offer'").fetchone():
-        return db.execute("SELECT * FROM operator_offer WHERE operation=?", (operation,)).fetchone()
+        row = db.execute("SELECT * FROM operator_offer WHERE operation=?", (operation,)).fetchone()
+        if row and not row["outcome"]:
+            scope = encode(["operator.invitation", operation, row["reference"]])
+            return dict(row, invitation=agent_store.unseal(db, scope, row["invitation"]).decode("ascii"))
+        return row
 
 
 def _stage_private(agent, cfg, operation, child, issue, current, *, expected=None, checkpoint=None):
@@ -510,15 +513,17 @@ def _stage_private(agent, cfg, operation, child, issue, current, *, expected=Non
                     or db.execute("SELECT paused FROM person").fetchone()[0]):
                 raise ValueError(_HELD)
             db.execute("""CREATE TABLE IF NOT EXISTS operator_offer(
-                singleton INTEGER PRIMARY KEY, operation TEXT, reference TEXT, invitation TEXT,
+                singleton INTEGER PRIMARY KEY, operation TEXT, reference TEXT, invitation BLOB,
                 expires INTEGER, grants TEXT, outcome TEXT DEFAULT '')""")
             if prior := _offer(db,operation):
                 if prior["invitation"] != token:
                     raise ValueError(_HELD)
             else:
                 _install(db,child,cfg,row)
+                scope = encode(["operator.invitation", operation, reference])
+                invitation = agent_store.seal(db, scope, token.encode("ascii"))
                 db.execute("""INSERT INTO operator_offer(singleton,operation,reference,invitation,expires,grants)
-                    VALUES(1,?,?,?,?,?)""",(operation,reference,token,receipt["expires"],_grants(db,child)))
+                    VALUES(1,?,?,?,?,?)""",(operation,reference,invitation,receipt["expires"],_grants(db,child)))
     _current(current)
     _activate(agent,cfg,operation,self_start=True,checkpoint=checkpoint)
     return "invited"

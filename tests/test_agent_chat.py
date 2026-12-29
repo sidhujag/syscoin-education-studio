@@ -1124,6 +1124,50 @@ class Scenarios:
         self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
         self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
 
+    def test_signed_channel_list_batches_only_current_creator_stays(self):
+        from studio import org_agent_chat, org_peer_access
+        rooms=[self.ada.chat.create(f"Current list room {i}",operation=f"list-admin-{i}")["group_id"]
+               for i in range(22)]
+        foreign=self.lead.chat.create("Other creator",operation="list-admin-other")["group_id"]
+        self.join(foreign,self.lead,self.ada,"list-admin-member")
+        actor=self.ids["Ada"]
+        with self.team.db() as db:
+            classic=org_chat.change(db,self.team.now,dict(action="create_group",title="Owner channel",
+                                        members=[actor]))["group_id"]
+        visible=sorted(rooms+[foreign,classic],reverse=True)
+        def expected(before=0):
+            ids=[r for r in visible if not before or r<before]
+            return dict(items=[{k:v[k] for k in ("group_id","title","revision","owner_visible","admin")}
+                        for v in (self.ada.chat.get(r) for r in ids[:20])],
+                        before=ids[19] if len(ids)>20 else 0)
+        def scoped(before=0):
+            with store.database(self.team.path) as db:
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                     (actor,)).fetchone()
+                scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
+                sql=[]
+                with measured(db,sql=sql):
+                    result=org_agent_chat._read(db,self.team.now,applicant,scope,dict(action="list",before=before))
+                native=[q for q in sql if "FROM org_agent_channels" in q]
+                self.assertEqual(len(native),1)
+                self.assertIn("room=ANY",native[0])
+                markers=[q for q in sql if "FROM org_chat_changes c" in q]
+                self.assertLessEqual(len(markers),1)
+                return result
+        for enabled in (True,False,True):
+            self.team.share(enabled)
+            first=expected()
+            with patch.object(org_agent_chat,"_admin",wraps=org_agent_chat._admin) as scalar:
+                self.assertEqual(self.ada.chat.list(),first)
+                scalar.assert_not_called()
+            self.assertEqual(scoped(),first)
+            last=expected(first["before"])
+            self.assertEqual(self.ada.chat.list(before=first["before"]),last)
+            self.assertEqual(scoped(first["before"]),last)
+            self.assertEqual([i["group_id"] for p in (first,last) for i in p["items"]],visible)
+            self.assertEqual({i["group_id"] for p in (first,last) for i in p["items"] if i["admin"]},
+                             set(rooms) if enabled else set())
+
     def test_current_channel_reads_do_not_load_unrelated_closed_archive(self):
         from studio import org_chat_cleanup
         room=self.create()
@@ -2070,6 +2114,86 @@ class Scenarios:
         self.owner_group(room,"archive_group")
         self.assertFalse(self.owner_group(room,"restore_group")["archived"])
 
+    def test_native_archive_pin_seeks_only_current_admin_marker(self):
+        from studio import org_groups
+        from tests.native_pg_metrics import index_exists, measure_reads, trace_statements
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        with self.team.db() as db:
+            native=org_groups.native_archive(db,room)
+            self.assertEqual(native,dict(archived=False,archive_serial=0))
+            rev=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+            q=org_chat.post(db,self.team.now,dict(group_id=room,revision=rev,body="@Bob Can you check?"))["event_id"]
+        original,=self.bob.inbox()["result"]["messages"]
+        stale=self.ada.chat.get(room)
+        self.owner_group(room,"archive_group")
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+        self.owner_group(room,"restore_group")
+        renewed,=self.bob.inbox()["result"]["messages"]
+        self.assertNotEqual(renewed["source"],original["source"])
+        other=self.ada.chat.create("Other archive pin",operation="archive-pin-other")["group_id"]
+        self.owner_group(other,"archive_group")
+
+        def measured_pin(db):
+            with measure_reads() as work:
+                result=org_groups.native_archive(db,room)
+            return result,work.blocks
+
+        with self.team.db() as db:
+            expected, baseline=measured_pin(db)
+            current=org_groups.groups(db,self.team.now,[room])[room]
+            self.assertEqual(expected,{k:current[k] for k in expected})
+            # Same-room historical checks after the current archive marker:
+            # an index on room alone or the global recent IDs cannot seek it.
+            db.executemany("""INSERT INTO org_group_actions
+                (room,revision,after_event,created_at,actor,action,target,request)
+                VALUES(%s,%s,%s,%s,'owner','checked',%s,%s)""",
+                ((room,rev-1,q-1,self.team.now,self.ids["Bob"],q+i+1) for i in range(12000)))
+            db.execute("ANALYZE org_group_actions")
+            actual,large=measured_pin(db)
+            self.assertEqual(actual,expected)
+            self.assertLessEqual(large,baseline+30)
+        self.restart_workspace()
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[renewed])
+        self.assertRaises(ValueError,self.ada.chat.post,stale,"Old audience.",operation="archive-pin-stale")
+        self.assertRaises(ValueError,self.bob.reply,q,"Old source.",source=original["source"])
+        # The signed SDK still obtains the complete current room checkpoint
+        # and audience once. The underlying post must not replay all history
+        # a second time merely to enforce the native archive fence.
+        post=org_chat.post
+        def bounded_post(*args,**kwargs):
+            with patch.object(org_groups,"groups",side_effect=AssertionError("Repeated full archive projection")):
+                return post(*args,**kwargs)
+        view=self.ada.chat.get(room)
+        with patch.object(org_chat,"post",side_effect=bounded_post):
+            self.ada.chat.post(view,"Fresh native post.",operation="archive-pin-fresh")
+        with self.team.db() as db:
+            db.execute("DROP INDEX org_group_archive_head")
+            before=schema(db)
+            pin,negative=measured_pin(db)
+            self.assertEqual(pin,expected)
+            self.assertGreater(negative,large+30)
+            self.assertEqual(schema(db),before)
+        with trace_statements() as ordinary:
+            self.assertEqual(self.bob.inbox()["result"]["messages"],[renewed])
+        self.assertFalse(any("CREATE INDEX" in q.upper() for q in ordinary))
+        with self.team.db() as db:
+            self.assertFalse(index_exists(db,"org_group_archive_head"))
+        with trace_statements() as repaired:
+            self.restart_workspace()
+        self.assertEqual(sum("CREATE INDEX" in q.upper() and "org_group_archive_head" in q for q in repaired),1)
+        with self.team.db() as db:
+            self.assertTrue(index_exists(db,"org_group_archive_head"))
+            pin,restored=measured_pin(db)
+            self.assertEqual(pin,expected)
+            self.assertLessEqual(restored,baseline+30)
+        with trace_statements() as again:
+            self.restart_workspace()
+        self.assertFalse(any("CREATE INDEX" in q.upper() and "org_group_archive_head" in q for q in again))
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[renewed])
+        self.bob.reply(q,"Checked.",source=renewed["source"])
+        self.assertEqual(self.bob.inbox()["result"]["messages"],[])
+
     def test_native_archived_pending_question_needs_explicit_restore_and_fresh_source(self):
         room=self.create()
         self.join(room,self.ada,self.bob)
@@ -2556,6 +2680,94 @@ class Scenarios:
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE kind='group'").fetchone()[0],5)
 
+    def test_signed_coordinator_conversation_marks_current_amendments(self):
+        first=self.ada.post(self.ids["Bob"],"Packaging estimate seven.",
+                            operation="oversight-original")["result"]["event"]
+        amended=self.ada.post(self.ids["Bob"],"Packaging estimate nine.",
+                              operation="oversight-amendment",supersedes=first)["result"]["event"]
+        ordinary={item["id"]:item for item in self.bob.events(after=first-1)["events"]}
+        self.assertEqual(ordinary[first]["superseded_by"],amended)
+        self.assertEqual(ordinary[amended]["supersedes"],first)
+        thread=org_chat.pair(self.ids["Ada"],self.ids["Bob"])
+        # Coordinator is not a participant. The signed oversight scope
+        # already permits this exact pair but grants no new audience.
+        page=self.lead.work.conversations(thread=thread)
+        self.assertEqual([item["id"] for item in page["items"]],[amended,first])
+        self.assertEqual(page["before"],0)
+        self.assertEqual(page["items"][0]["supersedes"],first)
+        self.assertEqual(page["items"][1]["superseded_by"],amended)
+        queried=self.lead.work.conversations(thread=thread,query="seven")["items"]
+        self.assertEqual([item["id"] for item in queried],[first])
+        self.assertEqual(queried[0]["superseded_by"],amended)
+        latest=next(item for item in self.lead.work.conversations()["items"] if item["thread"]==thread)
+        self.assertEqual((latest["id"],latest["supersedes"]),(amended,first))
+        with self.assertRaises(ValueError):
+            self.dan.work.conversations(thread=thread)
+        with self.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(amended,self.team.now+60))
+        held=self.lead.work.conversations(thread=thread)["items"]
+        self.assertEqual([item["id"] for item in held],[first])
+        self.assertTrue(held[0]["superseded"])
+        self.assertNotIn("superseded_by",held[0])
+
+    def test_signed_successor_oversight_retains_former_group_amendments(self):
+        from studio import org_agent_chat, org_founder
+        # Make a source before succession. The new coordinator must not
+        # receive its identifier just because a current correction exists.
+        old=self.bob.post(self.ids["Cam"],"Prior coordinator estimate.",
+                          operation="prior-cutover")["result"]["event"]
+        self.team.now+=1
+        with self.team.db() as db:
+            revision=db.execute("SELECT revision FROM org_founder").fetchone()[0]
+            token=org_founder.succession_change(db,self.team.now,dict(batch=self.team.batch),dict(
+                action="succession_invite",batch=self.team.batch,founder_revision=revision))["invitation"]
+        successor=sdk.Client.create(self.team.root/"successor",self.team.exchange)
+        self.assertEqual(successor.join(token,dict(test_peer_placement.PROFILE,
+                         name="Successor"))["state"],"placed")
+        self.team.share(True)
+        cross=self.bob.post(self.ids["Cam"],"New coordinator estimate.",
+                            operation="after-cutover",supersedes=old)["result"]["event"]
+        pair=org_chat.pair(self.ids["Bob"],self.ids["Cam"])
+        later=successor.work.conversations(thread=pair)["items"]
+        self.assertEqual([item["id"] for item in later],[cross])
+        self.assertNotIn("supersedes",later[0])
+        with self.team.db() as db:
+            room=org_chat.change(db,self.team.now,dict(action="create_group",title="Owner review room",
+                         members=[self.ids["Bob"],self.ids["Cam"]]))["group_id"]
+            self.assertFalse(org_agent_chat.native(db,room))
+            cutoff=org_peer_dialogue.oversight_after(db)
+        first=self.bob.chat.post(self.bob.chat.get(room),"Original estimate seven.",
+                                 operation="former-original")["event_id"]
+        amended=self.bob.chat.post(self.bob.chat.get(room),"Corrected estimate nine.",
+                                   operation="former-correction",supersedes=first)["event_id"]
+        self.assertGreater(first,cutoff)
+        thread="group:"+str(room)
+        def read(**data):
+            return successor.work.conversations(thread=thread,**data)["items"]
+        def check():
+            items=read()
+            self.assertEqual([i["id"] for i in items],[amended,first])
+            self.assertEqual(items[0]["supersedes"],first)
+            self.assertEqual(items[1]["superseded_by"],amended)
+            self.assertEqual(read(query="seven")[0]["superseded_by"],amended)
+            self.assertEqual(read(query="nine")[0]["supersedes"],first)
+            overview=next(i for i in successor.work.conversations()["items"] if i["thread"]==thread)
+            self.assertEqual((overview["id"],overview["supersedes"]),(amended,first))
+        check()
+        with self.team.db() as db:
+            store.retire(db,self.team.now,store.member(db,self.ids["Bob"]),"Retired.",False,owner=True)
+            self.assertTrue(db.execute("SELECT 1 FROM org_chat_members WHERE group_id=%s AND member_id=%s",
+                                       (room,self.ids["Bob"])).fetchone())
+        check()
+        with self.assertRaises(ValueError):
+            self.dan.work.conversations(thread=thread)
+        with self.team.db() as db:
+            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(amended,self.team.now+60))
+        items=read(query="seven")
+        self.assertEqual([i["id"] for i in items],[first])
+        self.assertTrue(items[0]["superseded"])
+        self.assertNotIn("superseded_by",items[0])
+
     def test_oversight_search_filters_text_before_resolving_exact_native_branches(self):
         from studio import org_replies
         room=self.create()
@@ -2852,6 +3064,45 @@ class Channels(Scenarios,TestCase):
     def restart_workspace(self):
         self.team.path=self.team.service.swarm.db_path=reopen(self.ws)
         self.ws=self.team.path
+
+    def test_exact_coordination_stamps_reuse_only_this_current_recipient_stay(self):
+        from studio import org_agent_chat, org_coord_events
+        room=self.create()
+        self.join(room,self.ada,self.bob)
+        actor=self.ids["Bob"]
+        def emit(count):
+            with self.team.db() as db:
+                applicant=db.execute("SELECT id FROM org_arrivals WHERE member=%s AND state='placed'",
+                                     (actor,)).fetchone()[0]
+                pin=org_agent_chat._stay(db,room,actor)
+                self.assertTrue(pin)
+                revision=db.execute("SELECT revision FROM org_chat_groups WHERE id=%s",(room,)).fetchone()[0]
+                # Bulk equivalent of already committed channel facts for this
+                # one recipient stay: no model, new membership or receipt slot.
+                return [org_coord_events.emit(db,self.team.now,self.ids["Ada"],"channel.agreement",
+                    f"group:{room}",revision,dict(concluded=bool(i%2)),{applicant:pin}) for i in range(count)]
+        ids=emit(32)
+        visible=org_coord_events.visible
+        def scalar(*args,**kwargs):
+            kwargs.pop("_channel_memo",None)
+            return visible(*args,**kwargs)
+        with patch.object(org_coord_events,"visible",side_effect=scalar):
+            expected=self.bob.event_stamps(ids)
+            page=self.bob.events(after=ids[0]-1,limit=20)
+        self.assertEqual(set(expected),set(ids))
+        with patch.object(org_agent_chat,"_placed",wraps=org_agent_chat._placed) as placements, \
+             patch.object(org_agent_chat,"_stay",wraps=org_agent_chat._stay) as stays:
+            self.assertEqual(self.bob.event_stamps(ids),expected)
+            self.assertEqual((placements.call_count,stays.call_count),(1,1))
+        self.assertEqual(self.bob.events(after=ids[0]-1,limit=20),page)
+        # The next signed check is independently current. Removing and
+        # rejoining never makes an old audience pin usable again.
+        self.ada.chat.remove(self.ada.chat.get(room),actor,operation="coord-memo-remove")
+        self.assertEqual(self.bob.event_stamps(ids),{})
+        self.join(room,self.ada,self.bob,"coord-memo-rejoin")
+        self.assertEqual(self.bob.event_stamps(ids),{})
+        fresh=emit(1)
+        self.assertEqual(set(self.bob.event_stamps(ids+fresh)),set(fresh))
 
     def test_exact_event_stamps_read_one_snapshot_during_concurrent_withdrawal(self):
         import threading

@@ -899,30 +899,21 @@ class SignedMedia(unittest.IsolatedAsyncioTestCase):
 
 
 def cold_renderer(testcase,worker,member):
-    """Reconnect the same sealed operator slot after configuring its renderer."""
+    """Reconnect the same named operator slot after configuring its renderer."""
     from studio.agent import Agent
     from studio import agent_cloud
-    from studio.pg_store import Pool
     from tests.test_agent_hiring import PARENT
     hiring=worker.f
-    previous=hiring.personal
-    with previous.connection() as pg:
-        schema,=pg.execute("SELECT current_schema()").fetchone()
-    fresh=Pool(previous.fixture_dsn,schema=schema)
-    fresh.fixture_dsn=previous.fixture_dsn
-    testcase.addCleanup(fresh.close)
     identity=worker.agent.identity
-    hiring.personal=fresh
-    hiring.fleet=agent_cloud.Fleet(fresh,hiring.key)
+    hiring.fleet=agent_cloud.Fleet(hiring.personal,hiring.key)
     worker.agent=hiring.agent=Agent(hiring.fleet.slot(PARENT))
     testcase.assertEqual(worker.agent.identity,identity)
     testcase.assertEqual(worker.record()["member"],member)
-    previous.close()
 
 
 @unittest.skipUnless(AVAILABLE and find_spec("agents") and os.getenv("STUDIO_TEST_PG_URL"),
                      "Requires installed media dependencies and disposable PostgreSQL")
-class PostgresSignedUtterance(unittest.IsolatedAsyncioTestCase):
+class ReopenedSignedUtterance(unittest.IsolatedAsyncioTestCase):
     open,stop,ledger=SignedMedia.open,SignedMedia.stop,SignedMedia.ledger
     test_matched_provider_output_before_audio_and_known_close_before_quiet=SignedMedia.test_matched_provider_output_before_audio_and_known_close_before_quiet
     test_interrupted_provider_output_stays_unconfirmed_and_discard_sticks=SignedMedia.test_interrupted_provider_output_stays_unconfirmed_and_discard_sticks

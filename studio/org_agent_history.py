@@ -372,10 +372,14 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     cannot inherit another person's calls, even if it has the same name.
     """
     from . import client_terms, org_conversation, org_episodes, org_knowledge, org_voice_recall
-    channel = org_conversation.reference_source(query)
-    scope = org_episodes.scope(query)
     if speakers:
-        labels={agent_history.speaker_label(label) for label in speakers}
+        # A signed speaker selection already scopes the search to the
+        # archive. Channel words remain ordinary topic terms there.
+        labels = {agent_history.speaker_label(label) for label in speakers}
+        channel = scope = ""
+    else:
+        channel = org_conversation.reference_source(query)
+        scope = org_episodes.scope(query)
     if (not org_peer_access.installed(db, "org_voice_call_grants")
             or channel == "Studio" or scope == "current"):
         return []
@@ -383,8 +387,14 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     rows = org_voice_recall.rows(db, actor, now, question=question)
     if not rows:
         return []
+
+    def terms(text):
+        return set(client_terms._terms(text)) if speakers else org_episodes._topics(text)
+
     # The private call archive supplies only exact, presently visible fragments.
-    topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
+    topics = terms(query)
+    if not speakers:
+        topics -= org_conversation._REFERENCE_FILLER
     words=client_terms._words(query)
     ids=set()
     if topics:
@@ -433,12 +443,12 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             delayed = row["via"] == "Meet" and row["at"] < question["at"]
             if row["at"] > question["at"] or row["after_event"] >= question["id"] and not delayed:
                 continue
-        score = len(topics & org_episodes._topics(row["text"] + " " + name))
+        body_topics, name_topics = terms(row["text"]), terms(name)
+        score = len(topics & (body_topics | name_topics))
         # Treat the actual displayed speaker's name as literal text, even
         # if a word elsewhere would have little lexical weight.
         label=client_terms._words(name)
         exact=bool(label and any(words[i:i+len(label)]==label for i in range(len(words))))
-        name_topics=org_episodes._topics(name)
         if exact:
             speaker_terms.update(name_topics)
         speaker=(int(exact),len(topics & name_topics))
@@ -449,7 +459,7 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append(((*speaker,score), row, org_episodes._topics(row["text"])))
+        ranked.append(((*speaker,score), row, body_topics))
 
     # A displayed name can also be a subject word. Do not erase literal
     # body evidence because an eligible label happens to contain that word.

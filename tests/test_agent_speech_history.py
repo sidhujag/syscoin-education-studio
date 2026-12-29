@@ -158,6 +158,38 @@ class Speech(TestCase):
             with self.assertRaises(ValueError):
                 agent_history.selector(**args)
 
+    def test_explicit_speakers_keep_channel_words_in_the_archive_topic(self):
+        retention = "DM retention lasts thirty days."
+        agenda = "An agenda can shorten this call."
+        for text in (retention, agenda, "Invoice retention lasts one year."):
+            self.say(("user", text), meeting=True, label="Nia")
+        self.say(("user", retention), meeting=True, label="Ipek")
+        for query, expected in (("DM retention", retention), ("DM", retention),
+                                ("how to shorten this call", agenda)):
+            with self.subTest(query=query):
+                page = self.history(query, speakers=["Nia"], limit=1)
+                self.assertEqual(set(page), {"items", "before", "speech"})
+                self.assertEqual(page["items"], [])
+                row, = page["speech"]
+                self.assertEqual((row["display_name"], row["text"]), ("Nia", expected))
+                self.assertNotIn("speech", self.history(query))
+        self.assertNotIn("speech", self.history("DM retention", speakers=["Unknown"]))
+        self.assertNotIn("speech", self.history("DM retention", speakers=["Nia"], agent=self.p.agent))
+
+    def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
+        query = "mensajes directos"
+        public = "El informe incluye los mensajes directos."
+        call = self.say(("user", public), meeting=True, label="Luz")
+        self.say(("user", "The mensajes directos passcode is eight."), meeting=True, label="Luz")
+        self.say(("user", public), meeting=True, label="Sol")
+        row, = self.history(query, speakers=["Luz"])["speech"]
+        self.assertEqual((row["display_name"], row["text"]), ("Luz", public))
+        with self.p.db() as db:
+            note = db.execute("SELECT note FROM org_spoken WHERE call=%s", (call,)).fetchone()[0]
+            org_knowledge.withdraw(db, note, now=self.p.now)
+        self.assertNotIn("speech", self.history(query, speakers=["Luz"]))
+        self.assertEqual(self.history(query, speakers=["Sol"])["speech"][0]["text"], public)
+
     def test_incidental_display_label_cannot_erase_literal_topic_coverage(self):
         relevant="The orchid timetable moved to May."
         incidental="The orchid timetable moved to June."

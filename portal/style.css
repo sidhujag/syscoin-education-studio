@@ -1679,6 +1679,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-start>.row{border-bottom:1px solid var(--hair);padding:14px 22px}
 #rail-start h3{flex:1;font-size:19px}
 #rail-start #rail-close{min-height:max(44px,1.4em)}
+@media(any-pointer:coarse){#rail-start #rail-back{min-width:44px;min-height:max(44px,1.4em)}}
 #rail-start #rail-board{flex:1;overflow:auto;padding:18px clamp(16px,3vw,40px);scrollbar-width:thin}
 #rail-board .task-card{background:#172d25;border-color:#355346;padding:18px;gap:12px}
 #rail-board .task-card:hover{background:#203b31;border-color:#618e78}

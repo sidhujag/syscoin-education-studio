@@ -1212,6 +1212,9 @@ def restore_state(db, actor, data):
         agent_outcomes.install(db)
     if agent_outcomes.AWARDS in data:
         agent_outcomes.install_awards(db)
+    # Mail continuations have their own immutable turn root. The portable
+    # generic worker ledger must never adopt either end of that lineage.
+    mail_refs=set()
     for table in with_awards:
         if table not in data:
             continue
@@ -1232,9 +1235,15 @@ def restore_state(db, actor, data):
                         or not agent_outcomes.mail_parent(db,actor,record["objective"],record["route"],
                             record["effort"],record["payer"],record["mail_turn"])):
                     raise ValueError("Invalid private mail parent.")
+            if table=="agent_model_steps" and any(
+                    isinstance(record[k],str) and record[k] in mail_refs for k in ("usage_ref","root")):
+                raise ValueError("Invalid private mail worker linkage.")
             params = [record[k] for k in columns]
             db.execute(f"INSERT INTO {table}({','.join(columns)}) VALUES({','.join('?' for _ in columns)})", params)
             if table == "agent_model_runs":
                 if record["usage_ref"] != "personal:" + _digest([actor, record["request_id"]]):
                     raise ValueError("Invalid usage identity.")
+                if record["mail_turn"] is not None:
+                    mail_refs.update((record["usage_ref"],
+                        "personal:"+_digest([actor,"mail-choose:"+record["mail_turn"]])))
                 _record(db, actor, record["request_id"])

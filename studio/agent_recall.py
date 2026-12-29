@@ -181,6 +181,16 @@ def _safe(key, *fields):
     return not any("join1_" in part or _CREDENTIAL.search(part) for part in (key, *fields))
 
 
+_CONVERSATION=("sender","thread","name","kind")
+
+
+def observation_identity(body):
+    """Use the screened original sender and conversation even on a short excerpt."""
+    if body.get("source") not in ("studio_chat","studio_callbacks"):
+        return {}
+    return {k:body[k] for k in _CONVERSATION if k in body}
+
+
 def observation_text(item):
     """Only the same screened attribution and visible prose for lookup or recall."""
     body=item["body"]
@@ -269,7 +279,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             at=body.get("at",item["observed"])
             if type(at) is not int:
                 continue
-            meta=dict(pending=item["pending"],audience=body.get("audience","private"))
+            meta=dict(pending=item["pending"],audience=body.get("audience","private"),**observation_identity(body))
             meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender",
                                              "superseded","superseded_sources") if k in body})
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
@@ -449,9 +459,9 @@ def exact_record(db,ident,agent=None,memo=None):
     return {k:v for k,v in raw.items() if k not in ("reply_allowed","reply_purpose")}
 
 
-# Additive derived labels are not source evidence. A page records which
-# presentation fields it originally used, independently of its source stamps.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes")
+# A page records which fields it displayed. Only derived labels can be
+# omitted from a full source stamp, including on a pre-existing receipt.
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes",*_CONVERSATION)
 
 
 def _presentation_fields(record):
@@ -473,6 +483,17 @@ def _presentation_fields(record):
 def _record_stamp(record):
     derived={"pending",*_presentation_fields(record)}
     return agent_store.digest({k:v for k,v in record.items() if k not in derived})
+
+
+def _page_fields(record,selector):
+    # Exact opens have always included the signed identity in their source
+    # stamp. Only timeline excerpts need to distinguish older presentations.
+    fields=_presentation_fields(record)
+    return fields if selector["open"] else (*fields,*observation_identity(record))
+
+
+def _page_labels(page,selector):
+    return sorted({key for row in page["items"] for key in _page_fields(row,selector) if key in row})
 
 
 def record_evidence(db,ident,agent=None,memo=None):
@@ -546,8 +567,7 @@ def capture_page(db,agent,selector):
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
-        view=agent_store.digest(view),
-        labels=sorted({key for row in found["items"] for key in _presentation_fields(row) if key in row}))
+        view=agent_store.digest(view),labels=_page_labels(found,selector))
     # A single page has no next cursor to record its excerpt rules.
     if any(row.get("excerpt") for row in found["items"]):
         pin["ranking"]=_RANKING
@@ -616,9 +636,10 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
     def presented(record):
-        return {k:v for k,v in record.items() if k not in _presentation_fields(record) or k in labels}
+        fields=_page_fields(record,selector)
+        return {k:v for k,v in record.items() if k not in fields or k in labels}
     result=dict(items=[presented(by_id[key]) for key in ids],truncated=pin["truncated"])
-    if "labels" in pin and sorted({k for row in result["items"] for k in _presentation_fields(row) if k in row})!=labels:
+    if "labels" in pin and _page_labels(result,selector)!=labels:
         raise ValueError("A selected local history presentation changed.")
     if pin["cursor"]:
         _before(pin["binding"],pin["cursor"],legacy=True)

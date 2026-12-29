@@ -4930,6 +4930,46 @@ for(const width of [320,1180])test("Shared resources · start with configured se
   assert.deepEqual(posts,[]);
 });
 
+for(const [width,scale] of [[320,1],[320,2],[1180,2]])test("Shared resources · full current team label remains readable at "+width+" "+scale+"x",async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width});
+  const north="Shared build server – documentation north",south="Shared build server – documentation south",updated="Shared build server – documentation west";
+  const server={revision:1,configured:true,mode:"ssh",hostname:"shared-host",online:false,jobs:false};
+  const info={revision:0,configured:false};
+  const inventory={servers:{north:{...server,label:north},south:{...server,label:south},same:{...server,label:"shared-host"},fallback:{...server}},providers:{clore:{...info},runpod:{...info},agentmail:{...info},botsinbox:{...info}}};
+  handlers.resources=()=>inventory;
+  handlers.resource=()=>{throw Error("Unexpected resource mutation");};
+  await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+  const selector=p.locator("#server"),status=p.locator("#server-state");
+  if(scale===2)await p.locator("#resource-body").evaluate(root=>{
+    const nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));
+  });
+  const compare=async label=>{
+    const value=await status.textContent();
+    assert.ok(value.startsWith(label+" · shared-host · "),value);
+    assert.match(value,/Waiting for first report.*Monitor only/);
+    const layout=await status.evaluate((el,label)=>{
+      const r=el.getBoundingClientRect(),text=el.firstChild,range=document.createRange();
+      const rects=[];
+      for(let i=0;i<label.length;i++){if(label[i].trim()){range.setStart(text,i);range.setEnd(text,i+1);rects.push(range.getBoundingClientRect());}}
+      return {count:rects.length,clear:rects.every(x=>x.width>0&&x.height>0&&x.left>=r.left-1&&x.right<=r.right+1&&x.left>=0&&x.right<=innerWidth+1),overflow:document.documentElement.scrollWidth>innerWidth+1};
+    },label);
+    assert.ok(layout.count===[...label].filter(c=>c.trim()).length&&layout.clear&&!layout.overflow,JSON.stringify(layout));
+  };
+  assert.equal(await selector.inputValue(),"north");await compare(north);
+  await selector.selectOption("south");await compare(south);
+  inventory.servers.south={...inventory.servers.south,label:updated};
+  await p.click("#resource-refresh");await status.filter({hasText:updated}).waitFor();
+  assert.equal(await selector.inputValue(),"south");await compare(updated);
+  await selector.selectOption("same");
+  assert.equal(await status.textContent(),"shared-host · Waiting for first report · Monitor only");
+  await selector.selectOption("fallback");
+  assert.equal(await status.textContent(),"Fallback · shared-host · Waiting for first report · Monitor only");
+  await selector.selectOption("new");await p.waitForSelector("#ssh");
+  assert.equal(await status.textContent(),"Add a labeled machine for monitoring or shared compute.");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Resources · read without response identifies read-only retry at "+width,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});
   const before=reads.filter(x=>x==="resources").length;
@@ -18818,6 +18858,28 @@ async function passiveHandoutIndex(t,width,mode,{height=440,long=false}={}){
   assert.deepEqual(f.posts,[]);assert.equal(f.reads.filter(op=>op==="media"||op==="briefing").length,0);
   return {...f,item,page,state,tab};
 }
+for(const width of [320,1180])test("Shared attachments · RTL arrow follows the visible category at "+width,async t=>{
+  const {p,handlers,posts}=await passiveHandoutIndex(t,width,"empty");
+  const read=handlers.thread_files,categories=[];
+  handlers.thread_files=(...args)=>{categories.push(args[3].get("category"));return read(...args);};
+  await p.evaluate(()=>{document.documentElement.dir="rtl";});
+  const files=p.locator('.shelf-tab[data-category="files"]');
+  const links=p.locator('.shelf-tab[data-category="links"]');
+  const media=p.locator('.shelf-tab[data-category="media"]');
+  const x=tab=>tab.evaluate(e=>e.getBoundingClientRect().x);
+  assert.ok(await x(links)<await x(files)&&await x(media)>await x(files));
+  await files.focus();await p.keyboard.press("ArrowLeft");
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await links.getAttribute("aria-selected"),"true");
+  assert.ok(await links.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("ArrowRight");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await files.getAttribute("aria-selected"),"true");
+  await p.keyboard.press("ArrowRight");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await media.getAttribute("aria-selected"),"true");
+  assert.ok(await media.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(categories,["links","files","media"]);
+  assert.deepEqual(posts,[]);
+});
 async function handoutFocus(p){return p.evaluate(()=>{
   const active=document.activeElement,r=active.getBoundingClientRect(),pane=document.querySelector("#side-shared"),b=pane.getBoundingClientRect();
   return {tag:active.tagName,cls:active.className,category:active.dataset.category||"",top:r.top,bottom:r.bottom,
@@ -49914,11 +49976,11 @@ for(const width of [320,1180])test("Research current keyboard action outranks an
   assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job"])
+for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job","different author"])
 test("Research replacement action · "+mode+" at "+width,async t=>{
   const {p,user,open,handlers,reads,posts}=await portal(t,{width,wheel:mode==="wheel"});user.briefing=true;
   await p.setViewportSize({width,height:420});
-  const review=mode==="different job";
+  const review=mode.startsWith("different");
   const scope=id=>({scope_id:id,scope_revision:2,author:"eng",reviewer:"owner",title:"Comparison "+id,
     brief:"Compare the published results.",criterion:"Report the original dates.",subjects:["Public reports"],
     trial_rule:null,...(review?{decision:"verify",job:id}:{decision:"assign"})});
@@ -49944,7 +50006,7 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
     await action.hover();await p.mouse.down();assert.ok(await action.evaluate(e=>e.matches(":active")));
   }
   const before=await measure(),count=reads.filter(op=>op==="briefing").length;
-  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(review?{job:14}:{})},other,last];
+  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(mode==="different job"?{job:14}:mode==="different author"?{author:"dev-1"}:{})},other,last];
   await p.clock.fastForward(16000);await row.getByText(/#8 v3/).waitFor();
   assert.ok(!await old.evaluate(e=>e.isConnected));
   const after=await measure();
@@ -49956,7 +50018,10 @@ test("Research replacement action · "+mode+" at "+width,async t=>{
     const editor=p.locator(".research-editor[open]");
     assert.equal(await editor.locator('[name="criterion"]').inputValue(),"Use the revised dates.");
     await editor.getByRole("button",{name:"Cancel"}).click();
-  }else assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+  }else{
+    assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+    if(review){assert.equal(after.focused,false,JSON.stringify(after));assert.ok(await board.locator(":scope > summary").evaluate(e=>e===document.activeElement));}
+  }
   assert.equal(reads.filter(op=>op==="briefing").length,count+1);
   assert.deepEqual(posts,[]);
 });
@@ -51470,6 +51535,28 @@ test("Agent2 settled server receipt during passive report "+width+" "+mode,async
    assert.equal(after.text,"Synthetic report unavailable");
    assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
  }else assert.equal(after.text,before.text);
+});
+
+for(const width of [320,1180])for(const mode of ["different job","different author","duplicate job","same job","passive duplicate job"])
+test("Research modal return · passive "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,posts,reads}=await portal(t,{width});user.briefing=true;
+  const scope=(job,author="eng")=>({scope_id:8,scope_revision:2,author,reviewer:"owner",title:"Comparison "+job,
+    brief:"Compare published results.",criterion:"Report original dates.",subjects:["Public reports"],trial_rule:null,decision:"verify",job});
+  let research=mode.includes("duplicate job")?[scope(7),scope(8)]:[scope(8)];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng","dev-1"]});
+  await open("/#activity");const board=p.locator("#research-scopes");await board.locator(":scope > summary").press("Enter");
+  const old=board.locator("article").filter({hasText:"Past work #8"}).getByRole("button",{name:"Review earlier evidence",exact:true});
+  const passive=mode==="passive duplicate job",editor=p.locator(".research-editor[open]");
+  if(passive)await old.focus();else{await old.press("Enter");await editor.waitFor();assert.match(await editor.textContent(),/work #8/);}
+  const prior=await old.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+  research=mode==="different job"?[{...scope(14),scope_revision:3}]:mode==="different author"?[{...scope(8,"dev-1"),scope_revision:3}]:mode.includes("duplicate job")?[{...scope(7),scope_revision:3},{...scope(8),scope_revision:3}]:[{...scope(8),scope_revision:3}];
+  await p.clock.fastForward(16000);await board.getByText(/#8 v3/).first().waitFor();assert.ok(!await prior.evaluate(e=>e.isConnected));
+  if(!passive){assert.match(await editor.textContent(),/work #8/);await editor.getByRole("button",{name:"Cancel"}).press("Enter");await p.locator(".research-editor").waitFor({state:"detached"});}
+  const state=await board.evaluate(el=>({summary:document.activeElement===el.querySelector(":scope > summary"),active:document.activeElement?.tagName,action:document.activeElement?.dataset?.action,article:document.activeElement?.closest("article")?.textContent}));
+  console.log("RESEARCH_MODAL_RETURN",JSON.stringify({width,mode,state}));
+  if(mode.startsWith("different"))assert.ok(state.summary,JSON.stringify(state));
+  else{assert.equal(state.action,"verify-8");assert.match(state.article,/Past work #8 ·/);assert.doesNotMatch(state.article,/Past work #7 ·/);}
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const failure of [false,true])test("Learning · older experiment page keeps exact withdrawal and totals "+width+" failure="+failure,async t=>{

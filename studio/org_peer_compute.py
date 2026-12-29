@@ -282,7 +282,6 @@ def _report(view, actor=None):
     result = dict(grants=[],jobs=[])
     if not installed(db):
         return result
-    selected = {}
     source, prefix = "org_peer_cpu_grants", ""
     params = dict(now=view.now)
     if actor is not None:
@@ -307,14 +306,21 @@ def _report(view, actor=None):
             SELECT id FROM (SELECT id FROM org_peer_cpu_grants ORDER BY id DESC LIMIT 64) recent
             UNION ALL SELECT id FROM org_peer_cpu_grants
             WHERE expires>%(now)s AND revoked=0) ORDER BY id DESC"""
-    for row in db.execute(query,params):
-        if actor is not None and not view.manages(actor,row):
-            continue
+    selected = {row["id"]:row for row in db.execute(query,params)
+                if actor is None or view.manages(actor,row)}
+    by_grant = {key:dict.fromkeys(_STATES,0) for key in selected}
+    if selected:
+        # Resolve only the already authorized grant IDs. Each aggregate
+        # stays restricted to one grant, in a single database statement.
+        for key,state,count in db.execute("""SELECT g.id,j.state,j.n
+                FROM unnest(%s::bigint[]) g(id) CROSS JOIN LATERAL (
+                    SELECT state,count(*) AS n FROM org_peer_cpu_jobs
+                    WHERE grant_id=g.id GROUP BY state) j""",(list(selected),)):
+            by_grant[key][state] = count
+    for row in selected.values():
         host = view.hosts.get(row["slot"])
         matching = host and host["revision"]==row["revision"]
-        counts = dict.fromkeys(_STATES,0)
-        counts.update(db.execute("SELECT state,count(*) FROM org_peer_cpu_jobs WHERE grant_id=%s GROUP BY state",
-                                 (row["id"],)))
+        counts = by_grant[row["id"]]
         counts["queued"] += counts.pop("claimed")
         summary = dict(counts, **{k:row[k] for k in ("id","actor","name","slot","revision","expires","used")},
                        state=view.state(row),limit=row["quota"],revoked=row["revoked"],
@@ -328,7 +334,6 @@ def _report(view, actor=None):
             if alert := org_peer_cpu_alerts.alert(db,row,view.now):
                 summary["alert"] = alert
         result["grants"].append(summary)
-        selected[row["id"]] = row
     if selected:
         for job in db.execute("""SELECT * FROM org_peer_cpu_jobs
                 WHERE grant_id = ANY(%s::bigint[]) ORDER BY id DESC LIMIT 64""",

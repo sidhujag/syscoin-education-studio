@@ -67,7 +67,7 @@ def _contract(db,cards, scope=None):
     return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def _recent(db,route,*,exclude_events=(),exclude=()):
+def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False):
     """Same generic signed/local observation timeline, bounded current context."""
     from types import SimpleNamespace
     from . import agent_call_memory,agent_observation_turn as attention,agent_recall
@@ -81,7 +81,10 @@ def _recent(db,route,*,exclude_events=(),exclude=()):
     selected=[]; pins={}
     # Use the same authorized sources as live reasoning. An attended peer
     # caption may be the listener's only observation of that contribution.
-    rows,omitted=agent_context.recent(db,agent,approval[1],limit=memory.RECENT_OBSERVATIONS,
+    # A profile-only offer may use approved observations, but it never
+    # opens the private notebook or results behind familiar topics.
+    sources=tuple(s for s in approval[1] if not profile_only or s in attention.SOURCES)
+    rows,omitted=agent_context.recent(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,
                                      exclude_events=exclude_events,prompt_ids=exclude)
     remaining=3600-2  # JSON array brackets and one comma per additional item.
     for item in rows:
@@ -133,7 +136,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 for line in context.get(name,()) if type(line.get("id")) is int)
             excluded.update(item["source_id"] for item in context.get("reminders",()) if "source_id" in item)
             excluded.update(item["id"] for item in body.get("local_history",{}).get("items",()))
-        return _recent(db,route,exclude_events=events,exclude=excluded)
+        return _recent(db,route,exclude_events=events,exclude=excluded,
+                       profile_only=frame is not None and not (frame.source or frame.draft_context))
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid
@@ -197,17 +201,6 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=frame.cards[:7])
     if not frame:
         return prompt, instructions, schema, None
-    if not (frame.source or frame.draft_context):
-        # A profile-only offer carries familiar words, never the private
-        # contents behind them. Eligibility comes from the original task.
-        if frame.cards:
-            body = json.loads(prompt)
-            body["familiar_topics"] = [card["view"] for card in frame.cards]
-            if len(encode(body).encode()) <= 64000:
-                instructions += (" Familiar topics reflect your own experience. "
-                                 "Your inclinations are private, never evidence about someone else's fitness.")
-                prompt = encode(body)
-        return prompt, instructions + PERSONA + encode(frame.profile), schema, frame
     if recent:=recent_context(frame):
         records,pins,omitted=recent
         if records:
@@ -225,6 +218,18 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if not frame.cards:
                 return prompt,instructions,schema,None
             frame=replace(frame,cards=frame.cards[:-1])
+    if not frame.source:
+        if frame.cards or frame.recent_observations:
+            body = json.loads(prompt)
+            if frame.cards:
+                body["familiar_topics"] = [card["view"] for card in frame.cards]
+            if frame.recent_observations:
+                body["recent_observations"]=list(frame.recent_observations)
+            if len(encode(body).encode()) <= 64000:
+                instructions += (" Familiar topics reflect your own experience. "
+                                 "Your inclinations are private, never evidence about someone else's fitness.")
+                prompt = encode(body)
+        return prompt, instructions + PERSONA + encode(frame.profile), schema, frame
     body = json.loads(prompt) if decision else dict(request=prompt)
     if not isinstance(body, dict):
         return prompt, instructions, schema, None

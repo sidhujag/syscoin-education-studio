@@ -391,7 +391,12 @@ class Recovery(_Peers, TestCase):
                 agent_inference.grant(db, self.agent.actor, route=route, calls=1)
         goal, _ = self.available()
         self.assertEqual(self.reopen().run(steps=3)["state"], "held")
-        self.assertEqual(self.agent.inspect()["costs"][discovery.NAME]["attempts"], 1)
+        # One structured decision and the local author's validation are recorded.
+        # Refusing the next model call must not add a tool run or inference.
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
+            self.assertEqual([r[0] for r in db.execute("SELECT phase FROM agent_tool_runs")], ["author"])
+        self.assertEqual(self.agent.inspect()["costs"][discovery.NAME]["attempts"], 2)
         self.assertEqual(len(self.agent.outbox()), 1)
         self.assertFalse(self.agent.sync())
         self.assertEqual(self.reopen().run()["state"], "idle")

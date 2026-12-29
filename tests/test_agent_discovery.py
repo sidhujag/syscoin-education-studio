@@ -166,12 +166,13 @@ class Methods(Connected):
         note = self.agent.remember("Private crate[never].")
         with patch.object(self.reader, "_db", side_effect=AssertionError("Personal material")):
             key = self.agent.goal(NAME, examples=fixture.CASES, **source_ref.record(VALUE), exact=True)
-            self.assertEqual(self.agent.run(goal=key)["method"]["decision"], "author")
+            learned = self.agent.run(goal=key)["method"]
+            self.assertEqual(learned["decision"], "author")
             self.assertEqual(self.agent.run(goal=key, steps=3)["text"], "driver")
             goal = self.agent.goal(NAME + " confidential brief", args=VALUE, tool="auto",
                                    exact=True, memories=[note])
             self.assertEqual(self.agent.run(goal=goal, steps=3)["state"], "help")
-            self.agent.replan(goal, tool=NAME, selection=source_ref.locate(VALUE, VALUE))
+            self.agent.replan(goal, tool=learned["id"], selection=source_ref.locate(VALUE, VALUE))
             with patch.object(agent_tools, "execute", wraps=agent_tools.execute) as invoke:
                 self.assertEqual(self.agent.run(goal=goal, steps=3)["text"], "driver")
             self.assertEqual(invoke.call_args.args[4], VALUE)

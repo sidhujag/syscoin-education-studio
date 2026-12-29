@@ -2,6 +2,7 @@
 // with fictional static panel content. No app, contacts, media or actions.
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path");
 const {chromium}=require("playwright-core");
+const {rasterChange}=require("./support/static_raster.cjs");
 const dir=path.resolve(__dirname,"../portal"),css=fs.readFileSync(path.join(dir,"style.css"),"utf8");
 const header=fs.readFileSync(path.join(dir,"index.html"),"utf8").match(/<div class="side-head">[\s\S]*?<\/div>/)[0];
 let browser;
@@ -137,6 +138,18 @@ test("Sidebar Close · accessible name and native icon "+width+"x"+height+" "+pa
   assert.deepEqual(focused.button,button);
   const extra=Math.max(0,focused.ring);
   assert.ok(inside({x:button.x-extra,y:button.y-extra,right:button.right+extra,bottom:button.bottom+extra},head),JSON.stringify(focused));
+  // Geometry alone accepts a transparent outline. Compare the focused
+  // control with only its outline suppressed, leaving the SVG and focus intact.
+  const clip={x:Math.floor(button.x-extra),y:Math.floor(button.y-extra),
+    width:Math.ceil(button.right+extra)-Math.floor(button.x-extra),
+    height:Math.ceil(button.bottom+extra)-Math.floor(button.y-extra)};
+  const focusedInk=await p.screenshot({clip,scale:"css",animations:"disabled"});
+  await close.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+  const noRing=await p.screenshot({clip,scale:"css",animations:"disabled"});
+  await close.evaluate(e=>e.style.removeProperty("outline-style"));
+  const ringPaint=await rasterChange(p,noRing,focusedInk);
+  assert.ok(ringPaint.sameSize&&ringPaint.changed>3&&ringPaint.maxRGB>=64,
+    "Visible focus-ring paint: "+JSON.stringify(ringPaint));
   await p.keyboard.press("Shift+Tab");assert.ok(await p.locator(".chat-head button").evaluate(e=>e===document.activeElement));
   assert.deepEqual(await p.evaluate(()=>activations),[]);assert.deepEqual(requests,[]);
 });

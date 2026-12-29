@@ -51071,12 +51071,12 @@ for(const width of [320,1180])for(const mode of ["trusted wheel","newer focus"])
   assert.ok(Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));
 });
 
-for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])
-test("Learning pagination · "+direction+" retains a later reader choice at "+width,async t=>{
-  const cursor="1:1789191000:101",requests=[];
-  const page=(sample,start)=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status:"proposed",title:"Comparison "+(start-i)}));
+for(const width of [320,1180])for(const direction of ["Older experiments","Back to latest experiments"])for(const mixed of [false,true])
+test("Learning pagination · "+direction+" retains a later reader choice at "+width+(mixed?" mixed status":""),async t=>{
+  const cursor="1:1789191000:101",requests=[];let historical;
+  const page=(sample,start,status="proposed")=>Array.from({length:100},(_,i)=>({...sample,id:start-i,status,title:"Comparison "+(start-i)}));
   const {p,data,handlers,posts}=await learningPage(t,width,"activity",board=>{
-    board.studies=page(board.studies[0],200);board.older_studies=cursor;
+    historical=board.studies.find(study=>study.status==="kept");board.studies=page(board.studies[0],200);board.older_studies=cursor;
   });
   await p.setViewportSize({width,height:width===320?350:670});
   const box=p.locator("#experiments"),older=box.getByRole("button",{name:"Older experiments",exact:true});
@@ -51085,7 +51085,7 @@ test("Learning pagination · "+direction+" retains a later reader choice at "+wi
   handlers.learning=async(_m,_b,_j,q)=>{
     const before=q.get("study_before")||"";requests.push(before);
     if(Boolean(before)!==latest){started.resolve();await held.promise;}
-    return before?{...data,studies:page(data.studies[0],100),older_studies:""}:data;
+    return before?{...data,studies:page(mixed?historical:data.studies[0],100,mixed?"kept":"proposed"),older_studies:""}:data;
   };
   if(latest){await older.press("Enter");await box.locator('[data-study-id="100"]').waitFor();}
   const action=box.getByRole("button",{name:direction,exact:true});
@@ -51098,6 +51098,6 @@ test("Learning pagination · "+direction+" retains a later reader choice at "+wi
   const before=await position();assert.ok(before.hit);
   held.resolve();await box.locator('[data-study-id="'+(latest?200:100)+'"]').waitFor();
   const after=await position();console.log("MOUNTED_NEWER",JSON.stringify({width,direction,before,after,requests}));
-  assert.ok(after.hit&&after.focus===before.focus,JSON.stringify({before,after}));
+  assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
   assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
 });

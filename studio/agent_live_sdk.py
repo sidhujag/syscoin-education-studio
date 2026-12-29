@@ -143,8 +143,8 @@ def _profile(grant,packet,meet,*,native=False):
             parameters=agent_recall.SELECTION_SCHEMA)])
         names.add("local_recall")
         if meet:
-            # The meeting still opens without any private memory content. This
-            # is only guidance for an explicit actor-local reasoning tool.
+            # Keep the public opening free of private history. After admission
+            # only this actor's reasoning session can receive private context.
             backend=dict(backend,instructions=backend["instructions"]+
                 "\nYou are in a shared Meet conversation. "+client_dialogue.MEMORY_DISCRETION)
     if native:

@@ -14,15 +14,15 @@ def payload(item):
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),speech_only=False):
     """Return original rows in packing priority, and whether eligible rows were left out.
 
-    Look back one extra page per source so a busy thread cannot consume the
+    Look back one extra page so a busy thread cannot consume the
     whole candidate window. Callers pack against their own byte budget and
     present the selected rows chronologically.
     """
     if type(limit) is not int or not 1<=limit<=128:
         raise ValueError("Choose a bounded history count.")
     depth=min(128,2*limit+len(exclude_events)+len(exclude))
-    rows=attention.iter_observations(db,agent,approved,recent=depth,speech_only=speech_only,
-                                     exclude_ticket=exclude_ticket)
+    rows=attention.observations(db,agent,approved,limit=depth,speech_only=speech_only,
+                                exclude_ticket=exclude_ticket)
     omitted=False
     seen=set()
     latest=[]

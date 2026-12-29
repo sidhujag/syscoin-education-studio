@@ -23,7 +23,7 @@ class AgentContextTests(TestCase):
         self.db.execute.return_value.fetchone.return_value=("identity","actor")
         self.agent=object()
         self.sources=["studio_chat","meet_calls","studio_callbacks"]
-        self.rows=self.enterContext(patch.object(attention,"iter_observations"))
+        self.rows=self.enterContext(patch.object(attention,"observations"))
 
     def test_busy_thread_preserves_other_recent_conversations_then_fills_by_time(self):
         group=observation(1,"group:5")
@@ -35,7 +35,7 @@ class AgentContextTests(TestCase):
         self.assertEqual(rows,[busy[-1],other,meet,group,busy[-2]])
         self.assertIs(rows[3],group)
         self.assertTrue(omitted)
-        self.rows.assert_called_once_with(self.db,self.agent,self.sources,recent=10,
+        self.rows.assert_called_once_with(self.db,self.agent,self.sources,limit=10,
                                           speech_only=False,exclude_ticket="ongoing")
 
     def test_exact_exclusions_and_hidden_rows_do_not_displace_valid_records(self):

@@ -708,14 +708,15 @@ def _discover_rows(db, actor, rows, terms, shared_only, now, *, reader_metadata=
     for item in rows:
         try:
             row, manifest = _checked_version(item)
+            topic = text_rules.canonical_casefold(" ".join([row["name"], manifest["purpose"], row["id"]]))
+            score = len(terms.intersection(re.findall(r"[^\W_]+", topic)))
+            if terms and not score:
+                continue
             if not (scope := _available(db, actor, row, shared_only, now)):
                 continue
         except (ValueError, KeyError, TypeError):
             continue
-        topic = text_rules.canonical_casefold(" ".join([row["name"], manifest["purpose"], row["id"]]))
-        score = len(terms.intersection(re.findall(r"[^\W_]+", topic)))
-        if not terms or score:
-            matches.append((score, _card(row, manifest, scope == "shared", reader_metadata=reader_metadata)))
+        matches.append((score, _card(row, manifest, scope == "shared", reader_metadata=reader_metadata)))
     return [card for _, card in sorted(matches, key=lambda pair: -pair[0])]
 
 

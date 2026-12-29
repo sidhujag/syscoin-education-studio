@@ -333,6 +333,27 @@ class Sessions(TestCase):
         self.assertNotIn("response", self.use())
         self.assertEqual(self.window(), (1,90000,0))
 
+    def test_terminal_meter_overrun_does_not_depend_on_result_pages(self):
+        self.grant()
+        self.assertEqual(self.use()["state"], "waiting")
+        original=self.handle
+        attempted=[]
+        def unavailable(request):
+            if request.url.path.endswith(("/turns","/items")):
+                attempted.append(request.url.path)
+                raise TimeoutError("Unrelated result page unavailable")
+            return original(request)
+        with patch.object(self,"handle",side_effect=unavailable):
+            self.assertEqual(self.settle(9), "failed")
+            self.assertEqual(self.use()["state"], "failed")
+            self.assertIsNone(managed.reconcile(Agent(self.agent.path)))
+        self.assertFalse(attempted)
+        self.assertEqual(self.window(), (1,90000,0))
+        self.assertEqual(len(self.records),1)
+        with self.agent.store() as db:
+            row=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+            self.assertEqual((row["text"],row["cost"]),("",90000))
+
     def test_response_bound_to_original_session_metadata(self):
         self.grant()
         self.use()

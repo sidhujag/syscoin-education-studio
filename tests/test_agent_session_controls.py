@@ -176,6 +176,34 @@ class Worker(_Wire,TestCase):
         self.assertEqual([d["state"] for d in self.receipt()["updates"]],["confirmed"]*2)
         self.assertEqual(self.window(),(1,30000,0))
 
+    def test_terminal_meter_overrun_preserves_observed_submitted_direction(self):
+        job=self.use()["job"]
+        self.assertEqual(self.steer(job)["state"],"queued")
+        self.assertEqual(self.sweep(),"unknown")
+        self.assertEqual(self.steer()["state"],"accepted")
+        self.assertEqual(self.settle(9),"failed")
+        self.assertEqual(self.steer()["state"],"confirmed")
+        self.assertNotIn("response",self.use())
+        self.assertEqual(self.window(),(1,90000,0))
+        self.assertEqual((len(self.records),len(self.posts)),(1,1))
+
+    def test_terminal_meter_overrun_settles_without_direction_page(self):
+        job=self.use()["job"]
+        self.assertEqual(self.steer(job)["state"],"queued")
+        self.assertEqual(self.sweep(),"unknown")
+        self.assertEqual(self.steer()["state"],"accepted")
+        original=self.handle
+        def unavailable(request):
+            if request.url.path.endswith("/turns"):
+                raise TimeoutError("Unrelated direction receipt page unavailable")
+            return original(request)
+        with patch.object(self,"handle",side_effect=unavailable):
+            self.assertEqual(self.settle(9),"failed")
+        self.assertEqual(self.steer()["state"],"unconfirmed")
+        self.assertNotIn("response",self.use())
+        self.assertEqual(self.window(),(1,90000,0))
+        self.assertEqual((len(self.records),len(self.posts)),(1,1))
+
     def test_cancel_wins_before_send_and_no_idle_revival(self):
         job = self.use()["job"]
         self.steer(job)

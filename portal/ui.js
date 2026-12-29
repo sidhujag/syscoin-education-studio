@@ -146,7 +146,6 @@ export function evidenceLabel(item){
   if(item.status==="contested")return evidenceLabels.contested;
   if(inReview(item))return item.state==="pending"?"Awaiting independent check":"Awaiting approval";
   const approved=item.kind==="tool"&&item.release&&item.state==="approved";
-  if(approved&&item.status==="reference")return "Approved";
   if((approved||item.published)&&item.status==="untested")return item.skill?"Independent check passed":"Tests passed";
   return evidenceLabels[item.status];
 }
@@ -158,8 +157,6 @@ export function reviewProgress(item){
 }
 export function releaseUsage(item){
   if(item.kind!=="tool"||!item.release||item.state!=="approved")return "";
-  if(item.status==="reference")return line(Number.isInteger(item.runs)&&countLabel(item.runs,"run"),
-    Number.isInteger(item.reusers)&&countLabel(item.reusers,item.skill?"adopter":"other user"));
   return line(item.status!=="contested"&&"Approved",
     Number.isInteger(item.checks)&&Number.isInteger(item.uses)&&operatorGroupEvidence(item.checks,item.uses));
 }

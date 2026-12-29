@@ -24829,19 +24829,20 @@ for(const width of [320,1180])test("Knowledge · release evidence agrees with ba
     summary:"Read this procedure.",body:"The current instructions.",revision:2,checks:0,uses:0,evidence:[]};
   const peer={...base,key:"tool:1",title:"Compare dates"};
   const tool={...base,key:"tool:2",title:"Parse date",skill:false};
-  const approved=(key,title,skill)=>({...base,key,title,release:key,skill,state:"approved",status:"reference",runs:3,reusers:1});
-  const portable=approved("wasm:"+"a".repeat(32)+":2","Read a file",false);
-  const numeric=approved("skill:6:2","Weekly totals",true);
+  const approved=(key,title,skill)=>({...base,key,title,release:key,skill,state:"approved",status:"proven",checks:3,uses:1});
+  const reader=approved("peer:5:2","Read a file",false);
+  const procedure=approved("peer:6:2","Weekly totals",true);
   const pending={...base,key:"peer:8:2",release:"peer:8:2",title:"Reconcile dates",published:false,body:"",summary:"",
     state:"pending",status:"reference",reviewer:"eng",reviewer_name:"Sam",reviews_left:2,citation:""};
-  const rows=[peer,tool,portable,numeric],source=[portable,numeric,pending];
+  const rows=[peer,tool,reader,procedure],source=[reader,procedure,pending];
   // A pasted identifier can open a permitted owner review, but cannot
   // make that pending revision available for citation or publication.
   handlers.messages=member=>({member,items:[{id:78,member_id:member,created_at:now,
     body:[...source.map(row=>row.key+" · "+row.title+" · Revision 2"),
-      "skill:6:2 · Older totals · Revision 1","peer:9007199254740992:2 · Too large · Revision 2"].join("\n")}]});
+      "skill:6:2 · Retired totals · Revision 2","wasm:"+"a".repeat(32)+":2 · Retired format · Revision 2",
+      "peer:6:2 · Older totals · Revision 1","peer:9007199254740992:2 · Too large · Revision 2"].join("\n")}]});
   handlers.knowledge=(_a,_b,_c,q)=>q.has("item")?{item:[...rows,pending].find(row=>row.key===q.get("item"))}:
-    {items:rows.map(({runs,reusers,...card})=>card),before:"",total:rows.length,disputed:0};
+    {items:rows,before:"",total:rows.length,disputed:0};
   await start();await p.click(aster);const links=p.locator("#messages .kb-link");await links.first().waitFor();
   assert.deepEqual(await links.allTextContents(),source.map(row=>row.title));
   await p.fill("#draft","Retain my draft.");await p.click("#top-knowledge");
@@ -24858,11 +24859,12 @@ for(const width of [320,1180])test("Knowledge · release evidence agrees with ba
     await p.click("#knowledge-back");
   }
   await p.click("#knowledge-close");
-  for(const [index,usage] of [[0,"3 runs · 1 other user"],[1,"3 runs · 1 adopter"]]){
+  for(const index of [0,1]){
     await links.nth(index).click();await detail.getByText(source[index].title,{exact:true}).waitFor();
-    assert.equal(await badge(detail),"Approved");assert.ok((await detail.innerText()).includes(usage));
+    assert.equal(await badge(detail),"Used by another operator");
+    assert.match(await detail.innerText(),/The coordinator approved this revision/);
+    assert.equal(await detail.locator(".kb-tally strong").first().textContent(),"3 checked · 1 used");
     assert.ok((await detail.innerText()).includes(source[index].key));
-    assert.doesNotMatch(await detail.innerText(),/Other operator groups|No public reports/);
     assert.equal(await detail.getByRole("button",{name:"Cite in draft"}).count(),1);
     await p.click("#knowledge-close");
   }
@@ -38929,10 +38931,10 @@ async function teamToolsDesk(t,width){
   const f=await boardDesk(t,width),{p,board,data,members}=f;
   const author="Alexandra Hernández Matsumoto García";
   members.find(m=>m.id==="dev-1").name=data.names["dev-1"]=author;
-  const pending={key:"wasm:"+"ab".repeat(16)+":2",kind:"tool",version:2,state:"pending",
+  const pending={key:"peer:27:2",kind:"tool",version:2,state:"pending",
     title:"Compare signed release manifests across operating systems",updated:now-30,
-    author:"dev-1",reviewer:"eng",reviews_left:2,checks:null,uses:null,contested:null,recommended:null,runs:null,reusers:null};
-  const checked={...pending,key:"skill:28:1",kind:"skill",version:1,state:"checked",title:"Triage installation reports",
+    author:"dev-1",reviewer:"eng",reviews_left:2,checks:null,uses:null,contested:null,recommended:null};
+  const checked={...pending,key:"peer:28:1",kind:"skill",version:1,state:"checked",title:"Triage installation reports",
     updated:now-60,author:"dev-2",reviewer:"coordinator",reviews_left:1};
   const approved={...pending,key:"peer:23:1",version:1,state:"approved",title:"Inspect package metadata",
     author:"com1",reviewer:"",reviews_left:0,checks:4,uses:2,contested:false,recommended:true};
@@ -38947,8 +38949,8 @@ async function teamToolsDesk(t,width){
     title:entry.title,version:entry.version,scope:"Studio",author:entry.author,byline:data.names[entry.author],
     reviewer:entry.reviewer,reviewer_name:data.names[entry.reviewer],reviews_left:entry.reviews_left,
     citation:entry.state==="approved"?entry.key+" · "+entry.title:"",timestamp:entry.updated,
-    status:entry.state!=="approved"?"untested":entry.runs!=null?"reference":"checked",body:"Evidence for "+entry.key,
-    runs:entry.runs,reusers:entry.reusers,checks:entry.checks??0,uses:entry.uses??0,evidence:[]});
+    status:entry.state!=="approved"?"reference":entry.contested?"contested":entry.uses?"proven":entry.checks?"checked":"untested",
+    body:"Evidence for "+entry.key,checks:entry.checks??0,uses:entry.uses??0,evidence:[]});
   f.handlers.knowledge=(_m,_b,_j,q)=>{
     if(!q.has("item")){
       // A review is available to the owner by exact key only.
@@ -39132,14 +39134,14 @@ test("Team tools & skills · retry the requested review version and respect a wi
 
 test("Team tools & skills · retry a failed approved page and keep its exact keyboard position",async t=>{
   const {p,ready,board,data,handlers,tools,published,row,action,approved,checked,reads,posts,releases,inspect,lookups}=await teamToolsDesk(t,390);
-  const portable={...approved,key:"wasm:"+"cd".repeat(16)+":1",title:"Inspect release logs",updated:now-90,
-    checks:null,uses:null,contested:null,recommended:null,runs:5,reusers:2};
+  const tool={...approved,key:"peer:25:1",title:"Inspect release logs",updated:now-90,
+    checks:5,uses:2,recommended:false};
   const disputed={...approved,key:"peer:24:1",title:"Measure archive size",updated:now-120,
     contested:true,recommended:false};
-  const skill={...checked,key:"skill:42:1",state:"approved",title:"Check archive paths",updated:now-150,
-    reviewer:"",reviews_left:0,runs:7,reusers:3};
+  const skill={...checked,key:"peer:42:1",state:"approved",title:"Check archive paths",updated:now-150,
+    reviewer:"",reviews_left:0,checks:7,uses:3,contested:false,recommended:false};
   const cursor="a".repeat(64)+":"+disputed.updated+":"+disputed.key;
-  Object.assign(data.approved_tools,{count:4,items:[approved,portable,disputed],before:cursor});
+  Object.assign(data.approved_tools,{count:4,items:[approved,tool,disputed],before:cursor});
   const original=handlers["team-board"],pages=[];
   handlers["team-board"]=(a,b,c,q)=>{
     const snapshot=original(a,b,c,q);
@@ -39150,7 +39152,7 @@ test("Team tools & skills · retry a failed approved page and keep its exact key
     return {...snapshot,expanded:{approved_tools:{count:4,items:[skill],before:"",offset:3}}};
   };
   await ready();await published.press("Enter");
-  releases.push(portable,disputed,skill);
+  releases.push(tool,disputed,skill);
   assert.match(await row(disputed).innerText(),/Disputed/);
   assert.doesNotMatch(await row(disputed).innerText(),/Recommended/);
   const next=action("approved_tools-next"),previous=action("approved_tools-previous");
@@ -39160,14 +39162,14 @@ test("Team tools & skills · retry a failed approved page and keep its exact key
   await p.keyboard.press("Enter");await row(skill).waitFor();
   assert.deepEqual(pages,[cursor,cursor]);
   await ownedResizeTarget(p,'#board-tools [data-tool-key="'+skill.key+'"] button');
-  assert.match(await row(skill).innerText(),/7 runs · 3 adopters/);
+  assert.match(await row(skill).innerText(),/7 checked · 3 used/);
   assert.ok(!reads.includes("knowledge"));
   await inspect(skill);
   assert.equal(await tools.locator("[data-tool-key]:visible").count(),4);
   await previous.press("Enter");await row(skill).waitFor({state:"detached"});
   await ownedResizeTarget(p,'#board-tools [data-tool-key="'+approved.key+'"] button');
   assert.deepEqual(pages,[cursor,cursor]);
-  await inspect(portable);assert.deepEqual(lookups,[skill.key,portable.key]);
+  await inspect(tool);assert.deepEqual(lookups,[skill.key,tool.key]);
   assert.ok(posts.every(({op})=>op==="apps"));
 });
 

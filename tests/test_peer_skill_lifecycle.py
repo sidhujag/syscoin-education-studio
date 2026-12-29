@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_skill, agent_wasm, org_standing
-from studio.agent_release import typed_key
+from studio.agent_release import release_key
 from studio.agent_store import digest
 from tests import test_peer_skills
 from tests.borrowed_fixture import setup_fixture
@@ -19,7 +19,7 @@ class SkillVersions(TestCase):
         self.original = agent_skill.compose(
             name="Build annotation", purpose="Preserve the selected build label.",
             instructions="Use the first confirmed build label. Copy the selected label.",
-            references=[typed_key("peer", self.tool, 1)])
+            references=[release_key(self.tool, 1)])
         self.old = self.submit(self.original, "original")
         f.approve(self.old, test_peer_skills.WORKED)
 
@@ -50,11 +50,11 @@ class SkillVersions(TestCase):
         revised = dict(self.original, purpose="Pin the version before installation.",
                        instructions="Keep the working build until the next review.")
         entry = self.submit(revised, "pin", self.old)
-        key = typed_key("peer", entry, 2)
+        key = release_key(entry, 2)
         with f.w.db() as db:
             pending = library.page(db, f.w.now, item=key)["item"]
             self.assertEqual((pending["state"], pending["citation"]), ("pending", ""))
-            self.assertTrue(library.page(db, f.w.now, item=typed_key("peer", self.old, 1))["item"]["citation"])
+            self.assertTrue(library.page(db, f.w.now, item=release_key(self.old, 1))["item"]["citation"])
         f.approve(entry, test_peer_skills.WORKED)
         self.adopt(entry)
         with f.w.db() as db:
@@ -120,7 +120,7 @@ class SkillVersions(TestCase):
         self.assertEqual(records(f.b.sync())[self.old]["state"], "held")
         self.assertRaises(HTTPStatusError, f.b.fetch, self.old, grant=f.gb)
         self.assertRaises(HTTPStatusError, self.submit, self.original, "stale-link", self.old)
-        repaired = dict(self.original, references=[typed_key("peer", newer, 2)])
+        repaired = dict(self.original, references=[release_key(newer, 2)])
         self.assertRaises(HTTPStatusError, f.b.publish_skill, f.root, repaired, grant=f.gb, operation="wrong-author",
                           source="Build checklist", replaces=self.old)
         self.assertRaises(HTTPStatusError, f.submit, repaired, "fork-held", fork=self.old)
@@ -164,13 +164,13 @@ class SkillVersions(TestCase):
     def test_replacement_cannot_retire_an_indirect_reference_even_across_requests(self):
         f = self.f
         other = f.a.publish(need(), grant=f.ga, operation="another-task")["id"]
-        link = dict(self.original, references=[typed_key("peer", self.old, 1)])
+        link = dict(self.original, references=[release_key(self.old, 1)])
         for root in (f.root, other):
             with self.subTest(root=root):
                 middle = f.a.publish_skill(root, link, grant=f.ga, source="Release notes",
                                            operation=f"link-{root}")["id"]
                 f.approve(middle, test_peer_skills.WORKED)
-                update = dict(self.original, references=[typed_key("peer", middle, 1)])
+                update = dict(self.original, references=[release_key(middle, 1)])
                 operation = f"replace-{root}"
                 self.assertRaises(HTTPStatusError, self.submit, update, operation, self.old)
                 self.assertIsNone(f.a.reconcile(operation))

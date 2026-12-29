@@ -10,7 +10,10 @@ const lanes={
   done:["Done today","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0ZM8 12l3 3 5-6"],
 };
 const toolGroups={tool_reviews:"in review",approved_tools:"approved"};
-const toolVersion=/^(?:(?:peer|skill):[1-9]\d{0,18}|wasm:[0-9a-f]{32}):([1-9]\d{0,18})$/;
+function toolVersion(key){
+  const match=typeof key==="string"&&/^peer:([1-9]\d{0,15}):([1-9]\d{0,15})$/.exec(key);
+  return match&&Number.isSafeInteger(Number(match[1]))?Number(match[2]):0;
+}
 const groups=[...Object.keys(lanes),"decisions",...Object.keys(toolGroups)];
 const groupFor=(overview,key)=>lanes[key]?overview.lanes.find(g=>g.id===key):overview[key];
 const unassigned="M15 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM5 20a7 7 0 0 1 14 0";
@@ -283,9 +286,6 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const reputation=item.contested?evidenceLabels.contested:item.recommended?"Recommended":null;
       if(reputation)stage.append(node("span",item.contested?"tool-disputed":""," · "+reputation));
       facts.append(node("span","",operatorGroupEvidence(item.checks,item.uses)));
-    }else if(item.runs!=null){
-      facts.append(node("span","",line(countLabel(item.runs,"run"),
-        item.reusers!=null&&countLabel(item.reusers,item.kind==="skill"?"adopter":"other user"))));
     }
     const identity=key+"-open-"+item.key;
     const b=action("View details",()=>evidence(item.key,()=>toolFocus(key,identity)),"quiet tool-open");
@@ -613,7 +613,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
           if(toolGroups[key]&&(!["tool","skill"].includes(item.kind)||!item.title||!item.author||
             !Number.isSafeInteger(item.version)||item.version<1||
             !(key==="approved_tools"?item.state==="approved":["pending","checked"].includes(item.state))||
-            typeof id!=="string"||toolVersion.exec(id)?.[1]!==String(item.version)))throw Error();
+            toolVersion(id)!==item.version))throw Error();
           identities.add(id);
         }
       }

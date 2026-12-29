@@ -19,7 +19,7 @@ export function linkReferences(body,open){
   // The title bound counts codepoints, just like the source title.
   const pattern=/^((?:method|tool|note|report|knowledge):[1-9]\d{0,18}|guide:[1-9]\d{0,18}:[1-9]\d{0,9}|starter:[a-f0-9]{24}) · (.{1,240}?)( · Revision [1-9]\d{0,9})?$/u;
   // The revision displayed on an exact release must agree with its key.
-  const release=/^((?:(?:peer|skill):(?<id>[1-9]\d{0,15})|wasm:[a-f0-9]{32}):(?<version>[1-9]\d{0,15})) · (?<title>.{1,240}) · Revision \k<version>$/u;
+  const release=/^(peer:(?<id>[1-9]\d{0,15}):(?<version>[1-9]\d{0,15})) · (?<title>.{1,240}) · Revision \k<version>$/u;
   for(const segment of [...body.childNodes]){
     if(segment.nodeType!==Node.TEXT_NODE||!segment.data.includes(" · "))continue;
     const content=[],value=segment.data;
@@ -29,7 +29,7 @@ export function linkReferences(body,open){
       if(!reference)continue;
       if(exact){
         const {id,version}=exact.groups;
-        if(!Number.isSafeInteger(Number(version))||id&&!Number.isSafeInteger(Number(id)))continue;
+        if(!Number.isSafeInteger(Number(version))||!Number.isSafeInteger(Number(id)))continue;
       }
       const key=reference[1];
       // Published notes and field reports have no revision suffix. Any
@@ -48,8 +48,7 @@ export function linkReferences(body,open){
 
 function badge(item){
   const tags=node("span","kb-tags");
-  const passed=item.published&&item.status==="untested"||
-    item.release&&item.state==="approved"&&["untested","reference"].includes(item.status);
+  const passed=item.status==="untested"&&(item.published||item.release&&item.state==="approved");
   const state=inReview(item)?"untested":passed?"checked":item.status;
   const status=node("span","kb-status "+state,evidenceLabel(item)||item.scope);
   status.prepend(icon(["contested","untested","local"].includes(state)?"question":state==="reference"?"book":"check"));
@@ -74,10 +73,6 @@ function evidence(item){
   }
   if(item.citation===""){
     panel.append(node("p","kb-meta",releaseUsage(item)),node("p","kb-meta","Description and source are unavailable to share."));
-    return panel;
-  }
-  if(item.release&&item.status==="reference"){
-    if(item.state==="approved")panel.append(node("p","kb-meta",check),node("p","kb-meta",releaseUsage(item)));
     return panel;
   }
   if(item.published||item.release&&item.state==="approved")panel.append(node("p","kb-meta",check+" The coordinator approved this revision."));

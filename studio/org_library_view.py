@@ -67,8 +67,6 @@ def _evidence(board, row, item):
 
 def method_status(row):
     """Independent operator use, local checks and objections have different weight."""
-    if row.get("release", "").startswith(("wasm:", "skill:")):
-        return "reference"
     return ("contested" if row["contested"] else "proven" if row["uses"] else
             "checked" if row["checks"] else "local" if row["local_checks"] else "untested")
 
@@ -78,16 +76,6 @@ def studio_audience(board, row):
     parent = board.records.get(row["target"])
     return (parent and parent["kind"]=="opportunity" and parent["state"] in ("open","claimed","closed")
             and all(r["audience"]=="studio" and not board.circles[r["id"]] for r in (row, parent)))
-
-
-def _registry(scope, *, key="", author=None):
-    for row, search, _ in library.registry(scope, key=key, author=author):
-        item = _entry(row["release"], "tool", row, row["created"], revision=row["version"],
-                      version=str(row["version"]), published=True, search=search)
-        item.update(author=row["actor"], release=row["release"], state=row["state"])
-        if row.get("skill"):
-            item["skill"] = True
-        yield item
 
 
 def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
@@ -101,8 +89,6 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
     formats = library.board_formats(selected)
     if not formats:
         return
-    if ref is None and "tool" in formats and kind != "contested":
-        yield from _registry(scope, author=author)
     if len(formats)==len(library.BOARD_KINDS):
         formats = None
     board = org_peers.Board(scope, references=True, reference=ref, author=author,formats=formats)
@@ -127,7 +113,7 @@ def _contributions(scope, kind, detail, ref, *, author=None, categories=None):
                       revision=row["version"], version=str(row["version"]), published=row.get("published", False), search=search)
         item.update(author=row["actor"], checks=row["checks"], uses=row["uses"])
         if category == "tool":
-            item.update(release=library.typed_key("peer", row["id"], row["version"]), state="approved")
+            item.update(release=library.release_key(row["id"], row["version"]), state="approved")
         if row.get("skill"):
             item["skill"] = True
         if detail:
@@ -186,16 +172,13 @@ def _guides(db, now, scope, ref):
 
 def _entries(db, now, scope, kind, detail, *, categories=None):
     family = detail.partition(":")[0]
-    if detail.startswith(library.RELEASES):
+    if family == "peer":
         if not scope or kind not in ("", "tool", "contested") or categories is not None and "tool" not in categories:
             return
-        family, ident, _ = library.release_parts(detail)
-        if family == "peer":
-            for item in _contributions(scope, kind, f"tool:{ident}", ident, categories=categories):
-                if item.get("release") == detail:
-                    yield dict(item, key=detail)
-        elif kind != "contested":
-            yield from _registry(scope, key=detail)
+        ident, _ = library.release_parts(detail)
+        for item in _contributions(scope, kind, f"tool:{ident}", ident, categories=categories):
+            if item.get("release") == detail:
+                yield dict(item, key=detail)
         return
     ref = None
     if detail and family!="starter":
@@ -257,7 +240,7 @@ def _scope(db, now):
             return scope
 
 
-def _detail(db, now, scope, key, *, required=True):
+def _detail(db, now, scope, key):
     if library.valid_key(key):
         for row in _entries(db, now, scope, "", key):
             if row["key"] == key:
@@ -267,8 +250,7 @@ def _detail(db, now, scope, key, *, required=True):
                 line = " · ".join(" ".join(p.split()) for p in parts if p)
                 row.pop("_search",None)
                 return dict(row, citation=line.replace("@", "＠"))
-    if required:
-        raise store.Conflict("This reference is no longer available.")
+    raise store.Conflict("This reference is no longer available.")
 
 
 def _release_detail(db, now, scope, key):
@@ -278,8 +260,9 @@ def _release_detail(db, now, scope, key):
     if not library.valid_key(key) or not (team := org_team_board.release_card(scope, key)):
         raise store.Conflict("This tool version is no longer available.")
     approved = team["state"] == "approved"
-    row = _detail(db, now, scope, key, required=False) if approved else None
-    if row is None:
+    if approved and team["reference"]:
+        row = _detail(db, now, scope, key)
+    else:
         # Keep the current Team record inspectable without exposing screened
         # text, individual reports or a citation for a missing reference.
         text = dict(title=team["title"], body="", source="", name=scope._members[team["author"]]["name"])
@@ -291,7 +274,7 @@ def _release_detail(db, now, scope, key):
         if team["kind"] == "skill":
             row["skill"] = True
     row.update(reviewer=team["reviewer"], reviewer_name=scope._members.get(team["reviewer"], {}).get("name", ""),
-               reviews_left=team["reviews_left"], runs=team["runs"], reusers=team["reusers"])
+               reviews_left=team["reviews_left"])
     return row
 
 
@@ -327,9 +310,8 @@ def check_citations(db, now, body, rows):
 def _card(row):
     card = {key: row[key] for key in _CARD}
     if "release" in row:
-        card.update(release=row["release"], state=row["state"], revision=row["revision"], version=row["version"])
-        if row["release"].startswith("peer:"):
-            card.update(checks=row["checks"], uses=row["uses"])
+        card.update(release=row["release"], state=row["state"], revision=row["revision"], version=row["version"],
+                    checks=row["checks"], uses=row["uses"])
     if row.get("skill"):
         card["skill"] = True
     return card
@@ -345,7 +327,7 @@ def page(db, now, *, search="", kind="", before="", item="", limit=_PAGE):
         raise ValueError("Check the library selection.")
     scope = _scope(db, now)
     if item:
-        detail = _release_detail if item.startswith(library.RELEASES) else _detail
+        detail = _release_detail if item.startswith("peer:") else _detail
         return dict(items=[], before="", item=detail(db, now, scope, item))
     # Accept either the key or the full plain-text citation copied from Studio.
     cited = library.citation(query)

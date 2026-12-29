@@ -25,6 +25,56 @@ class PrivateAudience(TestCase):
                 agent_local.now())
         self.sources={self.note:"note","imported":"transferred note",work:"work","reflection:"+key:"reflection"}
 
+    def test_current_query_uses_the_same_private_reminders_as_a_message(self):
+        from studio import agent_models
+        a=self.agent
+        a.memory(profile="Check current orders.")
+        now=agent_local.now()
+        with patch.object(agent_models,"complete",side_effect=AssertionError("No inference")),a.store() as db:
+            prompt=dict(subject="Orchid",message="inventory")
+            frame=agent_memory.conversation_query(db,"Orchid\ninventory",now)
+            self.assertEqual(frame,agent_memory.conversation(db,prompt,now))
+            self.assertTrue(frame.current(db))
+            self.assertIn("Check current orders.",frame.profile)
+            ids=[card["view"]["source_id"] for card in frame.cards]
+            self.assertEqual(ids,[self.note,"reflection:"+agent_store.digest("inventory review")])
+            other=agent_memory.conversation_query(db,"Ferry timetable",now)
+            self.assertEqual([card["view"]["source_id"] for card in other.cards],[self.note])
+            self.assertEqual(agent_memory.conversation_query(db,"",now),
+                             agent_memory.conversation(db,{},now))
+        a.memory(enabled=False)
+        with a.store() as db:
+            self.assertFalse(frame.current(db))
+            self.assertIsNone(agent_memory.conversation_query(db,"Orchid inventory",now))
+
+    def test_query_retains_exact_source_links_and_rechecks_them_independently(self):
+        from dataclasses import replace
+        from studio import agent_arrival, agent_inference, agent_messages, agent_observation_turn as attention
+        a=self.agent
+        with a.store(write=True) as db:
+            agent_arrival.seed(db)
+            db.execute("UPDATE arrival_link SET workspace=?,reference=?,id=1,state='placed',member='coordinator'",
+                       ("a"*64,"b"*32))
+            agent_inference.grant(db,a.actor,route="llama:test",private=True)
+            agent_messages._store_observations(db,agent_messages._scope(db),[
+                dict(id=i,at=i,name="Owner",sender="owner",thread="dm:coordinator",kind="message",
+                     title="Schedule",text=f"Ferry timetable revision {i}.") for i in (1,2)])
+            ids=[item["id"] for item in attention.observations(db,a,["studio_chat"])]
+        a.continuation(dict(route="llama:test",effort="low",steps=2,budget_micros=0,
+                            observation_sources=["studio_chat"]))
+        a.consume_observations(ids)
+        now=agent_local.now()
+        with a.store() as db:
+            frame=agent_memory.conversation_query(db,"Ferry timetable",now)
+            self.assertEqual(frame,agent_memory.conversation(db,dict(message="Ferry timetable"),now))
+            self.assertTrue(frame.current(db))
+            self.assertCountEqual([c["view"]["source_id"] for c in frame.cards],[self.note,*ids])
+        a.consume_observations(ids[:1],retain=False)
+        with a.store() as db:
+            self.assertFalse(frame.current(db))
+            self.assertCountEqual([c["view"]["source_id"] for c in frame.cards
+                                   if replace(frame,cards=(c,)).current(db)],[self.note,ids[1]])
+
     def test_private_history_exact_opens_and_reminders_keep_source_provenance(self):
         a=self.agent
         page=a.history(limit=2)["personal"]

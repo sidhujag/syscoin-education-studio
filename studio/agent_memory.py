@@ -1474,18 +1474,24 @@ def observation(db, page, prompt, now):
                    source_terms=tuple(sorted(_terms(query)|_labels(query,writing=True))[:16]))
 
 
+def conversation_query(db, query, now):
+    """Select private reminders for this turn from the actor's current local store."""
+    cfg=settings(db)
+    if not cfg or not isinstance(query,str):
+        return None
+    cards=_personal_cards(db,cfg,query,query,now) if query else ()
+    return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
+
+
 def conversation(db, prompt, now, *, opportunities=""):
     """Private actor-owned reasoning for a message that may have a public audience."""
-    cfg=settings(db)
-    if not cfg or not isinstance(prompt,dict):
+    if not isinstance(prompt,dict):
         return None
     labels=[v for k in ("subject","message") if isinstance((v:=prompt.get(k)),str)]
     if opportunities:
         labels.extend(value for item in prompt.get(opportunities,()) if isinstance(item,dict)
                       for value in item.values() if isinstance(value,str))
-    query="\n".join(labels)
-    cards=_personal_cards(db,cfg,query,query,now) if query else ()
-    return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
+    return conversation_query(db,"\n".join(labels),now)
 
 
 def _exposure(frame):

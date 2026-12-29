@@ -293,7 +293,7 @@ def _items(db, now, params, names, terms, *, annotate=True):
 
 def own_post(db,now,applicant,event,kind,*,admission=None):
     """Project only an already proven own committed post, under current access."""
-    if type(event) is not int or not 0<event<2**63 or kind not in ("group","handoff"):
+    if type(event) is not int or not 0<event<2**63 or kind not in ("group","handoff","progress"):
         return
     actor=applicant["member"]
     row=db.execute("""SELECT l.thread,e.peer_id FROM org_chat_log l JOIN org_events e ON e.id=l.event_id

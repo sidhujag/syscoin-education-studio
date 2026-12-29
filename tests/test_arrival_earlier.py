@@ -98,6 +98,35 @@ class Earlier(TestCase):
         self.assertTrue(any(i.get("superseded_sources") for i in self.early(source)[0]))
         self.assertRaises(ValueError, self.r.deliver, pending)
 
+    def test_quoted_answer_receipt_matches_current_signed_source_markers(self):
+        from studio import agent_messages,agent_observation_turn as attention
+        original,answer=self.exchange("Which image passed?","Alpine passed.")
+        parent=self.ask("Is that correct?",answer)
+        _,pending=self.early(parent)
+        command=dict(pending,body="Yes, Alpine passed.")
+        sent=self.r.deliver(command)
+        proof=dict(receipt=parent["event"],checksum=digest(command))
+        agent=self.f.bob.agent
+        with agent.store() as db:
+            row=next(i for i in attention.observations(db,agent,["studio_chat"]) if i["source_id"]==sent)
+        self.ask("Use Pine instead.",original,supersedes=original)
+        self.f.restart()
+        signed,=agent_messages.events(agent,self.p.exchange,after=sent-1,limit=1)["events"]
+        self.assertEqual(signed["superseded_sources"],[original])
+        receipt=self.f.call(self.f.bob,"poll",proof)
+        self.assertEqual(receipt["observation"]["superseded_sources"],[original])
+        self.assertEqual(agent_messages.event_body_stamp(row["scope"],receipt["observation"]),
+                         agent_messages.event_body_stamp(row["scope"],signed))
+        with agent.store() as db:
+            self.assertIsNone(attention.open_observation(db,agent,attention.pin_item(row)))
+            fresh,=attention.open_ids(db,agent,[row["id"]])
+            self.assertEqual(fresh["body"]["superseded_sources"],[original])
+            self.assertEqual(fresh["body"]["text"],command["body"])
+        with self.p.db() as db:
+            org_personal.isolate(db,original,{})
+        hidden=self.f.call(self.f.bob,"poll",proof)
+        self.assertNotIn("superseded_sources",hidden.get("observation",{}))
+
     def test_superseded_old_quote_carries_only_its_current_correction(self):
         old, _ = self.exchange("The Cypress budget is 0.250 SYS.", "The budget is 0.250 SYS.")
         amended = self.ask("Use 0.125 SYS instead.", old,supersedes=old)

@@ -303,6 +303,14 @@ def _receipt(db, now, applicant, data):
     if subject:
         observation["subject"]=subject
     org_chat_sources.annotate(db,now,actor,[observation],committed=True)
+    # A direct answer may also quote an earlier exchange. Its own receipt
+    # must carry the same visible corrections as signed history, even when
+    # the immediate question is unchanged. Never return the quoted text.
+    if (_installed(db,"org_arrival_references") and db.execute(
+            "SELECT 1 FROM org_arrival_references WHERE report=%s LIMIT 1",(key,)).fetchone()
+            and (visible:=org_agent_history.own_post(db,now,applicant,key,kind))
+            and (sources:=visible.get("superseded_sources"))):
+        observation["superseded_sources"]=sources
     from . import org_interactive
     if body==org_interactive.BODY and org_interactive.available(db) and db.execute(
             "SELECT 1 FROM org_app_cards WHERE event=%s AND mode='interactive'",(key,)).fetchone():

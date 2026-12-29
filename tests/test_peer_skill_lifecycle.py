@@ -133,3 +133,19 @@ class SkillVersions(TestCase):
         self.assertNotIn(next_one, records(f.b.sync()))
         proposed = dict(self.original, references=[], instructions="Look up the first public label.")
         self.assertRaises(HTTPStatusError, self.submit, proposed, "replace-held-draft", next_one)
+
+    def test_replacement_cannot_retire_an_indirect_reference_even_across_requests(self):
+        f = self.f
+        other = f.a.publish(need(), grant=f.ga, operation="another-task")["id"]
+        link = dict(self.original, references=[typed_key("peer", self.old, 1)])
+        for root in (f.root, other):
+            with self.subTest(root=root):
+                middle = f.a.publish_skill(root, link, grant=f.ga, source="Release notes",
+                                           operation=f"link-{root}")["id"]
+                f.approve(middle, test_peer_skills.WORKED)
+                update = dict(self.original, references=[typed_key("peer", middle, 1)])
+                operation = f"replace-{root}"
+                self.assertRaises(HTTPStatusError, self.submit, update, operation, self.old)
+                self.assertIsNone(f.a.reconcile(operation))
+                self.assertEqual(f.b.fetch(self.old, grant=f.gb)["artifact"], self.original)
+                self.assertEqual(f.b.fetch(middle, grant=f.gb)["artifact"], link)

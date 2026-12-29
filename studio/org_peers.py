@@ -465,6 +465,7 @@ class Board:
             raise ValueError("Post a note, a recipe or an explicitly shared method.")
         data.update(format=mode,source=store.clean(item["source"],200,"source"),
                     cost_micros=_amount(item.get("cost_micros")))
+        linked = None
         if mode=="tool":
             from . import agent_skill
             from .agent_peer_tools import fingerprint
@@ -473,14 +474,15 @@ class Board:
             data["abi"] = artifact["abi"]
             if agent_skill.is_skill(artifact):
                 from . import org_peer_resources
-                from .agent_release import typed_key
                 if target["audience"] != "studio":
                     raise ValueError("Submit skills for Studio-wide review.")
                 if self.scope.direction and not org_peer_resources._token(self.scope.db,self.scope,"tools"):
                     raise store.Conflict("Current tool access is required to share a skill.")
                 data.update(skill=True, references=artifact["references"])
                 if data["references"]:
-                    methods.references(self.scope, data["references"], self)
+                    # A replacement needs the exact referenced ancestry, without unrelated
+                    # siblings from this opportunity or missing links from another one.
+                    linked = methods.references(self.scope, data["references"], None if "replaces" in item else self)
         if "fork" in item and "replaces" in item:
             raise ValueError("Choose a fork or an update.")
         for relation in ("fork","replaces"):
@@ -491,7 +493,7 @@ class Board:
                 old = self._predecessor(data, self.scope.actor, target["id"])
                 if not old:
                     raise store.Conflict("Refresh your own current version on this opportunity.")
-                if data.get("skill") and typed_key("peer",old["id"],old["version"]) in data["references"]:
+                if linked is not None and old["id"] in linked.records:
                     raise ValueError("A skill cannot retire one of its own references.")
                 data["version"] = old["version"]+1
             else:

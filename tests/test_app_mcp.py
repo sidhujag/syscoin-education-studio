@@ -637,16 +637,34 @@ class Remote(unittest.TestCase):
 
         ui, _, app, tool = self._app()
         image = {"type": "image", "mimeType": "image/png", "data": "AQID"}
-        cases = (("failed", {"result": {"content": [image]}}), ("unconfirmed", lambda req: httpx2.Response(503)))
-        for index, (state, response) in enumerate(cases, 1):
+        count = 0
+
+        def check(name, state, response, args=None, dispatched=True):
+            nonlocal count
             self.message = response
-            request = "lab_no_text_request_" + state
-            answer = ui.client.call(app, tool, {"id": 3}, request_id=request)
+            request = "lab_result_request_" + name
+            inputs = {"id": 3} if args is None else args
+            answer = ui.client.call(app, tool, inputs, request_id=request)
             self.assertEqual(answer["state"], state)
             self.assertNotIn("data", answer)
+            self.assertNotIn("summary", answer)
+            count += int(dispatched)
+            self.assertEqual(len(self.calls), count)
             self.reopen(ui)
-            self.assertEqual(ui.client.call(app, tool, {"id": 3}, request_id=request), answer)
-            self.assertEqual(len(self.calls), index)
+            self.assertEqual(ui.client.receipt(app, request), answer)
+            self.assertEqual(ui.client.call(app, tool, inputs, request_id=request), answer)
+            self.assertEqual(len(self.calls), count)
+
+        check("image_only", "withheld", {"result": {"content": [image]}})
+        check("too_large", "withheld", {"result": {"content": [{"type":"text","text":"é"*16384}]}})
+        check("private", "withheld", {"result": {"content": [{"type":"text","text":"Bearer example-only"}]}})
+        check("explicit_error", "failed", {"result":{"isError":True,"content":[]}})
+        check("http_refusal", "failed", lambda req: httpx2.Response(403))
+        check("transport_loss", "unconfirmed", lambda req: httpx2.Response(503))
+        check("invalid_input", "failed", {}, args={"id":"not an integer"}, dispatched=False)
+        self.pages[0][0]["outputSchema"] = {"type":"object","required":["part"]}
+        tool, = ui.client.tools(app)["items"]
+        check("invalid_output","withheld",{"result":{"content":[],"structuredContent":{"other":"example-only"}}})
 
     def test_json_receipts_and_snapshot_survive_reopen_without_reissuing(self):
         ui, target, app, tool = self._app()

@@ -200,6 +200,27 @@ class Speech(TestCase):
                 row, = self.history(query, speakers=["Nia"], limit=1)["speech"]
                 self.assertEqual((row["display_name"], row["text"]), ("Nia", expected))
 
+    def test_speaker_topic_phrases_outrank_repeated_question_words(self):
+        cases = (
+            ("chat retention", "Chat retention lasts a month.",
+             "What did we say about invoice retention?", "What did Mira say about chat retention?"),
+            ("message color", "Set the message colour to green.",
+             "What did we say about the canvas color?", "What did Mira say about message color?"),
+            ("chat azul", "El chat azul abre mañana.",
+             "¿Qué dijiste sobre el círculo azul?", "¿Qué dijiste sobre chat azul?"),
+            ("registro del chat", "El registro del chat está listo.",
+             "¿Qué dijiste del registro del taller?", "¿Qué dijiste del registro del chat?"),
+        )
+        for topic, expected, rival, question in cases:
+            for text in (expected, rival):
+                self.say(("user", text), meeting=True, label="Mira")
+            for query in (topic, question):
+                with self.subTest(query=query):
+                    row, = self.history(query, speakers=["Mira"], limit=1)["speech"]
+                    self.assertEqual(row["text"], expected)
+        row, = self.history("invoice retention", speakers=["Mira"], limit=1)["speech"]
+        self.assertEqual(row["text"], cases[0][2])
+
     def test_explicit_archive_topic_respects_withdrawal_and_source_filters(self):
         query = "mensajes directos"
         public = "El informe incluye los mensajes directos."

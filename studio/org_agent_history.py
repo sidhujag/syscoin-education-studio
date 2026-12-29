@@ -1,6 +1,6 @@
 """Private, read-only Studio history for the authenticated independent member."""
 from heapq import merge
-from itertools import islice
+from itertools import islice, pairwise
 import json
 
 from . import agent_history, org_chat, org_chat_cleanup, org_chat_sources, org_dialogue, org_group_sources
@@ -394,6 +394,16 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
     topics = org_episodes._topics(query) - org_conversation._REFERENCE_FILLER
     words=client_terms._words(query)
     literal_query = client_terms._literal_query(query) if speakers and words else None
+
+    def pairs(text):
+        return pairwise(org_conversation._ALIASES.get(word, word) for word in client_terms._terms(text))
+
+    # Break topic ties with adjacent search terms around the subject.
+    # For equal coverage, prefer a trailing qualifier over repeated lead-in.
+    phrases = {}
+    if literal_query:
+        subjects = topics.difference(*(org_episodes._topics(label) for label in speakers))
+        phrases = {pair: i for i, pair in enumerate(pairs(query)) if subjects.intersection(pair)}
     ids=set()
     if topics or literal_query:
         sector = store.member(db, actor)["sector"]
@@ -460,7 +470,11 @@ def speech(db, now, actor, query, *, question=None, limit=3, live_refs=None, vis
             if question and row["via"] == "Studio call":
                 adjacent[key] = row
             continue
-        ranked.append(((*speaker,score,match), row, body_topics))
+        phrase_rank = ()
+        if phrases:
+            hits = phrases.keys() & pairs(row["text"])
+            phrase_rank = (len(hits), max((phrases[pair] for pair in hits), default=-1))
+        ranked.append(((*speaker,score,phrase_rank,match), row, body_topics))
 
     # A displayed name can also be a subject word. Do not erase literal
     # body evidence because an eligible label happens to contain that word.

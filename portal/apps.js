@@ -1133,16 +1133,15 @@ export function createApps(host){
     function refreshNotice(control,text){
       const note=control.nextElementSibling;
       if(control.disabled||note?.getAttribute("role")!=="status")return;
-      if(note!==document.activeElement)return note.remove();
-      // A reader who scrolled away still uses this notice as the Tab
-      // anchor. Update it in place without revealing the setting again.
-      const visible=main.contains(note)&&elementPlacement(note)?.full;
+      // A press can move focus before the next read finishes. Keep the
+      // feedback in place even then, so a new value can't remove the
+      // row above the control being pressed. Only follow focused text.
+      const visible=note===document.activeElement&&main.contains(note)&&elementPlacement(note)?.full;
       delete note.dataset.returnKey;
       note.textContent=text;
       if(visible)note.scrollIntoView({block:"nearest",behavior:"instant"});
-      // A blur can occur between pointer-down and release. Keep the
-      // layout still through that press and a dock/dialog transfer.
-      // Retire the keyboard anchor only after Tab has moved focus.
+      // Tab retires the keyboard anchor. A pointer press or dock
+      // transfer can also blur it, without ending the interaction.
       note.onkeydown=event=>{
         if(event.key!=="Tab"||!event.isTrusted)return;
         requestAnimationFrame(()=>{

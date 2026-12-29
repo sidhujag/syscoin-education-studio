@@ -3984,10 +3984,10 @@ test("App preference · reading above a pending save survives "+result,async t=>
 
 for(const [role,width] of [["owner",320],["owner",1180],["participant",320],["participant",1180]])
 for(const result of ["saved","lost reply"])
-for(const input of ["Tab","click","held press"])
+for(const input of ["Tab","click","held press","change while pressed"])
 test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+result+
   (input==="Tab"?"":" · "+input),async t=>{
-  const {p,dm,pick,app,channel,requests,writes}=await mount(t,{role,width,height:240});
+  const {p,dm,pick,app,channel,requests,writes,state}=await mount(t,{role,width,height:240});
   const initial=input==="held press",label=on=>on?"Unfollow updates":"Follow updates";
   app.preference_stamp="reviewed";app.subscribed=initial;
   if(role==="owner")await dm();
@@ -4034,10 +4034,13 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
 
   // Another session reverses the choice under the same grant. The reader
   // still needs a truthful status and stable controls in Settings.
-  const prior=lookups();
-  app.subscribed=initial;channel.app_revision++;await p.clock.fastForward(6500);
-  await follow.waitFor();await paint();
-  assert.ok(lookups()>prior);
+  async function changeFollowing(on){
+    const prior=lookups();
+    app.subscribed=on;channel.app_revision++;await p.clock.fastForward(6500);
+    await button(panel,label(on)).waitFor();await paint();
+    assert.ok(lookups()>prior);
+  }
+  await changeFollowing(initial);
   const reading=await pane.evaluate(el=>[el.scrollTop,el.querySelector(".ap-follow + [role=status]:focus")?.textContent]);
   if(result==="lost reply"){
     await resizeViewport(p,width===320?1180:320,240);
@@ -4065,10 +4068,28 @@ test("App preference · same-grant Follow reversal · "+role+" "+width+" · "+re
     };
     assert.equal(await notice.count(),1);
     const point=await disable.evaluate(hit);assert.ok(point.inside);
+    // A refresh already in flight can finish even during a short press.
+    let release,refreshed;
+    if(input==="change while pressed"){
+      const started=Promise.withResolvers();
+      release=Promise.withResolvers();t.after(()=>release.resolve());
+      state.hook=async request=>{
+        if(request.action==="catalog"&&request.query===app.id){
+          started.resolve();await release.promise;
+        }
+      };
+      refreshed=changeFollowing(!initial);
+      await Promise.race([started.promise,refreshed]);
+    }
     await p.mouse.move(point.x,point.y);
     if(input==="click")await p.mouse.click(point.x,point.y);
     else{
       await p.mouse.down();await paint();
+      if(release){
+        assert.deepEqual(await disable.evaluate(hit),point);
+        release.resolve();await refreshed;
+        assert.equal(await panel.locator(".ap-follow + [role=status]").textContent(),status(!initial));
+      }
       assert.deepEqual(await disable.evaluate(hit),point);
       await p.mouse.up();
     }

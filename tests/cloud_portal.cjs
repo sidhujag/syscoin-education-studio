@@ -2757,13 +2757,20 @@ test("Owner decision reading · rate limit after withdrawal · "+phase+(height==
   await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
   const field=dialog.getByRole("textbox"),status=dialog.getByRole("status"),send=dialog.locator("button.primary");
   if(large){await field.waitFor();await enlargeDecisionText(dialog);}
-  // A lost reply starts an immediate refresh. Let that render finish
-  // before withdrawing the item and advancing the next polling interval.
-  const prior=attempt===2?await p.locator("#sync").evaluateHandle(el=>el.firstChild):null;
+  // A lost reply starts an immediate refresh. Observe the list response
+  // after that post, so a periodic render before submission can't count.
+  if(attempt===2){
+    const briefing=handlers.briefing;
+    handlers.briefing=async(...args)=>{
+      if(posts.length===1&&!args[3].has("item"))
+        await p.evaluate(()=>{window.retrySync??=document.getElementById("sync").firstChild;});
+      return briefing(...args);
+    };
+  }
   await field.fill("Hold this version.");await submitDecisionFromField(p,send);
   await status.filter({hasText:attempt===2?/No confirmation/:/Sending/}).waitFor();
-  if(prior){
-    await p.waitForFunction(node=>!node.isConnected,prior);
+  if(attempt===2){
+    await p.waitForFunction(()=>window.retrySync&&!window.retrySync.isConnected);
     await decisionKeyTarget(p,send);
   }
   items.pop();await p.clock.fastForward(16000);await field.waitFor({state:"detached"});

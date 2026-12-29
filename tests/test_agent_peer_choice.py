@@ -137,6 +137,45 @@ class Decisions(workers.Workers):
         self.assertNotIn("learn", self.prompts[0][1])
         self.assertEqual((result["model_calls"], result["passed"], result["tool_calls"]), (1, 0, 0))
 
+    def test_rejected_answers_leave_untouched_cases_and_approved_retries_available(self):
+        cases=[workers.diagnostic("first"),workers.diagnostic("second")]
+        self.study(public=False,calls=6,batches=0,cases=cases)
+        self.choose("answer:bad1","answer:second","answer:bad2","answer:first")
+        result=self.finish(0,"package")
+        self.assertEqual(result["answers"],{"0":"first","1":"second"})
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(4,2,0))
+        self.assertEqual([p["input"] for p,_ in self.prompts],
+                         [cases[0]["input"],cases[1]["input"],cases[0]["input"],cases[0]["input"]])
+        self.assertEqual([p["rejected_answers"] for p,_ in self.prompts],
+                         [[],[],["bad1"],["bad1","bad2"]])
+        self.assertEqual([a["ok"] for a in result["attempts"]],[False,True,False,True])
+        self.assertTrue(all(set(actions)=={"answer","finish"} for _,actions in self.prompts))
+        self.assertFalse(self.packets)
+
+    def test_unsolved_case_can_use_full_allowance_without_exceeding_it(self):
+        self.study(public=False,calls=3,batches=0)
+        self.choose("answer:bad1","answer:bad2","answer:bad3")
+        result=self.finish(0,"package")
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(3,0,0))
+        self.assertEqual(self.models.call_count,3)
+        self.assertEqual([p["rejected_answers"] for p,_ in self.prompts],[[],["bad1"],["bad1","bad2"]])
+        self.assertEqual(self.tick(0),"idle")
+        self.assertFalse(self.packets)
+
+    def test_zero_allowance_and_explicit_finish_do_not_retry(self):
+        self.study(public=False,calls=0,batches=0)
+        result=self.finish(0,"package")
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(0,0,0))
+        self.models.assert_not_called()
+        self.study(key="stop",public=False,calls=6,batches=0)
+        self.choose("answer:bad1","answer:bad2","finish")
+        result=self.finish(0,"stop")
+        self.assertEqual((result["model_calls"],result["passed"],result["tool_calls"]),(3,0,0))
+        self.assertEqual(self.models.call_count,3)
+        self.assertIn("answer",self.prompts[-1][1])
+        self.assertEqual(self.prompts[-1][0]["rejected_answers"],["bad1","bad2"])
+        self.assertFalse(self.packets)
+
     def test_unaffordable_revision_leaves_choices_for_independent_cases(self):
         self.study(public=False, examples=workers.TRAIN)
         self.choose("learn", "try_own")

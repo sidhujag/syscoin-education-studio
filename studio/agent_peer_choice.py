@@ -75,7 +75,7 @@ def _menu(study, remaining, budget):
             cards[action]["checked_here"]=row["id"] in checked
     if index+12<len(offers):
         actions["more"]=None
-    if pending is not None and len(rejected)<2:
+    if pending is not None:
         actions["answer"]=None
     if not actions and not study.client:
         return
@@ -138,10 +138,9 @@ def step(study):
             return "unknown"
         if learning:
             study.revision_budget(db,budget)
-    if p.get("revision_hold"):
-        # Give untouched cases a turn before spending a decision on a retry.
-        rejected=p.get("rejected",{})
-        remaining.sort(key=lambda i:len(rejected.get(str(i),[])))
+    # Give untouched cases a turn before spending a decision on a retry.
+    rejected=p.get("rejected",{})
+    remaining.sort(key=lambda i:len(rejected.get(str(i),[])))
     index=remaining[0] if remaining else None
     menu=_menu(study,remaining,budget)
     if not menu or run and (menu[2]!=run["stamp"] or run["epoch"]!=study.epoch):

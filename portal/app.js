@@ -1983,7 +1983,7 @@ function revealChannelAction(target){
 const channelReader=$("person-more"),profileWork=$("profile-work");
 function profileAction(){
   const action=document.activeElement;
-  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary")?action:null;
+  return action===profileWork||$("group-status").contains(action)||action?.matches("#person-more summary,#reports button[data-report]")?action:null;
 }
 // Keep a selected edge through reflow until the reader moves or focus leaves.
 let profileEdge=null,profilePointer=false;
@@ -2945,26 +2945,30 @@ function drawPairContacts(source){
   if([...existing.values()].includes(focused)&&!keep.has(focused))$("profile-toggle").focus({preventScroll:true});
 }
 function drawReports(id){
-  const reports=directReports(id);
-  const shown=$("reports").querySelectorAll("button");
-  if(shown.length===reports.length&&reports.every((p,i)=>shown[i].dataset.report===p.id)){
-    reports.forEach((p,i)=>{
-      const b=shown[i];
-      setMemberName(b,rosterContact(p));
-      b.onclick=e=>openRelatedMember(id,p.id,p.name,false,!e.detail);
-    });
-    return;
-  }
-  $("reports").replaceChildren();
-  if(reports.length){
-    $("reports").append(node("h3","","Direct reports"));
-    for(const m of reports) {
-      const b=setMemberName(node("button","sub"),rosterContact(m));
-      b.dataset.report=m.id;
-      b.onclick=e=>openRelatedMember(id,m.id,m.name,false,!e.detail);
-      $("reports").append(b);
+  const box=$("reports"),reports=directReports(id),focused=document.activeElement;
+  const existing=new Map([...box.querySelectorAll("button[data-report]")].filter(b=>b.dataset.from===id).map(b=>[b.dataset.report,b]));
+  const owned=existing.get(focused?.dataset.report)===focused;
+  const reveal=owned&&focused.matches(":focus-visible")&&elementPlacement(focused)?.full&&!channelMotion.focused();
+  const desired=reports.length?[box.querySelector("h3")||node("h3","","Direct reports"),...reports.map(person=>{
+    let b=existing.get(person.id);
+    if(!b){
+      b=node("button","sub");b.type="button";b.dataset.report=person.id;b.dataset.from=id;
     }
+    setMemberName(b,rosterContact(person));
+    b.onclick=e=>openRelatedMember(id,person.id,person.name,false,!e.detail);
+    return b;
+  })]:[];
+  const keep=new Set(desired);
+  for(const child of [...box.children])if(!keep.has(child))child.remove();
+  // Reorder around keyboard focus rather than detaching its exact contact.
+  let anchor=null;
+  for(let i=desired.length-1;i>=0;i--){
+    const child=desired[i];
+    if(child!==focused&&(child.parentNode!==box||child.nextSibling!==anchor))box.insertBefore(child,anchor);
+    anchor=child;
   }
+  if(owned&&!keep.has(focused))channelReader.focus({preventScroll:true});
+  else if(reveal&&document.activeElement===focused)revealChannelAction(focused);
 }
 function inspect(id,cursor=null){
   const p=roster.get(id);if(!p)return;

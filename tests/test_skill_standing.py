@@ -116,7 +116,9 @@ class SkillStanding(TestCase):
         author = next(r for r in page["applications"] if r["name"]==self.w.names[0])
         with self.w.db() as db:
             profile = org_standing.view(db, self.w.members[0], self.w.now)
-        self.assertEqual((profile["credits"], profile["reputation"]), (0, 0))
+        self.assertEqual(profile["reputation"], 0)
+        self.assertNotIn("credits", profile)
+        self.assertNotIn("credits", author["evidence"])
         return author["evidence"].get("peer_work", {}), profile["work"] or {}
 
     def signals(self, key, checks, uses, *, contested=False, local=False, version=1):

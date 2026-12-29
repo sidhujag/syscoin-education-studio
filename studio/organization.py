@@ -33,12 +33,6 @@ def _cursor(query, name):
     return int(value)
 
 
-def _bool(value):
-    if type(value) is not bool:
-        raise ValueError("Make an explicit choice.")
-    return value
-
-
 def _modify(db, ctl, data, now, *, validate_previews=None,directory_text=None):
     action = data.get("action")
     from . import org_founder

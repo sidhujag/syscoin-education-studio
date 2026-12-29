@@ -1324,7 +1324,16 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   editor.keepTabSelection($("detail"),()=>active);
   $("detail").addEventListener("keydown",e=>{
     if(e.key==="Escape"&&e.target.closest("#chat-rail")){
-      if(!$("rail-search").value&&!$("rail-toggle").hidden){
+      if(e.defaultPrevented)return;
+      if(e.isComposing||e.keyCode===229||e.repeat){e.preventDefault();return;}
+      const search=$("rail-search");
+      if(search.value){
+        // Clear the filter before leaving Chats, even from a result that
+        // disappears when the normal search input handler refreshes the list.
+        e.preventDefault();
+        search.value="";search.focus();
+        search.dispatchEvent(new Event("input",{bubbles:true}));
+      }else if(!$("rail-toggle").hidden){
         e.preventDefault();$("rail-toggle").click();
       }
       return;

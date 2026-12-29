@@ -22996,6 +22996,37 @@ test("Chats · canceling a switch keeps the selected result and the original quo
   assert.match(await p.innerText("#messages"),/Test on Android/);assert.deepEqual(posts,[]);
 });
 
+for(const [source,width] of [["pending search",320],["selected result",1180]])
+test("Chats · Escape respects composition and clears a "+source,async t=>{
+  const {p,start,channel,handlers,queries,reads,posts}=await chatDesk(t,width);
+  const read=handlers.conversations,started=Promise.withResolvers(),release=Promise.withResolvers();
+  t.after(()=>release.resolve());
+  handlers.conversations=async(...args)=>{
+    const page=read(...args);
+    if(source==="pending search"&&args[3].has("search")){started.resolve();await release.promise;}
+    return page;
+  };
+  await pauseBeforeOpen(p,2);await start();
+  const field=p.locator("#rail-search");
+  await field.fill("Sam");
+  for(const flags of [{isComposing:true},{keyCode:229}]){
+    await field.dispatchEvent("keydown",{key:"Escape",...flags});
+    assert.equal(await field.inputValue(),"Sam");
+  }
+  await p.clock.fastForward(151);
+  if(source==="pending search")await started.promise;
+  else{
+    await p.waitForSelector("#rail-channels:not([aria-busy])");
+    await p.keyboard.press("ArrowDown");await p.waitForSelector('#rail-dms [data-thread="dm:eng"]:focus');
+  }
+  await p.keyboard.down("Escape");await p.keyboard.down("Escape");await p.keyboard.up("Escape");
+  assert.equal(await field.inputValue(),"");assert.ok(await p.isVisible("#rail-search:focus"));
+  release.resolve();await p.clock.fastForward(151);await p.waitForSelector(channel);
+  assert.deepEqual(queries.map(q=>q.search),["","Sam",""]);
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+  await p.keyboard.press("Escape");await p.waitForSelector("#detail",{state:"hidden"});
+});
+
 for(const [mode,width] of [["active search",320],["selected result",859],["draft reader",320],["thread header",859]])test("Chats · preserve current discovery intent across resize "+mode+" "+width,async t=>{
   const {p,start,channel,posts,reads,queries}=await chatDesk(t,320);
   await p.setViewportSize({width:1180,height:760});await pauseBeforeOpen(p,2);await start();

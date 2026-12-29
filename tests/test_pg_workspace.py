@@ -1,14 +1,12 @@
 """Exercise the native workspace on disposable loopback Postgres. No provider requests."""
 
 import os
-from pathlib import Path
 from unittest import TestCase, skipUnless
 
 from studio import org_projects, org_store, pg_workspace
 from tests import seeded_roster
 
 
-SOURCES = Path(__file__).resolve().parents[1] / "sources"
 NOW = 1_800_000_000
 
 
@@ -26,7 +24,7 @@ class PostgresWorkspaceTest(TestCase):
                 schema = db.execute("SELECT current_schema()").fetchone()[0]
             pool = Pool(pool.fixture_dsn, schema=schema, shared=True)
             self.addCleanup(pool.close)
-        return pg_workspace.Workspace(pool, SOURCES)
+        return pg_workspace.Workspace(pool)
 
     def snapshot(self, actor):
         with self.pool.connection() as pg:

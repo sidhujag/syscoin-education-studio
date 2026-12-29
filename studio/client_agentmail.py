@@ -188,7 +188,7 @@ def identity(credential, inbox_id, *, check=None):
 def provision(credential, member_id, name, client_id, *, check=None):
     """Owner opt-in only. Reuse the same per-workspace, per-member client_id on retry."""
     _member(member_id, name, client_id)
-    body = {"display_name": f"{name.strip()} (Syscoin Studio digital member)", "client_id": client_id}
+    body = {"display_name": f"{name.strip()} (Studio digital member)", "client_id": client_id}
     created = _request(HOST, credential, "/v0/inboxes", body=body)
     owner = _inbox(created)
     if created.get("client_id") != client_id:

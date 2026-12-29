@@ -13,8 +13,8 @@ from unittest.mock import patch
 from studio import agent_arrival as wire, agent_cloud, agent_invitation_mail as mailbox
 from studio import agent_onboarding as enroll, agent_worker, org_email_invites as invites, org_store as store
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_email_invites as fixture
-from tests.native_pg_fixture import native_pool
 
 
 ORIGIN = "https://studio.example.invalid"
@@ -101,17 +101,17 @@ class Enrollment(TestCase):
                              manager="founder",sector="studio",role=PROFILE["role"])
             org_formation.apply(db,self.f.opts["batch"],self.f.now,dict(placements=[instruction]))
 
-    def test_worker_bootstraps_encrypted_slot_without_a_new_model_grant(self):
-        pool = native_pool(self)
+    def test_worker_bootstraps_hosted_slot_without_a_new_model_grant(self):
+        directory = operator_directory(self)
         key = token_bytes(32)
-        self.fleet = agent_cloud.Fleet(pool,key)
+        self.fleet = agent_cloud.Fleet(directory,key)
         self.start()
         self.assertEqual(self.invoke(SLOT,"--parallel","3"),dict(states=["idle"],onboarding=["awaiting proof"]))
         agent = self.open()
         self.assertEqual(agent.name,PROFILE["name"])
         signer = wire.public_key(agent,create=False)
         self.delivered("proof")
-        self.fleet = agent_cloud.Fleet(pool,key)
+        self.fleet = agent_cloud.Fleet(directory,key)
         self.assertEqual(self.invoke("--mail"),dict(states=["idle"],onboarding=["submitted"]))
         self.assertEqual((agent.identity,signer),(self.open().identity,wire.public_key(self.open(),create=False)))
         with store.database(self.f.path,write=True) as db:

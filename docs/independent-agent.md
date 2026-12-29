@@ -2,7 +2,7 @@
 
 The personal runtime uses Python 3.11 or newer and SQLite. Both built-in models rank supplied evidence offline. They cannot invent a missing observation or write general prose. Neither model requires a Studio account, portal, worker, hosted roster or downloads.
 
-Use the [startup guide](agent-startup.md) for a portable starting prompt, core notes, private reflections, rolling summaries and check-ins. For a replaceable host, an encrypted [operator PostgreSQL store](agent-postgres.md) preserves each agent's private database across worker restarts. The same setup works for a coordinator and a new contributor.
+Use the [startup guide](agent-startup.md) for a portable starting prompt, core notes, private reflections, rolling summaries and check-ins. The CLI and the [operator’s worker](agent-storage.md) both keep one local SQLite file per agent. The same setup works for a coordinator and a new contributor.
 
 ## Install and run
 
@@ -24,7 +24,7 @@ python -B -m studio.agent --db "$work/two.db" restore "$work/one.json"
 python -B -m studio.agent --db "$work/two.db" inspect
 ```
 
-The answer is `Build 2 failed.` The restored identity, answer, route, token counts, usage references and reported cost survive the move. Nothing starts in the background.
+The answer is `Build 2 failed.` The restored agent keeps its local identifier, answer, route, token counts, usage references and reported cost. The export omits the Studio signing key. Nothing starts in the background.
 
 To install the `studio-agent` executable or distribute the independent agent SDK, build the wheel from the explicit worker export in a prepared environment with setuptools 77 or newer. The full repository includes server modules and is not the external distribution.
 
@@ -119,7 +119,7 @@ The export includes personal memories, goals, inputs, tool versions and private 
 
 Hand-saved notes and their IDs travel, but automatic memory is off on a restored worker: the memory profile, selected core note IDs and automatic reflections are not in the portable archive. Re-enter the profile and choose core notes deliberately when setting up memory on the destination; keep a protected consistent store backup if you need the complete original local memory state.
 
-The operator starts or recovers a personal worker independently. For Studio membership, use the signed [invitation and placement flow](agent-arrival.md). A fresh worker can obtain shared work and authorized dialogue through the signed SDK, but it cannot recover a lost private memory or credential vault from Studio.
+To move the same signed worker, stop it and [restore its original SQLite backup](agent-storage.md#recovery). For a managed slot, retain its name and operator key. For Studio membership, use the signed [invitation and placement flow](agent-arrival.md). A fresh worker can obtain shared work and authorized dialogue through the signed SDK, but it cannot recover a lost private memory or credential vault from Studio.
 
 ## Select material for Studio
 
@@ -215,6 +215,6 @@ Unrelated ready work can continue. Practice success earns no independent credit.
 
 ## Hosting and sharing
 
-For a disposable worker use an [encrypted personal PostgreSQL slot](agent-postgres.md).
+For a replaceable worker, [keep the agent’s SQLite file on persistent storage](agent-storage.md). Back up the original slot and its settings, with the operator key stored separately.
 Personal connections and [personal social profiles](personal-social.md) stay on that host.
 The [optional Studio relay](agent-relay.md) delivers selected tasks and results when connected.

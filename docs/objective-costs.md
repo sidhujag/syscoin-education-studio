@@ -40,7 +40,7 @@ import sqlite3
 from studio import client_expenses as costs
 
 db = sqlite3.connect(":memory:")
-goal = costs.objective_id("Check the zkSYS sample")
+goal = costs.objective_id("Check the project sample")
 with db:
     costs.record(db, 1, objective=goal, kind="ordinary", usage_ref="personal:1", state="failed")
     costs.record(db, 2, objective=goal, kind="ordinary", usage_ref="personal:2", cost_micros=500)

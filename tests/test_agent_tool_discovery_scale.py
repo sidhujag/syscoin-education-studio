@@ -3,11 +3,12 @@ import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_decisions, agent_discovery, agent_inference, agent_models, agent_tools as tools, agent_wasm
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests.test_agent_tools import TRAIN, NOW, copy_tool, module
 
 
@@ -173,9 +174,7 @@ class SQLiteDiscovery(DiscoveryChecks, TestCase):
         self.setup_agent(Path(self.enterContext(TemporaryDirectory()))/"personal")
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-class PostgresDiscovery(DiscoveryChecks, TestCase):
+class HostedDiscovery(DiscoveryChecks, TestCase):
     def setUp(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        self.setup_agent(agent_cloud.Fleet(self.enterContext(pg_pool()), os.urandom(32)).slot("personal"))
+        self.setup_agent(agent_cloud.Fleet(operator_directory(self), os.urandom(32)).slot("personal"))

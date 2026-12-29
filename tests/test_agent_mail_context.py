@@ -40,7 +40,7 @@ class Context(TestCase):
             if hasattr(self.p.service,"pool"):
                 self.p.service.pool=self.p.path.pool
             previous.pool.close()
-            f.fleet = agent_cloud.Fleet(f.fleet._pool,f.fleet._key)
+            f.fleet = agent_cloud.Fleet(f.fleet.directory,f.fleet._key)
             self.actor = f.a = Agent(f.fleet.slot("agent"))
         return f.fleet.tick(["agent"],peers={"agent":send or self.p.exchange},
                             mail_tools=tools,mail=not tools)["agent"]

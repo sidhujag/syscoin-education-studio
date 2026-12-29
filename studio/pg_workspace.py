@@ -18,7 +18,7 @@ LOG = logging.getLogger(__name__)
 _LOCK = "hashtext(current_schema()),hashtext('studio_workspace')"
 
 
-def _bootstrap(db, sources):
+def _bootstrap(db):
     # Fresh schema only. There is no conversion of a saved SQLite image.
     from . import org_founder
     org_store.install(db)
@@ -33,7 +33,7 @@ def _lock(pg, write):
 
 
 class Workspace:
-    def __init__(self, pool, sources):
+    def __init__(self, pool):
         if not pool.shared_coordination:
             raise ValueError("Use a shared coordination PostgreSQL pool.")
         self.pool = pool
@@ -70,7 +70,7 @@ class Workspace:
                 pg.execute("INSERT INTO studio_workspace(id,format,revision) VALUES(1,%s,1)", (FORMAT,))
                 db = pg_org.Database(pg, write=True)
                 try:
-                    _bootstrap(db, sources)
+                    _bootstrap(db)
                     pg_org.install_revision_triggers(db)
                 finally:
                     db.close()
@@ -80,12 +80,14 @@ class Workspace:
                     raise RuntimeError("Studio requires a fresh native PostgreSQL workspace.")
                 # Publish references and add missing read indexes once under
                 # the workspace lock. Both preserve the native storage format.
-                from . import org_cases, org_guide_catalog, org_peers
+                from . import org_cases, org_grants, org_guide_catalog, org_peer_compute, org_peers
                 db = pg_org.Database(pg, write=True)
                 try:
                     org_guide_catalog.upgrade(db)
                     org_cases.install_work_index(db)
                     org_peers.install_work_indexes(db)
+                    org_peer_compute.install_report_index(db)
+                    org_grants.install_current_index(db)
                 finally:
                     db.close()
 

@@ -470,14 +470,17 @@ class Grant:
         # Local metadata stays in the relay; only the selected result travels.
         return {"result":result,"pins":pins,"shared":shared}
 
-    def source_snapshot(self,shared,native):
+    def source_snapshot(self,shared,native,*,ambient=False):
         """One signed voice/selected-source proof; all raw content and turn pins remain local."""
         from . import agent_call_memory
         _require(self.current())
         expected,own=agent_call_memory.shared_context_plan(self,shared)
-        checks=client_live.source_checks(dict(events=list(expected),
+        checks=dict(events=list(expected),
             authored=[[key,*own[item["id"]]] for key,(item,_) in expected.items() if item["id"] in own],
-            native=native))
+            native=native)
+        if ambient:
+            checks["ambient"]=True
+        client_live.source_checks(checks)
         transport=wire.https(self._cfg.origin)
         reply=wire.call(self._agent,"voice",dict(ticket=self.ticket,observer=True,sources=checks),transport)
         result=reply["result"]

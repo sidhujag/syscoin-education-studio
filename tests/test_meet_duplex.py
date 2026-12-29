@@ -5,7 +5,7 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import patch
 
 from studio import cloud_live_chat, cloud_meet as meet, cloud_operator_live, cloud_voice as voice
-from studio import org_attendance
+from studio import agent_live_sdk, agent_observation_turn, org_attendance
 from tests import test_agent_cross_provider as workers, test_agent_live_sdk as sdk
 from tests import test_live_connection as connection, test_meet_receipts, meet_fixtures
 
@@ -56,13 +56,30 @@ class Duplex(TestCase):
     def test_private_meet_speech_available_without_naming_call(self):
         asyncio.run(self.exchange("Who just spoke about our work?"))
 
-    async def exchange(self, question):
+    def test_signed_replay_before_explicit_claim_delivers_each_dm_once(self):
+        asyncio.run(self.exchange("Which speaker joined Cypress?",replay="before"))
+
+    def test_signed_replay_after_explicit_ack_delivers_each_dm_once(self):
+        asyncio.run(self.exchange("Which speaker joined Cypress?",replay="after"))
+
+    async def exchange(self, question, *, replay=None):
         # Neither a chat refresh nor a manual Guidance.ready signal participates.
         clock, ticks = timers()
         p = self.peer
         p.teach()
         p.new_peer("session_meet")
         p.grant.context = "meet"
+        if replay:
+            # Gate only the background wake. Exercise the actual signed read,
+            # provider append and forwarding acknowledgement in either order.
+            opened=asyncio.get_running_loop().create_future()
+            async def gate(worker,wake):
+                await worker._opening_context
+                opened.set_result(worker)
+                await asyncio.Future()
+            self.enterContext(patch.object(agent_live_sdk._Relay,"_context_updates",gate))
+            def hints():
+                return "".join(c["content"] for c in p.commands if c.get("event_id","").startswith("hint-"))
         session = dict(id=p.sid, model=voice.MODEL)
         p.server_event = sdk.event("session.started", session=session)
         p.terminal = sdk.event("session.closed", reason="close_requested", session=session, usage={"seconds":9})
@@ -75,7 +92,7 @@ class Duplex(TestCase):
         meet._name(service, invite)
         meet._bot(service, invite.ticket, bot)
         identity = voice.credential(service, invite.ticket, address=invite.address)
-        async with asyncio.timeout(6), cloud_operator_live.meeting(identity) as stream:
+        async with asyncio.timeout(12 if replay else 6), cloud_operator_live.meeting(identity) as stream:
             profile = voice.preflight(service, invite.ticket, address=invite.address, admitted=True, expected=identity)
             await stream.send(dict(type="session.start", session=profile))
             first = await stream.recv()
@@ -131,9 +148,31 @@ class Duplex(TestCase):
                     (await ticks[.2].get()).set()
                     self.assertEqual((await saved.get())["saved"],0)
                     answer = "Emma is speaking on Cypress."
+                    if replay:
+                        worker=await opened
                     event = p.ask(question, meet_reference=reference)
                     self.assertTrue(frames.empty())
+                    if replay=="before":
+                        # A proved unsent delivery will retry. No second route
+                        # may consume the DM between the two attempts.
+                        released=loop.create_future()
+                        unsent=guide._unsent
+                        def release(message,retry):
+                            unsent(message,retry)
+                            loop.call_soon_threadsafe(released.set_result,(message,retry))
+                        with patch.object(guide,"_unsent",release), patch.object(guide,"authorized",
+                                side_effect=cloud_live_chat.cloud_live_screen.StatusUnavailable):
+                            poll.set()
+                            poll=await ticks[1].get()
+                            self.assertEqual(await released,(event,True))
+                            self.assertTrue(frames.empty())
                     for text in (question, answer):
+                        if replay=="before":
+                            await worker.refresh_context()
+                            self.assertNotIn(text,hints())
+                            with p.f.db() as db:
+                                self.assertEqual(tuple(db.execute("""SELECT sent,received FROM org_meet_chat
+                                    WHERE sent IS NULL ORDER BY message LIMIT 1""").fetchone()),(None,None))
                         p.call.clock += 1
                         poll.set()
                         frame = await frames.get()
@@ -142,6 +181,9 @@ class Duplex(TestCase):
                         self.assertEqual(await observed.get(), "session.thinking.appended")
                         await guide.flush()
                         poll = await ticks[1].get()
+                        if replay:
+                            await worker.refresh_context()
+                            self.assertNotIn(text,hints())
                         if text == question:
                             with p.f.db() as db:
                                 self.assertIsNotNone(db.execute(
@@ -154,12 +196,44 @@ class Duplex(TestCase):
                             self.assertEqual((line["source"],line["channel"],line["speech"],line["audience"],line["text"]),
                                              ("meet_calls","Meet","fragment","meeting",speech))
                             self.assertNotIn(speech,str(p.posts))
+                    if replay:
+                        # A distinct ordinary event may repeat the exact text.
+                        # It remains eligible and its correction retires it.
+                        repeated=p.ask(question)
+                        await worker.refresh_context()
+                        self.assertEqual(hints().count(question),1)
+                        corrected="Instead, check the Aspen speaker."
+                        p.ask(corrected,supersedes=repeated)
+                        await worker.refresh_context()
+                        self.assertEqual(hints().count(corrected),1)
+                        self.assertIn("corrected or withdrawn",hints())
+                        with p.f.db() as db:
+                            self.assertEqual(db.execute("""SELECT count(*) FROM org_meet_chat
+                                WHERE received IS NOT NULL""").fetchone()[0],2)
+                        with p.f.agent.store() as db:
+                            items=agent_observation_turn.observations(db,p.f.agent,["studio_chat","meet_calls"])
+                            originals=[i["body"] for i in items if i["source"]=="studio_chat"
+                                       and i["source_id"] in (event,repeated)]
+                            self.assertEqual(len(originals),2)
+                            self.assertTrue(all(i["direction"]=="incoming" for i in originals))
+                            self.assertEqual([i["body"]["direction"] for i in items if i["body"].get("text")==answer],
+                                             ["outgoing"])
+                            self.assertFalse(any(i["source"]=="meet_calls" and
+                                (question in i["body"]["text"] or answer in i["body"]["text"]) for i in items))
                     ordinary = "Read this in Studio alone."
                     p.ask(ordinary)
                     poll.set()
                     await ticks[1].get()
                     self.assertFalse(guide.ready.is_set())
                     self.assertEqual(socket.frames, [])
+                    if replay=="after":
+                        # Eight newer reservations would consume the entire
+                        # append budget if filtered only after selection.
+                        for i in range(8):
+                            p.ask(f"Pending handoff {i}",meet_reference=reference)
+                        await worker.refresh_context()
+                        self.assertEqual(hints().count(ordinary),1)
+                        self.assertNotIn("Pending handoff",hints())
                 finally:
                     control.cancel()
                     socket.done.set()

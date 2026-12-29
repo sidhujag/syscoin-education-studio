@@ -307,6 +307,7 @@ def claim(db,now,invite,bot,deployment,revision,*,config=None):
 
 def current(db,invite,message,now):
     """Read the DM only after the committed claim and a fresh attendance check."""
+    from . import org_chat_sources
     row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,(TRUE """+org_chat.replay_filter(db)+""") AS visible
         FROM org_meet_chat c
         JOIN org_calls v ON v.id=c.call JOIN org_events e ON e.id=c.message
@@ -318,7 +319,7 @@ def current(db,invite,message,now):
     if (row and (call:=_visit(db,invite.actor,now,row["reference"]))
             and call["id"]==row["call"] and message not in org_chat._held(db,now,[message])):
         # An answer's private sources can be recorded after the queue entry.
-        if _private_media(db,message) or not _exposure_unchanged(db,row,message,now):
+        if org_chat_sources.replaced(db,[message]) or _private_media(db,message) or not _exposure_unchanged(db,row,message,now):
             return
         # A signed worker binds earlier sources after queuing its reply.
         # The owner can still get that answer privately. It is context for

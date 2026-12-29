@@ -130,16 +130,28 @@ def source_receipt(db,service,applicant,now,data):
     empty=dict(events={},authored={},native=[])
     if result["state"]!="open" or not result["authorized"]:
         return dict(result,sources=empty)
+    ids=checks["events"]
+    if checks.get("ambient") and ids:
+        # Explicit sends are reserved when the originating DM or reply is
+        # saved. A pending, partial or unconfirmed send still owns this visit.
+        from . import org_meet_chat
+        if org_meet_chat._installed(db):
+            routed={row[0] for row in db.execute("""SELECT c.message FROM org_meet_chat c
+                JOIN org_calls v ON v.id=c.call WHERE v.ticket=%s AND v.actor=%s
+                AND c.message=ANY(%s::bigint[])""",(ticket,applicant["member"],ids))}
+            ids=[key for key in ids if key not in routed]
     events={}
-    if checks["events"]:
+    if ids:
         try:
-            events=org_arrival_mail.handle(db,now,applicant,"events",dict(ids=checks["events"]))["stamps"]
+            events=org_arrival_mail.handle(db,now,applicant,"events",dict(ids=ids))["stamps"]
         except (ValueError,PermissionError):
             pass
     authored={}
     if checks["authored"]:
         scope=(wire._public(org_arrivals._signer(db)),applicant["reference"],applicant["member"])
     for key,parent,checksum in checks["authored"]:
+        if key not in ids:
+            continue
         try:
             if parent=="chat-post":
                 reply=org_agent_chat.exchange(db,now,applicant,dict(action="receipt",operation=checksum))

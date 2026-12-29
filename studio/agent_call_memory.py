@@ -101,6 +101,10 @@ def remember(db,record,session,events,*,now,keys,admitted=False,observed_times=N
             raise ValueError("Check the exact local call observation.")
         if forwarded and (start!=0 or end!=0):
             raise ValueError("Forwarded text is not timed speech.")
+        if forwarded and client_live.CHAT_FRAME.fullmatch(event_id):
+            # Retain the signed chat source and its corrections, never a
+            # second, uncorrectable copy of its provider-sized fragments.
+            continue
         if late and kind not in ("session.input_transcript.delta",INPUT_COMPLETE,INPUT_PARTIAL):
             continue  # The actual previously admitted input survives an unknown end.
         if kind in (INPUT_COMPLETE,INPUT_PARTIAL,*RENDERER_OUTPUTS) and not client_live.rendered_id(call["model"]):
@@ -531,8 +535,21 @@ def live_context(grant,query="",seen=None):
         for key in prior:
             if key not in checked and prior_current[key]["source_id"] in fresh_by_id:
                 checked.add(key)
+        # Reuse the signed visit check to resolve which new direct messages
+        # belong to ambient context. A reserved send owns the other route
+        # from creation, even if the provider has not acknowledged it yet.
+        # Filter before packing so those messages cannot consume the budget.
+        direct={item["id"]:item["body_stamp"] for item in rows.values()
+                if grant.context=="meet" and item["source"]=="studio_chat"
+                and item["body"].get("audience")=="direct"
+                and not item["body"].get("superseded") and not item["body"].get("withheld")
+                and (seen is None or item["id"] not in seen)}
+        if direct:
+            visible,_=grant.source_snapshot(direct,[],ambient=True)
         budget=3600-2
         for item in rows.values():
+            if item["id"] in direct and item["id"] not in visible:
+                continue
             body=item["body"]
             already=seen is not None and item["id"] in seen
             if body.get("withheld") or body.get("superseded"):
@@ -548,7 +565,7 @@ def live_context(grant,query="",seen=None):
                 omitted=True
                 complete=False
                 continue
-            if item["source"] in ("studio_chat","studio_callbacks"):
+            if item["source"] in ("studio_chat","studio_callbacks") and item["id"] not in direct:
                 # Reopen the exact signed event under current audience rules.
                 # A later correction, departure or withdrawal must not leak a
                 # stale local copy into a different inference sub-context.
@@ -623,7 +640,7 @@ def live_context(grant,query="",seen=None):
                     note="A previously supplied source was corrected or withdrawn. Do not rely on its earlier contents."))
             from . import agent_live
             _,keys=agent_live._source(db,agent,grant._cfg)
-        if bodies and grant.observer_current():
+        if bodies and (direct or grant.observer_current()):
             from . import agent_live_sdk
             encoded=encode(bodies)
             if any(key in encoded for key in (*keys,*agent_live_sdk._keys(grant))):

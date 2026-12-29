@@ -270,7 +270,10 @@ class Cooperation(_NativeCharter,TestCase):
         self.charter(create=True, independent=True)
         report = advance(lambda: self.charter(independent=True))
         self.assertEqual(len([r for r in report["jobs"] if r["state"] == "verified"]), 4)
-        self.assertTrue(all(job["calls"] for job in report["jobs"]))
+        # A failed local regression precedes the model reservation.
+        self.assertEqual(len(report["jobs"]), 6)
+        self.assertEqual([j["calls"] for j in report["jobs"] if j["state"] == "verified"], [1] * 4)
+        self.assertEqual([j["calls"] for j in report["jobs"] if j["state"] == "rejected"], [0] * 2)
         study = self.charter(independent=True)
         rejected = [j for j in report["jobs"] if j["state"] == "rejected"]
         self.assertEqual({j["need"] for j in rejected}, {"update:auxpow", "update:protocol"})

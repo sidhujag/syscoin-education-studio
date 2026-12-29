@@ -385,8 +385,9 @@ article p{white-space:pre-wrap;color:var(--fg)}
 .gate{text-align:center;width:min(495px,93vw);background:#12221ef5;box-shadow:0 20px 100px #02070570}
 .gate h1{font-size:clamp(36px,5vw,48px);margin:35px 0 12px}
 .gate .brand,#google{display:flex;justify-content:center}
-/* Keep the two brand words intact when entry-page text is enlarged. */
-.gate .brand{flex-wrap:wrap}
+/* Keep brand words intact at enlarged type, borrowing at most the existing
+   22px panel padding only when the brand font grows beyond 40px. */
+.gate .brand{flex-wrap:wrap;margin-inline:clamp(-22px,calc(40px - 1em),0px)}
 #google{margin:30px auto 8px;min-height:44px}
 #feedback{font-size:14px;color:var(--muted)}
 #retry{margin-top:12px}

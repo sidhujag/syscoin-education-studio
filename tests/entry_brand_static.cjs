@@ -12,13 +12,15 @@ const help=source.match(/<\/h1>(<p>[\s\S]*?<\/p>)/)?.[1];
 assert.ok(brand&&heading&&help,'literal authored passive entry copy must exist');
 let browser;
 before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
-for(const width of [280,320,480])for(const height of [180,340,640])for(const scale of [1,2,3])for(const forcedColors of ['none','active'])
-test('Entry brand whole words '+width+'×'+height+' '+scale+'× '+forcedColors,async t=>{
+for(const width of [280,320,480])for(const height of [180,340,640])for(const scale of [1,2,3])for(const forcedColors of ['none','active'])for(const font of ['system','DejaVu Sans'])
+test('Entry brand whole words '+width+'×'+height+' '+scale+'× '+forcedColors+' '+font,async t=>{
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:'block',forcedColors});
   t.after(()=>p.close());const requests=[];await p.route('**/*',r=>{requests.push(r.request().url());return r.abort();});
   await p.setContent('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><body class="login"><main class="gate">'+brand+heading+help+'</main></body></html>');
-  const result=await p.evaluate(scale=>{
-    const gate=document.querySelector('.gate'),brand=gate.querySelector('.brand'),nodes=[...gate.querySelectorAll('*')],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+'px');
+  const result=await p.evaluate(({scale,font})=>{
+    const gate=document.querySelector('.gate'),brand=gate.querySelector('.brand');
+    if(font!=='system')brand.style.fontFamily=font;
+    const nodes=[...gate.querySelectorAll('*')],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+'px');
     const bounds=brand.getBoundingClientRect(),text=[...brand.childNodes].find(n=>n.nodeType===Node.TEXT_NODE&&n.data.trim()),studio=brand.querySelector('b').firstChild;
     const measure=n=>{
       const glyphs=[],bands=new Set(),regions=[];
@@ -34,11 +36,11 @@ test('Entry brand whole words '+width+'×'+height+' '+scale+'× '+forcedColors,a
     };
     const h=gate.querySelector('h1').getBoundingClientRect(),info=gate.querySelector('p').getBoundingClientRect(),logo=brand.querySelector('img').getBoundingClientRect();
     return {words:[measure(text),measure(studio)],logo:[logo.width,logo.height],separate:bounds.bottom<=h.top+.6&&h.bottom<=info.top+.6,doc:document.documentElement.scrollWidth,viewport:innerWidth};
-  },scale);
+  },{scale,font});
   assert.deepEqual(result.words.map(w=>w.text),['Syscoin','Studio']);
   for(const word of result.words)assert.ok(word.count===word.text.length&&word.contained&&word.lines===1,JSON.stringify({word,result}));
   assert.deepEqual(result.logo,[34,34]);assert.ok(result.separate&&result.doc<=result.viewport+1,JSON.stringify(result));
-  if(width===320&&height===340&&scale>1){
+  if(height===340&&((width===320&&scale>1)||(width===280&&scale===3&&font==='DejaVu Sans'))){
     const target=p.locator('.brand'),shot=()=>p.screenshot({fullPage:true,animations:'disabled',scale:'css'}),before=await shot();
     await target.evaluate(e=>e.style.visibility='hidden');
     const hidden=await shot();await target.evaluate(e=>e.style.removeProperty('visibility'));

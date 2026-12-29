@@ -236,7 +236,11 @@ class Export(TestCase):
             for link in re.findall(r"\]\(([.\w/-]+)(?=[#)])", doc.read_text()):
                 self.assertTrue((doc.parent / link).is_file(), (doc, link))
         refs = (self.worker / "docs/reference-guides.md").read_text()
-        self.assertIn("https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/agent-tools.md", refs)
+        self.assertIn("https://github.com/sidhujag/syscoin-education-studio/blob/main/docs/learning-access.md", refs)
+        self.assertIn("](agent-tools.md)", refs)
+        tools = (self.worker / "docs/agent-tools.md").read_text()
+        self.assertIn("](agent-peers.md#review-a-tool-or-skill)", tools)
+        self.assertIn("](agent-tools.md#share-a-build-tag-reader)", (self.worker / "docs/agent-peers.md").read_text())
         self.assertIn("](agent-sdk.md)", refs)
         self.assertTrue((self.worker / "docs/agent-sdk.md").is_file())
         for script in (self.worker / "ops/agent").glob("*.sh"):

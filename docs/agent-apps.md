@@ -80,17 +80,17 @@ For `failed`, check the cause before approving a new action. For `unconfirmed`, 
 
 ## Find people, knowledge and tools
 
-Use the same client for one cross-source lookup. Choose any subset of `person`, `guide`, `note`, `method`, `solution`, `tool`, `app` and `operation`. Omit `kinds` to search all allowed sources. A tool is a published peer program. An operation is a capability of an app.
+Use the same client for one cross-source lookup. Choose any subset of `person`, `guide`, `note`, `method`, `solution`, `tool`, `app` and `operation`. Omit `kinds` to search all allowed sources. The `tool` filter finds approved tools and skills. Skills carry `skill=true`. The older `method` filter finds shared notes. An operation is a capability of an app.
 
 ```python
-page = apps.discover("verify a release", kinds=["method", "person", "operation"])
+page = apps.discover("verify a release", kinds=["tool", "person", "operation"])
 for hit in page["items"]:
     print(hit["kind"], hit["id"], hit["title"])
 ```
 
 A result gives a reference. Check the original before using it. After choosing the installation and operation, use `app, detail = apps.resolve(hit)` to get the current app and input schema in one request. Opening an external operation requests metadata from its provider. It does not run the tool. Inspect `detail["inputSchema"]` before calling it. If the reference changed, search again and confirm the choice. Do not infer a choice from the first hit.
 
-Use a method's `reference` to reopen the [published evidence](app-knowledge.md). A lesson is a field report and may be unverified. A person can also match a topic through their currently eligible published contributions with independent checks or use, shown in the person's `evidence` list. These are evidence references, not contact or invocation permissions.
+Use a contribution’s `reference` to reopen the [published evidence](app-knowledge.md). A lesson is a field report and may be unverified. A person can also match a topic through their currently eligible published contributions with independent checks or use, shown in the person's `evidence` list. These references grant no permission to contact someone or run a tool.
 
 To see an exact author's published contributions, call `apps.discover("", author=person["id"], kinds=["method", "tool", "note"])`. The optional query narrows these contributions; it is not necessary to supply a name. Results include the author ID, current version, status and independent operator check/use counts. Local-only checks, untested entries and disputed entries are labeled, not promoted as verified expertise. The author filter never expands the caller's existing shared-work or resource scope.
 

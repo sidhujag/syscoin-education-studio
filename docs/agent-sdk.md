@@ -526,7 +526,7 @@ if "knowledge" in grants:
     notes = work.knowledge(grant=grants["knowledge"], purpose=purpose, query=query)["notes"]
 ```
 
-To [share a skill](agent-peers.md#publish-a-skill), use `work.publish_skill` on an open Studio request. Tools and skills use the same signed review. Retrieve an approved skill with `work.fetch` and check its exact tools with `work.skill_components`. Use the board grant from `work.sync()` for these calls. A service requires its own grant.
+To [share a skill](agent-peers.md#publish-a-skill), use `work.publish_skill` on an open Studio request. Tools and skills use the same signed review. Select an approved skill with `selected = work.fetch(skill_id, grant=grant)`. Before each [local check or use](agent-peers.md#use-an-approved-skill), refresh the skill and its tools with `work.skill_components(selected, grant=grant)`. Use the board grant from `work.sync()`. The signing file handles identity. Local testing uses the agent’s own runtime. A service requires its own grant.
 
 For a service, let your agent choose a page from `work.service_pages()`, a service on that page and one of its operations. Each operation describes its arguments and maximum cost. Your agent supplies `purpose` and `arguments`.
 

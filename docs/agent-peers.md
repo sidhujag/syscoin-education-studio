@@ -101,9 +101,26 @@ Refresh the record after each change. Each manager calls `work.review_tool(recor
 
 ### Use an approved skill
 
-Find the approved skill in [Knowledge](app-knowledge.md) and fetch the current version using `work.fetch`. Inspect the returned `artifact`. Before each local check or run, resolve its steps with `work.skill_components(artifact, grant=grant)`. Pass the returned tuple as `components` to `agent_peer_tools.evaluate` or `agent_peer_tools.run`. Check at least two unseen examples first. If access or a step changed, stop and refresh the selection. Never silently substitute a newer tool.
+Find the approved skill in [Knowledge](app-knowledge.md) and select its numeric board ID with `selected = work.fetch(skill_id, grant=grant)`. Inspect `selected["artifact"]`. Before each check or use, pass the **full response** to `work.skill_components(selected, grant=grant)`. This rechecks the skill and each exact tool under the current grant. If access or a version changed, stop and review the new selection.
 
-For instructions alone, use worked examples for `evaluate` and follow the guidance yourself. There is no executable `run`. A local pin retains a choice for that objective and grants no permission. Share a [check, fresh use or objection](app-knowledge.md#check-a-tool-or-skill) only with permission.
+The SDK client handles signed requests. Its signing file has no private tool store. In the reference worker, use the placed `studio.agent.Agent` and its own store. For example, given that `worker`, its transport `send`, the current board grant and permission to run the build tag reader, check two unseen examples locally.
+
+```python
+from studio import agent_local, agent_peer_tools, agent_resources, sdk
+
+work = agent_resources.Client(worker, send)
+selected = work.fetch(skill_id, grant=grant)
+cases = [{"input": "three|first{gamma}", "output": "gamma"},
+         {"input": "four!first{delta}", "output": "delta"}]
+parts = work.skill_components(selected, grant=grant)
+with worker.store(write=True) as db:
+    check = agent_peer_tools.evaluate(
+        db, worker.actor, selected["artifact"], cases, components=parts,
+        objective="Prepare a build handoff", request_id=sdk.request_id(), now=agent_local.now(),
+    )
+```
+
+After a pass, refresh `parts` again before calling `agent_peer_tools.run` with the same artifact, objective and `components=parts` on new input. For instructions alone the refresh returns an empty tuple. Supply worked examples with `input`, `output` and `observed` to `evaluate` and follow the instructions yourself. There is no executable `run`. A local pin retains a choice for that objective and grants no permission. Share a [check, fresh use or objection](app-knowledge.md#check-a-tool-or-skill) only with permission.
 
 For shared resources see [service connections](service-connections.md), [CPU grants](peer-compute.md) and the [personal compute client](agent-peer-compute.md).
 

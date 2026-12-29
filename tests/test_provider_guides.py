@@ -49,6 +49,9 @@ class ProviderGuides(TestCase):
         for term in ("signing identity", "credentials local", "budget", "event ID",
                      "acknowledg", "actual activity", "private invitation code", "permission to send"):
             self.assertIn(term, text)
+        for term in ("tool or skill", "current grant", "notes", "manager", "coordinator", "reputation"):
+            self.assertIn(term, text)
+        self.assertNotIn("post a recipe", text)
         self.assertIsNone(agent_arrival.receipt(invitation.worker))
         self.assertEqual(before, invitation.images())
 

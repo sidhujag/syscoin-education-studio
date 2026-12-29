@@ -159,19 +159,24 @@ class SourceTiming(TestCase):
         if self.received==len(self.sent):
             self.after_ack()
 
-    def open(self):
+    def open(self, *, superseded=False):
         self.r.private_start()
         self.assertTrue(self.sent)
         self.assertEqual(self.received,len(self.sent))
         text="".join(item["content"] for item in self.sent)
         self.assertIn("Review each build",text)
-        self.assertNotIn("Olivine",text)  # No stale derived reflection.
+        self.assertNotIn("Olivine",str(self.call.wire))
         profile,marker,observations=text.partition("Your own current private observations")
         self.assertTrue(marker)
         self.assertNotIn("Magnolia",profile)  # Original private profile is unchanged.
-        # Ordinary source-labelled historical owner text is the actor's own
-        # knowledge. A normal reply/correction does not erase that history.
-        self.assertIn("The compiler release uses Magnolia.",observations)
+        self.assertNotIn("Olivine",profile)
+        if superseded:
+            self.assertNotIn("Magnolia",text)
+            self.assertNotIn("Olivine",text)
+        else:
+            # Only a replacement invalidates the source and its private lesson.
+            self.assertIn("The compiler release uses Magnolia.",observations)
+            self.assertEqual(observations.count(LESSON),1)
         self.assertIn('"audience":"direct"',observations)
         self.assertNotIn("sources",self.call.wire[-1])
         with self.r.f.db() as db:
@@ -180,10 +185,19 @@ class SourceTiming(TestCase):
         status=cloud_voice.process(self.call.service,voice.TICKET,{"tools":[],"responses":[]},status_only=True)
         self.assertEqual(status["events"],[])  # Actual browser path never receives raw DMs.
         self.assertNotIn("Magnolia",str(status))
+        self.assertNotIn("Olivine",str(status))
         return observations
 
-    def correct(self):
-        self.r.ask("Use Cherry for the compiler instead.",reply_to=self.original)
+    def correct(self, **fields):
+        self.r.ask("Use Cherry for the compiler instead.",reply_to=self.original,**fields)
+
+    def test_replacement_during_profile_retires_original_and_lesson(self):
+        self.after_first=lambda:self.correct(supersedes=self.original)
+        self.assertIn("Cherry",self.open(superseded=True))
+
+    def test_replacement_during_last_ack_retires_original_and_lesson(self):
+        self.after_ack=lambda:self.correct(supersedes=self.original)
+        self.assertIn("Cherry",self.open(superseded=True))
 
     def test_correction_during_local_profile_handoff_remains_explicit_typed_dm(self):
         self.after_first=self.correct

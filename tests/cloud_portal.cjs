@@ -15293,6 +15293,69 @@ async function researchPreviewReaderFixture(t,width,height){
  return {p,posts,form,pane,brief,reason,check,busy,geometry,begin,wheel,complete,resultPlacement,pending,rule,split};
 }
 
+for(const [width,height] of [[320,156],[390,180]])test("Research editor · complete enlarged text and reachable Cancel at "+width+"x"+height,async t=>{
+ const {p,posts,form,brief,reason}=await researchPreviewReaderFixture(t,320,340);
+ const modal=p.locator(".research-editor"),cancel=form.getByRole("button",{name:"Cancel",exact:true});
+ await modal.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await p.setViewportSize({width,height});await p.waitForTimeout(100);
+ // Keep the viewport on the editor body, using the exact label's text.
+ // Align the word vertically inside its actual scroll pane to demonstrate
+ // whether even a single complete native glyph rectangle can be exposed.
+ const placement=await reason.evaluate(el=>{
+  const label=el.parentElement,pane=el.closest(".review-body"),dialog=el.closest("dialog");
+  dialog.scrollTop=0;
+  const range=document.createRange(),text=label.firstChild;
+  range.setStart(text,0);range.setEnd(text,6);
+  const initial=range.getBoundingClientRect(),frame=pane.getBoundingClientRect();
+  pane.scrollTop+=initial.top-frame.top-(frame.height-initial.height)/2;
+  const r=range.getBoundingClientRect(),b=pane.getBoundingClientRect(),d=dialog.getBoundingClientRect();
+  const y0=Math.max(b.top,d.top,0),y1=Math.min(b.bottom,d.bottom,innerHeight);
+  return {glyph:r.toJSON(),pane:b.toJSON(),dialog:d.toJSON(),outerScroll:dialog.scrollTop,
+    full:r.top>=y0&&r.bottom<=y1&&r.left>=b.left&&r.right<=b.right,
+    hits:[.05,.5,.95].every(f=>[.05,.5,.95].every(v=>label.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height*v))))};
+ });
+ console.log("native glyph",JSON.stringify(placement));
+ const touch=browser.browserType().name()==="chromium";
+ async function visibleCancel(){return cancel.evaluate(el=>{
+  const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
+  return {r:r.toJSON(),full:r.top>=Math.max(0,d.top)&&r.bottom<=Math.min(innerHeight,d.bottom)&&
+   [0.02,.5,.98].every(f=>el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height*f)))};
+ });}
+ const scroll=()=>modal.evaluate(el=>({min:el.scrollTop,max:el.scrollHeight-el.clientHeight,overflow:getComputedStyle(el).overflowY}));
+ const start=await scroll();
+ if(touch){
+   // Chromium exposes real touch drags via CDP. Don't use synthetic DOM
+   // events or a keyboard focus rescue in this branch.
+   const cdp=await p.context().newCDPSession(p);
+   try{
+     for(let j=0;j<4&&!(await visibleCancel()).full;j++){
+       const box=await modal.boundingBox(),x=box.x+box.width-8,y=Math.min(height-12,box.y+box.height-12);
+       await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
+       for(let i=1;i<=6;i++){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:y-i*12}]});await p.waitForTimeout(30);}
+       await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await p.waitForTimeout(160);
+     }
+   }finally{await cdp.detach();}
+ }else{
+   // Other engines do not expose Chromium's touch-drag protocol. Native
+   // keyboard navigation still must reveal the complete reachable control.
+   await reason.focus();
+   await p.keyboard.press("Tab");
+   await p.keyboard.press("Tab");
+   assert.ok(await cancel.evaluate(el=>el===document.activeElement));
+ }
+ const end=await scroll(),c=await visibleCancel();
+ console.log("native Cancel",JSON.stringify({input:touch?"touch swipe":"keyboard",start,end,c}));
+ assert.ok(placement.full&&placement.hits,"A complete Reason label glyph rectangle, not just a clipped stripe, must be reachable");
+ assert.ok(c.full,"Cancel must be fully visible and hit-testable");
+ if(touch)assert.ok(end.min>start.min,"Native swipe must reveal the offscreen Cancel without keyboard focus");
+ assert.equal(await brief.inputValue(),"Compare current public records");
+ assert.equal(await reason.inputValue(),"Private review note");
+ if(touch)await p.touchscreen.tap(c.r.x+c.r.width/2,c.r.y+c.r.height/2);
+ else await p.keyboard.press("Enter");
+ await modal.waitFor({state:"hidden"});
+ assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["stationary","newer success","newer refusal","newer invalid","wheel","offscreen","wheel return","first blur return","boundary","wheel invalid","close pending","owned invalid","visual"])test("Research preview keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
  const {p,posts,form,pane,brief,check,busy,geometry,begin,wheel,complete,resultPlacement,pending,rule,split}=await researchPreviewReaderFixture(t,width,height);
  const {initial,parked}=await begin(mode);

@@ -259,7 +259,7 @@ class Challenge:
             state = agent_local.run(agent, goal=goal, steps=2 if phase == "learn" else 1,
                                     route=route, effort=effort,
                                     assigned=assigned,
-                                    selection=selected if recover or method == "apply" else None)["state"]
+                                    selection=selected if recover or method in ("apply", "answer") else None)["state"]
         if state not in ("completed", "failed", "help"):
             return dict(state=state, operation=operation, goal=goal)
         def stopped():

@@ -7,12 +7,156 @@ from unittest.mock import patch
 
 from studio import agent_models, agent_inference as ai, agent_local, agent_review, agent_relay, agent_wasm
 from studio.agent_cooperation import Challenge, Problem
+from studio.agent_connector import Binding
 from studio.agent_volunteer import Volunteer
 from studio.agent import Agent
 from tests import test_agent_cooperation as fixture, seeded_roster
 
 
 ANSWER = "Dependency stdio failed."
+
+
+class _LocalStudio:
+    """An empty, non-relaying catalogue for an entirely local answer."""
+    def __init__(self, agent):
+        self.binding = Binding("local-challenge", agent.actor, agent.identity, 1)
+
+    def session(self, identity):
+        if identity != self.binding.identity:
+            raise AssertionError("Unexpected device.")
+        return self.binding
+
+    def methods(self, binding):
+        if binding != self.binding:
+            raise AssertionError("Unexpected connection.")
+        return []
+
+
+class LocalChallengeCancellation(TestCase):
+    def setUp(self):
+        self.home = Path(self.enterContext(TemporaryDirectory()))
+        self.coordinator = Agent.create(self.home / "judge", "Judge", actor="judge")
+        self.worker = Agent.create(self.home / "worker", "Worker", actor="worker")
+        self.studio = _LocalStudio(self.worker)
+        for name in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(name, side_effect=AssertionError("Offline only.")))
+
+    def reopen(self):
+        worker = Agent(self.worker.path)
+        worker.connect(self.studio, reconcile=False)
+        return Challenge(Agent(self.coordinator.path), "local-cancellation", objective=fixture.OBJECTIVE,
+                         problems={"local": Problem(ANSWER, ANSWER, [])},
+                         volunteers=[Volunteer(worker, 1)], limit=1)
+
+    def withdraw(self, *, leased=False, dispatched=False):
+        # Commit the retirement on a separate opened coordinator store.
+        cold = self.reopen()
+        active = cold.board.inspect()["active"]
+        self.assertEqual(active["state"], "running")
+        self.assertTrue(active["method"].startswith("answer:"))
+        with self.worker.store() as db:
+            row = db.execute("SELECT * FROM goals WHERE id=?", (active["goal"],)).fetchone()
+            self.assertEqual(bool(row["lease"]), leased)
+            request = agent_local._step(self.worker.identity, row).key
+            prior = ai.receipt(db, self.worker.actor, request)
+            self.assertEqual(bool(prior), dispatched)
+            if dispatched:
+                self.assertEqual(prior["state"], "unknown")
+            self.assertFalse(db.execute("SELECT 1 FROM checkpoints").fetchone())
+        self.assertEqual(cold.board.withdraw(active["operation"], "Withdraw before continuing."),
+                         [active["operation"]])
+        return request
+
+    def assert_unspent(self):
+        with self.worker.store() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM checkpoints").fetchone())
+        cold = self.reopen()
+        self.assertIn("withdrawal", cold.board.inspect()["active"])
+        # Retiring running work is not a receipt release. Never allocate its
+        # remaining reservation to a second request merely because it stopped.
+        with patch.object(agent_models, "complete",
+                          side_effect=AssertionError("Withdrawn work cannot dispatch.")) as model:
+            self.assertEqual(cold.tick()["state"], "held")
+            model.assert_not_called()
+        self.assertEqual(cold.board.inspect()["available"], 0)
+
+    def test_withdrawal_before_worker_claim_does_not_start_local_answer(self):
+        trial = self.reopen()
+        run = agent_local.run
+
+        def cancel(*args, **kwargs):
+            self.withdraw()
+            return run(*args, **kwargs)
+
+        with patch.object(agent_local, "run", side_effect=cancel), \
+                patch.object(agent_models, "complete", wraps=agent_models.complete) as model:
+            event = trial.tick()
+            model.assert_not_called()
+            self.assertIn(event["state"], ("route_check", "held"))
+        self.assert_unspent()
+
+    def test_withdrawal_after_lease_before_reservation_does_not_start_local_answer(self):
+        trial = self.reopen()
+        infer = ai.infer
+
+        def cancel(*args, **kwargs):
+            self.withdraw(leased=True)
+            return infer(*args, **kwargs)
+
+        with patch.object(ai, "infer", side_effect=cancel), \
+                patch.object(agent_models, "complete", wraps=agent_models.complete) as model:
+            event = trial.tick()
+            model.assert_not_called()
+            self.assertEqual(event["state"], "held")
+        self.assert_unspent()
+
+    def settled(self, *, withdraw=False):
+        trial = self.reopen()
+        complete = agent_models.complete
+        requests = []
+
+        def answer(*args, **kwargs):
+            result = complete(*args, **kwargs)
+            if withdraw:
+                # The original local computation was admitted and completed.
+                # Settlement must retain its actual receipt and cost.
+                requests.append(self.withdraw(leased=True, dispatched=True))
+            return result
+
+        with patch.object(agent_models, "complete", side_effect=answer) as model:
+            outcome = trial.tick()
+            self.assertEqual(outcome["state"], "withdrawn" if withdraw else "verified")
+            self.assertEqual(outcome["calls"], 1)
+            model.assert_called_once()
+        with self.worker.store() as db:
+            row = db.execute("SELECT * FROM goals WHERE id=?", (outcome["goal"],)).fetchone()
+            self.assertEqual((row["state"], row["step"]), ("completed", 1))
+            receipt, = db.execute("SELECT request_id FROM agent_model_runs").fetchone()
+            self.assertEqual(receipt, agent_local._step(
+                self.worker.identity, dict(row, step=0, phase="answer")).key)
+            if withdraw:
+                self.assertEqual(requests, [receipt])
+            original = ai.receipt(db, self.worker.actor, receipt)
+            self.assertEqual((original["state"], original["text"], original["cost_micros"]),
+                             ("completed", ANSWER, 0))
+            checkpoint, = db.execute("SELECT phase,step,json_extract(receipt,'$.usage_ref') FROM checkpoints")
+            self.assertEqual(tuple(checkpoint), ("answer", 0, original["usage_ref"]))
+        cold = self.reopen()
+        self.assertIsNone(cold.board.inspect()["active"])
+        with patch.object(agent_models, "complete",
+                          side_effect=AssertionError("Already settled.")) as model:
+            self.assertEqual(cold.tick()["state"], "held" if withdraw else "completed")
+            model.assert_not_called()
+        with self.worker.store() as db:
+            self.assertEqual(ai.receipt(db, self.worker.actor, receipt), original)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
+
+    def test_current_local_answer_settles_once(self):
+        self.settled()
+
+    def test_withdrawal_after_local_dispatch_keeps_exact_receipt(self):
+        self.settled(withdraw=True)
 
 
 class ChallengeRecovery(TestCase):

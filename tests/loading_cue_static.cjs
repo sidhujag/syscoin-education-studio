@@ -1,0 +1,47 @@
+// Inert fictional status label; no app, asynchronous work, requests or handlers.
+const {before,after,test}=require("node:test"),assert=require("node:assert/strict");
+const fs=require("node:fs"),path=require("node:path"),{chromium}=require("playwright-core");
+const {rasterChange}=require("./support/static_raster.cjs");
+const css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
+after(()=>browser?.close());
+for(const width of [320,1180])for(const scale of [1,3])
+for(const [forcedColors,colorScheme,reducedMotion] of [
+  ["active","light","no-preference"],["active","dark","no-preference"],
+  ["active","light","reduce"],["active","dark","reduce"],
+  ["none","dark","no-preference"],["none","dark","reduce"]
+])test(`Fictional loading cue ${width} ${scale}x ${forcedColors} ${colorScheme} ${reducedMotion}`,async t=>{
+  const p=await browser.newPage({viewport:{width,height:400},offline:true,serviceWorkers:"block"});
+  t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+  await p.emulateMedia({forcedColors,colorScheme,reducedMotion});
+  await p.setContent('<!doctype html><html lang="en" dir="ltr"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><p class="still-loading" style="display:inline-block;margin:20px">Reading</p></html>');
+  const label=p.locator(".still-loading");
+  const info=await label.evaluate((e,scale)=>{
+    e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+"px";
+    const s=getComputedStyle(e,"::before"),r=e.getBoundingClientRect(),text=new Range();
+    text.selectNodeContents(e);
+    const tr=text.getBoundingClientRect(),animations=document.getAnimations().filter(a=>a.animationName==="reading");
+    for(const a of animations){a.pause();a.currentTime=0;}
+    return {text:e.textContent,animation:s.animationName,animations:animations.length,
+      colors:[s.borderTopColor,s.borderRightColor,s.borderBottomColor,s.borderLeftColor],
+      ringWidth:parseFloat(s.width),textLeft:tr.left-r.left,box:r.toJSON()};
+  },scale);
+  assert.equal(info.text,"Reading");
+  assert.ok(info.box.x>=0&&info.box.right<=width&&info.ringWidth>0&&info.textLeft>=info.ringWidth);
+  const target=forcedColors==="active"&&reducedMotion==="no-preference";
+  assert.equal(info.animations,reducedMotion==="reduce"?0:1);
+  const shot=()=>label.screenshot({animations:"allow",scale:"css",caret:"hide"});
+  const first=await shot();
+  await p.evaluate(()=>{for(const a of document.getAnimations())if(a.animationName==="reading")a.currentTime=450;});
+  const second=await shot();
+  const diff=await rasterChange(p,first,second,{left:0,top:0,right:Math.ceil(info.textLeft),bottom:Math.ceil(info.box.height)});
+  assert.ok(diff.sameSize&&diff.outsideMaxRGB<=2,JSON.stringify(diff));
+  if(target)assert.ok(diff.changed>info.ringWidth&&diff.insideMaxRGB>=64,JSON.stringify(diff));
+  if(target){
+    const canvasText=colorScheme==="dark"?"rgb(255, 255, 255)":"rgb(0, 0, 0)";
+    assert.deepEqual(info.colors,[canvasText,canvasText,"rgba(0, 0, 0, 0)","rgba(0, 0, 0, 0)"]);
+  }
+  if(reducedMotion==="reduce")assert.ok(diff.changed<=3&&diff.maxRGB<=2,JSON.stringify(diff));
+  assert.equal(await label.innerText(),"Reading");assert.deepEqual(requests,[]);
+});

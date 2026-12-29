@@ -26,7 +26,7 @@ class Settings:
     parent: str
     origin: str
     max_agents: int
-    mode: str = "email"
+    mode: str = "private"
     label: str = "Shared worker host"
     audience: tuple = ()
     sender: str = ""
@@ -96,7 +96,7 @@ def config(path):
     required = {"parent", "studio", "max_agents"}
     optional = {"mode", "grants", "memory", "participate", "allow_paid_participation", "live_route", "self_start",
                 "oversee_participation", "label", "audience", "resources", "owner_resources", "voice", "voice_socket", "continuation"}
-    mode = data.get("mode", "email")
+    mode = data.get("mode", "private")
     if mode == "email":
         required.update(("sender", "key_env"))
         if not isinstance(data.get("key_env"), str) or not re.fullmatch(

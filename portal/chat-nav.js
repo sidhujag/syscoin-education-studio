@@ -66,7 +66,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     labelExit($("close"));
     labelExit(exit,!!thread()&&phone.matches&&showList);
   }
-  function layout(refreshBoard=true){
+  function layout(refreshBoard=true,refreshRail=true){
     const ready=current(),chat=!!thread(),narrow=phone.matches;
     if(ready)recheck();
     const open=ready&&(narrow?showList:!chat||!hidden);
@@ -96,7 +96,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     // belongs to the conversation that has just opened.
     if(moveFocus)toggle.focus({preventScroll:true});
     if(refreshBoard&&!start.hidden&&(!open||!narrow)&&$("rail-board").hasChildNodes())tools.board();
-    if(open&&(!page||Date.now()-loaded>12000)&&!request)load();
+    if(refreshRail&&open&&(!page||Date.now()-loaded>12000)&&!request)load();
   }
   function focusList(keyboard){
     // A tap should reveal the available chats without a software keyboard.
@@ -477,11 +477,13 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
   modal.addEventListener("pointerdown",preferPane);
   phone.addEventListener("change",()=>{
     if(!current())return;
+    const railWasHidden=rail.hidden;
+    const keepRail=phone.matches&&!railWasHidden&&rail.contains(document.activeElement);
     if(phone.matches)library.undock();
-    if(thread())showList=false;
-    // A resize can expose a hidden board. Leave a visible board's
+    if(thread())showList=keepRail;
+    // A resize can expose a hidden pane. Leave a visible pane's
     // pending read or Retry alone until the next normal refresh.
-    layout(modal.classList.contains("rail-only"));draw();
+    layout(modal.classList.contains("rail-only"),railWasHidden);draw();
   });
   $("show-chats").onclick=e=>{
     if(!allowed()||modal.open)return;

@@ -22942,6 +22942,95 @@ test("Chats · shrinking keeps Tasks, Retry and the reader’s later return to c
   assert.deepEqual(reads,["","","wallet"]);assert.deepEqual(posts,[]);
 });
 
+for(const [mode,width] of [["active search",320],["selected result",859],["draft reader",320],["thread header",859]])test("Chats · preserve current discovery intent across resize "+mode+" "+width,async t=>{
+  const {p,start,channel,posts,reads,queries}=await chatDesk(t,320);
+  await p.setViewportSize({width:1180,height:760});await pauseBeforeOpen(p,2);await start();
+  await p.click(channel);await p.waitForSelector("#messages article");
+  const input=p.locator("#rail-search"),result=p.locator('#rail-dms [data-thread="dm:eng"]'),draft=p.locator("#draft");
+  await draft.fill("Keep the channel draft.");
+  const requested=p.waitForResponse(r=>new URL(r.url()).searchParams.get("search")==="Sam");
+  await input.click();await p.keyboard.type("Sam");await p.clock.fastForward(151);await requested;
+  await p.waitForSelector("#rail-channels:not([aria-busy])");await result.waitFor();
+  assert.equal(queries.at(-1).search,"Sam");
+  const staysInList=mode==="active search"||mode==="selected result";
+  if(mode==="selected result"){await p.keyboard.press("ArrowDown");await p.waitForSelector('#rail-dms [data-thread="dm:eng"]:focus');}
+  if(mode==="draft reader")await draft.click();
+  if(mode==="thread header")await p.locator("#profile-toggle").focus();
+  const target=mode==="active search"?input:mode==="selected result"?result:mode==="draft reader"?draft:p.locator("#profile-toggle");
+  assert.ok(await target.evaluate(el=>el===document.activeElement));
+  const priorReads=reads.slice(),priorQueries=structuredClone(queries);
+  await resizeViewport(p,width,760);
+  await p.waitForFunction(()=>matchMedia("(max-width: 859px)").matches);
+  const state=await target.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return {focused:el===document.activeElement,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      rail:!document.querySelector("#chat-rail").hidden};
+  });
+  assert.deepEqual(state,{focused:true,hit:true,rail:staysInList});
+  assert.equal(await input.inputValue(),"Sam");assert.equal(await draft.inputValue(),"Keep the channel draft.");
+  assert.equal(await p.textContent("#person"),"Wallet beta");
+  assert.deepEqual(reads,priorReads);assert.deepEqual(queries,priorQueries);assert.deepEqual(posts,[]);
+  if(staysInList){
+    // Grow across the breakpoint again, then shrink. Native focus still
+    // identifies the pane, without another read or explicit reopening.
+    await resizeViewport(p,1180,760);
+    await p.waitForFunction(()=>!matchMedia("(max-width: 859px)").matches);
+    await resizeViewport(p,width,760);
+    await p.waitForFunction(()=>matchMedia("(max-width: 859px)").matches);
+    assert.ok(await target.evaluate(el=>el===document.activeElement&&!document.querySelector("#chat-rail").hidden));
+    assert.deepEqual(queries,priorQueries);assert.deepEqual(reads,priorReads);
+    if(mode==="active search")await p.keyboard.press("ArrowDown");
+    await p.waitForSelector('#rail-dms [data-thread="dm:eng"]:focus');
+    await p.keyboard.press("Enter");await p.waitForSelector("#messages:has-text('Hello from eng')");
+    assert.equal(await p.textContent("#person"),"Sam");assert.equal(await draft.inputValue(),"");
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const failed of [true,false])test("Chats · resize preserves visible discovery "+(failed?"Retry":"pending search"),async t=>{
+  const {p,start,channel,handlers,posts,reads,queries}=await chatDesk(t,320);
+  const read=handlers.conversations,started=Promise.withResolvers(),release=Promise.withResolvers();
+  let attempts=0;
+  t.after(()=>release.resolve());
+  handlers.conversations=async(...args)=>{
+    const result=read(...args);
+    if(args[3].get("search")!=="Sam")return result;
+    if(++attempts===1&&failed)return {status:503,error:"Temporarily unavailable"};
+    started.resolve();await release.promise;return result;
+  };
+  await p.setViewportSize({width:1180,height:760});await pauseBeforeOpen(p,2);await start();
+  await p.click(channel);await p.waitForSelector("#messages article");
+  const input=p.locator("#rail-search"),retry=p.locator("#rail-retry"),draft=p.locator("#draft");
+  await draft.fill("Keep my channel draft.");
+  await input.click();await p.keyboard.type("Sam");await p.clock.fastForward(151);
+  const target=failed?retry:input;
+  if(failed){
+    await retry.waitFor();await p.waitForSelector("#rail-retry:not([aria-disabled])");await retry.focus();
+  }else await started.promise;
+  const priorReads=reads.slice(),priorQueries=structuredClone(queries);
+  assert.equal(attempts,1);assert.deepEqual(priorQueries.map(q=>q.search),["","Sam"]);
+  await resizeViewport(p,320,760);
+  await p.waitForFunction(()=>matchMedia("(max-width: 859px)").matches);
+  assert.ok(await target.evaluate(el=>{
+    const r=el.getBoundingClientRect();return el===document.activeElement&&
+      !document.querySelector("#chat-rail").hidden&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  assert.deepEqual(queries,priorQueries);assert.deepEqual(reads,priorReads);assert.equal(attempts,1);
+  assert.equal(await p.locator("#rail-channels").getAttribute("aria-busy"),failed?null:"true");
+  if(failed){
+    assert.equal(await retry.getAttribute("aria-disabled"),null);
+    await p.keyboard.press("Enter");await started.promise;
+    assert.equal(attempts,2);assert.equal(await retry.getAttribute("aria-disabled"),"true");
+  }
+  release.resolve();await p.waitForSelector("#rail-channels:not([aria-busy])");
+  assert.ok(await retry.isHidden());
+  const expected=failed?p.getByRole("button",{name:"Channels",exact:true}):input;
+  assert.ok(await expected.evaluate(el=>el===document.activeElement));
+  assert.deepEqual(queries.map(q=>q.search),failed?["","Sam","Sam"]:["","Sam"]);
+  assert.equal(await input.inputValue(),"Sam");assert.equal(await draft.inputValue(),"Keep my channel draft.");
+  assert.equal(await p.textContent("#person"),"Wallet beta");assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Plain draft · a new channel audience requires review at "+width,async t=>{
   const {p,start,channel,aster,rail,handlers,posts}=await chatDesk(t,width);
   await start();await p.click(channel);await p.waitForSelector("#messages article");

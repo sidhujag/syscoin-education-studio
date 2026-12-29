@@ -405,6 +405,12 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
     extra = org_chat.replay_filter(db)
     if _installed(db, "org_portable_relay"):
         extra += " AND e.id NOT IN (SELECT event FROM org_portable_relay)"
+    # A text-only signed replay already excludes marked owner mail before
+    # counting its direct page. Apply the same exact marker predicate in
+    # the event query, not another catalog/key lookup for each candidate.
+    if replay_after is not None and not media and _installed(db,"org_private_media"):
+        extra += """ AND (e.member_id!='owner' OR NOT EXISTS(
+            SELECT 1 FROM org_private_media p WHERE p.event=e.id))"""
     posted = "FALSE"
     if _installed(db, "org_arrival_mail"):
         posted = "EXISTS(SELECT 1 FROM org_arrival_mail m WHERE m.event=e.id AND starts_with(m.operation,'post:'))"
@@ -486,10 +492,6 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             _text(item["subject"], 125, optional=True)
         except ValueError:
             continue
-        if replay_after is not None and owner and not media:
-            from . import org_arrival_media
-            if org_arrival_media._marked(db,[item["id"]]):
-                continue
         private |= owner
         # A signed FYI explicitly declines a reply. A hosted handoff without
         # a request route (e.g. onboarding) can still be answered by hand.

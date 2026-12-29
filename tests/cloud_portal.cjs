@@ -18815,6 +18815,28 @@ async function passiveHandoutIndex(t,width,mode,{height=440,long=false}={}){
   assert.deepEqual(f.posts,[]);assert.equal(f.reads.filter(op=>op==="media"||op==="briefing").length,0);
   return {...f,item,page,state,tab};
 }
+for(const width of [320,1180])test("Shared attachments · RTL arrow follows the visible category at "+width,async t=>{
+  const {p,handlers,posts}=await passiveHandoutIndex(t,width,"empty");
+  const read=handlers.thread_files,categories=[];
+  handlers.thread_files=(...args)=>{categories.push(args[3].get("category"));return read(...args);};
+  await p.evaluate(()=>{document.documentElement.dir="rtl";});
+  const files=p.locator('.shelf-tab[data-category="files"]');
+  const links=p.locator('.shelf-tab[data-category="links"]');
+  const media=p.locator('.shelf-tab[data-category="media"]');
+  const x=tab=>tab.evaluate(e=>e.getBoundingClientRect().x);
+  assert.ok(await x(links)<await x(files)&&await x(media)>await x(files));
+  await files.focus();await p.keyboard.press("ArrowLeft");
+  await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await links.getAttribute("aria-selected"),"true");
+  assert.ok(await links.evaluate(e=>e===document.activeElement));
+  await p.keyboard.press("ArrowRight");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await files.getAttribute("aria-selected"),"true");
+  await p.keyboard.press("ArrowRight");await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  assert.equal(await media.getAttribute("aria-selected"),"true");
+  assert.ok(await media.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(categories,["links","files","media"]);
+  assert.deepEqual(posts,[]);
+});
 async function handoutFocus(p){return p.evaluate(()=>{
   const active=document.activeElement,r=active.getBoundingClientRect(),pane=document.querySelector("#side-shared"),b=pane.getBoundingClientRect();
   return {tag:active.tagName,cls:active.className,category:active.dataset.category||"",top:r.top,bottom:r.bottom,

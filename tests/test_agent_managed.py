@@ -339,15 +339,16 @@ class Sessions(TestCase):
         original=self.handle
         attempted=[]
         def unavailable(request):
-            if request.url.path.endswith(("/turns","/items")):
+            if request.url.path.endswith("/items"):
                 attempted.append(request.url.path)
-                raise TimeoutError("Unrelated result page unavailable")
+                raise TimeoutError("Unrelated result text unavailable")
             return original(request)
         with patch.object(self,"handle",side_effect=unavailable):
             self.assertEqual(self.settle(9), "failed")
             self.assertEqual(self.use()["state"], "failed")
             self.assertIsNone(managed.reconcile(Agent(self.agent.path)))
         self.assertFalse(attempted)
+        self.assertTrue(any(verb=="GET" and path.endswith("/turns") for verb,path,_ in self.wire))
         self.assertEqual(self.window(), (1,90000,0))
         self.assertEqual(len(self.records),1)
         with self.agent.store() as db:

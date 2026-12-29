@@ -194,8 +194,8 @@ class Worker(_Wire,TestCase):
         self.assertEqual(self.steer()["state"],"accepted")
         original=self.handle
         def unavailable(request):
-            if request.url.path.endswith("/turns"):
-                raise TimeoutError("Unrelated direction receipt page unavailable")
+            if request.url.path.endswith("/items"):
+                raise TimeoutError("Unrelated direction receipt text unavailable")
             return original(request)
         with patch.object(self,"handle",side_effect=unavailable):
             self.assertEqual(self.settle(9),"failed")

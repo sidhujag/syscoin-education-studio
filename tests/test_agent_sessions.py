@@ -149,6 +149,76 @@ class Extended(TestCase):
         self.assertNotIn("Unpublished",str(self.s.use(**options)))
         self.assertEqual(self.s.window(),(1,30000,0))
 
+    def test_idle_parent_overrun_waits_for_helper_execution_and_exact_final_meter(self):
+        self._idle_helper_terminal(paused=False)
+
+    def test_paused_parent_idle_waits_for_helper_and_settles_exact_meter(self):
+        self._idle_helper_terminal(paused=True)
+
+    def _idle_helper_terminal(self, *, paused):
+        self.grant("managed_helpers")
+        self.assertEqual(self.s.use(helpers=1)["state"],"waiting")
+        base=self.s.handle
+        state=["in_progress"]
+        attempted=[]
+        def execution(request):
+            if request.url.path.endswith("/childA/turns"):
+                sid=self.s.records[0]["id"]
+                return fixture.httpx2.Response(200,json=dict(data=[dict(id="subturn",session_id=sid,
+                    status=state[0],subagent_id="childA")],has_more=False,object="list"))
+            if request.url.path.endswith("/items"):
+                attempted.append(request.url.path)
+                raise TimeoutError("Irrelevant result text unavailable")
+            return base(request)
+        if paused:
+            self.assertEqual(self.agent.pause(),{"paused":True})
+        final=12 if paused else 11
+        with patch.object(self.s,"handle",side_effect=execution):
+            self.assertEqual(self.s.settle(9),"unknown")
+            with self.agent.store() as db:
+                job=db.execute(managed._QUERY,(self.agent.actor,managed._request("sample"))).fetchone()
+                self.assertEqual((job["state"],job["peak"],job["cost"]),("unknown",9,None))
+            state[0]="completed"
+            self.assertEqual(self.s.settle(final),"failed")
+            self.assertNotIn("response",self.s.use(helpers=1))
+        self.assertFalse(attempted)
+        self.assertEqual(self.s.window(),(1,final*10000,0))
+        self.assertEqual(len(self.s.records),1)
+
+    def test_idle_helper_finishes_during_execution_read_refresh_original_meter(self):
+        self._helper_final_meter(9,12)
+
+    def test_initial_under_cap_final_helper_overrun(self):
+        self._helper_final_meter(7,9)
+
+    def test_initial_exact_cap_final_helper_overrun(self):
+        self._helper_final_meter(8,9)
+
+    def test_final_helper_meter_at_cap_releases_authorized_report(self):
+        self._helper_final_meter(7,8)
+
+    def _helper_final_meter(self, first, final):
+        self.grant("managed_helpers")
+        self.assertEqual(self.s.use(helpers=1)["state"],"waiting")
+        base=self.s.handle
+        def execution(request):
+            if request.url.path.endswith("/childA/turns"):
+                # This helper finishes after the initial idle-parent meter
+                # snapshot. Its final charge belongs to the original job.
+                self.s.records[0]["spend_control"]["consumed"]=final
+            return base(request)
+        with patch.object(self.s,"handle",side_effect=execution):
+            self.assertEqual(self.s.settle(first),"failed" if final>8 else "completed")
+        if final>8:
+            self.assertNotIn("response",self.s.use(helpers=1))
+        else:
+            self.assertEqual(self.s.use(helpers=1)["response"],self.s.answer)
+        self.assertEqual(self.s.window(),(1,final*10000,0))
+        self.assertEqual(len(self.s.records),1)
+        self.assertEqual(sum(path.endswith("/childA/turns") for path in self.reads),1)
+        self.assertEqual(sum(path.endswith("/subagents") for path in self.reads),1)
+        self.assertEqual(sum(path.endswith("/childA/items") for path in self.reads),int(final<=8))
+
     def test_read_cannot_leave_this_session(self):
         self.grant("managed_helpers")
         self.s.use(helpers=2)

@@ -20,7 +20,7 @@ def validate(artifact):
     refs = artifact["references"]
     if type(refs) is not list:
         raise ValueError("Supply a list of release references.")
-    if len({release_parts(ref)[:2] for ref in refs}) != len(refs):
+    if len({release_parts(ref)[0] for ref in refs}) != len(refs):
         raise ValueError("List each release once. Describe repeated uses in the instructions.")
     return dict(artifact, references=refs.copy())
 

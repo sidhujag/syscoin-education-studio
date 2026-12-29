@@ -425,8 +425,8 @@ class Board:
         record = self.get(key,kind="contribution")
         result = dict(record=record)
         if record["format"]=="tool":
-            from .agent_release import typed_key
-            result["record"] = dict(record, release=typed_key("peer", key, record["version"]))
+            from .agent_release import release_key
+            result["record"] = dict(record, release=release_key(key, record["version"]))
             result["validation"] = self._validations.get(key,"")
             result["artifact"] = methods.artifact(self,key)
         return result
@@ -884,14 +884,10 @@ def exchange(db, now, row, request, state, *, signed=None):
             raise store.Conflict("Check the current seat before reading.")
         if isinstance(target, str):
             from .agent_release import release_parts
-            from . import org_agent_library
-            family, ident, _ = release_parts(target)
-            if family == "peer":
-                result = Board(scope, references=True, reference=ident).fetch(ident)
-                if result["record"].get("release") != target or result["record"]["audience"] != "studio":
-                    raise store.Conflict("Refresh the selected release.")
-            else:
-                result = org_agent_library.fetch(scope, target)
+            ident, _ = release_parts(target)
+            result = Board(scope, references=True, reference=ident).fetch(ident)
+            if result["record"].get("release") != target or result["record"]["audience"] != "studio":
+                raise store.Conflict("Refresh the selected release.")
         elif "operation" in data:
             result = Board(scope, references=True, reference=target).fetch(target)
             if "artifact" not in result:

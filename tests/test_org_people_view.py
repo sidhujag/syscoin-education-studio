@@ -519,6 +519,43 @@ class PublicTasks(TestCase):
             org_task_threads.bind(db,NOW,"owner",self.key,other_thread,fresh)
         self.assertEqual(links(),([[dict(thread=other_thread,id=fresh),*expected[:2]]],None))
 
+    def test_task_pages_batch_initial_link_candidates(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.test_peer_records import need
+        client = self.t.bob
+        grant = client.sync()["grant"]
+        ids = [self.t.key] + [client.publish(dict(need(), title=f"Build item {i}"),
+            grant=grant, operation=f"first-link-{i}")["id"] for i in range(45)]
+        expected = {self.key: [self.item]}
+        with self.t.p.db() as db:
+            # Empty and populated tasks on both pages. Keep the newest three
+            # of multiple genuinely linked public messages, in the same order.
+            for i in (2, 12, 20, 28, 39, 44):
+                key = f"peer:{ids[i]}"
+                events = [post(db, self.g, f"Task {i} update {j}.") for j in range(1+i%4)]
+                for event in events:
+                    org_task_threads.bind(db, NOW, "owner", key, self.thread, event)
+                expected[key] = events[::-1][:3]
+
+        revision = self.t.p.path.revision()
+        seen, cursor = [], None
+        with store.database(self.t.p.path) as db:
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
+            for size in (40, 6):
+                with trace_statements() as statements:
+                    page = view.overview(db, NOW+2, self.sam, before=cursor)
+                assert_read_only(statements)
+                self.assertEqual(len(page["tasks"]), size)
+                for card in page["tasks"]:
+                    self.assertEqual(card["links"], [dict(thread=self.thread, id=event)
+                                     for event in expected.get(card["key"], [])])
+                    seen.append(card["key"])
+                self.assertEqual(sum("SELECT thread,event FROM org_task_threads" in q for q in statements), 1)
+                cursor = page.get("before")
+        self.assertEqual(seen, [f"peer:{key}" for key in reversed(ids)])
+        self.assertIsNone(cursor)
+        self.assertEqual(self.t.p.path.revision(), revision)
+
     def test_task_cursor_breaks_same_second_ties_and_rechecks_visibility_after_closure(self):
         from tests.test_peer_records import need
         client = self.t.bob

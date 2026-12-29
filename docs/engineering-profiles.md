@@ -10,10 +10,10 @@ Set `CLOUD_ENGINEERING_PROFILES` to a JSON object keyed by the exact registered 
 
 ```json
 {
-  "example/core": {"profile":"core-cpp","build":"cmake","snapshot":"snap_core"},
-  "example/sysgeth": {"profile":"sysgeth-go","module":"core","snapshot":"snap_go"},
-  "example/zksys": {"profile":"zksys-rust","module":"crates/node","snapshot":"snap_rust"},
-  "example/pali": {"profile":"pali-ts","snapshot":"snap_typescript"}
+  "example/cpp": {"profile":"cpp","build":"cmake","snapshot":"snap_core"},
+  "example/go": {"profile":"go","module":"core","snapshot":"snap_go"},
+  "example/rust": {"profile":"rust","module":"crates/node","snapshot":"snap_rust"},
+  "example/typescript": {"profile":"typescript","snapshot":"snap_typescript"}
 }
 ```
 
@@ -21,10 +21,10 @@ The optional `module` selects a relative directory for commands and tests. It de
 
 | Profile | Required new regression under the selected directory | Additional project checks |
 | --- | --- | --- |
-| `core-cpp` | `src/test/studio_regression.cpp`, standalone C++20 program using the implementation and `assert` | CMake build and CTest with tests required. Select `"build":"autotools"` for autogen, configure, make and make check. |
-| `sysgeth-go` | `studio_regression_test.go`, `TestStudioRegression` with a failure in this file | Read-only module build and uncached `go test ./...` from the selected directory. |
-| `zksys-rust` | `tests/studio_regression.rs`, one `studio_regression` integration test with an assertion | Locked, offline Cargo build and test from the selected crate. |
-| `pali-ts` | `tests/studio_regression.test.ts`, a Vitest assertion in one test named `studio regression` | `tsc --noEmit -p tsconfig.json` and Vitest run. |
+| `cpp` | `src/test/studio_regression.cpp`, standalone C++20 program using the implementation and `assert` | CMake build and CTest with tests required. Select `"build":"autotools"` for autogen, configure, make and make check. |
+| `go` | `studio_regression_test.go`, `TestStudioRegression` with a failure in this file | Read-only module build and uncached `go test ./...` from the selected directory. |
+| `rust` | `tests/studio_regression.rs`, one `studio_regression` integration test with an assertion | Locked, offline Cargo build and test from the selected crate. |
+| `typescript` | `tests/studio_regression.test.ts`, a Vitest assertion in one test named `studio regression` | `tsc --noEmit -p tsconfig.json` and Vitest run. |
 
 Prepare a fresh, secret-free Linux Sandbox snapshot for the pinned project. It needs Python 3 with tar extraction filters, the compiler and tools in `/opt/studio/bin`, `/usr/local/bin` or system paths, and all required dependencies. Use a clean working directory without `src`, `tmp` or `runner.py`. Avoid stale checkouts, tokens and private data in toolchain caches. Use prepopulated modules under `/opt/studio/go/pkg/mod`, an offline Cargo home at `/opt/studio/cargo`, or project-matched TypeScript, Vitest and dependencies in `/opt/studio/node_modules`. Studio links the last directory into the selected TypeScript project. There is no install step.
 
@@ -40,7 +40,7 @@ Set `CLOUD_DRAFT_REPOSITORIES` to the exact operator-approved repositories, targ
 
 ```json
 {
-  "example/core": {
+  "example/cpp": {
     "branch":"main",
     "checks":{"build":"github-actions","unit-tests":"github-actions"},
     "environment":"testnet"

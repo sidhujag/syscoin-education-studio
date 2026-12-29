@@ -1,18 +1,19 @@
-"""A real local feed, an isolated HTTPS contract and optional disposable sealed PostgreSQL."""
+"""A real local feed, an isolated HTTPS contract and a private operator directory."""
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from hashlib import sha256
-from io import BytesIO, StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+from tests.agent_fixture import operator_directory
 from studio import agent_social as social, agent_social_cli, project_channels as feeds
 from studio.agent import Agent
 
@@ -167,6 +168,61 @@ class Local(Checks):
         command("submit", fixed["digest"])
         self.assertEqual(command("measure", fixed["digest"])["state"], "verified")
         self.assertEqual(len(list(self.feed.glob("post-*"))), 2)
+
+    def test_cli_unicode_receipts_preserve_exact_values_on_restricted_stdout(self):
+        def command(*args, encoding="ascii", code=0, literal=None):
+            rawout, rawerr = BytesIO(), BytesIO()
+            out = TextIOWrapper(rawout, encoding=encoding, errors="strict", write_through=True)
+            err = TextIOWrapper(rawerr, encoding=encoding, errors="strict", write_through=True)
+            try:
+                with patch("sys.argv", ["social", "--db", str(self.agent.path), *args]), \
+                        redirect_stdout(out), redirect_stderr(err):
+                    status = agent_social_cli.main(social.Personal)
+                actual, errors = rawout.getvalue(), rawerr.getvalue()
+            finally:
+                out.detach(); err.detach()
+            self.assertEqual(status, code, (args, errors))
+            if code:
+                self.assertEqual(actual, b"")
+                self.assertEqual(errors, b"Personal operation held. Check the account, permissions and status before continuing.\n")
+                return
+            self.assertEqual(errors, b"")
+            if encoding == "ascii":
+                self.assertTrue(actual.isascii())
+            if literal is not None:
+                self.assertIn(literal.encode(encoding), actual)
+            return json.loads(actual.decode(encoding))
+
+        command("create-folder", str(self.feed), APP[1], "--confirm")
+        command("allow", "post", "read", "correct", "--hours", "2", "--confirm")
+        text = "Résumé — 研究の記録 👩‍💻"
+        draft = command("draft", text)
+        key = draft["digest"]
+        reopened = social.Personal(Agent(self.agent.path))
+        self.assertEqual(draft, reopened.status(key))
+        self.assertEqual(draft["text"], social.DISCLOSURE + "\n" + text)
+        self.assertEqual(draft["state"], "draft")
+        self.assertEqual(command("draft", text), draft)  # exact retry, no second draft
+        accepted = command("submit", key)
+        self.assertEqual((accepted["state"], accepted["text"]), ("accepted", draft["text"]))
+        self.assertEqual(accepted, reopened.status(key))
+        self.assertEqual(command("submit", key), accepted)
+        copies = list(self.feed.glob("post-*"))
+        self.assertEqual(len(copies), 1)
+        original = copies[0].read_bytes()
+        measured = command("measure", key)
+        self.assertEqual(measured, reopened.status(key))
+        self.assertEqual(measured["state"], "verified")
+        self.assertEqual(command("status", key, encoding="utf-8", literal=text), measured)
+        self.assertEqual(command("submit", key), measured)
+        latin = command("draft", "Résumé", encoding="latin-1", literal="Résumé")
+        self.assertEqual(latin, reopened.status(latin["digest"]))
+        command("submit", "unavailable-draft", code=1)
+        self.assertEqual(list(self.feed.glob("post-*")), copies)
+        self.assertEqual(copies[0].read_bytes(), original)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM personal_post").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_cost_usage").fetchone()[0], 1)
 
     def test_only_current_unsent_revision_may_change(self):
         p = self.local("post", "read")
@@ -415,7 +471,7 @@ class Platform(Checks):
         super().setUp()
         self.transport()
 
-    def test_native_signup_pkce_encrypted_only_no_secret_in_archives(self):
+    def test_native_signup_pkce_hosted_only_no_secret_in_archives(self):
         p = self.authorize()
         self.assertEqual(self.auth["prompt"], ["create"])
         self.assertEqual(self.auth["code_challenge_method"], ["S256"])
@@ -1092,21 +1148,18 @@ class Platform(Checks):
         self.assertEqual(len(self.requests("/api/v2/media")),1)
 
 
-@skipUnless(os.environ.get("STUDIO_TEST_PG_URL"), "Use a disposable personal Postgres store")
-class Encrypted(Checks):
+class Hosted(Checks):
     def test_relogin_during_token_response_does_not_restore_retired_sealed_bearer(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
         self.transport(sealed=True)
-        fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        fleet=agent_cloud.Fleet(operator_directory(self),os.urandom(32))
         self.open(Agent.create(fleet.slot("personal"),"Alex"))
         self.login_replaces_inflight_token(sealed=True)
 
     def test_reinstalled_pkce_during_token_response_cannot_store_bearer(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
         self.transport(sealed=True)
-        fleet=agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        fleet=agent_cloud.Fleet(operator_directory(self),os.urandom(32))
         self.open(Agent.create(fleet.slot("personal"),"Alex"))
         def change(original):
             label,provider=social._secret_key(self.agent,original,"pkce")
@@ -1118,9 +1171,8 @@ class Encrypted(Checks):
 
     def test_real_reinstalled_credential_at_final_consent_snapshot_never_posts(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        pool = self.enterContext(pg_pool())
-        fleet = agent_cloud.Fleet(pool,os.urandom(32))
+        directory = operator_directory(self)
+        fleet = agent_cloud.Fleet(directory,os.urandom(32))
         self.transport(sealed=True)
         self.open(Agent.create(fleet.slot("personal"),"Alex"))
         p = self.authorize()
@@ -1154,13 +1206,12 @@ class Encrypted(Checks):
         self.assertEqual(self.open().submit(key)["state"],"unknown")
         self.assertFalse(self.requests("/api/v1/statuses"))
 
-    def test_provider_token_scoped_to_sealed_personal_slot(self):
+    def test_provider_token_scoped_to_operator_slot(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        pool = self.enterContext(pg_pool())
-        fleet = agent_cloud.Fleet(pool, os.urandom(32))
+        directory = operator_directory(self)
+        fleet = agent_cloud.Fleet(directory, os.urandom(32))
         self.transport(sealed=True)
-        self.assertRaises(ValueError, self.begin)  # A file store cannot hold a provider secret.
+        self.assertRaises(ValueError, self.begin)  # An unmanaged file cannot hold a provider secret.
         slot = fleet.slot("personal")
         self.open(Agent.create(slot,"Alex"))
         p = self.authorize()
@@ -1170,13 +1221,13 @@ class Encrypted(Checks):
         self.assertEqual(p.measure(key)["counters"]["favourites_count"], 3)
         with self.agent.store() as db:
             label, provider = db.execute("SELECT label,provider FROM personal_connections").fetchone()
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_schema WHERE name='studio_workspace'").fetchone())
         other = Agent.create(fleet.slot("second"), "Another person")
         self.assertRaises(ValueError, agent_cloud.use_secret, other, label, provider, lambda _: True)
         target = self.root/"transfer"
         self.agent.export(target)
-        with pool.connection() as pg:
-            blobs = pg.execute("SELECT payload FROM agent_snapshot_blocks").fetchall()
-            self.assertIsNone(pg.execute("SELECT to_regclass('studio_workspace')").fetchone()[0])
-        raw = target.read_bytes() + b"".join(b[0] for b in blobs)
-        for value in ("synthetic-private-access", "operator-only", TEXT, self.callback):
-            self.assertNotIn(value.encode(), raw)
+        transfer = target.read_bytes()
+        self.assertNotIn(TEXT.encode(), transfer)
+        for raw in (transfer, slot.file.read_bytes(), other.path.file.read_bytes()):
+            for value in ("synthetic-private-access", "operator-only", self.callback):
+                self.assertNotIn(value.encode(), raw)

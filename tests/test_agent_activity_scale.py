@@ -4,11 +4,12 @@ import json
 import os
 import time
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_activity as activity, agent_arrival as wire, agent_inference as ai, agent_models
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_peer_placement as fixture
 
 
@@ -143,8 +144,9 @@ class IdleChecks:
         with self.agent.store(write=True) as db:
             db.execute("""WITH RECURSIVE history(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM history WHERE n<12000)
                 INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,phase,state,reason,result,created)
-                SELECT 'declined-'||n,'Declined check','','[]','minimal','','null',1,'done','help','','No action',1 FROM history""")
-            db.execute("""INSERT INTO checkpoints SELECT id,0,'decision','{"action":"decline"}','{}',1
+                SELECT 'declined-'||n,'Declined check','','[]','minimal','','null',1,'plan','help','No action','',1 FROM history""")
+            db.execute("""INSERT INTO checkpoints SELECT id,0,'decision',
+                '{"action":"decline","state":"help","text":"No action"}','{}',1
                 FROM goals WHERE id LIKE 'declined-%'""")
             db.execute("ANALYZE")
         self.assertLessEqual(self.report("waiting"),small+20)
@@ -152,7 +154,8 @@ class IdleChecks:
             db.execute("UPDATE goals SET state='completed',deadline=0 WHERE id=?",(goal,))
         self.report("idle")  # actual explicit declines do not count as unresolved
         with self.agent.store(write=True) as db:
-            db.execute("UPDATE checkpoints SET value=? WHERE goal='declined-12000'", ('{"action":"clarify"}',))
+            db.execute("""UPDATE checkpoints SET value=json_set(value,'$.action','clarify')
+                WHERE goal='declined-12000'""")
         self.report("waiting")
         with self.agent.store(write=True) as db:
             db.execute("UPDATE person SET paused=1")
@@ -164,9 +167,7 @@ class LocalIdleActivity(IdleChecks,TestCase):
         self.setup_worker()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL")
-class PostgresIdleActivity(IdleChecks,TestCase):
+class HostedIdleActivity(IdleChecks,TestCase):
     def setUp(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        self.setup_worker(agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32)).slot("personal"))
+        self.setup_worker(agent_cloud.Fleet(operator_directory(self),os.urandom(32)).slot("personal"))

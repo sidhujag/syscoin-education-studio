@@ -6,7 +6,7 @@ A milestone needs an identifiable interaction or artifact. Posting more often ea
 
 import re
 
-from . import org_readers, org_repairs
+from . import org_readers
 
 
 MODEL = "gpt-6.3-astra"
@@ -50,13 +50,11 @@ def _record(db, now, key, kind, reference, title, detail, work_id=None):
         return inserted.fetchone()[0]
 
 
-def capture(db, who, now, context, work_id, project_id, read, observation, *, replay=org_repairs.UNPREPARED):
+def capture(db, who, now, context, work_id, project_id, read, observation):
     """Record distinct, committed changes only. Never accept a self-reported skill level."""
     key = who["id"]
-    item = work_id and db.execute("""SELECT id,root,version,kind,title,body,ok,source_code,input_data,output,created_at
+    item = work_id and db.execute("""SELECT body,ok
         FROM org_work WHERE id=%s AND member_id=%s""",(work_id,key)).fetchone()
-    if item and item["ok"] == 1 and item["created_at"]==now:
-        org_repairs.capture(db,key,now,item,replay)
     if project_id:
         from . import org_signoffs
         org_signoffs.capture(db,who,now,project_id)
@@ -84,7 +82,7 @@ def capture(db, who, now, context, work_id, project_id, read, observation, *, re
 def current(db):
     """Keep audit history but stop using unsupported results as experience."""
     from . import org_signoffs
-    return f"({org_signoffs.current(db)} AND {org_repairs.current(db)} AND {_current_task(db)})"
+    return f"({org_signoffs.current(db)} AND {_current_task(db)})"
 
 
 def _current_task(db):
@@ -148,14 +146,10 @@ def baseline(db, who):
     learned = ""
     if experience.get("accepted"):
         learned = "A manager accepted earlier work."
-    elif experience.get("repair"):
-        learned = "Successfully revised a failed calculation."
     elif experience.get("inquiry"):
         learned = "Followed up an open question with a reading."
     elif experience.get("review",0) >= 2:
         learned = "Reviewed distinct submissions."
-    elif experience.get("experiment") and experience.get("handoff"):
-        learned = "Tried a calculation and contributed to a colleague’s work."
     if learned and level < 2:
         level += 1
         why += " " + learned
@@ -179,11 +173,8 @@ def choose(db, who):
 
     mail = db.execute("""SELECT count(DISTINCT member_id),bool_or(kind IN ('review','decision','coach'))::int
                         FROM org_events WHERE peer_id=%s AND unread=1""",(key,)).fetchone()
-    last = db.execute("SELECT ok FROM org_work WHERE member_id=%s ORDER BY id DESC LIMIT 1",(key,)).fetchone()
     challenge = ""
-    if last and last[0] == 0:
-        challenge = "The last calculation needs diagnosis."
-    elif mail[1]:
+    if mail[1]:
         challenge = "A check-in or decision needs a considered response."
     elif mail[0] >= 2:
         challenge = "There are multiple perspectives to reconcile."

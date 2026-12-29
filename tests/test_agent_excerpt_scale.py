@@ -2,20 +2,20 @@
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_recall, client_terms
 from studio.agent import Agent
 
 
 class LocalExcerpt(TestCase):
-    def _excerpt(self, postgres=False):
+    def _excerpt(self, hosted=False):
         root = Path(self.enterContext(TemporaryDirectory()))
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "worker", os.urandom(32))
         else:
             path = root / "worker"
         agent = Agent.create(path, "Local sentence worker")
@@ -57,6 +57,5 @@ class LocalExcerpt(TestCase):
     def test_dense_local_excerpt(self):
         self._excerpt()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Requires disposable PostgreSQL")
-    def test_dense_local_excerpt_postgres(self):
-        self._excerpt(postgres=True)
+    def test_dense_local_excerpt_hosted(self):
+        self._excerpt(hosted=True)

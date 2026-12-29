@@ -8,7 +8,7 @@ from studio import org_guides
 from tests import historical_workspace_fixture as historical, test_org_skills as examples, test_org_shared_skills as shared
 
 
-TOPIC="Compare source word counts"
+TOPIC="Compare lookup speedups"
 
 
 class Discovery(TestCase):
@@ -24,7 +24,7 @@ class Discovery(TestCase):
             who=store.member(db,actor)
             skills.select(db,who,context,self.f.now)
             if expected:
-                self.assertEqual([s["name"] for s in context["skills"]],["source_gap"])
+                self.assertEqual([s["name"] for s in context["skills"]],["speed_gap"])
             else:
                 self.assertNotIn("skills",context)
             self.assertFalse(db.execute("SELECT 1 FROM org_skill_trials WHERE phase='run'").fetchone())
@@ -60,12 +60,13 @@ class Discovery(TestCase):
         context=dict(group_request=dict(group_id=3,posts=[1]),
                      group_chats=[dict(id=3,posts=[dict(id=1,body=TOPIC)])])
         self.offered(context)
-        action=examples.action(action="run",id=1,revision=1,refs=examples.PUBLIC)
         with store.database(self.f.path,write=True) as db:
+            refs=examples.lookup_refs(db,"coordinator")
+            action=examples.action(action="run",id=1,revision=1,refs=refs)
             who=store.member(db,"coordinator")
             result=skills.apply(db,who,context,dict(skill=action),self.f.now)
             self.assertIn("calculation ran",result)
-            self.assertNotIn(examples.PUBLIC[0],result)
+            self.assertNotIn('"'+refs[0]+'"',result)
             self.assertNotIn("artifact_sha256",result)
             other=dict(messages=[dict(body="Is the painting dry?")])
             skills.select(db,who,other,self.f.now)
@@ -78,7 +79,7 @@ class Discovery(TestCase):
             self.assertIn("passed",examples.apply(db,"engineering-team",**dict(shared.CHECK,id=2)))
             self.assertIn("approved",shared.release(db,**dict(shared.APPROVE,id=2)))
             inputs=org_lineage.Inputs()
-            output=org_guides.discover(db,store.member(db,"marketing"),"@guides:word counts",inputs,self.f.now)
+            output=org_guides.discover(db,store.member(db,"marketing"),"@guides:lookup speedup",inputs,self.f.now)
             card,=output["approved_skills"]
             self.assertEqual(card["id"],2)
             self.assertNotIn(shared.SHARE["name"],str(output))
@@ -87,10 +88,10 @@ class Discovery(TestCase):
             skills.adopt(db,"operations",self.f.now,2,1,"withdraw_studio","Scope changed.")
             # Redacted cross-team labels are not source pins; the actual
             # typed operation must recheck current permission instead.
-            self.assertFalse(org_guides.discover(db,store.member(db,"marketing"),"@guides:word counts",
+            self.assertFalse(org_guides.discover(db,store.member(db,"marketing"),"@guides:lookup speedup",
                                                 org_lineage.Inputs(),self.f.now).get("approved_skills"))
             with self.assertRaises(ValueError):
-                skills.call(db,"marketing",self.f.now,2,1,examples.PUBLIC)
+                skills.call(db,"marketing",self.f.now,2,1,examples.lookup_refs(db,"marketing"))
 
     def test_other_rooms_hidden_posts_and_idle_history_dont_influence_routing(self):
         packet=dict(group_request=dict(group_id=3,posts=[1]),group_chats=[

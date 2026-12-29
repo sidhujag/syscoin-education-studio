@@ -595,7 +595,27 @@ def _team_usage(db, row, now):
                     WHERE trial=ANY(%s::bigint[]) AND withdrawn IS NULL AND created<=%s""",(list(valid),now))}
                 people.update(w["consumer"] for w in org_economy._winners(db,tasks=tasks).values()
                               if w["trial"] in valid and w["created"]<=now)
-    return runs, len(people)
+    return runs, len(people) if economy else None
+
+
+def _team_release(db, row):
+    return (row["studio"] and row["active"]==row["revision"]
+            and not _decision(db,row,"withdraw_studio") and _approved(db,row))
+
+
+def team_usage(db, items, now):
+    """Complete only displayed releases in the same snapshot as team_versions."""
+    for item in items:
+        if item["kind"]!="skill" or item["state"]!="approved":
+            continue
+        try:
+            _, skill, revision = item["key"].split(":")
+            row = _version(db,int(skill),int(revision))
+            if (item["key"]==f"skill:{row['id']}:{row['revision']}" and item["version"]==row["revision"]
+                    and _team_release(db,row)):
+                item["runs"], item["reusers"] = _team_usage(db,row,now)
+        except ValueError:
+            continue
 
 
 def team_versions(db, now):
@@ -609,27 +629,24 @@ def team_versions(db, now):
             FROM (""" + _JOIN + """) r WHERE r.studio AND
             (r.state='approved' AND r.active=r.revision OR r.state IN ('pending','checked') AND r.parent=r.active)""") as rows:
         for row in rows:
-            if row["updated"]>now or _decision(db,row,"withdraw_studio"):
+            if row["updated"]>now:
                 continue
             try:
                 card = _show(db,row,shared=True)
                 if row["state"]=="approved":
-                    if not _approved(db,row):
+                    if not _team_release(db,row):
                         continue
                     pending = ()
-                    runs, reusers = _team_usage(db,row,now)
                 else:
                     pending = _remaining(db,row)
-                    if (not pending or not _participants(db,row,pending[0])
+                    if (not pending or _decision(db,row,"withdraw_studio") or not _participants(db,row,pending[0])
                             or not _verified(db,row,reviewer=_reviewer(db,row),author_only=row["state"]=="pending")):
                         continue
-                    runs = reusers = 0
             except ValueError:
                 continue
             yield dict(key=f"skill:{row['id']}:{row['revision']}",kind="skill",title=card["name"],
                        version=row["revision"],author=row["author"],state=row["state"],updated=row["updated"],
-                       reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="",
-                       runs=runs,reusers=reusers)
+                       reviewer=pending[0] if pending else "",reviews_left=len(pending),reference="")
 
 
 def recent(db, actor, now, *, trial_ids=None):

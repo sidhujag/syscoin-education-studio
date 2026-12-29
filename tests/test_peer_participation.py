@@ -107,6 +107,56 @@ class Personal(TestCase):
             org_peers.task(db,"coordinator",self.w.now,page["grant"],f"{step}-{target}",
                            target,step,stamp,"Compare both build profiles.",member)
 
+    def test_empty_board_and_blind_invite_keep_only_own_pinned_guidance_and_identity(self):
+        from tests.test_agent_personal_reflections import lesson, ANSWER
+        self.grant()
+        worker=self.w.reopen(0)
+        worker.memory(enabled=True)
+        for topic in ("Orchard","Harbour"):
+            self.answer(dict(text=ANSWER,reflection=lesson(
+                topic,"Run the experiment with a partner.",importance="high")))
+            goal=worker.goal(topic,text="Inspect the logs.")
+            self.assertEqual(worker.run(goal=goal,route=personal.LOCAL)["state"],"completed")
+        identity="I enjoy independently comparing evidence before choosing."
+        self.answer(dict(text=ANSWER,reflection=lesson("Style",identity,
+            importance="high",aspect="identity",parents=[1,2])))
+        goal=worker.goal("Orchard Harbour",text="Inspect the logs.")
+        self.assertEqual(worker.run(goal=goal,route=personal.LOCAL)["state"],"completed")
+        current,=[row for row in worker.reflections() if row.get("aspect")=="identity"]
+        pinned="Check the organization's current priorities before volunteering."
+        key=worker.remember(pinned)
+        unrelated=worker.remember("Unselected lavender note.")
+        worker.memory(core=[key])
+        self.approve(calls=2)
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        prompt,actions=self.wire()
+        self.assertEqual(prompt["records"],[])
+        self.assertEqual(set(actions),{"skip","idea","new_need"})
+        def own_memory(packet):
+            cards=packet["your_memory"]["reminders"]
+            self.assertEqual([card["source_id"] for card in cards],[key,"reflection:"+current["id"]])
+            self.assertIn(pinned,cards[0]["thought"])
+            self.assertEqual((cards[1]["aspect"],cards[1]["thought"]),("identity",identity))
+            self.assertNotIn(unrelated,str(packet))
+            self.assertNotIn("Unselected lavender note.",str(packet))
+        own_memory(prompt)
+        self.assertEqual(self.b.sync()["records"],[])
+        # The next signed blind invitation still contains no task prose;
+        # the agent's own deliberately pinned guidance is not task evidence.
+        self.invite(private=True)
+        self.answer(decision("decline","I cannot take this assignment now."))
+        self.assertEqual(self.wake(),"completed")
+        invite,actions=self.wire()
+        self.assertTrue(invite["team_only"])
+        self.assertEqual(set(invite["records"][0]),{"id","task"})
+        self.assertEqual(set(actions),{"accept_1","decline_1","skip"})
+        self.assertNotIn("Ultraviolet launch",str(invite))
+        own_memory(invite)
+        self.assertEqual(self.history()["task"]["commitments"][0]["state"],"declined")
+        self.assertNotIn(pinned,str(self.history()))
+        self.assertNotIn(identity,str(self.history()))
+
     def test_older_team_invitation_comes_back_after_a_different_offer(self):
         self.invite(private=True)
         self.manage(1,"duplicate")

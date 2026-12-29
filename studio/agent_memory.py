@@ -1444,7 +1444,7 @@ def conversation(db, prompt, now, *, opportunities="", exclude_events=()):
         labels.extend(value for item in prompt.get(opportunities,()) if isinstance(item,dict)
                       for value in item.values() if isinstance(value,str))
     query="\n".join(labels)
-    cards=_personal_cards(db,cfg,query,query,now,exclude_events=exclude_events) if query else ()
+    cards=_personal_cards(db,cfg,query,query,now,exclude_events=exclude_events)
     return Context(cfg["revision"],"personal",_base(db,cfg),cards,draft_context=True)
 
 

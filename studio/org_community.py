@@ -97,13 +97,10 @@ def _case(db, now, item, operation):
     """Only fixed task descriptions reach Aster and the lead, never a participant's raw post."""
     ticket = item["ticket"]
     if operation == "question":
-        lead = db.execute("""SELECT id FROM org_members WHERE sector='community' AND rank='manager'
-            AND active=1 AND id NOT IN (SELECT member_id FROM org_reading)
-            ORDER BY (parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator')) DESC, id LIMIT 1""").fetchone()
         ticket = db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,
             due_at,call_budget,remaining_calls,status,created_at,updated_at)
             VALUES(1,%s,%s,%s,%s,%s,0,0,'unanswered',%s,%s) RETURNING id""",
-            (lead[0] if lead else org_roster.coordinator(db), f"Community question #{item['id']}",
+            (org_roster.coordinator(db), f"Community question #{item['id']}",
              "Only this contributor can confirm resolution. No external post or contact.",
              "Suggest guidance for the owner. The private question is in Work → Community.",
              now+store.DAY,now,now)).fetchone()[0]

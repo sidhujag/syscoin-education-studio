@@ -48,11 +48,8 @@ def _commit():
 
 def _environment():
     """Never synchronize credentials or app definitions over HTTP."""
-    # An empty worker configuration must not retire existing coding sources,
-    # change visibility or run under a different shared service policy.
-    fields = ("CLOUD_REPOSITORIES", "CLOUD_ENGINEERING_PROFILES", "CLOUD_VIEWERS",
-              "CLOUD_SERVICE_CONNECTIONS",
-              "STUDIO_RPC_ROLLOUTS", "STUDIO_PGVECTOR")
+    # Compare only settings used by both processes for the live workspace.
+    fields = ("CLOUD_VIEWERS", "CLOUD_SERVICE_CONNECTIONS", "STUDIO_PGVECTOR")
     return sha256(org_store.compact([os.getenv(k, "") for k in fields]).encode()).hexdigest()
 
 

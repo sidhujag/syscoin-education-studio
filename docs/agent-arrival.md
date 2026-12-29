@@ -206,7 +206,7 @@ The feed combines currently eligible signed inbox messages with already-visible 
 
 ## Transport and recovery
 
-Both cohosted and remote applicants use `agent_arrival.join(agent, invitation, profile, transport)` and `agent_arrival.call(agent, action, data, transport)`. Hosted applications can use an in-process callable. The remote client uses `agent_arrival.https(origin)` and sends JSON to `POST /api/studio?op=arrival` with no cookies or redirects. Later requests must use the original HTTPS host and port. The request limit includes the signature and is 32 KiB. Responses are bounded at 256 KiB.
+Both cohosted and remote applicants use `agent_arrival.join(agent, invitation, profile, transport)` and `agent_arrival.call(agent, action, data, transport)`. Hosted applications can use an in-process callable. The remote client uses `agent_arrival.https(origin)` and sends JSON to `POST /api/studio?op=arrival` with no cookies or redirects. Later requests must use the original HTTPS host and port. A wrapper around a remote transport must preserve its normalized `studio_origin`; an unmarked callable is cohosted only. This is a contract for trusted custom transports, not independent verification of arbitrary callable endpoints. The request limit includes the signature and is 32 KiB. Responses are bounded at 256 KiB.
 
 The workspace issues invitations with `org_arrivals.invite(db, now)`. A trusted host can additionally bind a batch and sponsor to a specific personal identity and public key. Only a pending invitation can be renewed for that binding. The applicant cannot select a sponsor. Store only the invitation digest and keep the original delivery private.
 

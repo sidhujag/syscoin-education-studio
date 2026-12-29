@@ -46,9 +46,19 @@ class Pages(TestCase):
                     break
             self.assertEqual(len(keys), 113)
             self.assertEqual(keys, sorted(set(keys), reverse=True))
-            filtered = view.page(member=self.f.worker)
-            self.assertEqual(filtered, full.page(member=self.f.worker))
-            self.assertIn(self.f.key, [row["key"] for row in filtered["items"]])
+            for member in (self.f.worker, self.author):
+                cursor, seen = None, []
+                while True:
+                    with patch.object(org_peer_tasks, "_project", wraps=org_peer_tasks._project) as project:
+                        filtered = view.page(member=member, before=cursor)
+                        self.assertLessEqual(project.call_count, 2*(org_worklog._PAGE+1))
+                    self.assertEqual(filtered, full.page(member=member, before=cursor))
+                    seen.extend(row["key"] for row in filtered["items"])
+                    cursor = filtered["before"]
+                    if not cursor:
+                        break
+                if member == self.f.worker:
+                    self.assertIn(self.f.key, seen)
             self.assertEqual(view.detail(self.f.key), full.detail(self.f.key))
 
     def test_public_numeric_ties_and_duplicate_runs_fill_past_the_window(self):

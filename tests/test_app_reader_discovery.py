@@ -39,9 +39,9 @@ class Discovery(unittest.IsolatedAsyncioTestCase):
         f.service.swarm.org_index = object()
         f.service.apps = f.service.swarm.org_apps = org_apps.Hub(f.config, native=(_APP,))
         with f.p.db() as db:
-            self.note = org_knowledge.remember(db, now=f.p.now, kind="note", sector="engineering",
+            self.note = org_knowledge.remember(db, now=f.p.now, kind="note", sector="studio",
                 title="Parcel booking", body="Use the scheduled shipment.", source="Crew notes", shared=True)
-            org_knowledge.remember(db, now=f.p.now, kind="note", sector="engineering",
+            org_knowledge.remember(db, now=f.p.now, kind="note", sector="studio",
                 title="Parcel shipment", body="Confidential allocation", source="Private", shared=False)
 
     def tearDown(self):
@@ -239,7 +239,7 @@ class Stdio(unittest.IsolatedAsyncioTestCase):
         transport.studio_origin = _ORIGIN + ":443"
         with p.db() as db:
             invite = org_arrivals.invite(db,p.now,batch=p.batch)
-            note = org_knowledge.remember(db, now=p.now, kind="note", sector="engineering",
+            note = org_knowledge.remember(db, now=p.now, kind="note", sector="studio",
                 title="Parcel booking", body="Use the scheduled shipment.", source="Crew notes", shared=True)
         agent = Agent.create(p.root/"reader","Tala")
         agent_arrival.join(agent,invite,dict(seats.PROFILE,name="Tala"),transport)

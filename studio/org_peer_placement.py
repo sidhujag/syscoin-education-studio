@@ -89,8 +89,10 @@ def _tasks(board, offer, standing, evidence):
         else:
             task[field] = event["body"]
             if field == "interest":
-                work = " ".join(event["body"].casefold().split())
-                notices.append((event["id"], digest([member, field, work]),refs[member]))
+                # The same words on another opportunity are a different
+                # request. Preserve the original public source and literal text.
+                task["interest_task"] = f'peer:{event["target"]}'
+                notices.append((event["id"], digest([member, field, event["target"], event["body"]]),refs[member]))
             else:
                 evidence.append((field, event["id"]))
     return notices

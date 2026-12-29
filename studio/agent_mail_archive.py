@@ -20,31 +20,22 @@ def compact(db, reference, event, reply, source, checksum):
             or db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
                 AND name IN ('arrival_reads','arrival_incoming','arrival_outgoing')""").fetchone()[0] != 3):
         return False
-    turn = db.execute("""SELECT r.stamp,p.actor,r.evidence FROM arrival_reads r
+    turn = db.execute("""SELECT r.stamp,p.actor FROM arrival_reads r
         JOIN arrival_incoming i USING(reference,event)
         JOIN arrival_outgoing o USING(reference,event), person p
         WHERE o.reference=? AND o.event=? AND o.reply=? AND o.source=?
           AND o.source=i.started AND o.checksum=?""", (reference, event, reply, source, checksum)).fetchone()
     if not turn:
         return False
-    stamp, actor, evidence = turn
-    selected = requests(stamp)
-    if isinstance(evidence,str) and evidence.startswith("local1|"):
-        # Include only this delivered turn's complete original lookup chain
-        # and the final answer derived from its last page. Never reopen data.
-        from . import agent_mail_context
-        try:
-            related = tuple(request for request, _, _ in
-                            agent_mail_context._memory_receipts(db,actor,stamp,evidence))
-        except ValueError:
-            pass  # An old compacted or incomplete chain cannot prove other receipts.
-        else:
-            selected += (*related,agent_mail_context._memory_request(stamp,evidence))
+    stamp, actor = turn
+    from . import agent_app_turn, agent_outcomes
+    # The signed ack binds this original turn. Retire only its explicit
+    # continuation receipts, without reopening or reconstructing private reads.
+    selected = (*requests(stamp),*agent_outcomes.mail_children(db,actor,stamp))
     # A delayed poll cannot reuse a cleared answer as a new decision. Keep the
     # source and evidence digests, including for older workers reading this DB.
     db.execute("UPDATE arrival_reads SET blocked=1 WHERE reference=? AND event=? AND NOT blocked",
                (reference, event))
-    from . import agent_app_turn, agent_outcomes
     status_only = False
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_app_runs'").fetchone():
         # A delivered status message can close a turn without supplying the

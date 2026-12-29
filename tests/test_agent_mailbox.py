@@ -37,7 +37,7 @@ class Mailbox(TestCase):
         self.enterContext(patch.object(org_mail,"_request",side_effect=self.provider))
         self.enterContext(patch.object(agent_local,"now",side_effect=lambda:self.f.now))
         # Follow activity through a cold reopen of the same operator directory.
-        track_activity_reporters(self,owns=lambda agent:
+        self.activity=track_activity_reporters(self,owns=lambda agent:
             isinstance(agent.path,Slot) and agent.path.file.parent==self.f.f.personal)
 
     def provider(self,host,key,path,*,params=None,body=None,before_send=None,before_read=None):
@@ -1236,6 +1236,55 @@ class Mailbox(TestCase):
         with cold.store() as db:
             self.assertEqual(tuple(db.execute("SELECT state,body FROM personal_mail_replies").fetchone()),("accepted",None))
             self.assertEqual(db.execute("SELECT state FROM personal_mail_receipts").fetchone()[0],"accepted")
+
+    def _decline_during_reply_interruption(self, *, after_send):
+        import json, sqlite3
+        from itertools import count
+        from studio import agent_arrival, agent_models
+        from tests.test_agent_hiring import NOW
+        cold,fleet,name=self._idle_committed_reply()
+        cold.goal("Review an independent proposal",text="A local proposal.")
+        states=[]
+        clock=count(NOW*1000)
+        send=agent_arrival.report_activity
+        def report(agent,transport,state,**options):
+            options["clock"]=lambda:next(clock)*1_000_000
+            receipt=send(agent,transport,state,**options)
+            states.append((state,receipt["accepted"]))
+            return receipt
+        def tick():
+            result=fleet.tick([name],peers={name:self.f.f.send})[name]
+            self.activity.drain()
+            return result
+        failure=(patch.object(local,"_settle_reply_claim",side_effect=sqlite3.OperationalError("commit lost"))
+                 if after_send else patch.object(local,"_reply_current",side_effect=OSError("read interrupted")))
+        reply=json.dumps(dict(action="decline",text="No local action.",next="keep")),(9,3)
+        with patch.object(agent_arrival,"report_activity",side_effect=report), \
+                patch.object(agent_models,"complete",return_value=reply) as model:
+            with failure:
+                self.assertEqual(tick(),"check slot" if after_send else "help")
+            self.assertEqual(states[-1],("unknown" if after_send else "waiting",True))
+            self.assertEqual(len(self.sent),int(after_send))
+            with cold.store() as db:
+                operation,state=db.execute("SELECT operation,state FROM personal_mail_replies").fetchone()
+                self.assertEqual(state,"sending" if after_send else "ready")
+            if after_send:
+                self.assertEqual(tick(),"idle")  # The existing claim still owns the action.
+                self.assertEqual(states[-1],("waiting",True))
+                self.f.now+=local._CLAIM_AGE+1
+            self.assertEqual(tick(),"completed")
+            self.assertEqual(states[-1],("idle",True))
+            model.assert_called_once()
+        self.assertEqual(len(self.sent),1)
+        with cold.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT operation,state FROM personal_mail_replies").fetchone()),
+                             (operation,"accepted"))
+
+    def test_decline_during_reply_read_failure_waits_until_dispatch(self):
+        self._decline_during_reply_interruption(after_send=False)
+
+    def test_decline_during_reply_commit_failure_waits_until_reconciliation(self):
+        self._decline_during_reply_interruption(after_send=True)
 
     def test_idle_committed_reply_unknown_receipt_does_not_retry(self):
         from studio import agent_models

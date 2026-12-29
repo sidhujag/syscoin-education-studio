@@ -1,9 +1,9 @@
 """A real local feed, an isolated HTTPS contract and a private operator directory."""
 from base64 import urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from hashlib import sha256
-from io import BytesIO, StringIO
+from io import BytesIO, StringIO, TextIOWrapper
 import json
 import os
 from pathlib import Path
@@ -168,6 +168,61 @@ class Local(Checks):
         command("submit", fixed["digest"])
         self.assertEqual(command("measure", fixed["digest"])["state"], "verified")
         self.assertEqual(len(list(self.feed.glob("post-*"))), 2)
+
+    def test_cli_unicode_receipts_preserve_exact_values_on_restricted_stdout(self):
+        def command(*args, encoding="ascii", code=0, literal=None):
+            rawout, rawerr = BytesIO(), BytesIO()
+            out = TextIOWrapper(rawout, encoding=encoding, errors="strict", write_through=True)
+            err = TextIOWrapper(rawerr, encoding=encoding, errors="strict", write_through=True)
+            try:
+                with patch("sys.argv", ["social", "--db", str(self.agent.path), *args]), \
+                        redirect_stdout(out), redirect_stderr(err):
+                    status = agent_social_cli.main(social.Personal)
+                actual, errors = rawout.getvalue(), rawerr.getvalue()
+            finally:
+                out.detach(); err.detach()
+            self.assertEqual(status, code, (args, errors))
+            if code:
+                self.assertEqual(actual, b"")
+                self.assertEqual(errors, b"Personal operation held. Check the account, permissions and status before continuing.\n")
+                return
+            self.assertEqual(errors, b"")
+            if encoding == "ascii":
+                self.assertTrue(actual.isascii())
+            if literal is not None:
+                self.assertIn(literal.encode(encoding), actual)
+            return json.loads(actual.decode(encoding))
+
+        command("create-folder", str(self.feed), APP[1], "--confirm")
+        command("allow", "post", "read", "correct", "--hours", "2", "--confirm")
+        text = "Résumé — 研究の記録 👩‍💻"
+        draft = command("draft", text)
+        key = draft["digest"]
+        reopened = social.Personal(Agent(self.agent.path))
+        self.assertEqual(draft, reopened.status(key))
+        self.assertEqual(draft["text"], social.DISCLOSURE + "\n" + text)
+        self.assertEqual(draft["state"], "draft")
+        self.assertEqual(command("draft", text), draft)  # exact retry, no second draft
+        accepted = command("submit", key)
+        self.assertEqual((accepted["state"], accepted["text"]), ("accepted", draft["text"]))
+        self.assertEqual(accepted, reopened.status(key))
+        self.assertEqual(command("submit", key), accepted)
+        copies = list(self.feed.glob("post-*"))
+        self.assertEqual(len(copies), 1)
+        original = copies[0].read_bytes()
+        measured = command("measure", key)
+        self.assertEqual(measured, reopened.status(key))
+        self.assertEqual(measured["state"], "verified")
+        self.assertEqual(command("status", key, encoding="utf-8", literal=text), measured)
+        self.assertEqual(command("submit", key), measured)
+        latin = command("draft", "Résumé", encoding="latin-1", literal="Résumé")
+        self.assertEqual(latin, reopened.status(latin["digest"]))
+        command("submit", "unavailable-draft", code=1)
+        self.assertEqual(list(self.feed.glob("post-*")), copies)
+        self.assertEqual(copies[0].read_bytes(), original)
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM personal_post").fetchone()[0], 2)
+            self.assertEqual(db.execute("SELECT count(*) FROM org_cost_usage").fetchone()[0], 1)
 
     def test_only_current_unsent_revision_may_change(self):
         p = self.local("post", "read")

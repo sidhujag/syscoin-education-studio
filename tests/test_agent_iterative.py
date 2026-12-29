@@ -505,6 +505,49 @@ class Loops(TestCase):
         self.provider.assert_called_once()
         self.assertEqual(self.provider.call_args.args[0],"local:extractive")
 
+    def test_transfer_keeps_terminal_loop_status_and_reason_without_authority(self):
+        terminal = {}
+        for action, detail, state in (("clarify", "Which report should I read?", "help"),
+                ("decline", "The original evidence is missing.", "help"),
+                ("unoffered", "Invalid response.", "failed")):
+            goal = self.goal(steps=2)
+            self.provider.return_value = self.response(action, detail)
+            result = self.a.run(goal=goal)
+            self.assertEqual(result["state"], state)
+            terminal[goal] = (state, result["reason"])
+        done = self.goal(steps=1)
+        self.provider.return_value = self.response("answer", "Completed work.")
+        completed = self.a.run(goal=done)
+        pending = self.goal(steps=2)
+        uncertain = self.goal(steps=2)
+        self.provider.side_effect = TimeoutError("Offline synthetic uncertainty.")
+        unknown = self.a.run(goal=uncertain)
+        self.assertEqual(unknown["state"], "unknown")
+        self.provider.reset_mock(side_effect=True)
+        self.provider.side_effect = AssertionError("No inference authority on this device.")
+        archive = self.path.parent / "terminal-loops.json"
+        self.a.export(archive)
+        restored = Agent.restore(self.path.parent / "terminal-device", archive)
+        self.assertEqual(restored.continuation(), {"enabled": False})
+        snapshot = {goal["id"]: goal for goal in restored.inspect()["goals"]}
+        for goal, expected in terminal.items():
+            with self.subTest(expected=expected):
+                result = restored.run(goal=goal)
+                self.assertEqual((result["state"], result["reason"]), expected)
+                actual = snapshot[goal]
+                self.assertEqual((actual["state"], actual["reason"]), expected)
+        self.assertEqual(snapshot[done]["state"], "completed")
+        self.assertEqual(restored.run(goal=done), completed)
+        self.assertEqual(snapshot[pending]["state"], "held")
+        self.assertEqual(restored.run(goal=pending)["state"], "held")
+        self.assertEqual(snapshot[uncertain]["state"], "unknown")
+        self.assertEqual(restored.run(goal=uncertain)["request_id"], unknown["request_id"])
+        with restored.store() as db:
+            for goal in snapshot:
+                self.assertIsNone(agent_iterative.policy(db, goal))
+        self.assertEqual(restored.run()["state"], "idle")
+        self.provider.assert_not_called()
+
     def test_menu_limits_valid_methods_not_invalid_ranked_readers(self):
         from tests.test_agent_tools import copy_tool
         echo = self.a.author(dict(copy_tool(),tests=[dict(input="one",output="one"),

@@ -573,7 +573,8 @@ class Agent:
                     if goal["state"] == agent_iterative.READY:
                         goal["state"] = "ready"
                 elif agent_iterative.active(goal):
-                    goal.update(state="held", reason="The original device's loop authorization is unavailable.")
+                    if goal["state"] not in ("help", "failed"):
+                        goal.update(state="held", reason="The original device's loop authorization is unavailable.")
                 elif goal["id"] in local:
                     goal["local_only"] = True
                 elif goal["state"] == "ready" and goal["step"]:

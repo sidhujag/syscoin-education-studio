@@ -32,9 +32,9 @@ class Progress(TestCase):
     def close_public(self):
         self.bob.close(self.key,grant=self.bob.sync()["grant"],operation="quiet-public")
 
-    def manager(self, *, oversee=True):
+    def manager(self, *, oversee=True, calls=None):
         agent_initiative.volunteer(self.p.agent,operation="reviews",objective=fixture.placement.GOAL,
-                                   focus="Review commitments",calls=None,transport=self.p.exchange,oversee=oversee)
+                                   focus="Review commitments",calls=calls,transport=self.p.exchange,oversee=oversee)
         self.model=self.enterContext(patch.object(agent_models,"complete",
             return_value=(json.dumps(dict(action="skip",title="",text="")),(20,10))))
 
@@ -169,6 +169,50 @@ class Progress(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.model.call_count,3)
         self.assertEqual(len([r for r in self.bob.sync()["records"] if r.get("target")==self.key]),1)
+
+    def _stale_help_reply(self, *, calls, withdraw=False):
+        self.close_public()
+        self.key=self.post(self.aster,fixture.need(audience="team"))
+        for peer in (self.ada,self.bob,self.cam,self.dan):
+            self.act(peer,"volunteer")
+        self.manager(calls=calls)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        requested=self.update(self.bob,report(requested=True))
+        body="I can help find the permission owner."
+        reply=json.dumps(dict(action=f"reply_{self.key}",title="Permission help",text=body)),(20,10)
+        def choose(route,prompt,**kwargs):
+            self.assertIn(f"reply_{self.key}",agent_initiative._actions(prompt))
+            self.update(self.bob,report(requested=not withdraw,next_action="Compare the second profile."))
+            member=self.bob.sync()["actor"]
+            current=next(c for c in self.view(self.aster)["commitments"] if c["member"]==member)
+            self.assertEqual(current.get("help_id"),None if withdraw else requested["id"])
+            return reply
+        self.model.side_effect=choose
+        self.assertEqual(self.wake(),"completed" if calls==2 else "ready")
+        status=agent_initiative.status(self.p.agent,"reviews")
+        self.assertEqual((status["last"],status["calls"]),("stale",2))
+        self.assertFalse([r for r in self.bob.sync()["records"] if r.get("target")==self.key])
+        self.model.side_effect=None
+        self.model.return_value=reply
+        if withdraw or calls==2:
+            self.assertEqual(self.wake(),"idle" if calls==2 else "waiting")
+            self.assertEqual(self.model.call_count,2)
+            self.assertFalse([r for r in self.bob.sync()["records"] if r.get("target")==self.key])
+        else:
+            self.assertEqual(self.wake(),"completed")
+            self.assertEqual(self.wake(),"idle")
+            self.assertEqual(self.model.call_count,3)
+            self.assertEqual([r["body"] for r in self.bob.sync()["records"] if r.get("target")==self.key],[body])
+
+    def test_stale_help_reply_leaves_current_request_actionable(self):
+        self._stale_help_reply(calls=3)
+
+    def test_stale_help_reply_cannot_exceed_allowance(self):
+        self._stale_help_reply(calls=2)
+
+    def test_stale_help_reply_does_not_restore_withdrawn_help(self):
+        self._stale_help_reply(calls=3,withdraw=True)
 
     def test_team_help_does_not_expand_ordinary_volunteer_approval(self):
         self.close_public()

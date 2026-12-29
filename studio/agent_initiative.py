@@ -1245,8 +1245,11 @@ def idle(agent, transport=None, *, participate=0, allow_paid_participation=False
             # A charged but stale isolated choice did not settle the event.
             # If it becomes actionable again, offer a fresh bounded choice.
             # An unknown receipt never reaches this settlement transaction.
-            if decision=="stale" and (assignment:=run.get("stamps",{}).get("assignment")):
-                stamps = [s for s in stamps if s!=assignment]
+            if decision=="stale":
+                if packet.get("team_only") and action.startswith("reply_"):
+                    stamps = []
+                elif assignment:=run.get("stamps",{}).get("assignment"):
+                    stamps = [s for s in stamps if s!=assignment]
             # Only an acknowledged undertaking or explicitly requested
             # continuation under this approval can rearm the exact event.
             if undertaking:

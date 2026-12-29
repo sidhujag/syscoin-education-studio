@@ -176,7 +176,7 @@ class UnifiedExperience(TestCase):
                                       observation_sources=["personal_mail"]))
         with self.agent.store() as db:
             terms={"maintainer"}
-            card,=agent_memory._retained_sources(db,"maintainer",terms,set(),terms,{},2)
+            card,=agent_memory._matched_sources(db,"maintainer",terms,set(),terms,{},2)
             self.assertEqual(card["view"]["who"],"claimed sender: "+mail.CONTACT)
             self.assertEqual(card["view"]["source_id"],first["id"])
             detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
@@ -956,7 +956,25 @@ class UnifiedExperience(TestCase):
             observation_sources=["studio_calls"],observation_wake=False))
         with self.agent.store() as db:
             terms=agent_recall._terms(own_voice)
-            card,=agent_memory._retained_sources(db,own_voice,terms,set(),terms,{},2)
+            cards=agent_memory._matched_sources(db,own_voice,terms,set(),terms,{},2)
+            self.assertEqual([c["view"]["source_id"] for c in cards],[by_text[own_voice]["id"]])
+            # The two drafts share words but come from separate calls.
+            # Ask for both to check their independent direction and pins.
+            query=own_voice+" "+own_meet
+            terms=agent_recall._terms(query)
+            cards=agent_memory._matched_sources(db,query,terms,set(),terms,{},2)
+            self.assertEqual([c["view"]["source_id"] for c in cards],
+                             [by_text[own_voice]["id"],by_text[own_meet]["id"]])
+            card,other=cards
+            self.assertFalse(card["view"]["pending"])
+            view=other["view"]
+            self.assertEqual((view["source_kind"],view["audience"],view["direction"],view["who"],
+                              view["speech"],view["pending"]),
+                             ("meet_calls","meeting","outgoing","self","playback_unconfirmed",True))
+            self.assertIn(own_meet,view["thought"])
+            self.assertEqual(other["origins"],dict(local_records={by_text[own_meet]["id"]:
+                             agent_recall.record_pin(db,by_text[own_meet]["id"],self.agent)}))
+            self.assertTrue(agent_memory._valid(db,other["origins"]))
             detail,=agent_memory._observation_detail(db,card["origins"],terms,set(),terms)
             for view in (card["view"],detail):
                 self.assertEqual((view["direction"],view["who"],view["speech"]),
@@ -1318,11 +1336,18 @@ class UnifiedExperience(TestCase):
         from studio import agent_memory, agent_store
         with self.agent.store() as db:
             items=list(attention.iter_observations(db,self.agent,["studio_callbacks"],retained=True))
+            saved=[json.loads(row[0]) for row in db.execute("SELECT origins FROM agent_insights WHERE scope='personal'")]
             proofs=[]
             for item in items:
                 page={"items":[attention.pin_item(item)]}
                 card=dict(origins=dict(observations={agent_store.digest(page):page}))
-                support,exposed=agent_memory._observation_witnesses(db,card)
+                # Exposure to the typed source alone cannot establish a direct experience.
+                incidental,exposed=agent_memory._observation_witnesses(db,card)
+                self.assertFalse(incidental)
+                direct,=[o for o in saved if item["id"] in o.get("direct_observations",{})]
+                self.assertEqual(direct["direct_observations"],{item["id"]:True})
+                support,all_exposed=agent_memory._observation_witnesses(db,dict(origins=direct))
+                self.assertLessEqual(support,all_exposed)
                 proof,=support
                 self.assertEqual(support,exposed)
                 self.assertEqual(proof[0],item["id"])
@@ -1330,9 +1355,8 @@ class UnifiedExperience(TestCase):
         self.assertEqual(sorted(i["body"]["coordination"]["facts"]["values"]["status"] for i in items),
                          sorted([CALLBACK,second]))
         self.assertEqual(len({p[0] for p in proofs}),2)
-        # These are exact current retained typed sources. The actual second
-        # reflection can also inherit the first; no change to that stricter
-        # independence condition is needed to distinguish their values here.
+        # Each parent has its own directly observed typed value. Incidental
+        # exposure to the first is not a second independent observation.
         self.assertEqual(len({p[2] for p in proofs})==2,distinct)
         goal=self.agent.goal("Cedar primary secondary",text="Compare the two retained observations.")
         offered=[]
@@ -1351,7 +1375,7 @@ class UnifiedExperience(TestCase):
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             provider.assert_called_once()
         learned=any(r.get("aspect")=="identity" for r in Agent(self.slot).reflections(limit=10))
-        self.assertEqual((offered,learned),([False],False))
+        self.assertEqual((offered,learned),([distinct],distinct))
 
     def test_identity_cannot_count_exact_duplicate_typed_callback_twice(self):
         self._identity_typed_callback_pair(CALLBACK,False)
@@ -1528,12 +1552,18 @@ class UnifiedExperience(TestCase):
             self.assertNotEqual(actual,foreign)
             item=next(i for i in attention.iter_observations(db,self.agent,["studio_chat"])
                       if i["source_id"]==dm)
-            # Current signed event origins are numeric within the original
+            # Legacy signed event origins are numeric within the original
             # owner placement. A historical different placement may reuse the
             # same numeric event and is not the current local discard source.
             for key,scope in (("actual",actual),("foreign",foreign)):
-                agent_memory._remember(db,key,scope,dict(topic=key,insight=key+" learned source",
-                    summary="",importance=2,parents=[],origins=dict(events={str(dm):item["stamp"]})),agent_local.now())
+                draft=dict(topic=key,insight=key+" learned source",summary="",importance=2,
+                           parents=[],origins=dict(events={str(dm):item["stamp"]}))
+                with self.assertRaisesRegex(ValueError,"belongs to the local actor"):
+                    agent_memory._remember(db,key,scope,draft,agent_local.now())
+                agent_memory._remember(db,key,"personal",draft,agent_local.now())
+                db.execute("UPDATE agent_insights SET scope=? WHERE id=?",(scope,key))
+            self.assertEqual(dict(db.execute("SELECT id,scope FROM agent_insights")),
+                             {"actual":actual,"foreign":foreign})
         self.agent.consume_observations([item["id"]],retain=False)
         with self.agent.store() as db:
             self.assertEqual([row[0] for row in db.execute("SELECT id FROM agent_insights")],["foreign"])

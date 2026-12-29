@@ -1,4 +1,4 @@
-import { $, node, statusText, button, ownedReader, localTimestamp as stamp } from "./ui.js";
+import { $, node, statusText, ownedReader, localTimestamp as stamp } from "./ui.js";
 import { dollars, hasReportedCost, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Historical hosted model calls",helper:"Historical hosted child calls",
@@ -55,64 +55,6 @@ function usageCost(r){
   const unpriced=r.unknown-(r.unallocated_attempts||0);
   return [unpriced&&unpriced+" unpriced",r.unallocated_attempts&&"Shared cost split unknown",
     hasReportedCost(r)&&dollars(r.reported_micros)+" reported"].filter(Boolean).join(" · ");
-}
-
-const repairState={checked:"Checked",mismatch:"Mismatch",unconfirmed:"Needs evidence"};
-export function repairLabel(item){
-  return "Calculation #"+item.work+" · "+repairState[item.status];
-}
-
-export function repairScope(item){
-  return JSON.stringify([item.work,item.failed_work,item.repaired_version,item.failed_version,
-    item.revision,item.status,item.method]);
-}
-
-function repairResults(item){
-  const results=node("div","repair-results");
-  const method={owner:"Owner examples",arithmetic:"Arithmetic checks",none:"Execution only"};
-  results.append(node("small","","Work #"+item.failed_work+" · v"+item.failed_version+" → v"+item.repaired_version+
-    " · "+method[item.method]));
-  if(item.requirement)results.append(node("p","",item.requirement));
-  if(!item.cases.length)results.append(node("p","","No saved results to compare."));
-  for(const [index,test] of item.cases.entries()){
-    const row=node("div","repair-result");
-    const outcome=test.passed===true?"Matched":test.passed===false?"Mismatch":"Unchecked";
-    row.append(node("strong","",(test.origin==="failure"?"Original failure":"Case "+index)+" · "+outcome));
-    for(const [key,label] of [["input","Input"],["expected","Expected"],["actual",test.derived?"Derived":"Actual"]]){
-      const value=Object.hasOwn(test,key)?JSON.stringify(test[key]):"Unavailable";
-      row.append(node("small","",label),node("code","",value));
-    }
-    if(test.derived)row.append(node("small","derived","Derived from the saved formula without running it again."));
-    results.append(row);
-  }
-  return results;
-}
-
-// This view only reads saved evidence for the two linked revisions.
-export function reviewRepair({item,closed}){
-  const dialog=node("dialog","learn review-editor repair-review"),title=node("h2","",repairLabel(item));
-  dialog.setAttribute("aria-label","Calculation review");
-  title.tabIndex=-1;title.autofocus=true;
-  title.setAttribute("aria-live","polite");
-  const body=node("div","review-body"),buttons=node("div","buttons"),form=node("form");
-  form.method="dialog";
-  body.tabIndex=0;
-  body.append(title,repairResults(item));
-  buttons.append(button("Close",()=>dialog.close()));
-  form.append(body,buttons);dialog.append(form);
-  let scope=repairScope(item);
-  function update(data){
-    const latest=data.calculation_repairs?.find(row=>row.work===item.work&&row.failed_work===item.failed_work);
-    if(!latest){dialog.close();return;}
-    const next=repairScope(latest);
-    if(scope===next)return;
-    scope=next;
-    title.textContent=repairLabel(latest);
-    body.lastElementChild.replaceWith(repairResults(latest));
-  }
-  dialog.onclose=()=>{dialog.remove();closed();};
-  document.body.append(dialog);dialog.showModal();
-  return {work:item.work,update,close:()=>dialog.close()};
 }
 
 function report(data){

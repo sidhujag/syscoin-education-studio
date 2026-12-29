@@ -186,7 +186,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
         if(url.searchParams.has(key))expected.push(key);
       }
       if(op==="peers"&&["uses","attention"].includes(url.searchParams.get("resource")))expected.push("resource");
-      if(["messages","conversation","engineering","peers","thread_files","member-standing"].includes(op)&&url.searchParams.has("before")) {
+      if(["messages","conversation","engineering","peers","thread_files"].includes(op)&&url.searchParams.has("before")) {
         expected.push("before");assert.match(url.searchParams.get("before"),/^[1-9][0-9]{0,17}$/);
       }else if(op==="engineering"&&url.searchParams.has("job")){
         expected.push("job");assert.match(url.searchParams.get("job"),/^[1-9][0-9]{0,17}$/);
@@ -11091,14 +11091,14 @@ for(const width of [320,1180]){
   test("Learning · version and measured comparison remain distinct "+width,async t=>{
     const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{
       Object.assign(board.studies[0],{method:"Compare both groups after 14 days.",evidence_verified:true,
-        deliverable:{kind:"Checked calculation",title:"Count completions",version:2}});
+        deliverable:{kind:"Accepted project",title:"Count completions",version:2}});
       Object.assign(board.studies[3],{change_pp:35,meets_threshold:true,verified:true,evidence_verified:true,
         deployment:{repo:"example/guide",pull:5,tag:"v0.7.1",release:"d".repeat(40),id:54,
           environment:"staging",observed_at:now-90000}});
     });
     await inspect("Faster first transfer");await inspect("Saved method");
     const body=await p.innerText("#experiments");
-    for(const value of ["Checked calculation · Count completions · v2","Compare both groups after 14 days.",
+    for(const value of ["Accepted project · Count completions · v2","Compare both groups after 14 days.",
         "+35 percentage points · target met","example/guide · v0.7.1 · staging","d".repeat(40),
         "#54 · PR #5","cannot establish what caused a change"])assert.ok(body.includes(value),value);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -16457,39 +16457,23 @@ for(const width of [320,1180])test("Member standing · independent review opens 
   assert.deepEqual(posts,[]);
 });
 
-async function repairDesk(t,width,controls=[]){
-  const {p,user,handlers,start,posts}=await chatDesk(t,width);
+for(const status of [403,503])test("Member standing · unavailable reviews clear and can be retried "+status,async t=>{
+  const {p,user,handlers,start,posts}=await chatDesk(t,320);
   user.standing=true;
-  const repair={work:17,failed_work:8,repaired_version:3,failed_version:1,revision:0,
-    status:"unconfirmed",method:"none",can_check:true,cases:[{origin:"failure",actual:3,passed:null,input:[1,5]},...controls]};
-  const data={as_of:now,version:7,calculation_repairs:[repair]};
-  handlers["member-standing"]=member=>({member,...data});
+  const latest={key:"peer:31",title:"Check the wallet upgrade",outcome:"approved",at:now-80,reviewer:"coordinator"};
+  handlers["member-standing"]=member=>({member,as_of:now,work:{approved:1,latest}});
   await start();await p.click("#rail-dms [data-thread='dm:eng']");
   await p.fill("#draft","Keep this draft.");await p.click("#profile-toggle");
-  const panel=p.locator("#profile-standing"),review=p.getByRole("dialog",{name:"Calculation review"});
-  await panel.getByRole("button",{name:"Calculation #17 · Needs evidence"}).click();
-  return {p,posts,handlers,repair,data,panel,review};
-}
-
-for(const width of [320,1180])test("Calculation history · existing evidence stays read-only at "+width,async t=>{
-  const {p,posts,repair,data,panel,review}=await repairDesk(t,width);
-  // Even reports from an older server with write flags have no editor.
-  assert.equal(await review.locator("input,textarea,select").count(),0);
-  assert.deepEqual(await review.getByRole("button").allTextContents(),["Close"]);
-  assert.deepEqual(await review.locator("code").allTextContents(),["[1,5]","Unavailable","3"]);
-  Object.assign(repair,{revision:1,status:"mismatch",method:"owner",
-    cases:[{origin:"failure",expected:null,actual:0,passed:false},{origin:"control",input:[1,3],expected:2,actual:2,passed:true}]});
-  await p.clock.fastForward(13000);await review.getByRole("heading",{name:"Calculation #17 · Mismatch"}).waitFor();
-  assert.deepEqual(await review.locator("code").allTextContents(),["Unavailable","null","0","[1,3]","2","2"]);
-  assert.match(await review.innerText(),/Case 1 · Matched/);
-  Object.assign(repair,{revision:2,status:"checked",method:"arithmetic",can_recheck:true,
-    cases:[{origin:"failure",passed:true,expected:null,actual:null,derived:true}]});
-  await p.clock.fastForward(13000);await review.getByRole("heading",{name:"Calculation #17 · Checked"}).waitFor();
-  assert.match(await review.innerText(),/Derived/);
-  assert.deepEqual(await review.getByRole("button").allTextContents(),["Close"]);
-  data.calculation_repairs=[];
-  await p.clock.fastForward(13000);await review.waitFor({state:"hidden"});
-  assert.equal(await panel.locator(".repair-link").count(),0);
+  const panel=p.locator("#profile-standing");
+  const reviewed=panel.getByRole("button",{name:/Approved by Aster/});await reviewed.waitFor();
+  handlers["member-standing"]=()=>({status,error:"Unavailable"});
+  await p.clock.fastForward(13000);
+  const retry=panel.getByRole("button",{name:"Retry reviews"});await retry.waitFor();
+  assert.equal(await reviewed.count(),0);
+  handlers["member-standing"]=member=>({member,as_of:now,work:{awaiting:1}});
+  await retry.press("Enter");
+  await panel.getByText(/1 awaiting review/).waitFor();
+  assert.equal(await reviewed.count(),0);
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");
   assert.deepEqual(posts,[]);
 });
@@ -27866,47 +27850,6 @@ test("Delivery notices · keyboard dismissal reveals the next warning on a short
   assert.deepEqual(posts.map(r=>r.body.member_id),["alba","sam","alexandria"]);
 });
 
-for(const status of [403,503])test("Calculation history · unavailable evidence closes and can be retried "+status,async t=>{
-  const {p,posts,handlers,panel,repair,review}=await repairDesk(t,320);
-  const read=handlers["member-standing"];
-  handlers["member-standing"]=()=>({status,error:"Unavailable"});
-  await p.clock.fastForward(13000);await review.waitFor({state:"hidden"});
-  const retry=panel.getByText("Retry reviews");await retry.waitFor();
-  assert.equal(await panel.locator(".repair-link").count(),0);
-  handlers["member-standing"]=read;
-  Object.assign(repair,{revision:1,cases:[]});
-  await retry.click();await panel.getByText("Calculation #17 · Needs evidence").click();
-  await review.getByText("No saved results to compare.").waitFor();
-  assert.equal(await review.locator("code").count(),0);
-  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-  assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])test("Calculation history · older and latest pages at "+width,async t=>{
-  const {p,handlers,posts,repair,panel,review}=await repairDesk(t,width);
-  const newer=Array.from({length:6},(_,i)=>({...repair,work:29-i*2,status:"checked"}));
-  const cursors=[];
-  handlers["member-standing"]=(member,before)=>{
-    cursors.push(before);
-    return {member,as_of:now,...(before?{calculation_repairs:[repair]}:
-      {calculation_repairs:newer,repair_before:19})};
-  };
-  await p.clock.fastForward(13000);
-  await panel.getByText("Latest calculations").waitFor();
-  assert.deepEqual(await review.locator("code").allTextContents(),["[1,5]","Unavailable","3"]);
-  await p.keyboard.press("Escape");await panel.getByText("Latest calculations").click();
-  Object.assign(repair,{status:"checked",method:"arithmetic",revision:4,
-    requirement:"Saved check on the original input."});
-  await panel.getByText("Older calculations").click();
-  await panel.getByText("Calculation #17 · Checked").click();
-  assert.deepEqual(cursors,[null,"18",null,"19"]);
-  assert.match(await review.innerText(),/Saved check on the original input/);
-  assert.doesNotMatch(await review.innerText(),/expects null/);
-  assert.deepEqual(await review.getByRole("button").allTextContents(),["Close"]);
-  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-  assert.deepEqual(posts,[]);
-});
-
 async function callShot(p,label){
   if(process.env.STUDIO_TEST_SHOTS)await p.locator("#detail").screenshot({
     path:path.join(process.env.STUDIO_TEST_SHOTS,label+".png"),animations:"disabled"});
@@ -31302,42 +31245,6 @@ for(const width of [320,1180])test("Task filters · an error Back remains offscr
   assert.ok(recovered.focus&&recovered.bottom<=0);
   assert.ok(Math.abs(await position()-prior)<2);
   assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
-});
-
-async function enlargeCalculation(review){
- await review.evaluate(dialog=>{
-  const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
-  for(const [el,size] of sizes)el.style.setProperty("font-size",size*2+"px","important");
- });
-}
-const calculationGeometry=target=>target.evaluate(el=>{
- const p=el.closest("dialog"),d=p.getBoundingClientRect(),r=el.getBoundingClientRect(),body=p.querySelector(".review-body"),
-   b=body.getBoundingClientRect(),a=document.activeElement;
- const bodyTop=body.contains(el)?b.top+body.clientTop:-Infinity,bodyBottom=body.contains(el)?b.top+body.clientTop+body.clientHeight:Infinity;
- const top=Math.max(0,d.top+p.clientTop,bodyTop),bottom=Math.min(innerHeight,d.top+p.clientTop+p.clientHeight,bodyBottom);
- return {text:el.textContent,active:a.tagName+":"+a.textContent.slice(0,60),focused:a===el,
-   top:r.top,bottom:r.bottom,dialogTop:top,dialogBottom:bottom,bodyTop:b.top,bodyBottom:b.bottom,
-   dialogScroll:p.scrollTop,dialogMax:p.scrollHeight-p.clientHeight,bodyScroll:body.scrollTop,bodyMax:body.scrollHeight-body.clientHeight,
-   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
-   full:r.top>=top&&r.bottom<=bottom&&r.left>=0&&r.right<=innerWidth,
-   disabled:!!el.disabled,viewport:[innerWidth,innerHeight]};
-});
-for(const [width,height,scale] of [[320,240,2],[320,340,1],[568,300,2],[1180,340,1]])
-test("Calculation history · keyboard reads and closes at "+width+"×"+height,async t=>{
-  const controls=[2,3,4].map(i=>({origin:"control",input:[i-1,i+1],expected:i,actual:i,passed:true}));
-  const {p,posts,review,panel}=await repairDesk(t,width,controls);
-  await p.setViewportSize({width,height});
-  if(scale===2)await enlargeCalculation(review);
-  const body=review.locator(".review-body"),close=review.getByRole("button",{name:"Close",exact:true});
-  await body.focus();await p.keyboard.press("End");
-  await p.keyboard.press("Tab");
-  const after=await calculationGeometry(close);
-  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));
-  assert.ok(after.bodyMax>0,JSON.stringify(after));
-  await p.keyboard.press("Enter");await review.waitFor({state:"hidden"});
-  await panel.locator(".repair-link:focus").waitFor();
-  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
-  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["grant success","grant uncertain","refresh success","refresh failure"])test("Access permission keyboard · "+mode+" "+width,async t=>{

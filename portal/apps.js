@@ -2200,8 +2200,19 @@ export function createApps(host){
   function draftFor(app,key,choice,invite){
     const name=invite?JSON.stringify([key,invite.event,invite.stamp]):
       choice?JSON.stringify([key,choice.target,choice.arguments]):key;
-    if(!drafts.has(name))drafts.set(name,{app:app.id,fields:new Map(),id:Symbol()});
+    if(!drafts.has(name))drafts.set(name,{app:app.id,key,fields:new Map(),id:Symbol()});
     return drafts.get(name);
+  }
+  function draftForm(app,tool,draft,submit,choice){
+    const controls=operationForm(app,tool,draft.fields,submit,choice,null,host.owner?host.members:null);
+    controls.form.oninput=()=>{draft.edited=true;};
+    return controls;
+  }
+  // A completed operation keeps its inputs for reuse. Only a new edit or
+  // this form's own unresolved request needs protection on workspace exit.
+  function hasDraft(){
+    return [...drafts.values()].some(({key,id,fields,edited})=>
+      (edited||calls.get(key)?.formId===id)&&[...fields.values()].some(Boolean));
   }
   const sameReceipt=(r,app,source)=>r.native===true&&r.present===false&&
     r.app===app.id&&r.revision===app.revision&&r.request_id===source;
@@ -2242,9 +2253,9 @@ export function createApps(host){
     }
     // A draft belongs to the particular target. Outstanding requests stay
     // visible even if the original form was reached by a different route.
-    const {fields:draft,id:formId}=draftFor(app,key,choice,invite);
+    const draft=draftFor(app,key,choice,invite),formId=draft.id;
     const note=status(),{form,run,actions}=review?changeReview(app,item,review,submit,back,retry,choice):
-      operationForm(app,item,draft,submit,choice,null,host.owner?host.members:null);
+      draftForm(app,item,draft,submit,choice);
     const action=run?.textContent;
     if(!review)current().hasInputs=!!form.querySelector("input,select,textarea");
     async function submit(args,run){
@@ -2270,6 +2281,7 @@ export function createApps(host){
       if(change)view.submission=record;
       if(app.native)record.again={body,tool,choice};
       calls.set(key,record);
+      if(!retry)draft.edited=false;
       for(const entry of form.elements)entry.disabled=true;
       run.textContent=change?"Submitting…":app.native?"Loading…":"Running privately…";
       progressInStatus(note,app.native?"You can check My receipts for status.":"You can come back to My results.",
@@ -2303,7 +2315,7 @@ export function createApps(host){
       }catch(e){
         if(calls.get(key)!==record)return;
         const denied=!retry&&definite(e)&&(app.native||e.status!==409);
-        if(denied)calls.delete(key);
+        if(denied){calls.delete(key);draft.edited=true;}
         settle(record,denied?e:null);
         if(!live(token))return;
         if(denied)rejected(e);
@@ -2380,7 +2392,7 @@ export function createApps(host){
       note.append(check);
       if(held&&!previous.pending&&!app.native)note.append(button("Start a new request",()=>{
         if(!live(token)||calls.get(key)!==previous)return;
-        calls.delete(key);draft.clear();paint();
+        calls.delete(key);draft.fields.clear();paint();
       },"ap-link"));
       if(!previous.pending)recoverFocus(note.querySelector("button"));
     }
@@ -3000,7 +3012,7 @@ export function createApps(host){
         }
         if(calls.has(key)||Object.keys(item.inputSchema?.properties||{}).length>4)return fullForm();
         const draft=draftFor(app,key,null,c);
-        const {form,run}=operationForm(app,item,draft.fields,args=>{
+        const {form,run}=draftForm(app,item,draft,args=>{
           if(!form.isConnected)return;
           hide();
           if(!valid(context)||draftFor(app,key,null,c)!==draft){
@@ -3410,7 +3422,7 @@ export function createApps(host){
       if(slot.dataset.appEvent===String(job.body.event))render?.(job,item,error);
     }
   }
-  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,
+  return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current

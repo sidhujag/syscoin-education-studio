@@ -1385,6 +1385,60 @@ for(const [limitation,name] of [
   assert.equal(requests.filter(d=>d.action==="call").length,1);
 });
 
+for(const [role,width] of [["owner",320],["participant",1180],["viewer",320]])
+test("Apps inputs · declining exit keeps a closed form for "+role,async t=>{
+  const {p,pick,requests,writes}=await mount(t,{role,width});
+  const field=p.locator(".apps-host").getByLabel("Build",{exact:true}),warnings=[];
+  async function open(){
+    if(role==="owner"){
+      await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    }else await pick(".ph-main");
+    await field.waitFor();
+  }
+  let approve=false;
+  p.on("dialog",d=>{warnings.push(d.message());return approve?d.accept():d.dismiss();});
+  await p.route("**/api/studio?op=logout",route=>{
+    writes.push("logout");return route.fulfill({status:503,json:{error:"Sign-out unavailable"}});
+  });
+  await open();await field.fill("Keep this private");await button(p,"Close Apps").press("Enter");
+  await p.locator("header .brand").press("Enter");await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,2);assert.match(warnings[0],/reload Studio/);assert.match(warnings[1],/sign out/);
+  if(role==="viewer"){
+    const warning=p.waitForEvent("dialog");await p.locator('#nav [data-view="team"]').press("Enter");await warning;
+    assert.match(warnings[2],/leave this section/);await p.waitForURL("**/#channels");
+  }
+  await open();assert.equal(await field.inputValue(),"Keep this private");
+  await button(p,"Close Apps").press("Enter");assert.deepEqual(writes,[]);
+  assert.doesNotMatch(JSON.stringify(requests),/Keep this private/);
+  const before=warnings.length;approve=true;await p.locator("#logout").press("Enter");
+  await p.getByText("Sign-out unconfirmed",{exact:true}).waitFor();
+  assert.equal(warnings.length,before+1);assert.equal(warnings.at(-1),warnings[1]);
+  assert.equal(await p.locator(".apps-host").count(),0);assert.deepEqual(writes,["logout"]);
+});
+
+test("Apps inputs · a recovered receipt releases only its own exit warning",async t=>{
+  const {p,state,requests,writes}=await mount(t),warnings=[];
+  const open=async()=>{
+    await button(p,"Find & apps").click();await p.locator(".ap-row").first().click();
+    await p.locator(".ap-form input").first().waitFor();
+  };
+  state.hook=body=>{
+    if(body.action==="call")return {item:{state:"unconfirmed"}};
+    if(body.action==="receipt")return {item:{state:"succeeded",summary:"Build checked.",request_id:body.request_id}};
+  };
+  p.on("dialog",d=>{warnings.push(d.message());return d.dismiss();});
+  await open();await p.locator(".ap-form input").first().fill("735");
+  await button(p,"Run privately").click();await button(p,"Check receipt").waitFor();
+  await button(p,"Close Apps").click();await p.locator("#logout").press("Enter");
+  assert.equal(warnings.length,1);assert.match(warnings[0],/sign out/);assert.deepEqual(writes,[]);
+  await open();await button(p,"Check receipt").click();await p.getByText("Build checked.",{exact:true}).waitFor();
+  await button(p,"Close Apps").click();
+  const loaded=p.waitForEvent("domcontentloaded");await p.locator("header .brand").press("Enter");await loaded;
+  assert.equal(warnings.length,1);assert.deepEqual(writes,[]);
+  const actions=requests.filter(r=>["call","receipt"].includes(r.action));
+  assert.deepEqual(actions.map(r=>r.action),["call","receipt"]);assert.equal(actions[0].request_id,actions[1].request_id);
+});
+
 test("Directory has no implied destination and only explicit pins add a shortcut",async t=>{
   const {p,dm,run,writes,requests}=await mount(t);
   await shot(p,"owner-directory-entry");

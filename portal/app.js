@@ -493,10 +493,11 @@ const hosting=hostingPanel({api,visible:()=>!retired&&owner()&&view==="settings"
   freshUntil:()=>Math.min(expires(),session?.expires_at*1000),
   settings:()=>config&&!busy&&!$("alert").dataset.offline?config:null});
 function hasWorkspaceDraft({changingSection=false}={}){
-  // A pending Learning request survives a section change, but leaving the
-  // workspace also clears its only local retry.
+  // Owner section changes retain both pending Learning requests and Apps
+  // inputs. Leaving a guest workspace clears its Apps inputs.
   return (changingSection?learning.editing():learning.hasDraft())||
-    community.hasDraft()||participant?.hasDraft()||hosting.hasDraft();
+    community.hasDraft()||participant?.hasDraft()||hosting.hasDraft()||
+    (!changingSection||channelsOnly())&&apps?.hasDraft();
 }
 const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
 const issues=engineeringPanel({api,change,notice,access:{
@@ -3038,7 +3039,10 @@ document.addEventListener("click",event=>{
   if(!link||link.target&&link.target!=="_self"||link.origin!==location.origin)return;
   if(link.pathname==="/signin.html"&&new URLSearchParams(link.search).has("confirm")){
     if(!$(view)?.contains(link)||!canConfirmAccount())event.preventDefault();
-  }else if(link.matches(".brand")&&owner()&&!canLeaveWorkspace("Discard unsaved edits and drafts to reload Studio?"))event.preventDefault();
+  }else if(link.matches(".brand")&&!participant?.hasDraft()){
+    // Participant messages already have their own browser unload warning.
+    if(!canLeaveWorkspace("Discard unsaved edits and drafts to reload Studio?"))event.preventDefault();
+  }
 });
 $("meet-video-confirm").onclick=$("call-renew").onclick=e=>{
   e.preventDefault();

@@ -327,8 +327,11 @@ class Recall(TestCase):
         for row in found["items"]:
             self.assertIn("0.200 SYS. Correction: 0.020 SYS. Due Dec. 17 at 10 a.m. PST.", row["text"])
             self.assertTrue(row["excerpt"])
-        self.agent.remember("Evergreen " + "界"*1000 + " not approved")
-        self.assertEqual(self.lookup("Evergreen"), dict(items=[], truncated=True))
+        ident=self.agent.remember("Evergreen " + "界"*1000 + " not approved")
+        found=self.lookup("Evergreen")
+        self.assertEqual([r["id"] for r in found["items"]],[ident])
+        self.assertTrue(found["truncated"] and found["items"][0]["excerpt"])
+        self.assertIn("Evergreen",found["items"][0]["text"])
 
     def test_oversized_new_lines_cannot_hide_earlier_complete_work(self):
         key = self.complete("The pine package failed.")

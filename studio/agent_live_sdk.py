@@ -137,10 +137,10 @@ def _profile(grant,packet,meet,*,native=False):
     if getattr(grant,"local_recall_allowed",lambda:False)():
         # Same actor-local query/page/open primitive used by ordinary Turns.
         # Not a Studio tool, external recipient, or memory mutation.
+        from . import agent_recall
         backend=dict(backend,tools=[*backend["tools"],dict(type="function",name="local_recall",strict=True,
-            description="Recall your own source-labelled private observations and memories. Search using query/cursor or reopen exact IDs in open, not both.",
-            parameters=dict(type="object",properties=dict(query=dict(type="string"),cursor=dict(type="string"),
-                open=dict(type="array",items=dict(type="string"))),required=["query","cursor","open"],additionalProperties=False))])
+            description="Recall your own source-labelled private observations and memories."+agent_recall.READ_GUIDE,
+            parameters=agent_recall.SELECTION_SCHEMA)])
         names.add("local_recall")
         if meet:
             # The meeting still opens without any private memory content. This

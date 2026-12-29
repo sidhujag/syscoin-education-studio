@@ -166,10 +166,15 @@ class NoteLocale:
         short="A weather forecast."
         key=a.remember(short+" "+long)
         self.assertEqual(a.recall(question)[0]["id"],key)
-        self.assertEqual(a.history(question)["personal"],dict(items=[],truncated=True))
-        self.assertEqual(a.history("")["personal"],dict(items=[],truncated=True))
-        # Non-note observations and empty queries keep their existing
-        # indivisible-sentence behavior. No new excerpt markers or fragments.
+        result=a.history(question)["personal"]
+        self.assertEqual([r["id"] for r in result["items"]],[key])
+        self.assertTrue(result["items"][0]["excerpt"])
+        self.assertIn("Cobalt budget",result["items"][0]["text"])
+        recent=a.history("")["personal"]
+        self.assertEqual([r["id"] for r in recent["items"]],[key])
+        self.assertTrue(recent["items"][0]["excerpt"])
+        # Complete-sentence preference is unchanged. Only otherwise
+        # inaccessible sources receive a labelled fallback window.
         text="Cobalt budget approved. "+long
         terms={"cobalt","budget"}
         self.assertEqual(agent_recall._snippet(text,terms),"")
@@ -207,11 +212,13 @@ class NoteLocale:
         page=self.command("notes","history","CopperTrail")["personal"]
         self.assertEqual([(r["id"],r["text"],r["excerpt"]) for r in page["items"]],
                          [(key,"CopperTrail visible.",True)])
-        # An over-cap sentence cannot be represented as a fact fragment.
+        # An over-cap sentence remains discoverable as a labelled excerpt,
+        # not a complete standalone fact.
         for i,line in enumerate(("x "*700+"LimeGate", "x "*700+" LimeGate。")):
             self.command("notes","remember",line)
         page=self.command("notes","history","LimeGate")["personal"]
-        self.assertEqual(page,dict(items=[],truncated=True))
+        self.assertEqual(len(page["items"]),2)
+        self.assertTrue(all(r["excerpt"] and "LimeGate" in r["text"] for r in page["items"]))
         # Consecutive punctuation and closing quotes stay with the sentence.
         quote='「CopperTrail1 は完了しました！？」'
         text='確認が終わりました。'*100+quote+'結果は暫定です。'+'確認が終わりました。'*100

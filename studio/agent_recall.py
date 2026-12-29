@@ -382,6 +382,25 @@ def _snippets(source, fields, terms, identifiers=(), *, soft=(), legacy_excerpt=
                           legacy_excerpt=legacy_excerpt) for field in fields)
 
 
+def _literal_window(text,terms):
+    # An indivisible long sentence is still a memory. When sentence selection
+    # cannot return usable evidence, keep a bounded literal window, labelled
+    # as an excerpt; exact source continuation can recover the rest.
+    for match in client_terms._WORD.finditer(text):
+        if terms.intersection(client_terms._words(match.group())):
+            left=text[:match.start()].encode()[-_FIELD//3:].decode(errors="ignore")
+            return (left+text[match.start():]).encode()[:_FIELD].decode(errors="ignore")
+    return text[:_FIELD].encode()[:_FIELD].decode(errors="ignore") if not terms else ""
+
+
+def _ranked_parts(source,fields,terms,identifiers,soft,meta,*,legacy_excerpt=False):
+    parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=legacy_excerpt)
+    attribution=meta.get("claimed_sender","") if terms else ""
+    if any(parts) and (not terms or _score(parts,terms,identifiers,soft=soft,attribution=attribution)):
+        return parts,False
+    return tuple(_literal_window(field,terms) for field in fields),True
+
+
 def _record(key, source, at, parts, meta):
     if source == "work":
         labels = ("Question", "Evidence", "Answer")
@@ -409,7 +428,8 @@ SELECTION_SCHEMA=dict(type="object",properties=dict(
     required=["query","cursor","open"],additionalProperties=False)
 READ_GUIDE=(" For local memory, choose a topic (empty means recent timeline), "
             "a cursor returned for that same topic, or exact source/parent link IDs in open. "
-            "Use empty query/cursor when opening links. This reads only your own current private "
+            "Use an empty query when opening links. To continue a long record or batch, keep the same open IDs and its returned cursor. "
+            "A range is a partial source, not a new memory. This reads only your own current private "
             "memory; no network, provider mailbox request, or automatic disclosure.")
 
 
@@ -421,7 +441,8 @@ def selection(value):
             or not isinstance(value["open"],list) or len(value["open"])>4
             or any(not isinstance(k,str) or not 0<len(k)<=128 for k in value["open"])
             or len(set(value["open"]))!=len(value["open"])
-            or value["open"] and (value["query"] or value["cursor"])):
+            or value["open"] and (value["query"] or value["cursor"] and not value["cursor"].startswith("record1_"))
+            or not value["open"] and value["cursor"].startswith("record1_")):
         raise ValueError("Choose a local topic/page or distinct exact source links.")
     if not _safe("history",value["query"]):
         raise ValueError("Keep credentials out of history selectors.")
@@ -499,24 +520,102 @@ def record_source(db,ident,expected,memo=None):
         return memo.get(("local-record-source",ident))
 
 
+def _page_fits(page):
+    return len(agent_store.encode(page).encode())<=_BUDGET
+
+
+def _open_cursor(binding,index,offset,stamp):
+    raw=agent_store.encode([binding,index,offset,stamp]).encode()
+    return "record1_"+base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _open_before(binding,cursor,count):
+    if not cursor:
+        return 0,0,""
+    try:
+        if not re.fullmatch(r"record1_[A-Za-z0-9_-]+",cursor):
+            raise ValueError
+        raw=cursor[8:]
+        saved,index,offset,stamp=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
+        if (saved!=binding or type(index)is not int or not 0<=index<count
+                or type(offset)is not int or offset<0 or type(stamp)is not str
+                or (not re.fullmatch(r"[0-9a-f]{64}",stamp) if offset else stamp!="")
+                or _open_cursor(binding,index,offset,stamp)!=cursor):
+            raise ValueError
+        return index,offset,stamp
+    except (ValueError,TypeError,binascii.Error,UnicodeError):
+        raise ValueError("Reopen the current memory source before continuing.") from None
+
+
+def _open_binding(db,selector):
+    return agent_store.digest([_history_binding(db,"",""),selector["open"]])
+
+
+def _source_slice(record,start,end):
+    text=record["text"]
+    if not 0<=start<end<=len(text):
+        raise ValueError("Check the original memory source range.")
+    return dict(record,text=text[start:end],excerpt=True,range=[start,end,len(text)])
+
+
+def _open_page(db,agent,selector,read):
+    ids=selector["open"]
+    binding=_open_binding(db,selector)
+    start,offset,stamp=_open_before(binding,selector["cursor"],len(ids))
+    result=dict(items=[],truncated=False)
+    for index in range(start,len(ids)):
+        ident=ids[index]
+        try:
+            record=read(ident)
+        except ValueError:
+            record=None
+        if offset and (not record or _record_stamp(record)!=stamp or offset>=len(record.get("text",""))):
+            raise ValueError("A selected local memory changed.")
+        if not record:
+            continue
+        current=_record_stamp(record)
+        after=_open_cursor(binding,index+1,0,"") if index+1<len(ids) else ""
+        def candidate(item,cursor):
+            page=dict(items=[*result["items"],item],truncated=bool(cursor))
+            if cursor:
+                page["cursor"]=cursor
+            return page
+        item=_source_slice(record,offset,len(record["text"])) if offset else record
+        full=candidate(item,after)
+        if _page_fits(full):
+            result=full
+            offset=0
+            continue
+        # Fit a Unicode character range, including escaped JSON and
+        # continuation metadata, rather than guessing from raw byte count.
+        text=record.get("text","")
+        lo,hi=offset+1,len(text)-1
+        best=None
+        while lo<=hi:
+            end=(lo+hi)//2
+            trial=candidate(_source_slice(record,offset,end),_open_cursor(binding,index,end,current))
+            if _page_fits(trial):
+                best=trial
+                lo=end+1
+            else:
+                hi=end-1
+        if best is not None:
+            return best
+        if result["items"]:
+            return dict(result,truncated=True,cursor=_open_cursor(binding,index,offset,current if offset else ""))
+        raise ValueError("The source metadata exceeds the local memory page.")
+    # Missing later references do not leave a spurious continuation.
+    result.pop("cursor",None)
+    result["truncated"]=False
+    return result
+
+
 def model_page(db,agent,selector):
     """The selected page/open uses the same SDK history and current sources."""
     selector=selection(selector)
     if not selector["open"]:
         return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"])
-    result=dict(items=[],truncated=False)
-    for ident in selector["open"]:
-        try:
-            record=exact_record(db,ident,agent)
-        except ValueError:
-            record=None
-        if record:
-            candidate=dict(result,items=[*result["items"],record])
-            if len(agent_store.encode(candidate).encode())>_BUDGET:
-                result["truncated"]=True
-                break
-            result=candidate
-    return result
+    return _open_page(db,agent,selector,lambda key:exact_record(db,key,agent))
 
 
 def _page_source_stamp(db,agent,ident):
@@ -533,15 +632,15 @@ def capture_page(db,agent,selector):
     # Exact opens already returned the full current source. Ranked excerpts
     # still need their original full-source pin in the same transaction.
     view=[_record_stamp(row) for row in found["items"]]
-    stamps=view if selector["open"] else [
-        _page_source_stamp(db,agent,row["id"]) for row in found["items"]]
+    stamps=[_page_source_stamp(db,agent,row["id"]) if not selector["open"] or "range" in row
+            else stamp for row,stamp in zip(found["items"],view)]
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
         view=agent_store.digest(view),
         labels=sorted({key for row in found["items"] for key in _presentation_fields(row) if key in row}))
     # A single page has no next cursor to record its excerpt rules.
-    if any(row.get("excerpt") for row in found["items"]):
+    if not selector["open"] and any(row.get("excerpt") for row in found["items"]):
         pin["ranking"]=_RANKING
     return found,pin
 
@@ -575,11 +674,28 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         records[item[0]]=record
     ids=list(records)
     if selector["open"]:
-        if [key for key in selector["open"] if key in records]!=ids:
+        opened=selector["open"]
+        binding=_open_binding(db,selector)
+        start,offset,stamp=_open_before(binding,selector["cursor"],len(opened))
+        end,stop,next_stamp=(_open_before(binding,pin["cursor"],len(opened))
+                              if pin["cursor"] else (len(opened),0,""))
+        allowed=opened[start:end+bool(stop)]
+        if [key for key in allowed if key in records]!=ids:
             raise ValueError("Check the original local history selection.")
-        # Exact receipt restoration does not perform a new bounded selection.
-        # Apply the original presentation fields before the final byte bound.
-        by_id=records
+        if ((offset and (not ids or ids[0]!=opened[start] or _record_stamp(records[ids[0]])!=stamp))
+                or (stop and (not ids or ids[-1]!=opened[end] or _record_stamp(records[ids[-1]])!=next_stamp))):
+            raise ValueError("A selected local memory changed.")
+        # Both existing page cursors already identify any original partial
+        # record. Reconstruct that range from the exact pinned source.
+        by_id={}
+        for index in range(start,end+bool(stop)):
+            key=opened[index]
+            if key not in records:
+                continue
+            record=records[key]
+            left=offset if index==start else 0
+            right=stop if index==end else len(record.get("text",""))
+            by_id[key]=_source_slice(record,left,right) if left or index==end else record
     else:
         # This is receipt recovery, not a new ranked search. An unchanged
         # full source needs no current query match, and its original order
@@ -594,7 +710,7 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
             # Version 4 split note sentences only when the first excerpt was empty.
-            parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=pin.get("ranking")==4)
+            parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta,legacy_excerpt=pin.get("ranking")==4)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
@@ -613,7 +729,8 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     if "labels" in pin and sorted({k for row in result["items"] for k in _presentation_fields(row) if k in row})!=labels:
         raise ValueError("A selected local history presentation changed.")
     if pin["cursor"]:
-        _before(pin["binding"],pin["cursor"],legacy=True)
+        if not selector["open"]:
+            _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]
     if len(agent_store.encode(result).encode())>_BUDGET or ("view" in pin and
             agent_store.digest([_record_stamp(row) for row in result["items"]])!=pin["view"]):
@@ -698,9 +815,9 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
             score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
             if query and not score:
                 continue
-            parts = _snippets(source, fields, terms, identifiers, soft=soft)
-            # Rank only the evidence that actually fits. An indivisible line
-            # cannot consume a slot and hide the next readable result.
+            parts,fallback = _ranked_parts(source,fields,terms,identifiers,soft,meta)
+            # Rank only visible evidence; fallback fragments keep a source
+            # discoverable without displacing an equal complete match.
             if query and parts != fields:
                 score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
             if not any(parts) or query and not score:
@@ -708,7 +825,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
                 continue
             # Rows from different tables have unrelated row numbers. At equal
             # relevance and time, prefer a direct note to a prior answer.
-            rank = score, at, source.endswith("note"), order, key, source
+            rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
             if before is None or rank<before:
                 yield rank, key, source, parts, parts != fields, meta
 

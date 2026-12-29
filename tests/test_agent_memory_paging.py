@@ -134,6 +134,37 @@ class Paging(TestCase):
 
 
 class ConversationPaging(TestCase):
+    def test_model_opens_long_source_through_the_same_group_history_cursor(self):
+        c=setup_fixture(self,conversations.Context())
+        c.actor.memory(enabled=True)
+        body="Private beginning. "+"Neutral background sentence. "*330+"Private conclusion."
+        note=c.actor.remember(body)
+        short=c.actor.remember("Private sibling source.")
+        ids=[note,short]
+        thread,event=c.f.group_question()
+        pages=[]
+        def model(route,prompt,**kw):
+            data=json.loads(prompt)
+            if not pages and "local_history" not in data:
+                return decision("history",dict(query="",cursor="",open=ids))
+            page=data["local_history"]
+            pages.append(page)
+            if page.get("cursor"):
+                return decision("history",dict(query="",cursor=page["cursor"],open=ids))
+            self.assertEqual("".join(row["text"] for p in pages for row in p["items"] if row["id"]==note),body)
+            self.assertEqual([row["text"] for p in pages for row in p["items"] if row["id"]==short],
+                             ["Private sibling source."])
+            return decision("answer","I have checked the two sources.")
+        c.model.side_effect=model
+        self.assertEqual(c.f.wake(decide=True),"ready")
+        self.assertEqual(c.f.wake(decide=True),"ready")
+        self.assertEqual(c.f.wake(decide=True),"completed")
+        self.assertEqual(len(pages),2)
+        sent=[m for m in c.p.sent if m["action"]=="deliver"]
+        self.assertEqual(len(sent),1)
+        self.assertNotIn("Private beginning",str(sent))
+        self.assertEqual(c.f.history(thread)[-1]["body"],"I have checked the two sources.")
+
     def test_model_can_recurse_pages_and_exact_open_in_a_group(self):
         c=setup_fixture(self,conversations.Context())
         c.actor.memory(enabled=True)

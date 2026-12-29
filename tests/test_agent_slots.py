@@ -194,14 +194,18 @@ os._exit(76)
             self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone()[0], 0)
         with self.assertRaises(ValueError) as before:
             agent_mailbox.socket_snapshot(self.slot)  # No mailbox configured.
-        with closing(sqlite3.connect(self.slot.file)) as blocker:
-            blocker.execute("BEGIN EXCLUSIVE")
-            with self.assertRaises(sqlite3.OperationalError) as error:
+        for lock in ("IMMEDIATE", "EXCLUSIVE"):
+            with self.subTest(lock=lock), closing(sqlite3.connect(self.slot.file)) as blocker:
+                blocker.execute("BEGIN " + lock)
+                if lock == "IMMEDIATE":
+                    # Ordinary reads can still see the last committed state.
+                    self.assertEqual(Agent(self.worker()).name, "Robin")
+                with self.assertRaises(sqlite3.OperationalError) as error:
+                    agent_mailbox.socket_snapshot(self.worker())
+                self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+            with self.assertRaises(ValueError) as after:
                 agent_mailbox.socket_snapshot(self.worker())
-            self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_BUSY)
-        with self.assertRaises(ValueError) as after:
-            agent_mailbox.socket_snapshot(self.worker())
-        self.assertEqual(str(after.exception), str(before.exception))
+            self.assertEqual(str(after.exception), str(before.exception))
 
     def test_unreadable_file_does_not_stop_a_healthy_sibling(self):
         self.slot.file.write_bytes(b"not a database")

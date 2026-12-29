@@ -595,8 +595,11 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     if(rendered===projection&&!panel.hidden&&panel.childElementCount)return;
     rendered=null;
     const active=document.activeElement,focused=panel.contains(active)?active.dataset.action||"":"";
-    const boardAction=focusedBoardAction()===active,readerMoved=boardAction&&boardMoved(active);
-    const moved=readerMoved?boardIdentity(active):null;
+    // A fresh card can still offer the same action. Remember its reader
+    // independently of whether the old evidence can stay on screen.
+    const owner=boardIdentity(focusedBoardAction()),readerMoved=owner&&boardMoved(active);
+    const focusAt=owner&&!readerMoved&&document.hasFocus()&&active.matches(":focus-visible:not(:active)")?
+      elementPlacement(active):null;
     const prior=[...panel.children].filter(row=>rowKeys.has(row)),selection=document.getSelection();
     // A genuine newer keyboard focus owns its exact card even when the
     // browser retains an older text range. With no focused card, preserve
@@ -605,10 +608,6 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       row.contains(selection.anchorNode)&&row.contains(selection.focusNode)));
     const key=rowKeys.get(reading),anchor=renderedContext===context&&key&&
       prior.filter(row=>rowKeys.get(row)===key).length===1&&entries.filter(entry=>entry.key===key).length===1?reading:null;
-    // Keep the exact visible keyboard action or selection at its reader-
-    // chosen position. Layout may already have anchored the retained card.
-    const focusAt=anchor?.contains(active)&&document.hasFocus()&&boardAction&&!readerMoved&&
-      active.matches(":focus-visible")&&!active.matches(":active")?elementPlacement(active):null;
     const range=anchor&&document.hasFocus()&&active===document.body&&selection?.rangeCount===1&&
       !selection.isCollapsed&&anchor.contains(selection.anchorNode)&&anchor.contains(selection.focusNode)?
       selection.getRangeAt(0):null;
@@ -678,17 +677,18 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         const delta=next[fragment].top-selected.top;
         if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
       }
-    }else if(focusAt?.full&&document.hasFocus()&&document.activeElement===active&&anchor.isConnected){
-      const delta=active.getBoundingClientRect().top-focusAt.rect.top;
-      if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
     }
-    if(focused&&document.activeElement!==active){
-      const retired=document.activeElement===document.body;
-      restore(focused);
-      const next=focusedBoardAction();
-      // Only our own restoration of the same unique current action can
-      // inherit motion. Genuine focus changes already close its reader.
-      if(retired&&moved&&boardIdentity(next)===moved)boardMotion=next;
+    const retired=focused&&!active.isConnected&&document.activeElement===document.body;
+    if(retired)restore(focused);
+    const current=focusedBoardAction();
+    if(owner&&(retired||current===active)&&boardIdentity(current)===owner){
+      // Only our own restoration inherits motion. Layout may already
+      // have anchored a retained button at its previous position.
+      if(retired&&readerMoved)boardMotion=current;
+      if(focusAt?.full&&document.hasFocus()){
+        const delta=current.getBoundingClientRect().top-focusAt.rect.top;
+        if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
+      }
     }
     rendered=projection;renderedContext=context;
   }

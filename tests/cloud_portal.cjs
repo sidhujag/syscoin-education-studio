@@ -49792,3 +49792,50 @@ for(const width of [320,1180])test("Research current keyboard action outranks an
   assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
   assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job"])
+test("Research replacement action · "+mode+" at "+width,async t=>{
+  const {p,user,open,handlers,reads,posts}=await portal(t,{width,wheel:mode==="wheel"});user.briefing=true;
+  await p.setViewportSize({width,height:420});
+  const review=mode==="different job";
+  const scope=id=>({scope_id:id,scope_revision:2,author:"eng",reviewer:"owner",title:"Comparison "+id,
+    brief:"Compare the published results.",criterion:"Report the original dates.",subjects:["Public reports"],
+    trial_rule:null,...(review?{decision:"verify",job:id}:{decision:"assign"})});
+  const [other,current,last]=[7,8,9].map(scope);
+  let research=[other,current,last];
+  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng"]});
+  await open("/#activity");
+  const board=p.locator("#research-scopes"),row=board.locator("article").filter({hasText:"#8 v"});
+  const action=row.getByRole("button",{name:review?"Review earlier evidence":"Amend scope",exact:true});
+  await board.locator(":scope > summary").press("Enter");
+  for(let i=0;i<6&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+  const measure=()=>action.evaluate(e=>{
+    const r=e.getBoundingClientRect();
+    return {focused:e===document.activeElement,top:r.top,bottom:r.bottom,scroll:scrollY,
+      hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const old=await action.elementHandle(),initial=await measure();
+  assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=420,JSON.stringify(initial));
+  if(mode==="wheel"){
+    await p.mouse.move(width/2,200);await p.mouse.wheel(0,24);
+    await p.waitForFunction(y=>scrollY===y+24,initial.scroll);
+  }else if(mode==="pointer held"){
+    await action.hover();await p.mouse.down();assert.ok(await action.evaluate(e=>e.matches(":active")));
+  }
+  const before=await measure(),count=reads.filter(op=>op==="briefing").length;
+  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(review?{job:14}:{})},other,last];
+  await p.clock.fastForward(16000);await row.getByText(/#8 v3/).waitFor();
+  assert.ok(!await old.evaluate(e=>e.isConnected));
+  const after=await measure();
+  if(mode==="pointer held")await p.mouse.up();
+  assert.equal(await p.locator(".research-editor[open]").count(),0);
+  if(mode==="revision"){
+    assert.ok(after.focused&&after.hit&&Math.abs(after.top-before.top)<=1&&after.top>=0&&after.bottom<=420,JSON.stringify({before,after}));
+    await p.keyboard.press("Enter");
+    const editor=p.locator(".research-editor[open]");
+    assert.equal(await editor.locator('[name="criterion"]').inputValue(),"Use the revised dates.");
+    await editor.getByRole("button",{name:"Cancel"}).click();
+  }else assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+  assert.deepEqual(posts,[]);
+});

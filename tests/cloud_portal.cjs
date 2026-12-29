@@ -49968,3 +49968,20 @@ for(const width of [320,1180])test("Owner Team directory · visible member retir
   console.log('OWNER_DIRECTORY_WHEEL '+JSON.stringify({width,before,chosen,after,posts}));
   assert.ok(after.focused&&after.bottom<0&&Math.abs(after.scroll-chosen)<=1,JSON.stringify(after));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const total of [10,30])test("Work · local expansion continues at first new card "+width+" total="+total,async t=>{
+  const {p,open,handlers,user,posts}=await portal(t,{width});user.briefing=true;let reads=0;
+  handlers.briefing=()=>{reads++;return {threads:[],retired:[],items:Array.from({length:total},(_,i)=>({
+    id:i+1,category:"Project",lead_id:"eng",title:"Planning "+(i+1),status:"active",updated_at:now,revision:i+1}))};};
+  await open("/#activity");const pager=p.locator("#show-more");await pager.waitFor();const readCount=reads;
+  for(let previous=6;previous<total;previous+=10){
+    await pager.focus();await p.keyboard.press("Enter");
+    const cards=p.locator("#initiatives article"),first=cards.nth(previous),title=first.locator(":scope > strong");
+    assert.equal(await cards.count(),Math.min(total,previous+10));
+    await ownedResizeTarget(p,"#initiatives article:nth-child("+(previous+1)+") > strong");
+    assert.equal(await title.textContent(),"Planning "+(previous+1));
+    await p.keyboard.press("Tab");
+    assert.ok(await first.locator(":scope > details > summary").evaluate(el=>el===document.activeElement));
+  }
+  assert.equal(await pager.isVisible(),false);assert.equal(reads,readCount);assert.deepEqual(posts,[]);
+});

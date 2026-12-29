@@ -685,8 +685,8 @@ def _preference_states(db, identity, placed):
     peers={row["identity"]:key for key,row in placed.items()}
     through="quiet_through"
     return {peers[sender]:(mode,cutoff) for sender,mode,cutoff in db.execute(f"""SELECT sender,mode,{through}
-        FROM org_contact_preferences WHERE recipient=%s AND sender IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",
-        (identity,store.compact(list(peers))))}
+        FROM org_contact_preferences WHERE recipient=%s AND sender=ANY(%s::text[])""",
+        (identity,list(peers)))}
 
 
 def quiet_events(db, applicant, items):

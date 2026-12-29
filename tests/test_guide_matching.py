@@ -52,6 +52,30 @@ class GuideMatching(TestCase):
             self.assertEqual(self.match(prefix+"/crops",cards=[other,literal]),[literal])
             self.assertEqual(self.match(prefix+"/crop",cards=[other,literal]),[])
 
+    def test_explicit_symbols_are_literal_inside_prose_and_punctuation(self):
+        def ref(title, summary=""):
+            return dict(kind="official link", title=title, summary=summary, example="", url="")
+        topic = ref("Orchids")
+        for symbol in ("/crops", "farm.crops", "farm_crops"):
+            exact = ref("Fieldwork", "Execute " + symbol)
+            related = [ref("Crop reports"), ref("Farming", "Handling crop"), ref("Farm crops")]
+            for prefix in ("", "@guides:"):
+                for phrase in (symbol + "?", "Please show me " + symbol, "(" + symbol + ")."):
+                    with self.subTest(query=prefix+phrase):
+                        self.assertEqual(self.match(prefix+phrase, cards=related + [exact]), [exact])
+                        self.assertEqual(self.match(prefix+phrase, cards=related), [])
+                self.assertEqual(self.match(prefix+"orchid "+symbol, cards=related+[topic, exact]),
+                                 [exact, topic])
+
+    def test_ordinary_plurals_do_not_merge_invariant_nouns_with_unrelated_words(self):
+        for word, other in (("news", "new"), ("series", "sery"), ("species", "specy")):
+            item = dict(kind="official link", title=word, summary="", example="", url="")
+            unrelated = dict(item, title=other+" calendar")
+            for prefix in ("", "@guides:"):
+                with self.subTest(query=prefix+word):
+                    self.assertEqual(self.match(prefix+word, cards=[unrelated, item]), [item])
+                    self.assertEqual(self.match(prefix+other, cards=[item]), [])
+
     def test_protocol_names_are_literal_and_link_schemes_are_not_topics(self):
         http = dict(kind="official link", title="HTTP", summary="", example="", url="https://example.org/a")
         https = dict(http, title="HTTPS")

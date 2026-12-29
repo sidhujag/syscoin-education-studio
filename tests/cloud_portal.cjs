@@ -50040,3 +50040,123 @@ for(const mode of ["explicit close","current refusal","new pin"])test("Agent2 St
  assert.deepEqual(exported,{project_id:3,work_id:19,pin:media.pin,review_id:media.review_id,action:"export",language:"es"});
  assert.equal(posts.length,1);
 });
+
+// Capture the actual synthetic Blob and anchor produced by a deliberate
+// Download. Call the native object URL and anchor methods; prevent only the
+// fixture's local file save, not the application action or its data.
+async function storyboardExportBlob(p){
+  await p.evaluate(()=>{
+    const create=URL.createObjectURL,click=HTMLAnchorElement.prototype.click,files=[];
+    window.storyboardExportFiles=files;
+    URL.createObjectURL=function(blob){
+      const url=create.call(this,blob);
+      if(blob instanceof Blob)files.push({url,type:blob.type,text:blob.text()});
+      return url;
+    };
+    HTMLAnchorElement.prototype.click=function(){
+      const file=files.find(item=>item.url===this.href);
+      if(file&&this.download){
+        file.filename=this.download;
+        this.addEventListener("click",event=>event.preventDefault(),{once:true});
+      }
+      return click.call(this);
+    };
+  });
+  return ()=>p.evaluate(async()=>Promise.all(window.storyboardExportFiles.filter(file=>file.filename)
+    .map(async file=>({type:file.type,text:await file.text,filename:file.filename}))));
+}
+
+for(const width of [320,1180])test("Agent2 Storyboard action expiry resets detached export choices before fresh Work "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  media.languages=["en","es"];
+  const pin=media.pin,caption="Inicio · versión española",vtt="WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n"+caption+"\n";
+  const original=handlers.briefing;
+  let reads=0;
+  handlers.briefing=(...args)=>{
+    const data=structuredClone(original(...args));
+    if(data.work){reads++;data.work.story.subtitles={es:[caption]};}
+    return data;
+  };
+  handlers.storyboard=body=>{
+    assert.deepEqual(body,{project_id:3,work_id:19,pin,review_id:media.review_id,action:"export",language:"es"});
+    if(media.review_id===0){
+      Object.assign(media,{review:"owner",review_id:1});
+      return {status:409,error:"The original review changed."};
+    }
+    return {pin,language:body.language,duration_ms:2000,vtt};
+  };
+  await open("/#activity");await p.click(".initiative summary");
+  const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+  const defaultFormat=await format.inputValue();
+  await language.selectOption("es");await format.selectOption("vtt");await panel.getByText(caption,{exact:true}).waitFor();
+  const captured=await storyboardExportBlob(p);
+  const previous=await panel.elementHandle(),priorReads=reads;
+  await panel.getByRole("button",{name:"Preview",exact:true}).focus();await p.keyboard.press("Enter");
+  await panel.getByText("This preview expired. Refresh Work.",{exact:true}).waitFor();
+  assert.equal(await panel.locator("button,select").count(),0);
+  assert.equal(await language.count(),0);assert.equal(await format.count(),0);
+  assert.deepEqual(await captured(),[]);assert.equal(posts.length,1);
+  await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,previous);
+  await panel.getByText(/Owner reviewed/).waitFor();
+  const choice={language:await language.inputValue(),format:await format.inputValue(),reads};
+  console.log("STORYBOARD_EXPIRED_ACTION",JSON.stringify({width,choice,defaultFormat,priorReads,posts:posts.map(row=>row.body)}));
+  assert.equal(reads,priorReads+1);
+  assert.deepEqual(choice,{language:"en",format:defaultFormat,reads:priorReads+1});
+  assert.equal(posts.length,1,"Ordinary Work refresh cannot replay an expired export.");
+  // A fresh explicit choice remains usable with the current review.
+  await language.selectOption("es");await format.selectOption("vtt");
+  await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+  await panel.getByText("Download requested. Nothing was posted.",{exact:true}).waitFor();
+  assert.deepEqual(await captured(),[{type:"text/vtt",text:vtt,filename:"lesson-19-v1-"+pin.slice(0,10)+"-es.vtt"}]);
+  assert.deepEqual(posts.map(row=>row.body),[
+    {project_id:3,work_id:19,pin,review_id:0,action:"export",language:"es"},
+    {project_id:3,work_id:19,pin,review_id:1,action:"export",language:"es"}
+  ]);
+});
+
+for(const width of [320,1180])for(const refresh of [false,true])
+test("Agent2 Storyboard actual caption Blob survives healthy "+(refresh?"fresh Work":"review")+" "+width,async t=>{
+  const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+  media.languages=["en","es"];
+  const pin=media.pin,caption="Inicio · versión española",vtt="WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n"+caption+"\n";
+  const original=handlers.briefing;
+  let reads=0;
+  handlers.briefing=(...args)=>{
+    const data=structuredClone(original(...args));
+    if(data.work){reads++;data.work.story.subtitles={es:[caption]};}
+    return data;
+  };
+  handlers.storyboard=body=>{
+    if(body.action==="approve"){
+      assert.deepEqual(body,{project_id:3,work_id:19,pin,review_id:0,action:"approve",claims:true,rights:true});
+      Object.assign(media,{review:"owner",review_id:1});return {...media};
+    }
+    assert.deepEqual(body,{project_id:3,work_id:19,pin,review_id:1,action:"export",language:"es"});
+    return {pin,language:body.language,duration_ms:2000,vtt};
+  };
+  await open("/#activity");await p.click(".initiative summary");
+  const panel=p.locator(".storyboard"),language=panel.getByLabel("Caption language"),format=panel.getByLabel("Download format");
+  await language.selectOption("es");await format.selectOption("vtt");await panel.getByText(caption,{exact:true}).waitFor();
+  const captured=await storyboardExportBlob(p);
+  const approve=panel.getByRole("button",{name:"Review rights and claims",exact:true});await approve.focus();
+  p.once("dialog",dialog=>dialog.accept());await p.keyboard.press("Enter");
+  await panel.getByText(/Owner reviewed/).waitFor();
+  if(refresh){
+    const previous=await panel.elementHandle(),prior=reads;
+    await p.clock.runFor(11000);await p.waitForFunction(el=>!el.isConnected,previous);
+    await panel.getByText(/Owner reviewed/).waitFor();
+    assert.equal(reads,prior+1);
+  }
+  assert.deepEqual({language:await language.inputValue(),format:await format.inputValue(),caption:await panel.locator("li p").textContent()},
+    {language:"es",format:"vtt",caption});
+  assert.equal(posts.length,1);assert.deepEqual(await captured(),[]);
+  await panel.getByRole("button",{name:"Download",exact:true}).focus();await p.keyboard.press("Enter");
+  await panel.getByText("Download requested. Nothing was posted.",{exact:true}).waitFor();
+  const files=await captured();
+  console.log("STORYBOARD_CAPTION_BLOB",JSON.stringify({width,refresh,reads,files,posts:posts.map(row=>row.body)}));
+  assert.deepEqual(files,[{type:"text/vtt",text:vtt,filename:"lesson-19-v1-"+pin.slice(0,10)+"-es.vtt"}]);
+  assert.deepEqual(posts.map(row=>row.body),[
+    {project_id:3,work_id:19,pin,review_id:0,action:"approve",claims:true,rights:true},
+    {project_id:3,work_id:19,pin,review_id:1,action:"export",language:"es"}
+  ]);
+});

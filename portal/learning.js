@@ -752,9 +752,13 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   auth.append("Recent confirmation is required for changes. ",signIn);
   message.setAttribute("role","status");
   const body=node("div"),actions=node("div","buttons"),access=box.id==="permissions";actions.append(retry,forget);
-  toolbar.append(asOf,refresh);box.append(toolbar,auth,body,message,actions);
+  const pages=node("div","buttons learn-pages"),latest=button("Back to latest experiments",()=>read(true,latest,""),"quiet"),
+    older=button("Older experiments",()=>read(true,older,olderStudies),"quiet");
+  pages.hidden=true;pages.append(latest,older);
+  toolbar.append(asOf,refresh);box.append(toolbar,auth,body,pages,message,actions);
   let serial=0,loading=false,saving=false,pending=null,stale=false,dirty=false,blocked=false,keyboardRead=null;
-  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader;
+  let team="",timer,offset=0,board,refreshOnReturn=false,sharing=false,sharingReader,studyPage="",olderStudies="";
+  const studyRead=before=>api("learning",null,before?"&study_before="+encodeURIComponent(before):"");
   const now=()=>Math.floor((Date.now()+offset)/1000);
   const here=()=>owner()&&!box.hidden&&box.open&&!document.hidden;
   const fresh=()=>here()&&expires()>Date.now()&&!blocked;
@@ -783,9 +787,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   // Keep the exact confirmation/receipt path. Only the explicit launcher
   // being disabled may park focus on the visible status.
-  function actionProgress(action,reading,initial,slow){
+  function actionProgress(action,reading,initial,slow,navigating=false){
     const active=document.activeElement,owned=active===action;
-    let follow=owned,show=owned?elementPlacement(active)?.full:true;
+    // Explicit navigation brings the destination into view even when the
+    // browser has not yet scrolled the keyboard launcher into frame.
+    let follow=owned,show=!owned||navigating||elementPlacement(active)?.full;
     const location=reading?auth:actions;
     if(message.nextElementSibling!==location)box.insertBefore(message,location);
     showProgress(message,initial,slow,{announce:false});
@@ -827,7 +833,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     visual?.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
-      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();},
+      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();return show;},
       finish(target=message){
         window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
         visual?.removeEventListener("resize",resized);visual?.removeEventListener("scroll",rawScroll);
@@ -865,6 +871,9 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(pending&&!loading&&!saving&&!stale&&!sameScope(pending))
       message.textContent="The team or target changed. Check existing permissions, then clear the retry.";
     forget.disabled=loading||saving;
+    pages.hidden=access||!studyPage&&!olderStudies;
+    latest.hidden=!studyPage;older.hidden=!olderStudies;
+    latest.disabled=older.disabled=loading||saving||!!pending;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
     // A visible field just lost its authority. Keep the existing recovery
@@ -1053,10 +1062,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(next.width>0&&next.height>0&&next.bottom<=0)
       scrollBy({top:next.top-rect.top,behavior:"instant"});
   }
-  async function read(manual=false,action=manual?refresh:null){
-    if(!here()||loading||saving)return;
-    if(manual&&dirty&&!pending&&!confirm("Discard unsaved changes and refresh?"))return;
-    const seq=++serial;
+  async function read(manual=false,action=manual?refresh:null,page=null){
+    if(!here()||loading||saving||page!==null&&pending)return;
+    if(manual&&dirty&&!pending&&!confirm(page===null?"Discard unsaved changes and refresh?":"Discard unsaved changes and change experiment page?"))return;
+    const seq=++serial,before=access?"":page??studyPage;
+    const movingPage=page!==null&&document.activeElement===action;
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
     const rememberMotion=()=>{
@@ -1133,14 +1143,28 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       position:()=>scrollY,limit:()=>Math.max(0,document.documentElement.scrollHeight-innerHeight)}):null;
     let revealReader=false;
     loading=true;
-    const progress=access&&action?actionProgress(action,true,"Loading…","Still loading access…"):null;
+    const progress=action&&(access||movingPage)?actionProgress(action,access,"Loading…",access?"Still loading access…":"Still loading experiments…",movingPage):null;
     controls();if(!progress)showProgress(message,"Loading…","Still loading experiments…");
-    let clearMessage=false;
+    let clearMessage=false,readingY;const readingAnchors=[];
     try{
-      const data=await api("learning");
+      const data=await studyRead(before);
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
-      rememberMotion();progress?.beforeApply();
+      if(!valid(data))throw Error();
+      studyPage=before;olderStudies=typeof data.older_studies==="string"?data.older_studies:"";
+      rememberMotion();
+      const revealPage=progress?.beforeApply();
+      // Once the reader moves away, keep their position through synchronous
+      // report replacement. A newly focused control owns its own placement.
+      if(movingPage&&!revealPage&&(document.activeElement===document.body||document.activeElement===message)){
+        readingY=scrollY;
+        for(const row of body.children){
+          const heading=row.tagName==="H3",marker=heading?row:reportKeys.has(row)?row.querySelector(":scope > summary"):null;
+          const place=elementPlacement(marker);
+          if(!place?.full||place.rect.top<0||place.rect.bottom>innerHeight)continue;
+          readingAnchors.push({row,heading:heading?row.textContent:null,marker,top:place.rect.top});
+        }
+      }
       // A first successful timestamp can wrap the toolbar and move the
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
@@ -1161,7 +1185,11 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       scrollGuard.abort();readerScroll?.close();nestedReader?.close();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
-        loading=false;leaveReader();controls();progress?.finish(refresh);
+        loading=false;leaveReader();controls();
+        // Page reads use the same owned status/reader handoff as access
+        // reads. A deliberate scroll or newer focus cannot reclaim it.
+        const target=movingPage?(stale?action:body.querySelector(":scope > details[data-study-id] > summary")||(!latest.hidden?latest:refresh)):refresh;
+        progress?.finish(target);
         if(reveal&&here()&&document.activeElement===refresh){
           const place=elementPlacement(refresh),r=place?.rect;
           if(r&&(!place.full||r.top<0||r.bottom>innerHeight||r.left<0||r.right>innerWidth)){
@@ -1176,6 +1204,20 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           // safe launcher when that particular status is about to disappear.
           if(document.activeElement===message)refresh.focus({preventScroll:true});
           message.textContent="";
+        }
+        if(readingY!==undefined){
+          // A stable visible section or exact report can move above/below a
+          // different page of studies. Keep its position, not the old pixels.
+          let top=readingY;
+          for(const anchor of readingAnchors){
+            let marker=anchor.marker;
+            if(anchor.heading){
+              const matches=[...body.children].filter(row=>row.tagName==="H3"&&row.textContent===anchor.heading);
+              marker=matches.length===1?matches[0]:null;
+            }else if(anchor.row.parentElement!==body)marker=null;
+            if(marker?.isConnected){top=scrollY+marker.getBoundingClientRect().top-anchor.top;break;}
+          }
+          if(scrollY!==top)scrollTo({top,behavior:"instant"});
         }
       }else progress?.finish(null);
       refresh.removeEventListener("blur",leaveReader);
@@ -1197,13 +1239,26 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const progress=actionProgress(action,false,"Saving…","Still saving…");
     controls();
     try{
-      const data=await api("learning_action",request);
+      let data=await api("learning_action",request);
       if(!valid(data))throw Error();
-      const copy=receipt(data,intent);
+      let copy=receipt(data,intent);
       if(pending!==intent)return;
       pending=null;
       if(seq!==serial)return;
       if(!here()){refreshOnReturn=true;return;}
+      // The receipt is settled already. Refresh the selected older page as
+      // a separate GET; if it fails, retain the confirmed latest snapshot.
+      if(!access&&studyPage){
+        try{
+          const current=await studyRead(studyPage);
+          if(!valid(current))throw Error();
+          copy=receipt({...current,result:data.result,request_id:data.request_id},intent);
+          data=current;
+        }catch{if(seq===serial){studyPage="";copy+=" Latest experiments shown.";}}
+        if(seq!==serial)return;
+        if(!here()){refreshOnReturn=true;return;}
+      }
+      olderStudies=typeof data.older_studies==="string"?data.older_studies:"";
       progress.beforeApply();show(data,request);
       message.textContent=copy;
     }catch(error){
@@ -1222,8 +1277,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   }
   function reset(){
     serial++;clearTimeout(timer);sharingReader?.close();sharingReader=null;
-    loading=stale=dirty=refreshOnReturn=false;team="";board=null;asOf.textContent=message.textContent="";
-    body.replaceChildren();refresh.removeAttribute("aria-describedby");
+    loading=stale=dirty=refreshOnReturn=false;team=studyPage=olderStudies="";board=null;asOf.textContent=message.textContent="";
+    pages.hidden=true;body.replaceChildren();refresh.removeAttribute("aria-describedby");
   }
   body.oninput=event=>{
     const form=event.target.closest("form");

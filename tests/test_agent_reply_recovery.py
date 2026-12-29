@@ -769,6 +769,7 @@ class SignedReply(TestCase):
         helper.remote.request.assert_not_called()
 
     def test_cold_reply_keeps_exact_skill_after_lost_ack_and_rechecks_access(self):
+        from studio import source_ref
         from studio.agent_peers import Client
         from studio.agent_release import release_key
         from tests.borrowed_fixture import setup_fixture
@@ -787,8 +788,8 @@ class SignedReply(TestCase):
         key = release_key(entry, 2)
         maker, reader, outbound, inbound, helper = self.connect(team)
         author = team.members[0]
-        goal = reader.goal(revised["name"], args="private request", tool="auto", exact=True,
-                           contacts={author: QUESTION}, recover_reply=True)
+        goal = reader.goal(revised["name"], tool="auto", exact=True, contacts={author: QUESTION},
+                           recover_reply=True, **source_ref.record("private request"))
         helper.reply("ask:" + author)
         request = reader.run(goal=goal, route=discovery.fixture.LLAMA, decide=True)
         self.assertEqual(request["state"], "queued", request)

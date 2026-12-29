@@ -524,6 +524,10 @@ class _ContextMemo(dict):
         self.records = {}
         self.checked_work = set()
 
+    def over_limit(self, *extra):
+        from . import agent_history
+        return len(self.observations.union(self.notes, self.records, *extra)) > agent_history.MAX_REFERENCES
+
 
 def record_pin(db,ident,agent=None,memo=None):
     memo={} if memo is None else memo
@@ -669,14 +673,13 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
 
 def context_evidence(db, ident, agent, *, authored=False):
     """One exact local pin and all qualified observations the caller must reauthorize."""
-    from . import agent_history
     current = _actor(db)
     if not isinstance(ident, str) or (agent.identity, agent.actor) != (current.identity, current.actor):
         return None, ()
     memo = _ContextMemo()
     pin = (work_pin(db, ident, agent, memo, authored=True) if authored
            else record_pin(db, ident, agent, memo))
-    if not pin or len(memo.observations) > agent_history.MAX_REFERENCES:
+    if not pin or memo.over_limit():
         return None, ()
     return pin, tuple(sorted(memo.observations))
 
@@ -684,6 +687,8 @@ def context_evidence(db, ident, agent, *, authored=False):
 def context_origins(db, pins):
     """Keep original, withdrawable inputs without making a chain of recent answers."""
     from . import agent_history
+    if len(pins) > agent_history.MAX_REFERENCES:
+        return None
     notes, records = {}, {}
     for ident, expected in pins.items():
         memo = _ContextMemo()
@@ -693,13 +698,13 @@ def context_origins(db, pins):
             return None
         notes.update(memo.notes)
         records.update(memo.records)
+        if memo.over_limit(notes, records):
+            return None
         for key in memo.observations:
             stamp = record_pin(db, key, memo=memo)
             if not stamp:
                 return None
             records[key] = stamp
-        if len(notes) + len(records) > agent_history.MAX_REFERENCES:
-            return None
     return {k:v for k,v in (("notes", notes), ("local_records", records)) if v}
 
 

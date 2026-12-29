@@ -457,8 +457,10 @@ def _valid(db, origins, memo=None):
     memo={} if memo is None else memo
     # Owner replies and Studio app reads need their own signed proof. A
     # qualified observation list alone cannot represent those permissions.
-    if isinstance(memo, agent_recall._ContextMemo) and any(origins.get(k) for k in ("events", "apps", "studio_reads")):
-        return False
+    if isinstance(memo, agent_recall._ContextMemo):
+        if (any(origins.get(k) for k in ("events", "apps", "studio_reads"))
+                or memo.over_limit(origins.get("local_records", {}), origins.get("notes", {}))):
+            return False
     for ident,expected in origins.get("local_records",{}).items():
         if not expected or agent_recall.record_pin(db,ident,memo=memo)!=expected:
             return False
@@ -1695,10 +1697,7 @@ def work_receipt(db, goal, step, task, request, receipt):
     # _exposure appends the recent window after the explicit cards. Keep
     # its direct pins for this receipt, and only carry its leaves forward.
     exposure = data["exposure"]
-    source = _context_sources(exposure[:-1] if recent else exposure, leaves)
-    direct = {key:pin for key,pin in recent.items() if key not in source.get("local_records", {})}
-    if direct:
-        source["recent"] = direct
+    source = _context_sources(db, exposure[:-1] if recent else exposure, recent, leaves)
     if sum(map(len, source.values())) > agent_history.MAX_REFERENCES:
         return receipt
     actor = db.execute("SELECT actor FROM person").fetchone()[0]
@@ -1729,9 +1728,12 @@ def work_context_current(db, row, memo=None):
             and _context_cards(db, memo, **source) is not None)
 
 
-def _context_sources(cards, leaves):
-    parents, notes = {}, dict(leaves.get("notes", {}))
-    observations, local_records = {}, dict(leaves.get("local_records", {}))
+def _context_sources(db, cards, recent, leaves=None):
+    """Iterative work pins direct records. Ordinary work also carries the original inputs forward."""
+    parents, notes, observations, local_records = {}, {}, {}, {}
+    if leaves:
+        notes.update(leaves.get("notes", {}))
+        local_records.update(leaves.get("local_records", {}))
     for card in cards:
         if key:=card.get("key"):
             parents[key] = digest(card["origins"])
@@ -1740,6 +1742,19 @@ def _context_sources(cards, leaves):
             observations.update(card["origins"].get("observations",{}))
             local_records.update(card["origins"].get("local_records",{}))
     source=dict(parents=parents,notes=notes)
+    for ident, pin in (recent or {}).items():
+        if ident.startswith("reflection:"):
+            # The exact projection was checked on this turn. Its text can
+            # age. Keep the same stable parent link as an explicit card.
+            key = ident.removeprefix("reflection:")
+            row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
+            if not row:
+                raise ValueError("The selected personal reflection is no longer available.")
+            parents[key] = digest(json.loads(row[0]))
+        elif leaves is None:
+            local_records[ident] = pin
+        elif ident not in local_records:
+            source.setdefault("recent", {})[ident] = pin
     if observations:
         source["observations"]=observations
     if local_records:
@@ -1757,7 +1772,7 @@ def _iteration_context_stage(db, goal, request, frame):
     row = db.execute("SELECT g.step,p.identity,p.actor FROM goals g CROSS JOIN person p WHERE g.id=?", (goal,)).fetchone()
     if request != agent_local.decision_key(row["identity"],goal,row["step"]):
         raise ValueError("The private context belongs to another decision.")
-    source=_context_sources(frame.cards, dict(local_records=frame.recent_pins or {}))
+    source=_context_sources(db, frame.cards, frame.recent_pins)
     if sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES:
         raise ValueError("Check the bounded private decision context.")
     pin=_iteration_context_pin(db,goal,row["step"],row["actor"],request,source)

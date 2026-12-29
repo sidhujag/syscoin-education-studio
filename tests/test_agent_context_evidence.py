@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_history, agent_inference, agent_memory, agent_models, agent_recall, agent_store
+from studio import agent_history, agent_inference, agent_memory, agent_messages, agent_models, agent_recall, agent_store
 from studio import agent_observation_turn as attention, agent_reflection
 from studio.agent import Agent
 from tests import test_agent_practice_history_provenance as practice
@@ -153,6 +153,48 @@ class ContextEvidence(TestCase):
         with self.agent.store() as db:
             self.assertEqual(agent_recall.context_evidence(db, goal, self.agent, authored=True), (None, ()))
 
+    def test_recent_reflection_ages_but_its_answer_still_needs_the_original_sources(self):
+        note = self.agent.remember("Approved on Friday.")
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=4)
+            source = self.save(db, "decision", dict(local_records={note:agent_recall.record_pin(db, note)}))
+            original = agent_recall.record_pin(db, source)
+        goals = [self.answer(), self.answer(decide=True)]
+        loop = self.agent.goal("Plan the next session.",
+                               loop=dict(route=practice.ROUTE, effort="low", steps=2, budget_micros=0))
+        with patch.object(agent_models, "complete", return_value=practice.response("answer", "Checked.")):
+            self.assertEqual(self.agent.run(goal=loop)["state"], "completed")
+        goals.append(loop)
+        with self.agent.store(write=True) as db:
+            def pins():
+                return [agent_recall.work_pin(db, goal, authored=True) for goal in goals]
+            before = pins()
+            self.assertTrue(all(before))
+            for stage in (1, 2):
+                agent_memory.compact(db, 1_800_000_000 + stage * agent_memory.INTERVALS[1] * agent_memory.DAY)
+                self.assertNotEqual(agent_recall.record_pin(db, source), original)
+                self.assertEqual(pins(), before)
+            db.execute("SAVEPOINT correction")
+            db.execute("UPDATE memories SET text='Moved to Tuesday.' WHERE id=?", (note,))
+            self.assertFalse(any(pins()))
+            db.execute("ROLLBACK TO correction")
+            db.execute("RELEASE correction")
+            self.assertEqual(pins(), before)
+            self.assertEqual(agent_memory.forget(db, "decision"), 1)
+            self.assertFalse(any(pins()))
+
+    def test_context_rejects_an_overfull_selection_before_reopening_it(self):
+        with self.agent.store(write=True) as db:
+            oversized = {self.received:agent_recall.record_pin(db, self.received),
+                         self.sent:agent_recall.record_pin(db, self.sent)}
+            parent = self.save(db, "summary", dict(local_records=oversized))
+            with patch.object(agent_history, "MAX_REFERENCES", 1), patch.object(
+                    agent_recall, "record_pin", side_effect=AssertionError("Overfull selection opened.")):
+                self.assertIsNone(agent_recall.context_origins(db, oversized))
+            with patch.object(agent_history, "MAX_REFERENCES", 1), patch.object(
+                    attention, "open_ids", side_effect=AssertionError("Nested selection opened.")):
+                self.assertEqual(agent_recall.context_evidence(db, parent, self.agent), (None, ()))
+
     def test_recent_work_forwards_leaves_without_chaining_every_previous_answer(self):
         with self.agent.store(write=True) as db:
             agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=8)
@@ -170,5 +212,13 @@ class ContextEvidence(TestCase):
                 self.assertEqual(sources["recent"], {previous:pin})
                 self.assertCountEqual(sources["local_records"], (self.received, self.sent))
         with self.agent.store(write=True) as db:
+            db.execute("SAVEPOINT correction")
+            agent_messages._amend_observation(db, agent_messages._scope(db), dict(
+                id=12, supersedes=10, sender="colleague", thread="group:4"))
+            self.assertIsNone(agent_recall.work_pin(db, goal, self.agent, authored=True))
+            self.assertEqual(agent_recall.context_evidence(db, goal, self.agent), (None, ()))
+            db.execute("ROLLBACK TO correction")
+            db.execute("RELEASE correction")
+            self.assertTrue(agent_recall.work_pin(db, goal, self.agent, authored=True))
             db.execute("INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)", (previous,))
             self.assertIsNone(agent_recall.work_pin(db, goal, self.agent, authored=True))

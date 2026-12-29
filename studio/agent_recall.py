@@ -342,16 +342,23 @@ def _snippet(text, terms, identifiers=(), *, direct_note=False, legacy_excerpt=F
         candidate = _excerpt(parts, terms, identifiers)
         if not excerpt or (client_terms._match_score(candidate, terms, identifiers)
                            > client_terms._match_score(excerpt, terms, identifiers)):
+            excerpt = candidate
+    # An ordinary note search can still have a complete matching sentence
+    # when its winning sentence is too large. Keep every previous readable
+    # excerpt, and do not substitute unrelated prose for an oversized fact.
+    if not excerpt and direct_note and terms and not identifiers:
+        candidate = _excerpt(parts, terms, readable=True)
+        if client_terms._match_score(candidate, terms):
             return candidate
     return excerpt
 
 
-def _excerpt(parts, terms, identifiers=()):
+def _excerpt(parts, terms, identifiers=(), *, readable=False):
     if not parts:
         return ""
     # A spelling hint must not displace readable evidence with a sentence
     # that cannot fit. Older receipts keep their original sentence choice.
-    candidates=(n for n,part in enumerate(parts) if not identifiers or len(part.encode())<=_FIELD)
+    candidates=(n for n,part in enumerate(parts) if not (identifiers or readable) or len(part.encode())<=_FIELD)
     i = max(candidates, key=lambda n: (client_terms._match_score(parts[n],terms,identifiers), n),default=None)
     if i is None:
         return ""

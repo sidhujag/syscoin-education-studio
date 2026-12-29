@@ -1109,7 +1109,10 @@ class AssignedStudio(TestCase):
     def test_withdrawn_private_result_still_blocks_assignment_before_next_inference(self):
         self._native_assignment("withdraw")
 
-    def _native_assignment(self, mode):
+    def test_accepted_team_assignment_chooses_required_signed_read_input(self):
+        self._native_assignment("retain", required=True)
+
+    def _native_assignment(self, mode, *, required=False):
         from studio import peer_participation
         from tests import test_agent_assignment as assignments, test_agent_initiative as base, test_peer_participation as peers
         from tests.peer_workspace import PeerWorkspace
@@ -1149,7 +1152,10 @@ class AssignedStudio(TestCase):
             checked.append(stamp)
             return current[0] and stamp==digest({"rows":18})
         app=app_native.App("studio.measurement","Measurement","Measure the current count.",
-            lambda ctx:[app_native.Tool("measure","Measure","Return a private count.",read,recheck=recheck)] if ctx.agent else [])
+            lambda ctx:[app_native.Tool("measure","Measure","Return a private count.",read,
+                inputs={"query":{"type":"string"}} if required else {},
+                required=("query",) if required else (),
+                recheck=recheck)] if ctx.agent else [])
         assigned.w.service.apps=assigned.w.service.swarm.org_apps=org_apps.Hub(native=(app,))
         state=[]
         body="Capability signatures reviewed." if mode=="browse" else "Measurement completed; private details retained."
@@ -1184,7 +1190,14 @@ class AssignedStudio(TestCase):
                     self.assertIn(step,names)
                     key=next(k for k,v in packet["methods"].items() if v["name"]==step)
                     state.append(step)
-                    value=dict(action=key,text="",next="keep",delivery="retain")
+                    text=""
+                    if required and step=="measure":
+                        self.assertEqual(packet["methods"][key]["selection"],"arguments")
+                        contract=packet["methods"][key]["contract"]
+                        self.assertEqual(contract["required"],["query"])
+                        self.assertIn(contract,fields["text"]["anyOf"])
+                        text={"query":"release checklist"}
+                    value=dict(action=key,text=text,next="keep",delivery="retain")
             return json.dumps(value),(30,8)
         assigned.model.side_effect=choose
         goal=assigned.start()
@@ -1220,7 +1233,7 @@ class AssignedStudio(TestCase):
         self.assertEqual(worker.inspect()["goals"][0]["state"],"held" if mode=="withdraw" else "completed")
         self.assertEqual(state,["catalog","inspect_app","inspect_operation"]
                          + ([] if mode=="browse" else ["measure"]))
-        self.assertEqual(called,[] if mode=="browse" else [{}])
+        self.assertEqual(called,[] if mode=="browse" else [{"query":"release checklist"}] if required else [{}])
         if mode!="browse":
             self.assertIn(digest({"rows":18}),checked)
         self.assertEqual(denied,[(409,reference,"apps","check_source")] if mode=="withdraw" else [])
@@ -1238,6 +1251,7 @@ class AssignedStudio(TestCase):
         with assigned.w.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_task_events WHERE step IN ('submit','update')").fetchone()[0],int(bool(shared)))
         with worker.store() as db:
+            self.assertIsNone(json.loads(db.execute("SELECT arguments FROM goals WHERE id=?",(goal,)).fetchone()[0]))
             config=json.loads(db.execute("SELECT config FROM agent_goal_loops WHERE goal=?",(goal,)).fetchone()[0])
             self.assertEqual(config["studio_actions"],["apps","channels"])
 

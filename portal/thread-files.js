@@ -103,8 +103,8 @@ export function threadFiles({root,api,name,jump}){
     tab.onclick=()=>select(key);
     tab.onkeydown=event=>{
       if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey)return;
-      const i=keys.indexOf(key);
-      const target={ArrowLeft:(i+keys.length-1)%keys.length,ArrowRight:(i+1)%keys.length,Home:0,End:keys.length-1}[event.key];
+      const i=keys.indexOf(key),step=getComputedStyle(tabs).direction==="rtl"?-1:1;
+      const target={ArrowLeft:(i-step+keys.length)%keys.length,ArrowRight:(i+step+keys.length)%keys.length,Home:0,End:keys.length-1}[event.key];
       if(!Number.isInteger(target))return;
       event.preventDefault();tabs.children[target].focus();select(keys[target]);
     };

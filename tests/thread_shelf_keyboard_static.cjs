@@ -23,22 +23,28 @@ document.addEventListener("keydown",e=>{window.lastKey={key:e.key,trusted:e.isTr
 `;
 let browser;before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});after(()=>browser?.close());
 const cases=[
- ["ArrowLeft","files","media"],["ArrowRight","files","links"],["Home","files","media"],["End","files","links"],["ArrowLeft","media","links"],["ArrowRight","links","media"],
+ ["ArrowLeft","files","media"],["ArrowRight","files","links"],["Home","files","media"],["End","files","links"],["ArrowLeft","media","links"],["ArrowRight","links","media"],["ArrowRight","media","files"],["ArrowLeft","links","files"],
  ...["Alt+ArrowLeft","Alt+ArrowRight","Control+Home","Control+End","Meta+ArrowLeft","Meta+ArrowRight","Shift+Home","Shift+End"].map(key=>[key,"files","files"])
 ];
-for(const width of [320,1180])for(const [key,initial,expected] of cases)test("Attachment tabs · native "+key+" from "+initial+" at "+width,async t=>{
+for(const width of [320,1180])for(const direction of ["ltr","rtl"])for(const [key,initial,ltrExpected] of cases)test("Attachment tabs · native "+key+" from "+initial+" at "+width+" "+direction,async t=>{
+ const keys=["media","files","links"],i=keys.indexOf(initial);
+ const expected=direction==="rtl"&&key==="ArrowLeft"?keys[(i+1)%keys.length]:
+   direction==="rtl"&&key==="ArrowRight"?keys[(i+keys.length-1)%keys.length]:ltrExpected;
  const p=await browser.newPage({viewport:{width,height:340},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
  t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
- await p.setContent('<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nmain{width:min(90vw,330px);margin:auto}.before,.after{height:450px}</style><div class="before"></div><main><div class="thread-shelf"><div class="shelf-tabs" role="tablist" aria-label="Fictional attachments"></div><div class="shelf-panel" role="tabpanel"><button type="button" id="next">Static next control</button></div></div></main><div class="after"></div></html>');
+ await p.setContent('<!doctype html><html lang="en" dir="'+direction+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'\nmain{width:min(90vw,330px);margin:auto}.before,.after{height:450px}</style><div class="before"></div><main><div class="thread-shelf"><div class="shelf-tabs" role="tablist" aria-label="Fictional attachments"></div><div class="shelf-panel" role="tabpanel"><button type="button" id="next">Static next control</button></div></div></main><div class="after"></div></html>');
  await p.evaluate(({code,initial})=>{window.initialCategory=initial;new Function(code)();window.activations=[];document.addEventListener("click",e=>{activations.push(e.type);e.preventDefault();});},{code,initial});
  const tab=p.locator('[data-category="'+initial+'"]');await tab.focus();
+ const beforeX=await tab.evaluate(el=>el.getBoundingClientRect().x);
  await p.keyboard.press(key);
  const current=await p.evaluate(()=>({key:lastKey,selected:document.querySelector('.shelf-tab[aria-selected="true"]').dataset.category,
-   active:document.activeElement.dataset.category,tabbing:[...document.querySelectorAll(".shelf-tab")].filter(e=>e.tabIndex===0).map(e=>e.dataset.category),selections:[...selections]}));
+   active:document.activeElement.dataset.category,x:document.activeElement.getBoundingClientRect().x,tabbing:[...document.querySelectorAll(".shelf-tab")].filter(e=>e.tabIndex===0).map(e=>e.dataset.category),selections:[...selections]}));
  const modified=key.includes("+");
  assert.equal(current.key.key,key.split("+").at(-1));assert.ok(current.key.trusted,JSON.stringify(current));
  assert.deepEqual([current.key.alt,current.key.ctrl,current.key.meta,current.key.shift],["Alt","Control","Meta","Shift"].map(mod=>key.startsWith(mod+"+")));
  assert.equal(current.selected,expected,JSON.stringify(current));assert.equal(current.active,expected);
+ if(initial==="files"&&key==="ArrowLeft")assert.ok(current.x<beforeX,"Left must move visually left");
+ if(initial==="files"&&key==="ArrowRight")assert.ok(current.x>beforeX,"Right must move visually right");
  assert.deepEqual(current.tabbing,[expected]);assert.deepEqual(current.selections,modified?[]:[expected]);
  assert.equal(current.key.prevented,!modified,"Only unmodified tab navigation owns the key");
  // Native sequential navigation leaves the one active tab, irrespective of

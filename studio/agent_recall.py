@@ -201,6 +201,16 @@ def observation_text(item):
     return line if line and _safe("observation",line) else ""
 
 
+def observation_search_text(item, *, line=None):
+    """Rank the existing visible source projection, including claimed attribution."""
+    body=item["body"]
+    if body.get("withheld"):
+        return ""
+    if line is None:
+        line=observation_text(item)
+    return "\n".join(filter(None,(body.get("claimed_sender"),line)))
+
+
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those

@@ -1256,11 +1256,6 @@ def _source_who(body):
     return body.get("name") or body.get("role") or body.get("sender") or "correspondent"
 
 
-def _source_search(body, line):
-    # The existing exact source supplies attribution as data, not authority.
-    return "\n".join(filter(None,(body.get("claimed_sender"),line)))
-
-
 def _observation_detail(db, origins, focus, links, terms):
     """Reopen matched exact source receipts, not new history or a provider call."""
     from . import agent_observation_turn as attention
@@ -1279,7 +1274,7 @@ def _observation_detail(db, origins, focus, links, terms):
             if (not opened or opened["body"].get("superseded")
                     or not (line:=agent_recall.observation_text(opened))):
                 continue
-            search=_source_search(opened["body"],line)
+            search=agent_recall.observation_search_text(opened,line=line)
             matched=focus.intersection(agent_recall._terms(search))
             if not (focus and (focus<=matched or len(matched)>=2)
                     or links.intersection(_labels(search))):
@@ -1318,7 +1313,7 @@ def _retained_sources(db, query, focus, links, terms, origins, count):
         if (item["id"] in seen or item["body"].get("superseded")
                 or not (line:=agent_recall.observation_text(item))):
             continue
-        search=_source_search(item["body"],line)
+        search=agent_recall.observation_search_text(item,line=line)
         matched=focus&agent_recall._terms(search)
         if not (focus and (focus<=matched or len(matched)>=2)
                 or links.intersection(_labels(search))):
@@ -1416,9 +1411,8 @@ def observation(db, page, prompt, now):
     for item in prompt.get("local_observations",()):
         if item.get("withheld") or item.get("superseded"):
             continue
-        labels.extend(item[k] for k in ("name","title","text","claimed_sender") if isinstance(item.get(k),str))
-        callback = item.get("coordination", {}).get("facts",{}).get("values",{})
-        labels.extend(v for v in callback.values() if isinstance(v,str))
+        if line:=agent_recall.observation_search_text({"body":item}):
+            labels.append(line)
     query = "\n".join(labels)
     observations = {digest(page):page}
     cards = _personal_cards(db,cfg,query,query,now,observations=observations) if query else ()

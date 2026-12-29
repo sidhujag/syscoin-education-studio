@@ -430,6 +430,64 @@ class Attention(TestCase):
         self.assertEqual(self.agent.reflections("Atlas artifact"),[])
         self.assertEqual(self.wake(),"idle")
 
+    def test_retained_native_callback_and_authored_display_share_canonical_relevance(self):
+        from studio import agent_chat as chat, agent_observation_turn as attention, agent_recall
+        receiver=chat.Client(self.agent,self.f.team.exchange)
+        responder=chat.Client(self.f.team.agent,self.f.team.exchange)
+        self.agent.memory(enabled=True)
+        self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
+            observation_sources=["studio_chat","studio_callbacks"],observation_wake=False))
+        room=receiver.create("Canonical native evidence",operation="canonical-room")["group_id"]
+        contact,=receiver.contacts(ids=["coordinator"])["items"]
+        invited=receiver.invite(receiver.get(room),contact,operation="canonical-invite")
+        offer=next(c for c in responder.invitations()["items"] if c["id"]==invited["invitation"])
+        responder.accept(offer,operation="canonical-accept")
+        card=dict(title="Build overview",text="Routine display.",
+                  data={"thermometer":{"reading":318,"unit":"kelvin"}},
+                  receiver=self.f.actor,expires=self.f.team.now+3600,
+                  actions=[dict(id="status",label="Send status",inputSchema=dict(type="object",
+                      properties={"status":dict(type="string",title="Status",maxLength=80)},
+                      required=["status"],additionalProperties=False))])
+        key=receiver.interactive(receiver.get(room),card,operation="canonical-card")["event_id"]
+        responder.respond(responder.card(key),"status",dict(status="Artifact Atlas checked"),
+                          operation="canonical-response")
+        for i in range(18):
+            self.f.dm(f"Unrelated weather bulletin {i}.")
+        while self.catch()=="more":
+            pass
+        with self.agent.store() as db:
+            callback,=attention.observations(db,self.agent,["studio_callbacks"],query="Artifact Atlas")
+            own,=attention.observations(db,self.agent,["studio_chat"],query="thermometer")
+            self.assertEqual((own["source_id"],own["body"]["direction"],own["pending"]),
+                             (key,"outgoing",False))
+            self.assertEqual(own["body"]["card_data"],card["data"])
+        self.agent.consume_observations([callback["id"]],retain=True)
+        cases=(("status",callback,"Artifact Atlas checked"),("Artifact Atlas",callback,"Artifact Atlas checked"),
+               ("thermometer",own,"318"),("kelvin",own,"318"),("318",own,"318"))
+        for i,(query,expected,value) in enumerate(cases):
+            with self.subTest(query=query):
+                with self.agent.store() as db:
+                    page,_=agent_recall.capture_page(db,self.agent,dict(query=query,cursor="",open=[]))
+                    self.assertIn(expected["id"],[row["id"] for row in page["items"]])
+                    ranked=attention.retained_observations(db,self.agent,[expected["source"]],query)
+                    self.assertIn(expected["id"],[row["id"] for row in ranked])
+                def answer(route,prompt,**kw):
+                    packet=json.loads(prompt)
+                    cards=packet["your_memory"]["reminders"]
+                    item=next(c for c in cards if c.get("source_id")==expected["id"])
+                    self.assertEqual(item["source_kind"],expected["source"])
+                    self.assertIn(value,item["thought"])
+                    self.assertNotIn("Unrelated weather",str(cards))
+                    draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
+                               feeling="",performance=None,replaces=0,parents=[],used=[])
+                    props=kw["schema"]["properties"]["reflection"]["properties"]
+                    return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(40,12)
+                self.model.side_effect=answer
+                fresh=Agent(self.agent.path)
+                goal=fresh.goal(query,text="Recall the earlier source if useful.",operation=f"canonical-query-{i}")
+                self.assertEqual(fresh.run(goal=goal,route=ROUTE)["state"],"completed")
+        self.assertEqual(self.model.call_count,5)
+
     def test_typed_callback_private_awareness_and_unauthorized_other_placement(self):
         from studio import agent_chat as chat,agent_arrival,agent_observation_turn as attention
         receiver=chat.Client(self.agent,self.f.team.exchange)

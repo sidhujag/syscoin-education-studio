@@ -10,7 +10,8 @@ from tests import test_peer_signoffs as peers
 from tests.borrowed_fixture import borrow_fixture
 from tests.test_agent_tools import copy_tool, module
 from tests.test_org_shared_skills import APPROVE, CHECK, SHARE
-from tests.test_org_skills import PUBLIC, apply
+from tests.test_org_economy import run
+from tests.test_org_skills import apply
 from tests.test_peer_records import evidence, need, recipe
 from tests.tool_signatures import sign_release
 
@@ -109,6 +110,9 @@ class TeamTools(TestCase):
         self.assertEqual(reputation(), (0,0,True,False))
         p.b.withdraw(record["id"], grant=p.gb, operation="withdraw", reason="Recheck.")
         self.assertEqual(reputation(), (0,0,True,False))
+        p.a.close(p.root, grant=p.ga, operation="archive")
+        self.assertEqual(reputation(), (0,0,True,False))
+        self.assertFalse(any(r["count"] for r in self.board()["lanes"]))
 
     def test_review_pages_do_not_turn_private_drafts_into_tasks_or_knowledge(self):
         p = self.peer
@@ -119,7 +123,9 @@ class TeamTools(TestCase):
         for index in range(16):
             record = p.a.publish(dict(p.item,title=f"Variant {index}"),grant=p.ga,operation=f"draft-{index}")
             ids.add(record["id"])
-        initial = self.board()
+        with patch.object(org_peer_methods, "status", wraps=org_peer_methods.status) as checked:
+            initial = self.board()
+        self.assertEqual(checked.call_count, len(ids))
         self.assertEqual(initial["lanes"],base["lanes"])
         page = initial["tool_reviews"]
         self.assertEqual((page["count"],len(page["items"])),(17,3))
@@ -149,7 +155,8 @@ class TeamTools(TestCase):
             self.assertIn("passed", apply(db, self.peer.line[0], self.w.now, **CHECK))
             for member in self.peer.line:
                 apply(db, member, self.w.now, **APPROVE)
-            self.assertTrue(org_skills.call(db, self.w.members[1], self.w.now, 1, 1, PUBLIC)["ok"])
+            trial = run(db, 1, self.w.members[1], now=self.w.now)
+            self.assertTrue(org_skills.trial(db, self.w.members[1], trial)["ok"])
         result = self.board()
         self.assertEqual(result["tool_reviews"]["count"], 1)
         skill, = result["approved_tools"]["items"]

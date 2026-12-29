@@ -155,12 +155,12 @@ for(const width of [320,1180])test("Find · current tools and skills retain exac
   const {panel,directory,find,pick,button,rows,calls,state,shot}=await mount(t,width);
   const peer=rows.find(row=>row.id==="tool:1");
   Object.assign(peer,{skill:true,status:"untested",state:"approved",release:"peer:1:3",checks:0,uses:0});
-  const cases=[["wasm:"+"a".repeat(32)+":3","Portable formatter",false,"Tool","2 other users"],
-    ["skill:4:3","Monthly totals",true,"Skill","2 adopters"]];
+  const cases=[["tool:2","Project formatter",false,"Tool","peer:2:3"],
+    ["tool:4","Monthly totals",true,"Skill","peer:4:3"]];
   state.knowledgeDetails={"tool:1":{published:true,status:"contested",checks:1}};
-  for(const [id,title,skill] of cases){
-    rows.push({...peer,id,reference:id,release:id,title,skill,status:"reference"});
-    state.knowledgeDetails[id]={published:true,runs:5,reusers:2};
+  for(const [id,title,skill,,release] of cases){
+    rows.push({...peer,id,reference:id,release,title,skill,status:"proven",checks:3,uses:2});
+    state.knowledgeDetails[id]={published:true,checks:5,uses:3};
   }
   await directory();await panel.getByLabel("Filter results").selectOption({label:"Tools & skills"});await find();
   const row=pick(peer.title);await row.waitFor();
@@ -170,17 +170,18 @@ for(const width of [320,1180])test("Find · current tools and skills retain exac
   await row.click();await panel.getByText("Current text for tool:1").waitFor();
   assert.match(await panel.locator(".ap-kind").innerText(),/Skill.*Disputed/);
   assert.match(await panel.innerText(),/peer:1:3 · Other operator groups: 1 checked · 0 used/);
-  for(const [id,title,,kind,users] of cases){
+  for(const [id,title,,kind,release] of cases){
     await button("Back").click();
     const current=pick(title);await current.waitFor();
     const check=async box=>{
-      assert.match(await box.locator(".ap-kind").innerText(),new RegExp(kind+" · Approved"));
-      assert.doesNotMatch(await box.innerText(),/Other operator groups|No reported checks/);
+      assert.match(await box.locator(".ap-kind").innerText(),new RegExp(kind+" · Used by another operator"));
+      assert.doesNotMatch(await box.innerText(),/No reported checks|runs|adopters|other users/);
     };
-    await check(current);assert.match(await current.innerText(),/Revision 3/);
-    assert.doesNotMatch(await current.innerText(),/runs|adopters|other users/);
+    await check(current);
+    assert.match(await current.innerText(),/Revision 3 · Approved · Other operator groups: 3 checked · 2 used/);
     await current.click();await panel.getByText("Current text for "+id).waitFor();
-    await check(panel);assert.ok((await panel.innerText()).includes(id+" · 5 runs · "+users));
+    await check(panel);
+    assert.ok((await panel.innerText()).includes(release+" · Approved · Other operator groups: 5 checked · 3 used"));
     await shot("current-"+kind);
   }
   assert.deepEqual(calls.filter(d=>d.action==="knowledge").map(d=>d.key),["tool:1",...cases.map(row=>row[0])]);

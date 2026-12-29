@@ -50116,6 +50116,30 @@ test("Agent2 current invitation reader does not reclaim · "+mode,async t=>{
  else {assert.equal(after.focused,"invite-address");assert.equal(await address.inputValue(),"other@example.invalid");}
 });
 
+for(const width of [320,360,390])test("Team Work · switching views keeps the decision and history on one row at "+width,async t=>{
+  const {p,ready,posts}=await boardDesk(t,width);
+  await p.setViewportSize({width,height:640});await ready();await pauseAfterSetup(p);
+  await p.waitForSelector('#work-count:has-text("1")',{state:"attached"});
+  const history=p.locator("#workspace-work");
+  for(const mode of ["work","people","hierarchy","work"]){
+    if(await p.locator("#team-"+mode).getAttribute("aria-pressed")!=="true")
+      await p.locator("#team-"+mode).click();
+    await p.waitForSelector('#team-'+mode+'[aria-pressed="true"]');
+    const row=await history.evaluate(el=>[...el.parentElement.querySelectorAll(".roster-mode button"),el].map(b=>{
+      const r=b.getBoundingClientRect();
+      return {id:b.id,left:r.left,top:r.top,width:r.width,height:r.height,right:r.right,
+        hit:b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+    }));
+    assert.equal(row.length,4);
+    assert.ok(row.every((r,i)=>r.hit&&r.width>=44&&r.height>=44&&Math.abs(r.top-row[0].top)<1
+      &&r.left>=0&&r.right<=width&&(!i||r.left>row[i-1].right)),JSON.stringify({mode,row}));
+    assert.equal(await p.locator("#work-count").isVisible(),mode!=="work");
+    assert.equal(await p.getByRole("button",{name:/^People · [0-9]+$/}).count(),1);
+    await captureTeam(p,"team-compact-"+mode+"-"+width);
+  }
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 // History belongs in the same first viewport as Team modes, without
 // taking space from the current decision and blocker. It is not a new tab.
 for(const [width,height] of [[320,640],[1180,820]])test("Team Work · full history is discoverable in the first viewport at "+width,async t=>{

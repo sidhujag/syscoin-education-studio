@@ -97,7 +97,11 @@
   .team-operating .roster-toolbar #workspace-work{max-width:8em}
 }
 @media(max-width:369px){
-  #directory.team-operating .roster-toolbar:has(>#workspace-work) .roster-mode{column-gap:2px}
+  /* Keep the decision count and all four destinations on one line on
+     small phones. The roster size stays in the People accessible name. */
+  #directory.team-operating .roster-toolbar:has(>#workspace-work) #team-size{
+    position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)
+  }
   .team-operating .roster-toolbar #workspace-work{padding-inline:0}
   .team-operating .roster-toolbar #workspace-work::before{display:none}
 }

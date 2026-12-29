@@ -421,3 +421,5 @@ No actor-local application, media, SDK, provider, current Storyboard,
 Team/Work, or current Community source/auth semantics changed. Current
 receipt tests run in synthetic offline Chromium; backend native
 `tests/test_project_distribution.py` remains untouched.
+
+Removed the disconnected centrally hosted Git snapshot, literal patch and archive executor (`org_patch` and its exclusively reachable `org_engineering` helpers), including tests of that private implementation. Existing pinned engineering/CI/source receipts, current signed service and agent-local resource operations remain unchanged. The external worker export never included those local Studio Git modules. The unscheduled retired `cloud_operations` rollout lane is also removed; the current daemon queue test still checks exact signed service admission and unknown receipt accounting.

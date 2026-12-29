@@ -48,7 +48,9 @@ class RetainedContext(TestCase):
         with self.agent.store() as db:
             _,allowed=calls.natural_authority(db,self.agent,accounts.MODEL)
             self.assertNotIn("personal_mail",allowed)
-            self.assertIsNone(agent_context.private_pin(db,self.agent,allowed,self.source))
+            citation=agent_context.private_pin(db,self.agent,allowed,self.source)
+            self.assertEqual([key for key,_ in citation.retained],[self.source])
+            self.assertFalse(agent_context.families({self.source:citation}))
             records,_,_=agent_reflection._recent(db,accounts.MODEL)
             self.assertIn(mail.LEARNED,str(records))
             self.assertNotIn(self.source,str(records))
@@ -74,6 +76,26 @@ class RetainedContext(TestCase):
         with self.assertRaises(ValueError):
             self.agent.mailbox.open(self.source,purpose=mail.PURPOSE)
         self.assertEqual(calls.live_context(self.grant("public")),"")
+
+    def test_exact_link_has_the_same_local_lifetime_as_the_note(self):
+        self.agent.mailbox.stop()
+        lesson,=[row for row in self.agent.reflections() if row["insight"]==mail.LEARNED]
+        ids=["reflection:"+lesson["id"],self.source]
+        offers=[]
+        for mode in ("private","meet"):
+            grant=self.grant(mode)
+            recall=grant.local_recall(json.dumps(dict(query="",cursor="",open=ids)))
+            page=grant.current_recall(recall["result"],recall["pins"],recall["shared"])
+            self.assertEqual([item["id"] for item in page["items"]],ids)
+            self.assertNotIn(mail.BODY,str(page))
+            self.assertNotIn("reply_allowed",str(page))
+            self.assertFalse(recall["shared"])
+            self.assertTrue(grant.context_access(agent_context.families(recall["pins"])))
+            offers.append((grant,recall))
+        self.agent.consume_observations([self.source],retain=False)
+        for grant,recall in offers:
+            page=grant.recall_current(recall["result"],recall["pins"],{})
+            self.assertFalse(page["items"])
 
     def test_retained_lesson_reaches_the_model_without_publication(self):
         self.agent.mailbox.stop()

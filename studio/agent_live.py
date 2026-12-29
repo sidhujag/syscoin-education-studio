@@ -487,7 +487,7 @@ class Grant:
         return self.context_access()
 
     def local_recall(self,arguments):
-        from . import agent_call_memory,agent_context,agent_observation_turn as attention,agent_recall
+        from . import agent_call_memory,agent_context,agent_recall
         from .agent_studio_turn import read_current
         if not self.current() or not read_current(self.observer_current,self.current):
             # No provider continuation after a known denied visit.
@@ -504,17 +504,12 @@ class Grant:
             except (KeyError,TypeError,ValueError,RecursionError):
                 return {"result":"Choose a bounded local query or exact source reference."}
             approved=authority[1]
-            result["items"]=[item for item in result["items"] if item.get("source") not in attention.SOURCES or item["source"] in approved]
             _,keys=_source(db,self._agent,self._cfg)
             _require(not any(key in encode(result) for key in (*keys,*((self._anam.key,) if self._anam else ()))))
-            pins={item["id"]:(agent_context.private_pin(db,self._agent,approved,item["id"])
-                  if item["source"] in agent_context.PRIVATE else agent_recall.record_pin(db,item["id"],self._agent))
+            pins={item["id"]:agent_context.private_pin(db,self._agent,approved,item["id"])
                   for item in result["items"]}
             result["items"]=[item for item in result["items"] if pins[item["id"]]]
-            shared_ids=[key for key in pins if agent_context.source(key) in agent_context.SHARED]
-            shared=agent_context.shared({k:v for k,v in pins.items() if isinstance(v,agent_context.LocalPin)})
-            if shared_ids:
-                shared.update((item["id"],item["body_stamp"]) for item in attention.open_ids(db,self._agent,shared_ids))
+            shared=agent_context.shared(pins)
         # Local metadata stays in the relay; only the selected result travels.
         return {"result":result,"pins":pins,"shared":shared}
 
@@ -560,7 +555,7 @@ class Grant:
 
     def recall_current(self,value,pins,visible,*,db=None):
         """Final local proof, optionally in the caller's coherent read snapshot."""
-        from . import agent_call_memory,agent_context,agent_observation_turn as attention,agent_recall
+        from . import agent_call_memory,agent_context
         unavailable={"error":agent_call_memory.RECALL_UNAVAILABLE}
         with (self._agent.store() if db is None else nullcontext(db)) as db:
             if not self.current(db):
@@ -569,17 +564,10 @@ class Grant:
             if not authority:
                 return unavailable
             def allowed(item):
-                ident,source=item["id"],item["source"]
-                if source in attention.SOURCES and source not in authority[1]:
-                    return False
-                if source in agent_context.SHARED and ident not in visible:
-                    return False
+                ident=item["id"]
                 pin=pins.get(ident)
-                if source in agent_context.PRIVATE:
-                    return bool(isinstance(pin,agent_context.LocalPin)
-                                and agent_context.visible(ident,pin,visible)
-                                and pin==agent_context.private_pin(db,self._agent,authority[1],ident))
-                return bool(pin and agent_recall.record_pin(db,ident,self._agent)==pin)
+                return bool(pin and agent_context.visible(ident,pin,visible)
+                            and pin==agent_context.private_pin(db,self._agent,authority[1],ident))
             return dict(value,items=[item for item in value["items"] if allowed(item)])
 
     def live_tool(self,name,call_id,arguments):

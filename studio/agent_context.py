@@ -33,10 +33,12 @@ def source(ident):
 
 
 def families(pins):
-    kinds={source(key) for key in pins}
-    for pin in pins.values():
+    kinds=set()
+    for key,pin in pins.items():
+        if not isinstance(pin,LocalPin) or source(key) in PRIVATE:
+            kinds.add(source(key))
         if isinstance(pin,LocalPin):
-            kinds.update(source(key) for key,_ in pin.parents)
+            kinds.update(source(parent) for parent,_ in pin.parents)
     return kinds
 
 
@@ -73,10 +75,9 @@ def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
         if row["body"].get("withheld") or attention.stale(row["body"]):
             return None
         proof=(row["id"],row["body_stamp"])
-        # A private conclusion can depend on an exact local receipt which
-        # still opens after its connection ends. Keep checking that receipt
-        # without treating it as an active source or a new permission.
-        if (source(ident) in PRIVATE and not row["pending"] and row["source"] not in SHARED
+        # A retained local receipt has the same lifetime whether opened by
+        # its own ID or through a conclusion. Neither opens a connection.
+        if (not row["pending"] and row["source"] not in SHARED
                 and not attention._active(db,agent,row["scope"],row["source"])):
             retained.append(proof)
         elif row["source"] in approved:

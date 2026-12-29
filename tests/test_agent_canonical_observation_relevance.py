@@ -135,6 +135,35 @@ class CanonicalRelevance(TestCase):
         self.assertEqual(self.model.call_count,6)
         self.assertEqual([req["action"] for req in self.requests],["chat","events","events"])
 
+    def test_pending_typed_field_recalls_prior_ordinary_reflection(self):
+        from studio import agent_memory, agent_local
+        # The old raw callback is discarded before learning a new ordinary
+        # lesson, so only the typed field name can reconnect these experiences.
+        self.agent.consume_observations([self.ids[1]],retain=False)
+        def seed(route,prompt,**kw):
+            props=kw["schema"]["properties"]["reflection"]["properties"]
+            draft=dict(topic="status",insight="Track status explicitly before deciding.",
+                       summary="Keep a status lesson.",importance="high",aspect="lesson",
+                       feeling="",performance=None,replaces=0,parents=[],used=[])
+            return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(30,10)
+        self.model.side_effect=seed
+        goal=self.agent.goal("status",text="Review status requirements.",operation="seed-lesson")
+        self.assertEqual(self.agent.run(goal=goal,route=ROUTE)["state"],"completed")
+        prior,=self.agent.reflections("status")
+        self.assertEqual(prior["provenance"],["work"])
+        self.rows.append(self.event(25,"coordination","card:1","colleague","Colleague",
+            "Coordination update","card response",coordination=dict(type="card.response",
+                object="card:1",revision=1,facts=dict(button="status",
+                values=dict(status="Weatherless")),expires=0)))
+        self.assertEqual(messages.catch_up(self.agent,self.send),"caught_up")
+        with self.agent.store() as db:
+            item,=attention.observations(db,self.agent,["studio_callbacks"],query="Weatherless")
+            self.assertTrue(item["pending"])
+            page=dict(source="mixed",scope=list(self.scope),items=[attention.pin_item(item)])
+            frame=agent_memory.observation(db,page,dict(local_observations=[item["body"]]),agent_local.now())
+            self.assertIn(prior["insight"],[c["view"].get("thought") for c in frame.cards])
+        self.assertEqual(self.model.call_count,1)
+
     def test_source_and_model_authority_remain_unchanged(self):
         self.agent.memory(enabled=False)
         self.assertNotIn(CALLBACK,self.ask("status"))

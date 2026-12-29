@@ -49738,3 +49738,87 @@ test("Work exact open Project brief reader · "+mode+" at "+width,async t=>{
     }
   }
 });
+
+for(const [width,height] of [[320,240],[1180,340]])for(const mode of ["new invitation","sibling claimed","unchanged"])
+test("Agent2 current invitation action passive reader · "+mode+" "+width,async t=>{
+ const sibling={...pendingEmail,ref:"a".repeat(32),masked:"n•••@e•••.invalid",created:now-1,delivery:"queued"};
+ const prior={...pendingEmail,created:now-5,delivery:"queued"};
+ const f=await emailPage(t,{width,invites:[sibling,prior]}),{p,email,posts,reads,handlers}=f;
+ await resizeViewport(p,width,height);await pauseAfterSetup(p);
+ const row=p.locator("#email-invitations article").filter({hasText:inviteRef.slice(0,8)});
+ const reissue=row.getByRole("button",{name:"Reissue",exact:true}),revoke=row.getByRole("button",{name:"Revoke",exact:true});
+ await reissue.focus();await p.keyboard.press("Tab");
+ const view=()=>revoke.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),q=elementPlacement(el),r=el.getBoundingClientRect();
+   return {active:document.activeElement===el,keyboard:el.matches(":focus-visible"),
+    full:q.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,clip:q.clip,scroll:scrollY};
+ });
+ const before=await view();assert.ok(before.active&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const old=await revoke.elementHandle(),count=reads.filter(name=>name==="assembly").length;
+ const started=Promise.withResolvers(),pending=Promise.withResolvers(),read=handlers.assembly;
+ t.after(()=>pending.resolve(f.team));
+ handlers.assembly=body=>{if(body)return read(body);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(15100);await started.promise;assert.ok(await revoke.isDisabled());
+ if(mode==="new invitation"){
+   email.invites.unshift({...pendingEmail,ref:"b".repeat(32),masked:"r•••@e•••.invalid",created:now+10,delivery:"sent"});
+ }else if(mode==="sibling claimed")Object.assign(sibling,{state:"claimed",revision:2,delivery:"sent"});
+ prior.delivery="sent";pending.resolve(f.team);await tick;
+ await row.getByText(/Invitation sent/).waitFor();
+ await p.waitForFunction(()=>{const b=[...document.querySelectorAll("#email-invitations article")].find(r=>r.textContent.includes("19876543"));return b&&!b.querySelector("button").disabled;});
+ // The source uses preventScroll when reacquiring the exact row action. Wait
+ // for real native rendering after data state settled, not an old response.
+ await p.clock.runFor(80);await p.waitForTimeout(100);
+ const after=await view();
+ console.log("INVITATION_ROW_READER",JSON.stringify({width,height,mode,before,after,oldConnected:await old.evaluate(el=>el.isConnected),reads:reads.filter(name=>name==="assembly").length-count,posts:posts.length}));
+ assert.equal(reads.filter(name=>name==="assembly").length-count,1);assert.deepEqual(posts,[]);
+ assert.ok(after.active&&after.keyboard&&after.full&&after.hit,JSON.stringify({before,after}));
+});
+
+for(const [width,height,mode] of [[1180,340,"wheel before"],[1180,340,"wheel pending"],[320,240,"newer draft"]])
+test("Agent2 current invitation reader does not reclaim · "+mode,async t=>{
+ const sibling={...pendingEmail,ref:"a".repeat(32),masked:"n•••@e•••.invalid",created:now-1,delivery:"queued"};
+ const prior={...pendingEmail,created:now-5,delivery:"queued"};
+ const f=await emailPage(t,{width,invites:[sibling,prior]}),{p,email,posts,reads,handlers}=f;
+ await resizeViewport(p,width,height);await pauseAfterSetup(p);
+ const row=p.locator("#email-invitations article").filter({hasText:inviteRef.slice(0,8)});
+ const reissue=row.getByRole("button",{name:"Reissue",exact:true}),revoke=row.getByRole("button",{name:"Revoke",exact:true}),address=p.locator("#invite-address");
+ await reissue.focus();await p.keyboard.press("Tab");
+ const view=()=>revoke.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),q=elementPlacement(el),r=el.getBoundingClientRect();
+   return {active:document.activeElement===el,full:q.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+    top:r.top,bottom:r.bottom,scroll:scrollY,focused:document.activeElement.id||document.activeElement.tagName};
+ });
+ const before=await view();assert.ok(before.active&&before.full&&before.hit,JSON.stringify(before));
+ async function wheel(){
+   const y=await p.evaluate(()=>scrollY);
+   await p.mouse.move(8,height/2);await p.mouse.wheel(0,-400);
+   await p.clock.runFor(500);
+   await p.waitForFunction(old=>scrollY===old-400,y,{timeout:3000});
+ }
+ if(mode==="wheel before"){await wheel();const s=await view();assert.ok(s.active&&!s.full);}
+ const started=Promise.withResolvers(),pending=Promise.withResolvers(),read=handlers.assembly,count=reads.filter(name=>name==="assembly").length;
+ t.after(()=>pending.resolve(f.team));handlers.assembly=body=>{if(body)return read(body);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(15100);await started.promise;assert.ok(await revoke.isDisabled());
+ if(mode==="wheel pending")await wheel();
+ else if(mode==="newer draft"){await address.click();await p.keyboard.type("other@example.invalid");}
+ const chosen=await view();
+ await p.evaluate(()=>{
+   window.agent2InvitationReveals=[];
+   const original=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){
+     window.agent2InvitationReveals.push(this.textContent);return original.apply(this,args);
+   };
+ });
+ email.invites.unshift({...pendingEmail,ref:"b".repeat(32),masked:"r•••@e•••.invalid",created:now+10,delivery:"sent"});
+ prior.delivery="sent";pending.resolve(f.team);await tick;
+ await row.getByText(/Invitation sent/).waitFor();
+ await p.waitForFunction(()=>{const b=[...document.querySelectorAll("#email-invitations article")].find(r=>r.textContent.includes("19876543"));return b&&!b.querySelector("button").disabled;});
+ await p.clock.runFor(80);await p.waitForTimeout(100);
+ const after=await view(),reveals=await p.evaluate(()=>window.agent2InvitationReveals);
+ console.log("INVITATION_ROW_OWNERSHIP",JSON.stringify({mode,before,chosen,after,reveals}));
+ assert.deepEqual(reveals,[]);assert.equal(after.scroll,chosen.scroll);assert.deepEqual(posts,[]);
+ assert.equal(reads.filter(name=>name==="assembly").length-count,1);
+ if(mode==="wheel before")assert.ok(after.active&&!after.full);
+ else if(mode==="wheel pending")assert.ok(!after.active);
+ else {assert.equal(after.focused,"invite-address");assert.equal(await address.inputValue(),"other@example.invalid");}
+});

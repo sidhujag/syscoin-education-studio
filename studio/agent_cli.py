@@ -10,6 +10,14 @@ from .agent_store import encode
 from .agent_postgres import StoreError
 
 
+def _typed_args(value):
+    from .client_json import number, unique
+    try:
+        return json.loads(value, object_pairs_hook=unique, parse_float=number, parse_constant=number)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error) or "Use exact JSON numbers.") from None
+
+
 def _parser():
     parser = argparse.ArgumentParser(prog="studio-agent", description="Run one independent agent.")
     backend = parser.add_mutually_exclusive_group(required=True)
@@ -103,7 +111,7 @@ def _parser():
     goal.add_argument("--context", choices=("private", "minimal"), default="private")
     goal.add_argument("--tool", default="", help="An active tool ID, name or auto")
     goal.add_argument("--examples", type=Path, help="Learn or reuse a private text tool from 2–5 JSON pairs")
-    goal.add_argument("--args", type=json.loads, help="Typed JSON input, defaults to model-selected text")
+    goal.add_argument("--args", type=_typed_args, help="Typed JSON input, defaults to model-selected text")
     goal.add_argument("--selection", type=json.loads, help="A JSON source reference from studio.source_ref.locate")
     goal.add_argument("--loop", type=json.loads,
                       help='Opt-in result-driven local goal: {"route": "...", "effort": "", "steps": 5, "budget_micros": 0}')
@@ -154,7 +162,7 @@ def _parser():
     replan = commands.add_parser("replan", help="Revise held work or a pending observation")
     replan.add_argument("goal")
     replan.add_argument("--tool", required=True)
-    replan.add_argument("--args", type=json.loads, help="Replace the tool input with this JSON value")
+    replan.add_argument("--args", type=_typed_args, help="Replace the tool input with this JSON value")
     replan.add_argument("--selection", type=json.loads, help="Select a passage from the original or replacement input")
     replan.add_argument("--observed", help="Tool usage reference to reconsider before answering")
     commands.add_parser("resume").add_argument("--recover", action="store_true",

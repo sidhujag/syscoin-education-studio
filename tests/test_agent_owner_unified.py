@@ -1,19 +1,50 @@
 """Signed owner conversation, private cognition independent of outward receipt."""
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
-from studio import (agent_arrival as wire, agent_arrival_mail, agent_memory, agent_messages,
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from studio.agent import Agent
+from studio import (agent_arrival as wire, agent_arrival_mail, agent_inference as ai, agent_memory, agent_messages,
                     agent_models, agent_observation_turn as attention, agent_recall, agent_store)
-from tests.test_agent_retained_memory import RetainedMemory, ROUTE
+
+ROUTE = "llama:attention"
 
 
 class OwnerUnified(TestCase):
-    event=staticmethod(RetainedMemory.event)
-    answer=RetainedMemory.answer
-    ask=RetainedMemory.ask
-
     def setUp(self):
-        RetainedMemory.setUp(self)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.agent = a = Agent.create(root/"slot", "Rae")
+        self.signer = Ed25519PrivateKey.generate()
+        self.scope = (wire._public(self.signer), "a"*32, "worker")
+        with a.store(write=True) as db:
+            wire.seed(db)
+            db.execute("""UPDATE arrival_link SET workspace=?,reference=?,origin='',id=1,
+                state='placed',member=?""", self.scope)
+            ai.grant(db,a.actor,route=ROUTE,private=True,calls=30,payer="own")
+        a.prefer(ROUTE)
+        a.memory(enabled=True,profile="I preserve source-labelled experience.")
+        self.requests=[]
+        self.turn=0
+        self.model=self.enterContext(patch.object(agent_models,"complete",side_effect=self.answer))
+        # Retain two earlier sources beyond the most recent replay page.
+        self.rows = [self.event(1,"coordination","card:101","colleague","Colleague",
+            "Coordination update","card response",coordination=dict(type="card.response",
+                object="card:101",revision=1,facts=dict(button="status",
+                values=dict(status="Artifact Atlas checked")),expires=0)),
+            self.event(2,"message","dm:worker","owner","Owner","Direct message","Juniper warehouse batches are 17.")]
+        self.rows.extend(self.event(i,"message","dm:worker","owner","Owner","Daily note",
+            f"Routine unrelated weather {i}.") for i in range(3,25))
+        self.assertEqual(agent_messages.catch_up(a,self.send),"caught_up")
+        ids=[attention.qualify(source,i,self.scope,self.rows[i-1])
+             for i,source in enumerate(("studio_callbacks","studio_chat"),1)]
+        a.consume_observations(ids,retain=True)
+        self.assertEqual([r["pending"] for r in a.open_observations(ids)["items"]],[False,False])
+        self.assertEqual(self.model.call_count,0)
+
         self.question="Review the Marigold controller calibration."
         self.lesson="Marigold controller requires the alternate calibration sequence."
         self.msg=dict(id=25,kind="message",sender="owner",subject="Calibration",
@@ -28,11 +59,50 @@ class OwnerUnified(TestCase):
         self.app_calls=[]
         self.provider_body="Source body: synthetic provider sample 735."
 
+    @staticmethod
+    def event(i,kind,thread,sender,name,title,text,**extra):
+        return dict(id=i,at=1800000000+i,kind=kind,thread=thread,sender=sender,
+                    name=name,title=title,text=text,**extra)
+
+    def answer(self, route, prompt, **kw):
+        self.assertEqual(route,ROUTE)
+        self.prompt=prompt
+        schema=kw.get("schema")
+        if not schema or "reflection" not in schema["properties"]:
+            return "I considered earlier context.",(30,10)
+        props=schema["properties"]["reflection"]["properties"]
+        draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
+                   feeling="",performance=None,replaces=0,parents=[],used=[])
+        if self.reflect:
+            draft.update(topic="Artifact Atlas",insight="Keep the Atlas artifact check in mind.",
+                         summary="A colleague reported the checked artifact.",used=[1])
+        return json.dumps(dict(text="I considered earlier context.",
+            reflection={k:v for k,v in draft.items() if k in props})),(30,10)
+
+    def ask(self,topic,*,reflect=False):
+        self.reflect=reflect
+        self.turn+=1
+        fresh=Agent(self.agent.path)
+        goal=fresh.goal(topic,text="Recall the earlier source if useful.",
+                        operation=f"recall-{self.turn}")
+        result=fresh.run(goal=goal,route=ROUTE)
+        self.assertEqual(result["state"],"completed",result)
+        return self.prompt
+
     def send(self,packet):
         req=wire._verify(packet["public_key"],b"request",packet)
         action,data=req["action"],req["data"]
-        if action=="apps":
-            self.requests.append(req)
+        self.assertEqual((req["workspace"],req["reference"]),self.scope[:2])
+        self.requests.append(req)
+        if action=="events":
+            start=(data["after"] if "after" in data else
+                   agent_messages.event_cursor(data["cursor"],*self.scope)["through"])
+            tail=[r for r in self.rows if r["id"]>start]
+            selected=tail[:data["limit"]]
+            through=selected[-1]["id"] if selected else start
+            result=dict(events=selected,cursor=agent_messages.issue_event_cursor(
+                self.signer,*self.scope[1:],start,through,selected),more=len(tail)>len(selected))
+        elif action=="apps":
             self.assertEqual(data["owner_dm"],dict(event=self.msg["id"],source=self.msg["source"]))
             if data["action"]=="call":
                 self.app_calls.append(data)
@@ -44,12 +114,7 @@ class OwnerUnified(TestCase):
                 result={"current":True}
             else:
                 self.fail(data)
-            return wire._signed(self.signer,b"reply",dict(request=agent_store.digest(packet),id=1,
-                       state="placed",member=self.scope[2],result=result))
-        if action not in ("poll","deliver"):
-            return RetainedMemory.send(self,packet)
-        self.requests.append(req)
-        if action=="poll":
+        elif action=="poll":
             if "recall" in data:
                 items=[r for key in data["recall"] for r in self.rows if r["id"]==key
                        and not (self.hide_anchor and key==self.msg["id"])]
@@ -64,6 +129,7 @@ class OwnerUnified(TestCase):
                 result=dict(enabled=True,busy=False,messages=[] if self.delivered else [self.msg],
                             private_text=[self.msg["id"]],contacts=[])
         else:
+            self.assertEqual(action,"deliver")
             self.assertEqual(data["event"],self.msg["id"])
             self.assertEqual(data["source"],self.msg["source"])
             if self.hide_anchor:

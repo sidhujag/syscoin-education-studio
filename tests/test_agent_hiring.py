@@ -540,6 +540,7 @@ class Hiring(TestCase):
                 self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0], "on")
                 return org_arrivals.exchange(db, NOW, packet, handler=org_arrival_mail.handle,
                                              deployment="test-build")
+        read.studio_origin = self.send.studio_origin
 
         self.assertEqual(wire.voice(child, read)["state"], "pending")
         self.place()
@@ -557,6 +558,7 @@ class Hiring(TestCase):
             response = read(packet)
             self.assertFalse(wire.voice(child, self.send, enabled=False)["enabled"])
             return response
+        withdraw.studio_origin = self.send.studio_origin
 
         with self.assertRaises(wire.Superseded):
             wire.voice(child, withdraw)

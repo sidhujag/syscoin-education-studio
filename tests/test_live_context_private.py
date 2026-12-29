@@ -127,7 +127,14 @@ class Context(TestCase):
             async def events():
                 yield frame(first,"more",parts[0])
                 self.assertFalse(sent)
-                if case!="before_copy":
+                if case=="amendment":
+                    new=self.f.act("message",member_id=self.f.actor,body="Open at ten.",supersedes=first)["event_id"]
+                    page=agent_messages.events(self.agent,self.f.team.exchange,after=second)
+                    with self.agent.store(write=True) as db:
+                        scope=agent_messages._scope(db)
+                        agent_messages._store_observations(db,scope,[r for r in page["events"] if r["id"]==new])
+                        self.assertEqual(agent_messages._amendment(db,scope,first)[0],new)
+                elif case!="before_copy":
                     agent_messages.catch_up(self.agent,self.f.team.exchange)
                 if case=="discard":
                     self.agent.consume_observations([ident],retain=False)
@@ -139,7 +146,7 @@ class Context(TestCase):
             self.assertEqual(ident in relay._chat_inputs,attempted)
             self.assertEqual(sent[:-1],parts[:1] if case=="between" else parts if attempted else [])
             self.assertEqual(sent[-1],cloud_live_chat._parts(other,"",owner=True)[0])
-        for case in ("before_copy","current","discard","denied","during","between"):
+        for case in ("before_copy","current","discard","denied","during","between","amendment"):
             with self.subTest(case=case):
                 asyncio.run(check(case))
 

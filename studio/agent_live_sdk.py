@@ -1306,20 +1306,25 @@ class _Relay:
 
     def _pending_chat(self,db,events):
         """Reopen exact visit inputs in the current agent placement."""
-        from . import agent_observation_turn as attention
+        from . import agent_messages, agent_observation_turn as attention
         actor=self.grant._agent
         seat=attention._source_scope(db,actor,"studio_chat")
         if not seat:
             return {}
-        keys={attention.qualify("studio_chat",event,seat,{}):event for event in events}
+        keys={attention.qualify("studio_chat",event,seat,{}):event for event in events
+              if 0<event<2**63}
+        if not keys:
+            return {}
         pins={item["source_id"]:(item["id"],item["body_stamp"])
               for item in attention.open_ids(db,actor,list(keys))
               if not item["body"].get("withheld") and not attention.stale(item["body"])}
-        # A routed message can precede its history copy. A discard leaves
-        # a record and must never fall back to the original routed text.
+        # The visit can precede its history copy. A discard leaves a row,
+        # and a correction can arrive even before that row exists.
         for ident,event in keys.items():
-            if event not in pins and not attention._row(
-                    db,actor,dict(scope=seat,source="studio_chat",source_id=event)):
+            if event in pins:
+                continue
+            record=dict(scope=seat,source="studio_chat",source_id=event)
+            if not attention._row(db,actor,record) and not agent_messages._amendment(db,seat,event):
                 pins[event]=(ident,None)
         return pins
 

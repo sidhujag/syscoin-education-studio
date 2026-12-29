@@ -473,6 +473,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
+@media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 #inbox-hint{flex:1 1 200px}
 #inbox-notify{white-space:nowrap;flex:none}

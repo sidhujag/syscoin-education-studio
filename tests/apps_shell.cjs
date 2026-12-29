@@ -3807,9 +3807,13 @@ for(const [older,change] of [
     if(change==="503")return route.fulfill({status:503,json:{error:"Unavailable"}});
     return route.fulfill({json:chat?{member:"eng",items:page,media_previews:true}:{items:change==="empty"?[]:[old],next:null}});
   });
-  const pending=p.waitForRequest(match);
-  if(chat)await p.clock.fastForward(6600);else await open();
-  const request=await pending;
+  if(!chat){
+    // Let the real Open become actionable before timing the shared read.
+    await button(row,"Open").click({trial:true});
+    assert.ok(!seen&&!requests.some(r=>r.action==="shared"));
+  }
+  const [request]=await Promise.all([p.waitForRequest(match),chat?p.clock.fastForward(6600):open()]);
+  if(!chat)assert.deepEqual(request.postDataJSON().events,[card.event]);
   if(change==="other page")history.pop();
   else if(change==="withdrawal"){card.actions=[];card.can_respond=false;}
   else{

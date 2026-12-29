@@ -52,14 +52,15 @@ def _tables(db):
           AND c.relname=ANY(%s::text[])""",(list(names),))}
 
 
-def _sources(db, tables):
+def _sources(db, tables, *, handoff=False):
     """Respect the same withdrawn task and archived brief receipts as ordinary delivery."""
     from . import org_review_links
     clauses = []
+    work = "org_milestones.work_id" if handoff else "w.id"
     if "org_review_events" in tables:
-        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_events e WHERE e.kind='work' AND e.work_id=w.id
+        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_events e WHERE e.kind='work' AND e.work_id={work}
             AND {org_review_links.unavailable(db,installed_here=True)})""")
-    if "org_project_sources" in tables:
+    if not handoff and "org_project_sources" in tables:
         # The printed milestone inherits the title as it stood at signoff.
         # Its source may be an older creation or rename, even after another rename.
         clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_project_updates u
@@ -70,20 +71,20 @@ def _sources(db, tables):
                     AND change.id>u.id AND change.id<=d.id AND change.title!=u.title)))
             AND {org_review_links.source_missing(db)})""")
     if "org_brief_links" in tables:
-        clauses.append("""NOT EXISTS(SELECT 1 FROM org_brief_links l
+        project = "" if handoff else """OR (l.family='update' AND l.ref IN (s.id,d.id))
+                OR (l.family='milestone' AND l.ref=org_milestones.id)"""
+        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_brief_links l
             JOIN org_briefs_workflow b ON b.project_id=l.project_id
-            WHERE ((l.family='work' AND l.ref=w.id)
-                   OR (l.family='update' AND l.ref IN (s.id,d.id))
-                   OR (l.family='milestone' AND l.ref=org_milestones.id))
+            WHERE ((l.family='work' AND l.ref={work}) {project})
               AND (b.phase='archived' OR b.source_id IS NOT NULL))""")
     return " AND ".join(clauses) or "TRUE"
 
 
 def current(db):
-    """SQL predicate on org_milestones. Safe on old, read-only hosted snapshots."""
-    from . import org_repairs
+    """A handoff needs its exact work source. A project award also needs its signoff."""
     tables = _tables(db)
-    other = f"org_milestones.kind NOT IN {_KINDS}"
+    other = f"""(org_milestones.kind NOT IN {_KINDS}
+        AND (org_milestones.kind!='handoff' OR {_sources(db,tables,handoff=True)}))"""
     if not {"org_project_signoffs","org_attachment_pins"} <= tables:
         return other
     return f"""({other} OR EXISTS(
@@ -97,7 +98,7 @@ def current(db):
           AND org_milestones.reference=CASE WHEN c.replaces IS NULL THEN cast(c.root AS TEXT)
               ELSE c.root||'/review/'||c.decision END
           AND NOT EXISTS(SELECT 1 FROM org_project_signoffs r WHERE r.replaces=c.milestone)
-          AND {org_repairs.supported_work(db)} AND {_sources(db,tables)}))"""
+          AND {_sources(db,tables)}))"""
 
 
 def _bind(db, milestone, now, method, through, pair=None, issue="", replaces=None):
@@ -155,7 +156,6 @@ def receipt(db, milestone, *, tables=None):
 
 def report(db):
     """Read-only audit of exact current signoffs and unsupported awards."""
-    from . import org_repairs
     tables = _tables(db)
     awards,replaced = {},{}
     if "org_advances" in tables:
@@ -225,10 +225,6 @@ def next_action(db, card, work):
     if (row["member_id"]!=lead or manager==lead or not row["latest"] or work["ok"]==0
             or work.get("media",{}).get("review")=="held"):
         return dict(stage="blocked",notice="Ask the lead for a fresh, current submission and an independent review.")
-    from . import org_repairs
-    if not db.execute(f"SELECT {org_repairs.supported_work(db)} FROM org_work w WHERE w.id=%s",
-                      (work["id"],)).fetchone()[0]:
-        return dict(stage="blocked",notice="Check the calculation in the member profile or ask for a new revision.")
     target = f"Work #{work['id']} (v{work['version']})"
     project = f"Project #{key}"
     if submit or card["status"]=="done":

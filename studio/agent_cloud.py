@@ -10,8 +10,7 @@ import os
 import re
 import sqlite3
 
-from .agent_postgres import Postgres, StoreError
-from .agent_store import identifier
+from .agent_store import Slot, StoreError, identifier
 
 
 # Bound completed mail turns, not elapsed time or attempts at an unfinished reply.
@@ -266,13 +265,13 @@ def _studio_turn(agent, cursor, transport, mail, *, area="poll", **participation
 
 
 class Fleet:
-    """Use one pool and a separate derived cipher for each of one operator's agents."""
+    """Run independent agents on one operator’s persistent disk."""
 
-    def __init__(self, pool, key):
-        self._pool, self._key = pool, key
+    def __init__(self, directory, key):
+        self.directory, self._key = directory, key
 
     def slot(self, name):
-        return Postgres(self._pool, name, self._key)
+        return Slot(self.directory, name, self._key)
 
     def tick(self, slots, *, steps=None, decide=False, studios=None, peers=None, mail=False, mail_tools=False,
              participate=0, allow_paid_participation=False, oversee_participation=False,
@@ -375,30 +374,23 @@ class Fleet:
 @contextmanager
 def deployment():
     """Read only the personal host settings. Never fall back to Studio."""
-    from . import pg_tls
-    dsn = pg_tls.settings(os.environ, personal=True)
+    from pathlib import Path
+    directory = os.environ.get("AGENT_DATA_DIR")
     try:
         key = base64.b64decode(os.environ.get("AGENT_KEY", ""), altchars=b"-_", validate=True)
     except ValueError:
         key = b""
-    if not dsn or len(key) != 32:
-        raise ValueError("Set AGENT_DATABASE_URL or AGENT_DATABASE_MTLS and a base64-encoded 32-byte AGENT_KEY.")
-    try:
-        from .pg_store import Pool
-        pool = Pool(dsn)
-    except ImportError:
-        raise StoreError("Install the cloud extra to use encrypted personal slots.") from None
-    except Exception:
-        raise StoreError("Check the personal PostgreSQL connection settings.") from None
-    try:
-        yield Fleet(pool, key)
-    finally:
-        pool.close()
+    if not directory or not Path(directory).is_absolute() or len(key) != 32:
+        raise ValueError("Set AGENT_DATA_DIR to a private absolute path and AGENT_KEY to a base64-encoded 32-byte operator key.")
+    root = Path(directory).resolve()
+    if not root.is_dir() or root.stat().st_mode & 0o077:
+        raise ValueError("Use a private agent directory accessible only to its owner.")
+    yield Fleet(root, key)
 
 
 def _sealed(agent):
-    if not isinstance(agent.path, Postgres):
-        raise ValueError("Saving credentials requires an encrypted personal slot.")
+    if not isinstance(agent.path, Slot):
+        raise ValueError("Saving credentials requires an operator-managed agent slot.")
 
 
 def _check(label, provider):
@@ -408,12 +400,16 @@ def _check(label, provider):
 
 
 def _read(db, label, provider):
+    from . import agent_store
     _check(label, provider)
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_connections'").fetchone():
         return ""
     row = db.execute("SELECT value FROM personal_connections WHERE label=? AND provider=?",
                      (label, provider)).fetchone()
-    return row[0] if row else ""
+    if not row:
+        return ""
+    purpose = agent_store.encode(["connection", label, provider, connection_generation(db, label, provider)])
+    return agent_store.unseal(db, purpose, row[0]).decode("ascii")
 
 
 def connection_generation(db,label,provider,*,renew=False,ensure=False):
@@ -441,27 +437,29 @@ def connection_generation(db,label,provider,*,renew=False,ensure=False):
 
 
 def _put(db, label, provider, value, replace):
+    from . import agent_store
     _check(label, provider)
     if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,8192}", value) or type(replace) is not bool:
         raise ValueError("Supply a valid provider credential.")
     db.execute("""CREATE TABLE IF NOT EXISTS personal_connections(
-        label TEXT PRIMARY KEY, provider TEXT NOT NULL, value TEXT NOT NULL)""")
-    saved = db.execute("SELECT provider,value FROM personal_connections WHERE label=?", (label,)).fetchone()
+        label TEXT PRIMARY KEY, provider TEXT NOT NULL, value BLOB NOT NULL)""")
+    saved = db.execute("SELECT provider FROM personal_connections WHERE label=?", (label,)).fetchone()
     if saved:
         if saved[0] != provider:
             raise ValueError("That label belongs to another provider.")
-        if compare_digest(saved[1], value):
+        if compare_digest(_read(db, label, provider), value):
             return label
         if not replace:
             raise ValueError("That label is in use. Explicitly authorize a replacement.")
-        db.execute("UPDATE personal_connections SET value=? WHERE label=?", (value, label))
         # A changed connection retires every grant bound to its old key.
         # Reinstalling those bytes later must not revive an obsolete route.
         # The calling grant_model can approve its selected route atomically.
         db.execute("DELETE FROM agent_model_grants WHERE key_env=?", ("@" + label,))
-    else:
-        db.execute("INSERT INTO personal_connections VALUES(?,?,?)", (label, provider, value))
-    connection_generation(db,label,provider,renew=True)
+    generation = connection_generation(db,label,provider,renew=True)
+    purpose = agent_store.encode(["connection", label, provider, generation])
+    sealed = agent_store.seal(db, purpose, value.encode("ascii"))
+    db.execute("""INSERT INTO personal_connections VALUES(?,?,?)
+        ON CONFLICT(label) DO UPDATE SET value=excluded.value""", (label, provider, sealed))
     return label
 
 

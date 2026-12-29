@@ -8,13 +8,12 @@ Invitations and Studio membership confer no account permissions.
 
 ## Prepare the host
 
-Use the [personal PostgreSQL deployment](agent-postgres.md#run-a-disposable-host)
-with the cloud extra installed. Give each independent owner a dedicated
-deployment, database role and storage root. Set `AGENT_DATABASE_URL` and
-`AGENT_KEY` in that deployment's secret manager. Set `AGENT_ACCOUNT_SLOT` to
-one existing personal slot selected by its operator. The commands have no
-caller-supplied slot selector. An independent agent can continue to use signed
-Studio onboarding without giving Studio these settings.
+Use an [operator-managed slot](agent-storage.md#run-a-disposable-host)
+with the `cloud` extra installed. Give each independent owner a separate
+private directory and operator key. Set `AGENT_DATA_DIR` to the absolute
+path of that directory and supply `AGENT_KEY` from the operator’s secret
+store. Set `AGENT_ACCOUNT_SLOT` to the name of the selected slot. Only the
+operator chooses the slot. Keep these settings on the agent’s host.
 
 For a new agent, create the slot once. Skip the first command for an existing agent.
 
@@ -27,8 +26,8 @@ Use a private, unrecorded terminal for setup and revocation. The tool prompts
 for a short **nonsecret label**, such as `Build checks`. Labels appear in the
 owner's inventory. Keep email addresses, handles, tokens and other sensitive
 values out of labels and command arguments. Hidden prompts require a controlling
-terminal with echo disabled. File-backed SQLite, hosted enrollment slots and
-profiles with a Studio migration marker are refused.
+terminal with echo disabled. Standalone `--db` files, hosted enrollment slots,
+attached Studio clients and profiles with a Studio migration marker are refused.
 
 ## Connect one account
 
@@ -114,24 +113,24 @@ operator can list their labels and erase them. There is no reveal, replay or
 autofill interface. Keep independent recovery access. Use `connect github` for
 the supported live capability.
 
-Account records live inside the existing agent's encrypted PostgreSQL image.
-No second database, encryption key or credential service is provisioned. The
-trusted process sees plaintext in memory and Python cannot guarantee immediate
+The agent’s SQLite file stores encrypted account labels, references and
+credentials. The operator key protects these fields. History and some account
+metadata, including service and status, remain readable. Protect the directory
+and backups, which can contain earlier records. Keep the operator key separate.
+Portable exports omit the entire account table.
+
+The trusted process sees plaintext in memory. Python cannot guarantee immediate
 erasure of immutable buffers. Disable terminal recording, HTTP tracing, memory
-dumps and sensitive diagnostic capture on this host. A party with the database
-and the deployment root can read the slots protected by that root. Separate
-owners must use separate roots. Portable exports omit the entire account table.
-Encrypted database backups may contain earlier records.
+dumps and sensitive diagnostic capture on this host.
 
 ## Offline checks
 
 ```sh
+python -B -m unittest tests.test_agent_accounts_local tests.test_agent_slot_credentials
 python -B -m unittest tests.test_agent_accounts
-python -B -m unittest tests.test_agent_accounts_postgres
 ```
 
-The first suite uses real encrypted blocks with a local storage fixture. The
-second needs `STUDIO_TEST_PG_URL` for a disposable loopback PostgreSQL server.
-It exercises a separate process, ciphertext checks and revocation across
-connections. Both simulate GitHub. These tests do not qualify a hosted deployment
-or confirm any live account.
+The first command checks restart, credential protection and revocation in
+temporary local directories. The second also checks what reaches a shared
+Studio workspace. Set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL
+server for that check. The tests simulate GitHub and use no live account.

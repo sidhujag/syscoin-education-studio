@@ -1,11 +1,10 @@
-"""Exact local threaded reply settlement, with real sealed writes and no external service."""
-from contextlib import closing
+"""Exact local threaded reply settlement, with real SQLite writes and no external service."""
+from contextlib import contextmanager
 import json
-import sqlite3
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_cloud, agent_mailbox as local, agent_observation_turn as attention, agent_postgres
+from studio import agent_cloud, agent_mailbox as local, agent_observation_turn as attention, agent_store
 from studio import client_agentmail as org_mail
 from studio.agent import Agent
 from studio.agent_store import digest
@@ -59,28 +58,28 @@ class ReplyReceipts(TestCase):
         return self.f.agent.mailbox.recover_reply(operation,candidate=candidate,confirmed=True)
 
     def evidence(self):
-        pool=self.f.f.f.personal
-        with pool.connection() as pg:
-            return (pg.execute("SELECT * FROM agent_snapshots ORDER BY slot").fetchall(),
-                    pg.execute("SELECT * FROM agent_snapshot_blocks ORDER BY slot,ordinal").fetchall())
+        return self.f.agent.path.file.read_bytes()
 
     def interrupt_compaction(self):
-        # The _Pool fixture runs real sealed image writes to SQLite block
-        # tables; the exception occurs after those writes, before commit.
+        # Interrupt the real transaction after both updates, before commit.
         cut=[]
-        save=agent_postgres.Postgres._save
-        def interrupted(path,pg,prior,image):
-            with closing(sqlite3.connect(":memory:")) as db:
-                db.deserialize(image)
-                draft=db.execute("SELECT state FROM personal_mail_replies").fetchone()
-                receipt=db.execute("SELECT state FROM personal_mail_receipts").fetchone()
-            if draft==("accepted",) and receipt==("accepted",) and not cut:
-                before=(pg.execute("SELECT * FROM agent_snapshots ORDER BY slot").fetchall(),
-                        pg.execute("SELECT * FROM agent_snapshot_blocks ORDER BY slot,ordinal").fetchall())
-                result=save(path,pg,prior,image)
-                cut.append(before)
-                raise InterruptedError("Lost compaction commit after encrypted writes.")
-            return save(path,pg,prior,image)
+        original=agent_store.database
+        target=self.f.agent.path.file
+        @contextmanager
+        def interrupted(path,**options):
+            with original(path,**options) as db:
+                target_write=(options.get("write") and isinstance(path,agent_store.Slot)
+                              and path.file==target and not cut)
+                if target_write:
+                    before=self.evidence()
+                yield db
+                if target_write:
+                    draft=db.execute("SELECT state FROM personal_mail_replies").fetchone()
+                    receipt=db.execute("SELECT state FROM personal_mail_receipts").fetchone()
+                    if draft and receipt and draft[0]==receipt[0]=="accepted":
+                        self.assertTrue(db.in_transaction)
+                        cut.append(before)
+                        raise InterruptedError("Lost compaction commit after SQLite writes.")
         return interrupted,cut
 
     def local_source_id(self,observation):
@@ -127,7 +126,7 @@ class ReplyReceipts(TestCase):
         self.assertEqual(self.rows(),(draft,receipt,source))
         f.candidate["thread_id"]="thread-1"
         crash,cut=self.interrupt_compaction()
-        with patch.object(agent_postgres.Postgres,"_save",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
+        with patch.object(agent_store,"database",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
             self.recover(original["operation"])
         self.assertEqual(len(cut),1)
         self.assertEqual(self.evidence(),cut[0])
@@ -177,7 +176,7 @@ class ReplyReceipts(TestCase):
         self.cold()
         reads=len(f.requests)
         crash,cut=self.interrupt_compaction()
-        with patch.object(agent_postgres.Postgres,"_save",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
+        with patch.object(agent_store,"database",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
             self.recover(draft["operation"],receipt["remote"])
         self.assertEqual(len(cut),1)
         self.assertEqual(self.evidence(),cut[0])
@@ -320,7 +319,7 @@ class ReplyReceipts(TestCase):
         f=self.f
         body=self.commit()
         crash,cut=self.interrupt_compaction()
-        with patch.object(agent_postgres.Postgres,"_save",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
+        with patch.object(agent_store,"database",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
             f.agent.mailbox.dispatch_reply()
         self.assertEqual(len(cut),1)
         self.assertEqual(self.evidence(),cut[0])
@@ -341,7 +340,7 @@ class ReplyReceipts(TestCase):
         f=self.f
         body=self.commit()
         crash,cut=self.interrupt_compaction()
-        with patch.object(agent_postgres.Postgres,"_save",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
+        with patch.object(agent_store,"database",crash),self.assertRaisesRegex(InterruptedError,"Lost compaction"):
             f.agent.mailbox.dispatch_reply()
         self.assertEqual(len(cut),1)
         self.cold()

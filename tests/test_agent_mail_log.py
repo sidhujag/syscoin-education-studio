@@ -77,7 +77,7 @@ class PlainMail(TestCase):
                 markers = ("Amethyst", "Hyacinth", "Violet", "Hibiscus")
                 if actor is self.a:
                     # The signed incoming and outgoing messages have exact local
-                    # observation copies in this encrypted actor's current seat.
+                    # observation copies in this actor's current seat.
                     scope=agent_messages._scope(db)
                     self.assertEqual(scope[2], self.t.member)
                     rows=list(db.execute("SELECT * FROM arrival_observations ORDER BY event"))
@@ -99,14 +99,11 @@ class PlainMail(TestCase):
                     self.assertNotIn(marker.encode(), archive.read_bytes())
             self.assertEqual(actor.inspect()["costs"], state["costs"])
             self.assertEqual(actor.inspect()["checkpoints"], [checkpoint])
-        # The storage adapter persists only encrypted blocks. The Studio's
-        # authorized shared thread is the canonical message record, not an
-        # actor-private observation/history database or hosted model turn.
-        with self.a.path._pool.connection() as pg:
-            encrypted=b"".join(bytes(r[0]) for r in pg.execute("SELECT payload FROM agent_snapshot_blocks"))
-        self.assertTrue(encrypted)
-        for marker in ("Amethyst", "Hyacinth", "Violet", "Hibiscus"):
-            self.assertNotIn(marker.encode(), encrypted)
+        # Only the local actor keeps scoped observations. The shared
+        # workspace retains its authorized thread.
+        self.assertNotEqual(self.a.path.file,clone.path)
+        for marker in markers:
+            self.assertNotIn(marker.encode(),clone.path.read_bytes())
         with self.p.db() as db:
             self.assertFalse(db.table_exists("arrival_observations"))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())

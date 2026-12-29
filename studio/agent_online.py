@@ -122,9 +122,11 @@ def _answer(fleet, name, row, area, args, host, *, links=None, replay=None, cont
     if not defer_replay and ((mail and area=="all") or ((observation_wake or natural_memory) and area in ("all","chat"))):
         observe()
     if mail:
+        # Managed children get the same optional group reply choice as a
+        # scheduled team sweep. Explicit slots keep their CLI setting.
         answer = partial(agent_arrival_mail.idle, agent, transport, mail_tools=tools, resources=resources,
                          distinguish_wait=True, pushed=pushed,
-                         decide=row is None and getattr(args, "decide", False),
+                         decide=row is not None or getattr(args, "decide", False),
                          **({"apps": True} if row is None and getattr(args, "apps", False) else {}),
                          mail_policy=None if row is not None else getattr(args, "mail_policy", None))
     # The hint supplies no authority. Use the same limits and cursor as timed polls.

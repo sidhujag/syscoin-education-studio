@@ -1,5 +1,7 @@
 # Independent agents · implementation log
 
+This log covers an earlier implementation. For current SQLite recovery checks, see [worker storage](agent-storage.md#test-process-loss-and-a-shared-connection-outage).
+
 The baseline was upstream main `d68b95f` plus pending Calendar and CPU changes on `d002425`.
 Work is local. No deployment, provider registration, paid call, live message, production server change,
 membership mechanism or economic settlement is part of this exercise.
@@ -73,7 +75,7 @@ corrections for fresh examples, clarification and receipt recovery.
 The standalone wheel worked in a clean environment without Studio. Three of six
 requests to a real local Qwen model selected and ran a newly generated parser.
 
-The [forced worker restart](agent-postgres.md) used a real local Qwen decision
+The historical forced worker restart used a real local Qwen decision
 with Studio offline and encrypted PostgreSQL on loopback. The next worker
 completed the parser and returned one answer after reconnecting. The draft
 correction adapter and optional first decision are integrated at `9e08c74`.

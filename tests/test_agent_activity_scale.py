@@ -4,11 +4,12 @@ import json
 import os
 import time
 from types import SimpleNamespace
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_activity as activity, agent_arrival as wire, agent_inference as ai, agent_models
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_peer_placement as fixture
 
 
@@ -166,9 +167,7 @@ class LocalIdleActivity(IdleChecks,TestCase):
         self.setup_worker()
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable PostgreSQL")
-class PostgresIdleActivity(IdleChecks,TestCase):
+class HostedIdleActivity(IdleChecks,TestCase):
     def setUp(self):
         from studio import agent_cloud
-        from tests.pg_fixture import pg_pool
-        self.setup_worker(agent_cloud.Fleet(self.enterContext(pg_pool()),os.urandom(32)).slot("personal"))
+        self.setup_worker(agent_cloud.Fleet(operator_directory(self),os.urandom(32)).slot("personal"))

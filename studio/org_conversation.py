@@ -57,27 +57,9 @@ _REFERENCE_FILLER = set("""reference call calls get got getting come came learn 
     right few moment moments minute minutes seconds think try actually source origin original only one
     check going go down hace unos minutos momento viene vino sacaste saber""".split())
 
-_RECENT = re.compile(
-    r"\b(?:i (?:tell|told|say|said|mention|mentioned|send|sent|wrote|write|share|shared)|"
-    r"my (?:last|latest|previous|most recent) (?:studio )?(?:direct )?(?:dm|message)|"
-    r"te (?:dije|conte|mencione|mande|envie|escribi)|mi ultimo mensaje)\b")
-
-_ASK = re.compile(
-    r"\b(?:what|which|who|where|when|why|how|remember|remind|recall|repeat|tell|give|read|"
-    r"did|do|does|can|could|would|again|source|origin|que|cual|cuando|quien|donde|"
-    r"dime|recuerd\w*|recordar|repite\w*|sabes|puedes|podrias)\b")
-
 _SHORT_UPDATE = re.compile(
     r"(?:(?:correction|actually|make that|i meant|corrijo|correccion|quise decir|en realidad) )?"
     r"(?:(?:use|it is|it s|it was|es|era|usa) )?\d{1,8}(?: instead| en su lugar)?")
-
-
-def _private_request(words):
-    # Describing the channel doesn't make the question itself confidential.
-    # The statements still pass the original whole-message privacy checks.
-    return _PRIVATE.search(re.sub(
-        r"\b(?:private (?:stand ?up|chat|(?:direct )?messages?|dms?)|"
-        r"(?:standup|chat|mensaje) privado|mensajes privados)\b", "", words))
 
 
 def reference_source(query):

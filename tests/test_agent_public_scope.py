@@ -1,11 +1,12 @@
 """Model-originated public scope inside the same goal; offline signed CAS."""
 import json
 import os
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import MagicMock, patch
 
 from studio import agent_arrival, agent_appearance, agent_image, agent_inference as ai, agent_iterative, agent_local, agent_models, agent_public_scope
 from studio.agent import Agent
+from tests.agent_fixture import operator_directory
 from tests import test_agent_owned_actions as fixture
 from tests.test_agent_image import KEY,ROUTE
 
@@ -759,8 +760,7 @@ class PublicScope(TestCase):
         self.assertEqual(self.client.status()["canonical"]["sha256"],self.canonical["sha256"])
 
 
-@skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Use isolated loopback PostgreSQL.")
-class EncryptedPublicScope(TestCase):
+class HostedPublicScope(TestCase):
     setup=PublicScope.setup
     place=PublicScope.place
     approve=PublicScope.approve
@@ -777,13 +777,12 @@ class EncryptedPublicScope(TestCase):
     test_public_scope_local_refinement_rechecks_canonical_after_provider_tls=PublicScope.test_public_scope_local_refinement_rechecks_canonical_after_provider_tls
 
     def setUp(self):
-        from tests.pg_fixture import pg_pool
         from studio.agent_cloud import Fleet
-        fleet=Fleet(self.enterContext(pg_pool()),os.urandom(32))
+        fleet=Fleet(operator_directory(self),os.urandom(32))
         create=Agent.create
         count=[]
-        def encrypted(path,name,**kw):
+        def managed_slot(path,name,**kw):
             count.append(path)
             return create(fleet.slot("public-"+str(len(count))),name,**kw)
-        with patch.object(Agent,"create",side_effect=encrypted):
+        with patch.object(Agent,"create",side_effect=managed_slot):
             PublicScope.setUp(self)

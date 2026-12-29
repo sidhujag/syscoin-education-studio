@@ -1,5 +1,5 @@
 import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination } from "./ui.js";
-import { storyboardPanel } from "./storyboard.js";
+import { storyboardPanel, storyboardSelection } from "./storyboard.js";
 import { researchEvidence } from "./research.js";
 
 const labels={
@@ -132,13 +132,17 @@ function receipt(item,memberName,measurements){
   return detail;
 }
 
-function brief(item,load,memberName,storyboard,ask,available){
+// Only open details awaiting their current storyboard read can carry a choice.
+const pendingStoryboardSelections=new WeakMap();
+function brief(item,load,memberName,storyboard,ask,available,selection){
   const detail=node("details","trace"),body=node("div");
   detail.append(node("summary","","Details · "+item.category+" #"+item.id),body);
+  if(selection&&selection.project_id===item.id&&selection.pin===item.media_revision?.[0])
+    pendingStoryboardSelections.set(detail,selection);
   let serial=0;
   detail.ontoggle=async()=>{
     const request=++serial;
-    if(!detail.open){body.replaceChildren();return;}
+    if(!detail.open){pendingStoryboardSelections.delete(detail);body.replaceChildren();return;}
     body.replaceChildren(showProgress(node("small"),"Loading…","Still loading details…"));
     try{
       const data=await load(item);
@@ -185,7 +189,7 @@ function brief(item,load,memberName,storyboard,ask,available){
             request.onclick=()=>ask(lead,"work #"+m.work_id,item.title,prompt);
             return request;
           }:null;
-          parts.push(storyboardPanel(data.work,storyboard,revise));
+          parts.push(storyboardPanel(data.work,storyboard,revise,pendingStoryboardSelections.get(detail)));
         }
         if(data.manager_id!==data.lead_id)parts.push(node("small","","Managed by "+memberName(data.manager_id)));
       }else{
@@ -195,10 +199,14 @@ function brief(item,load,memberName,storyboard,ask,available){
         section("Evidence",data.evidence);
         if(data.due_at&&data.status!=="answered")parts.push(node("small","","Due "+new Date(data.due_at*1000).toLocaleString()));
       }
+      pendingStoryboardSelections.delete(detail);
       body.replaceChildren(...(parts.length?parts:[node("p","","No further details yet.")]));
     }catch(error){
       if(!detail.isConnected)delete detail.dataset.version;
-      else if(serial===request)body.replaceChildren(node("p","",error.message||"Reopen Details to retry."));
+      else if(serial===request){
+        pendingStoryboardSelections.delete(detail);
+        body.replaceChildren(node("p","",error.message||"Reopen Details to retry."));
+      }
     }
   };
   return detail;
@@ -247,7 +255,7 @@ export function captureWorkPager(){
   };
 }
 
-function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator}){
+function initiative(item,{memberName,measurements,elapsed,review,ask,available,details,decide,storyboard,coordinator},selection){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   const clock=node("span","",elapsed(item.updated_at)),byline=node("small");
@@ -256,7 +264,7 @@ function initiative(item,{memberName,measurements,elapsed,review,ask,available,d
   card.append(node("small",item.review?"needed":"",workStatus(item)),node("strong","",item.title),byline);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(item.category==="Task")card.append(receipt(item,memberName,measurements));
-  if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available));
+  if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available,selection));
   const buttons=node("div","buttons");
   if(item.category==="Decision"){
     const since=node("span","",elapsed(item.updated_at));
@@ -347,7 +355,9 @@ export function drawWork(items,actions,previous=expandedWork()){
     items.filter(item=>item.category+"-"+item.id===readerKey).length===1;
   let anchor;
   const cards=items.map(item=>{
-    const card=initiative(item,actions),detail=card.querySelector("details"),old=previous.get(card.dataset.key);
+    const old=previous.get(item.category+"-"+item.id);
+    const choice=storyboardSelection(old)??pendingStoryboardSelections.get(old);
+    const card=initiative(item,actions,choice),detail=card.querySelector("details");
     if(detail){
       const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;

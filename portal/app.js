@@ -229,7 +229,7 @@ const chat=chatPanel({api,edits,name:memberName,apps:()=>apps,busy:()=>busy,refr
   portrait:id=>id==="owner"?state?.owner_portrait:roster.get(id)?.portrait,
   references:body=>{if(hasRail())linkReferences(body,rail.reference);},
   sharedVoice:()=>memberDetails?.sharedVoice,sharedMeet:meetAllowed,
-  openDiscussion:(root,id,info)=>tools.discussion(root,id,info),openQuote,
+  openDiscussion:(root,id,info)=>tools.discussion(root,id,info),openQuote,focusMessage,
   ready:()=>!waitingRoster,meetReference:liveVisit,removed:(event,id)=>tools.removed(event,id),
   names:()=>[...roster.values(),...(briefing?.retired||[])].map(person=>person.name)});
 const currentMember=()=>owner()&&!retired&&!thread&&roster.has(selected)?selected:null;
@@ -2753,7 +2753,12 @@ $("chat-back").onclick=()=>changePage(Math.max(1,chatPage-1));
 $("chat-more").onclick=()=>{
   if(!briefing)return;
   if($("chat-more").dataset.older==="true"){changePage(chatPage+1);return;}
+  const previous=maxChats,focused=document.activeElement===$("chat-more");
   maxChats+=12;const next=briefing;briefing=null;drawBriefing(next);
+  if(focused){
+    const first=$("conversations").children[previous];
+    first?.focus({preventScroll:true});first?.scrollIntoView({block:"nearest"});
+  }
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect(coordinatorId());$("draft").focus();};
 let calendarCopyReader;

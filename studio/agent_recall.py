@@ -499,6 +499,9 @@ class _ContextMemo(dict):
     def __init__(self):
         super().__init__()
         self.observations = set()
+        self.notes = {}
+        self.records = {}
+        self.checked_work = set()
 
 
 def record_pin(db,ident,agent=None,memo=None):
@@ -509,12 +512,23 @@ def record_pin(db,ident,agent=None,memo=None):
     memo[key]=None
     record,pin=record_evidence(db,ident,agent,memo)
     if record is not None:
-        memo[key]=pin
-        memo["local-record-source",ident]=record["source"]
         if isinstance(memo, _ContextMemo):
             from . import agent_observation_turn as attention
             if record["source"] in attention.SOURCES:
                 memo.observations.add(ident)
+            elif record["source"] in ("note", "transferred note", "practice"):
+                memo.records[ident] = pin
+            elif record["source"] == "work" and ident not in memo.checked_work:
+                # Explicit opens can reach the same private result via a
+                # reflection. Its paid-turn evidence also applies there.
+                if db.execute("""SELECT 1 FROM goals g JOIN checkpoints c ON c.goal=g.id
+                        AND c.step=g.step-1 WHERE g.id=? AND c.phase IN ('answer','decision')
+                        AND (NOT json_valid(c.receipt) OR json_extract(c.receipt,'$.memory_context') IS NOT NULL)""",
+                        (ident,)).fetchone():
+                    if ident not in _work_candidates(db, agent, ident=ident, authored=True, memo=memo):
+                        return None
+        memo[key]=pin
+        memo["local-record-source",ident]=record["source"]
     return memo[key]
 
 
@@ -525,7 +539,7 @@ def record_source(db,ident,expected,memo=None):
         return memo.get(("local-record-source",ident))
 
 
-def _work_candidates(db, agent, *, limit=None, ident=None, authored=False):
+def _work_candidates(db, agent, *, limit=None, ident=None, authored=False, memo=None):
     """Only this actor's private, unassisted work in the current placement."""
     from . import agent_memory, agent_outcomes
     if not agent_memory.settings(db):
@@ -573,7 +587,8 @@ def _work_candidates(db, agent, *, limit=None, ident=None, authored=False):
     # delivery. Seek its original model run from the bounded checkpoint
     # window. Starting at the actor's model ledger would scan every step.
     from . import agent_local, agent_models
-    rows = db.execute(f"""SELECT w.id,w.step,w.phase,r.request_id,r.route
+    rows = db.execute(f"""SELECT w.id,w.step,w.phase,r.request_id,r.route,r.digest,r.usage_ref,
+              json_extract(w.receipt,'$.memory_context') AS memory_context
         FROM (SELECT g.id,g.result,c.step,c.phase,
               CASE WHEN json_valid(c.receipt) THEN c.receipt END AS receipt {candidates}) w
         CROSS JOIN agent_model_runs r ON r.usage_ref=json_extract(w.receipt,'$.usage_ref')
@@ -587,8 +602,11 @@ def _work_candidates(db, agent, *, limit=None, ident=None, authored=False):
         request = (agent_local.decision_key(current.identity, row["id"], row["step"])
                    if row["phase"] == "decision" else agent_local._step(current.identity, row).key)
         try:
-            if request == row["request_id"] and agent_models.capabilities(row["route"])["structured"]:
+            if (request == row["request_id"] and agent_models.capabilities(row["route"])["structured"]
+                    and (row["phase"] == "iterate" or agent_memory.work_context_current(db, row, memo))):
                 keys.add(row["id"])
+                if isinstance(memo, _ContextMemo):
+                    memo.checked_work.add(row["id"])
         except ValueError:
             continue
     return keys
@@ -621,7 +639,7 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
 
 def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     """Recheck one answer under the same source rules, even outside the recent window."""
-    if not isinstance(ident, str) or ident not in _work_candidates(db, agent, ident=ident, authored=authored):
+    if not isinstance(ident, str) or ident not in _work_candidates(db, agent, ident=ident, authored=authored, memo=memo):
         return None
     memo = {} if memo is None else memo
     pin = record_pin(db, ident, agent, memo)
@@ -640,6 +658,28 @@ def context_evidence(db, ident, agent, *, authored=False):
     if not pin or len(memo.observations) > agent_history.MAX_REFERENCES:
         return None, ()
     return pin, tuple(sorted(memo.observations))
+
+
+def context_origins(db, pins):
+    """Keep original, withdrawable inputs without making a chain of recent answers."""
+    from . import agent_history
+    notes, records = {}, {}
+    for ident, expected in pins.items():
+        memo = _ContextMemo()
+        pin = (record_pin(db, ident, memo=memo) if ":" in ident
+               else work_pin(db, ident, memo=memo, authored=True))
+        if not pin or pin != expected:
+            return None
+        notes.update(memo.notes)
+        records.update(memo.records)
+        for key in memo.observations:
+            stamp = record_pin(db, key, memo=memo)
+            if not stamp:
+                return None
+            records[key] = stamp
+        if len(notes) + len(records) > agent_history.MAX_REFERENCES:
+            return None
+    return {k:v for k,v in (("notes", notes), ("local_records", records)) if v}
 
 
 def model_page(db,agent,selector):

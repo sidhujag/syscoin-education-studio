@@ -479,6 +479,8 @@ def _valid(db, origins, memo=None):
     for key, expected in origins.get("notes", {}).items():
         if digest(_seed(db, key)) != expected:
             return False
+        if isinstance(memo, agent_recall._ContextMemo):
+            memo.notes[key] = expected
     work = origins.get("work", [])
     if work and db.execute(f"""WITH wanted AS (SELECT value AS goal FROM json_each(?))
         SELECT goal FROM wanted EXCEPT SELECT goal FROM ({agent_recall._local_goals(db,within="SELECT goal FROM wanted")})
@@ -1650,14 +1652,90 @@ def opened(plan, items, check):
 
 
 
-def _iteration_context_pin(db, goal, step, actor, request, source):
+def _iteration_context_pin(db, goal, step, actor, request, source, *, task="iteration"):
     run=db.execute("""SELECT r.digest,r.usage_ref FROM agent_model_runs r
         JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref
         WHERE r.actor=? AND r.request_id=? AND r.state='completed'
-        AND s.goal=? AND s.task='iteration'""", (actor,request,goal)).fetchone()
+        AND s.goal=? AND s.task=?""", (actor,request,goal,task)).fetchone()
     if not run:
         raise ValueError("The private context requires its exact completed receipt.")
+    return _context_stamp(goal,step,request,run,source)
+
+
+def _context_stamp(goal,step,request,run,source):
     return digest([goal,step,request,run["digest"],run["usage_ref"],source])
+
+
+def _store_context(db,goal,step,request,source):
+    db.execute("""CREATE TABLE IF NOT EXISTS agent_iteration_context(
+        goal TEXT REFERENCES goals(id), step INTEGER, request TEXT NOT NULL,
+        sources TEXT NOT NULL, PRIMARY KEY(goal,step))""")
+    db.execute("INSERT INTO agent_iteration_context VALUES(?,?,?,?)",
+               (goal,step,request,encode(source)))
+
+
+def work_receipt(db, goal, step, task, request, receipt):
+    """Bind even an empty private context to a completed answer. Older receipts remain explicit history."""
+    data = pending(db, request)
+    if not data or data["scope"] != "personal" or "exposure" not in data or not context_current(db, data):
+        return receipt
+    recent = data.get("local_records", {})
+    leaves = agent_recall.context_origins(db, recent)
+    if leaves is None:
+        return receipt
+    # _exposure appends the recent window after the explicit cards. Keep
+    # its direct pins for this receipt, and only carry its leaves forward.
+    exposure = data["exposure"]
+    source = _context_sources(exposure[:-1] if recent else exposure, leaves)
+    direct = {key:pin for key,pin in recent.items() if key not in source.get("local_records", {})}
+    if direct:
+        source["recent"] = direct
+    if sum(map(len, source.values())) > agent_history.MAX_REFERENCES:
+        return receipt
+    actor = db.execute("SELECT actor FROM person").fetchone()[0]
+    pin = _iteration_context_pin(db, goal, step, actor, request, source, task=task)
+    _store_context(db, goal, step, request, source)
+    return dict(receipt, memory_context=pin)
+
+
+def work_context_current(db, row, memo=None):
+    """Reopen only the original paid turn's private inputs, never the current window."""
+    if not row["memory_context"] or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
+        return False
+    saved = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=? AND request=?",
+                       (row["id"], row["step"], row["request_id"])).fetchone()
+    if not saved:
+        return False
+    source = json.loads(saved[0])
+    if _context_stamp(row["id"], row["step"], row["request_id"], row, source) != row["memory_context"]:
+        return False
+    if source["notes"] and not source["notes"].keys() <= set(json.loads(settings(db)["core"])):
+        return False
+    # Direct results used by this paid turn remain exact, without walking
+    # every older ambient result. Their original inputs are already in source.
+    recent = source.pop("recent", {})
+    memo = agent_recall._ContextMemo() if memo is None else memo
+    return (_valid(db, dict(local_records=recent))
+            and _context_cards(db, memo, **source) is not None)
+
+
+def _context_sources(cards, leaves):
+    parents, notes = {}, dict(leaves.get("notes", {}))
+    observations, local_records = {}, dict(leaves.get("local_records", {}))
+    for card in cards:
+        if key:=card.get("key"):
+            parents[key] = digest(card["origins"])
+        else:
+            notes.update(card["origins"].get("notes",{}))
+            observations.update(card["origins"].get("observations",{}))
+            local_records.update(card["origins"].get("local_records",{}))
+    source=dict(parents=parents,notes=notes)
+    if observations:
+        source["observations"]=observations
+    if local_records:
+        source["local_records"]=local_records
+    return source
 
 
 def _iteration_context_stage(db, goal, request, frame):
@@ -1670,28 +1748,31 @@ def _iteration_context_stage(db, goal, request, frame):
     row = db.execute("SELECT g.step,p.identity,p.actor FROM goals g CROSS JOIN person p WHERE g.id=?", (goal,)).fetchone()
     if request != agent_local.decision_key(row["identity"],goal,row["step"]):
         raise ValueError("The private context belongs to another decision.")
-    parents, notes, observations, local_records = {}, {}, {}, dict(frame.recent_pins or {})
-    for card in frame.cards:
-        if key:=card.get("key"):
-            parents[key] = digest(card["origins"])
-        else:
-            notes.update(card["origins"].get("notes",{}))
-            observations.update(card["origins"].get("observations",{}))
-            local_records.update(card["origins"].get("local_records",{}))
-    db.execute("""CREATE TABLE IF NOT EXISTS agent_iteration_context(
-        goal TEXT REFERENCES goals(id), step INTEGER, request TEXT NOT NULL,
-        sources TEXT NOT NULL, PRIMARY KEY(goal,step))""")
-    source=dict(parents=parents,notes=notes)
-    if observations:
-        source["observations"]=observations
-    if local_records:
-        source["local_records"]=local_records
+    source=_context_sources(frame.cards, dict(local_records=frame.recent_pins or {}))
     if sum(map(len,source.values()))>ITERATION_CONTEXT_REFERENCES:
         raise ValueError("Check the bounded private decision context.")
     pin=_iteration_context_pin(db,goal,row["step"],row["actor"],request,source)
-    db.execute("INSERT INTO agent_iteration_context VALUES(?,?,?,?)",
-               (goal,row["step"],request,encode(source)))
+    _store_context(db,goal,row["step"],request,source)
     return pin
+
+
+def _context_cards(db, memo, parents, notes, observations=None, local_records=None):
+    cards = []
+    for key,expected in parents.items():
+        row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
+        if not row:
+            return None
+        origins=json.loads(row[0])
+        if digest(origins)!=expected or not _valid(db,origins,memo):
+            return None
+        cards.append(dict(key=key,origins=origins))
+    source={k:v for k,v in (("notes", notes), ("observations", observations),
+                             ("local_records", local_records)) if v}
+    if source:
+        if not _valid(db, source, memo):
+            return None
+        cards.append(dict(origins=source))
+    return cards
 
 
 def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False):
@@ -1710,7 +1791,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         saved = {r["step"]:json.loads(r["receipt"]).get("memory_context")
                  for r in db.execute("""SELECT step,receipt FROM checkpoints
                     WHERE goal=? AND phase='iterate' AND step<?""", (goal,end))}
-        pins,parents,notes,observations,local_records,cards = {},{},{},{},{},[]
+        pins,parents,notes,observations,local_records = {},{},{},{},{}
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
             for n,request,raw in db.execute("""SELECT step,request,sources FROM agent_iteration_context
                          WHERE goal=? AND step<? ORDER BY step""", (goal,end)):
@@ -1748,25 +1829,9 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
             # Internal erasure/eviction only: receipt-authenticated references
             # are still useful after their source becomes unavailable.
             return dict(parents=parents,local_records=local_records,observations=observations)
-        for key,expected in parents.items():
-            row=db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'", (key,)).fetchone()
-            if not row:
-                return None
-            origins=json.loads(row[0])
-            if digest(origins)!=expected or not _valid(db,origins,memo):
-                return None
-            cards.append(dict(key=key,origins=origins))
-        if not _valid(db,dict(notes=notes,observations=observations,local_records=local_records),memo):
+        cards = _context_cards(db, memo, parents, notes, observations, local_records)
+        if cards is None:
             return None
-        if notes or observations or local_records:
-            source={}
-            if notes:
-                source["notes"]=notes
-            if observations:
-                source["observations"]=observations
-            if local_records:
-                source["local_records"]=local_records
-            cards.append(dict(origins=source))
         return dict(pins={str(k):v for k,v in pins.items()},cards=cards)
     except (KeyError,IndexError,TypeError,ValueError):
         return None

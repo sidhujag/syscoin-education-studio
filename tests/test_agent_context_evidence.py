@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_history, agent_inference, agent_memory, agent_models, agent_recall, agent_store
-from studio import agent_observation_turn as attention
+from studio import agent_observation_turn as attention, agent_reflection
 from studio.agent import Agent
 from tests import test_agent_practice_history_provenance as practice
 
@@ -85,3 +85,90 @@ class ContextEvidence(TestCase):
             self.assertTrue(agent_recall.record_pin(db, indirect))
             for ident in (owner, app, indirect):
                 self.assertEqual(agent_recall.context_evidence(db, ident, self.agent), (None, ()))
+
+    def answer(self, *, decide=False):
+        from tests.test_agent_personal_reflections import lesson
+        goal = self.agent.goal("Plan a workshop.", text="Choose the next step.")
+        response = (practice.response("answer", "Ready.") if decide else
+                    (json.dumps(dict(text="Ready.", reflection=lesson("", ""))), (12, 6)))
+        with patch.object(agent_models, "complete", return_value=response) as model:
+            result = self.agent.run(goal=goal, route=practice.ROUTE, decide=decide)
+            self.assertEqual(result["state"], "completed")
+            self.assertIn("memory_context", result["receipt"])
+            self.assertNotIn(self.received, str(result))
+            self.assertEqual(Agent(self.agent.path).run(goal=goal, route=practice.ROUTE, decide=decide), result)
+            model.assert_called_once()
+        return goal
+
+    def test_regular_answer_and_decision_keep_private_sources_without_a_lesson(self):
+        note = self.agent.remember("Start with the independent review.")
+        self.agent.memory(core=[note])
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=3)
+        goals = [self.answer(), self.answer(decide=True)]
+        self.assertFalse(self.agent.reflections())
+        with self.agent.store(write=True) as db:
+            ids = tuple(sorted((self.received, self.sent)))
+            for goal in goals:
+                pin = agent_recall.record_pin(db, goal)
+                self.assertTrue(pin)
+                for authored in (False, True):
+                    self.assertEqual(agent_recall.context_evidence(db, goal, self.agent, authored=authored),
+                                     (pin, ids))
+                origins = agent_recall.context_origins(db, {goal:pin})
+                self.assertEqual(origins["notes"], {note:agent_store.digest(agent_memory._seed(db, note))})
+                self.assertCountEqual(origins["local_records"], ids)
+            self.assertEqual(len(agent_recall.recent_work(db, self.agent, authored=True)), 2)
+            db.execute("SAVEPOINT unpin")
+            agent_memory.configure(db, core=[])
+            self.assertFalse(agent_recall.recent_work(db, self.agent, authored=True))
+            db.execute("ROLLBACK TO unpin")
+            db.execute("RELEASE unpin")
+            db.execute("INSERT INTO selected VALUES('op','memory',?,0,'d','w',1,'withdrawing','',1)", (note,))
+            self.assertFalse(agent_recall.recent_work(db, self.agent, authored=True))
+            for goal in goals:
+                self.assertIsNone(agent_recall.work_pin(db, goal, self.agent, authored=True))
+                self.assertEqual(agent_recall.context_evidence(db, goal, self.agent), (None, ()))
+                self.assertIsNone(agent_recall.context_origins(db, {goal:agent_recall.record_pin(db, goal)}))
+
+    def test_regular_receipt_is_bound_and_legacy_work_stays_explicit(self):
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
+        goal = self.answer()
+        with self.agent.store(write=True) as db:
+            for statement in (
+                "UPDATE agent_iteration_context SET sources='{}' WHERE goal=?",
+                "DELETE FROM agent_iteration_context WHERE goal=?",
+                "UPDATE checkpoints SET receipt=json_remove(receipt,'$.memory_context') WHERE goal=?",
+            ):
+                with self.subTest(statement=statement):
+                    db.execute("SAVEPOINT receipt")
+                    db.execute(statement, (goal,))
+                    self.assertFalse(agent_recall.recent_work(db, self.agent, authored=True))
+                    self.assertIsNone(agent_recall.work_pin(db, goal, self.agent, authored=True))
+                    self.assertTrue(agent_recall.record_pin(db, goal))
+                    db.execute("ROLLBACK TO receipt")
+                    db.execute("RELEASE receipt")
+        self.agent.consume_observations([self.received], retain=False)
+        with self.agent.store() as db:
+            self.assertEqual(agent_recall.context_evidence(db, goal, self.agent, authored=True), (None, ()))
+
+    def test_recent_work_forwards_leaves_without_chaining_every_previous_answer(self):
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db, self.agent.actor, route=practice.ROUTE, private=True, payer="own", calls=8)
+        goal = self.answer()
+        for _ in range(5):
+            with self.agent.store() as db:
+                (item, pin), = agent_recall.recent_work(db, self.agent, limit=1, authored=True)
+                self.assertEqual(item["id"], goal)
+            previous = goal
+            with patch.object(agent_reflection, "_recent", return_value=((item,), {goal:pin}, False)):
+                goal = self.answer()
+            with self.agent.store() as db:
+                row = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?", (goal,)).fetchone()
+                sources = json.loads(row[0])
+                self.assertEqual(sources["recent"], {previous:pin})
+                self.assertCountEqual(sources["local_records"], (self.received, self.sent))
+        with self.agent.store(write=True) as db:
+            db.execute("INSERT INTO selected VALUES('op','result',?,0,'d','w',1,'withdrawing','',1)", (previous,))
+            self.assertIsNone(agent_recall.work_pin(db, goal, self.agent, authored=True))

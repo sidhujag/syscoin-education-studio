@@ -278,14 +278,16 @@ def _save(db, agent, row, choices, receipt, key, objective):
         model, effort = choices.preferences[proposal["next"]]
         ai.prefer(db, agent.actor, route=model, effort=effort, objective=objective, now=now)
         outcome["next"] = dict(route=model, effort=effort)
+    from . import agent_memory
     usage = agent_local.decision_usage(receipt)
+    if phase == "done":
+        usage = agent_memory.work_receipt(db, row["id"], step, "decision", key, usage)
     db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                (row["id"], step, "decision", encode(outcome), encode(usage), now))
     state = "help" if outcome["state"] == "queued" else outcome["state"]
     db.execute("""UPDATE goals SET phase=?,step=?,state=?,reason=?,result=? WHERE id=?""",
                (phase, step + 1, state, outcome["text"] if state == "help" else "",
                 outcome["text"] if phase == "done" else "", row["id"]))
-    from . import agent_memory
     agent_memory.commit(db, key, now, accepted=phase == "done")
     return dict(outcome, receipt=usage)
 

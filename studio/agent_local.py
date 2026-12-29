@@ -467,6 +467,9 @@ class Personal:
                 if agent_relay._present(db, "goal_plan_checks"):
                     db.execute("DELETE FROM goal_plan_checks WHERE goal=?", (self.goal,))
                 self.plan_grant = None
+            if following == "done" and row["phase"] == "answer":
+                from . import agent_memory
+                receipt = agent_memory.work_receipt(db, self.goal, row["step"], "answer", step.key, receipt)
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(receipt), now()))
             db.execute("""UPDATE goals SET step=step+1, phase=?, state=?, reason='', result=?

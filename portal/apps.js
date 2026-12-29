@@ -3452,10 +3452,25 @@ export function createApps(host){
       if(port)return watchFocusedReader(focused,{port,current:()=>focused.isConnected&&!!current()});
     },
     refreshMembers(reader){
-      const focused=document.activeElement,reveal=reader?.reveal()&&elementPlacement(focused)?.full;
+      const focused=document.activeElement,contact=frame.contains(focused)&&focused.matches(".ap-person-result>.ap-row,button[data-contact]");
+      const placement=contact&&elementPlacement(focused),reveal=reader?.reveal()&&placement?.full;
+      // The reader may have deliberately scrolled past a focused contact.
+      // A newly disambiguated name can add lines above their current result.
+      // Anchor a retained non-person result, rather than reveal the old action.
+      let marker,offset;
+      const edge=()=>body.getBoundingClientRect().top+body.clientTop;
+      if(current()?.kind==="directory"&&body.contains(focused)&&placement&&!placement.full){
+        const top=edge(),bottom=top+body.clientHeight;
+        const rows=[...body.querySelectorAll(".ap-row[data-return-key]:not(.ap-person-result>.ap-row)")];
+        marker=rows.find(row=>{const r=row.getBoundingClientRect();return r.top>=top-.5&&r.top<bottom;})||
+          rows.find(row=>{const r=row.getBoundingClientRect();return r.bottom>top&&r.top<bottom;});
+        if(marker)offset=marker.getBoundingClientRect().top-top;
+      }
       for(const input of host.root.querySelectorAll('input[role="combobox"]'))refreshMemberLookup(input);
       for(const control of host.root.querySelectorAll("button[data-contact]"))contactChecks.get(control)?.();
-      if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
+      if(marker&&body.contains(marker)&&document.activeElement===focused)
+        body.scrollTop+=marker.getBoundingClientRect().top-edge()-offset;
+      else if(reveal&&document.activeElement===focused&&!elementPlacement(focused)?.full)
         focused.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }};
 }

@@ -591,7 +591,7 @@ class Service:
                 if auth.validate(session)!=user:
                     return error(401, "Sign in to Studio.")
                 return response({**cloud_learning.view(db,int(time.time()),
-                    deployment=getattr(self.config,"deployment","")),**receipt})
+                    deployment=getattr(self.config,"deployment",""),study_before=data.get("study_before","") if op=="learning" else ""),**receipt})
         if op=="voice" and data.get("action")=="visuals":
             from . import cloud_voice
             fresh=bool(data.get("camera") or data.get("present"))
@@ -758,6 +758,7 @@ def routes(service=None):
                    {"op","member","before","root"} if op in ("conversation","channel-read") else
                    {"op","member","before"} if op=="messages" else
                    {"op","search","kind","before","item"} if op=="knowledge" else
+                   {"op","study_before"} if op=="learning" else
                    {"op","before","resource"} if op=="peers" else
                    {"op","before"} if op=="channel-list" else
                    {"op","before","search"} if op=="conversations" else
@@ -811,6 +812,8 @@ def routes(service=None):
             if not re.fullmatch("[1-9][0-9]{0,7}",query["page"]):
                 return error(400,"Choose a valid archive page.")
             data={"page":int(query["page"])}
+        elif op=="learning" and "study_before" in query:
+            data={"study_before":query["study_before"]}
         elif op == "briefing":
             data = {k:query[k] for k in ("kind","page","project_page","item") if k in query}
         elif op == "engineering":

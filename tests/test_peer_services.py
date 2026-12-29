@@ -157,6 +157,74 @@ class SignedServices(TestCase):
         self.revoke()
         self.assertNotIn("response", self.call(self.lookup))
 
+    def _worker_terminal_service(self, scenario):
+        from studio import agent_shared
+        self.prepare()
+        agent=self.w.reopen(0)
+        entry=next(e for e in agent_shared.menu(agent,self.w.transport,public=False,owner=True)
+                   if e["method"]=="check")
+        def use():
+            return agent_shared.use(self.w.reopen(0),self.w.transport,entry,self.request["purpose"],
+                self.request["arguments"],"worker-terminal",current=lambda db:True,owner=True)
+        queued=use()
+        self.assertEqual(queued["state"],"waiting")
+        key=queued["job"]
+        if scenario=="withheld":
+            self.transport.side_effect=lambda *a:(self.revoke(),self.transport.return_value)[1]
+        elif scenario=="held":
+            self.revoke()
+        elif scenario=="failed":
+            self.transport.return_value=(400,b'{"cost":7}')
+        elif scenario=="unknown":
+            self.transport.side_effect=OSError("Synthetic incomplete provider reply")
+        self.assertTrue(self.tick())
+        if scenario=="revoked":
+            self.revoke()
+        lookup=dict(self.lookup,operation="worker-terminal")
+        receipt=self.call(lookup)
+        outcome=use()
+        expected="withheld" if scenario=="revoked" else scenario
+        self.assertEqual((outcome["state"],outcome["job"],outcome["spent_micros"]),
+                         (expected,key,receipt["spent_micros"]))
+        self.assertEqual(receipt["state"],"succeeded" if scenario=="revoked" else scenario)
+        if expected=="withheld":
+            self.assertEqual(receipt["spent_micros"],25)
+            self.assertEqual(len(receipt["receipt"]),64)
+            self.assertIn("succeeded but the answer is unavailable",outcome["summary"])
+            self.assertIn("25 USD micros",outcome["summary"])
+            self.assertNotIn("response",outcome)
+            self.assertNotIn("worker-only",str(outcome))
+        elif expected=="succeeded":
+            self.assertEqual(outcome["response"],{"state":"worker-only"})
+        elif expected=="held":
+            self.assertIn("held before dispatch",outcome["owner_report"])
+            self.assertEqual(outcome["spent_micros"],0)
+        else:
+            self.assertNotIn("response",outcome)
+        self.assertEqual(use(),outcome)
+        self.assertFalse(self.tick())
+        with self.w.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_service_requests").fetchone()[0],1)
+        self.assertEqual(self.transport.call_count,0 if expected=="held" else 1)
+
+    def test_worker_reports_successful_service_receipt(self):
+        self._worker_terminal_service("succeeded")
+
+    def test_worker_reports_withheld_settled_service_receipt(self):
+        self._worker_terminal_service("withheld")
+
+    def test_worker_reports_known_service_success_after_grant_revoke(self):
+        self._worker_terminal_service("revoked")
+
+    def test_worker_reports_predispatch_held_service_receipt(self):
+        self._worker_terminal_service("held")
+
+    def test_worker_reports_failed_service_receipt(self):
+        self._worker_terminal_service("failed")
+
+    def test_worker_reports_unknown_service_receipt(self):
+        self._worker_terminal_service("unknown")
+
     def test_empty_native_service_jobs_without_grants_have_no_result(self):
         self.share()
         menu = self.menu()

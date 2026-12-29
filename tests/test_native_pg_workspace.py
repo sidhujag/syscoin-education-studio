@@ -18,7 +18,7 @@ class NativeWorkspace(TestCase):
         self.bootstrap = self.enterContext(patch.object(pg_workspace, "_bootstrap", wraps=pg_workspace._bootstrap))
 
     def workspace(self):
-        return pg_workspace.Workspace(self.pool, None)
+        return pg_workspace.Workspace(self.pool)
 
     def test_concurrent_fresh_seed_is_one_native_schema(self):
         ready = Barrier(4)

@@ -5,13 +5,16 @@ from threading import Barrier
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_knowledge as knowledge, org_store
+from studio import org_knowledge as knowledge, org_store, org_team_plan
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 
 
 class OrganizationKnowledge(TestCase):
     def setUp(self):
         self.path=self.enterContext(native_workspace(now=0))
+        with org_store.database(self.path,write=True) as db:
+            org_team_plan.replace(db,[dict(name=name,purpose="Synthetic shelf.")
+                                      for name in ("engineering","marketing","community","developers")],initial=True)
 
     def note(self,title="AuxPoW",**options):
         fields=dict(sector="engineering",member_id="",kind="note",title=title,

@@ -116,16 +116,10 @@ def _missing(row,now):
     return stamp <= now-90 or stamp>now
 
 
-def _lead(db):
-    leader=db.execute("""SELECT id FROM org_members WHERE active=1 AND sector='engineering'
-                         AND parent_id=(SELECT id FROM org_members WHERE active=1 AND rank='coordinator') ORDER BY id LIMIT 1""").fetchone()
-    return leader[0] if leader else org_roster.coordinator(db)
-
-
 def _notify(db, now, row, notice, issue):
     """Update the open incident in place. Only a new recipient needs another wake."""
     title = row["label"] + " · " + issue
-    target = _lead(db)
+    target = org_roster.coordinator(db)
     if notice:
         event = db.execute("SELECT peer_id,title FROM org_events WHERE id=%s AND kind='infrastructure'",
                            (notice,)).fetchone()
@@ -154,7 +148,7 @@ def _update(db, now, row, reading=None):
             _clear(db,notice,now)
             if notice:
                 store.event(db,now,"infrastructure","infrastructure",row["label"]+" recovered",
-                            "A fresh reading verified recovery.",peer=_lead(db))
+                            "A fresh reading verified recovery.",peer=org_roster.coordinator(db))
             since, notice = 0, 0
         elif reading and not issue:
             since = row["seen"]

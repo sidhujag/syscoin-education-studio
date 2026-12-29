@@ -5,9 +5,10 @@ import os
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
+from tests.agent_fixture import operator_directory
 from studio import agent_store
 from studio.agent import Agent
 from studio.client_terms import _terms
@@ -27,13 +28,12 @@ class NoteRecallScale(TestCase):
             matches.sort(key=lambda pair: -pair[0])
             return [item for _, item in matches[:profile.get("recall", 6)]]
 
-    def _exercise(self, postgres=False):
+    def _exercise(self, hosted=False):
         root = Path(self.enterContext(TemporaryDirectory()))
         path = root / "worker"
-        if postgres:
-            from studio.agent_postgres import Postgres
-            from tests.pg_fixture import pg_pool
-            path = Postgres(self.enterContext(pg_pool()), "worker", os.urandom(32))
+        if hosted:
+            from studio.agent_store import Slot
+            path = Slot(operator_directory(self), "worker", os.urandom(32))
         agent = Agent.create(path, "Synthetic passive recall")
         for i in range(64):
             label = ("Ceramic tile release" if i % 3 == 0 else
@@ -102,6 +102,5 @@ class NoteRecallScale(TestCase):
     def test_bounded_note_projection(self):
         self._exercise()
 
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"), "Disposable PostgreSQL")
-    def test_bounded_note_projection_postgres(self):
-        self._exercise(postgres=True)
+    def test_bounded_note_projection_hosted(self):
+        self._exercise(hosted=True)

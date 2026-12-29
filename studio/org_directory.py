@@ -140,7 +140,7 @@ def topic(context):
 
 def work(db,who,now,query="",*,recent=False):
     """Only summaries of active responsibilities and explicitly named records, never their contents."""
-    from . import org_cases, org_coding, org_delivery
+    from . import org_delivery
     if org_readers.reading(who):
         return {}
     actor=who["id"]
@@ -167,18 +167,6 @@ def work(db,who,now,query="",*,recent=False):
         result["my_work"]=[dict(r) for r in db.execute("""SELECT id,title,kind,version FROM org_work
             WHERE member_id=%s AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
             (actor,store.compact(requested))) if r["id"] not in hidden]
-    if org_coding.installed(db):
-        cases=org_cases.coding_cases(db,actor,query)
-        if recent and not cases:
-            active=db.execute("""SELECT case_id FROM org_coding WHERE (engineer_id=%s OR lead=%s)
-                AND status IN ('queued','working','testing','submitting','ready','opened','revision_requested')
-                ORDER BY id DESC LIMIT 3""",(actor,actor))
-            cases=org_cases.coding_cases(db,actor," ".join(f"Case #{r[0]}" for r in active))
-        for case in cases:
-            if case["current"]:
-                case["title"]=db.execute("SELECT title FROM org_cases WHERE id=%s",(case["case_id"],)).fetchone()[0]
-        if cases:
-            result["coding_cases"]=cases
     return result
 
 

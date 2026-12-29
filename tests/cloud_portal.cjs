@@ -34716,6 +34716,68 @@ for(const [width,height] of [[320,760],[1180,760],[320,340],[1180,340]])for(cons
  assert.deepEqual(posts,[]);if(role==="viewer")assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);
 });
 
+// Passive roster changes must retain the exact report contact and its reader.
+for(const [width,role,mode] of [[320,'owner','add'],[1180,'owner','add'],[320,'viewer','add'],[1180,'viewer','add'],[320,'owner','remove other'],[1180,'owner','reorder'],[320,'owner','remove focused'],[1180,'viewer','remove focused'],[320,'owner','newer focus'],[1180,'viewer','stable']])test(`Direct report passive focus ${width} ${role} ${mode}`,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width,role});await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);
+ const snap=handlers.snapshot(),roster=snap.members,dev=roster.find(m=>m.id==='dev-1'),extra={...dev,id:'dev-2',name:'Fictional second report'};
+ if(['remove other','reorder'].includes(mode))roster.splice(roster.indexOf(dev),0,extra);
+ handlers.snapshot=()=>snap;handlers.messages=member=>({member,items:[{id:4,member_id:member,body:'Note from '+member,created_at:now}]});
+ await open();await p.click('#team-people');await p.click('#people [data-member="eng"]');
+ if(role==='owner'){await p.waitForSelector('#messages:has-text("Note from eng")');await p.fill('#draft','Keep exact profile chat draft');await p.locator('#draft').evaluate(e=>e.setSelectionRange(1,7,'backward'));await p.click('#profile-toggle');}
+ const target=p.locator('#reports [data-report="dev-1"]');await target.waitFor();
+ // Native keyboard lands on the directly reachable report, then starts the passive refresh.
+ await target.focus();await p.keyboard.press('Shift+Tab');await p.keyboard.press('Tab');
+ const focus=()=>p.evaluate(async()=>{const e=document.activeElement,r=e.getBoundingClientRect(),{elementPlacement}=await import('/ui.js');return {id:e.id,report:e.dataset?.report||null,tag:e.tagName,full:elementPlacement(e)?.full??false,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focusVisible:e.matches(':focus-visible'),y:r.y,pane:document.getElementById('person-more').scrollTop}});
+ const before=await focus();assert.ok(before.report==='dev-1'&&before.full&&before.hit&&before.focusVisible,JSON.stringify(before));
+ const old=await target.elementHandle(),readsAt=reads.length,sync=await p.textContent('#sync');
+ if(mode==='add'||mode==='newer focus')roster.splice(roster.indexOf(dev),0,extra);
+ else if(mode==='remove other')roster.splice(roster.indexOf(extra),1);
+ else if(mode==='reorder'){roster.splice(roster.indexOf(extra),1);roster.push(extra);}
+ else if(mode==='remove focused')dev.manager_id='coordinator';
+ else if(mode==='stable')snap.members.find(m=>m.id==='coordinator').name='Updated coordinator';
+ const next=role==='owner'?p.locator('#side-close'):p.locator('#close');if(mode==='newer focus')await next.focus();
+ await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById('sync').textContent!==s,sync);
+ if(mode==='add'||mode==='newer focus')await p.locator('#reports [data-report="dev-2"]').waitFor();
+ if(mode==='remove other')await p.locator('#reports [data-report="dev-2"]').waitFor({state:'detached'});
+ if(mode==='reorder')await p.waitForFunction(()=>document.querySelector('#reports button').dataset.report==='dev-1');
+ if(mode==='remove focused')await target.waitFor({state:'detached'});
+ const after=await focus(),connected=await old.evaluate(e=>e.isConnected),delta=reads.slice(readsAt);
+ assert.deepEqual(delta,role==='owner'?['session','messages','snapshot']:['session','snapshot']);
+ assert.equal(await p.locator('#person').innerText(),'Sam');assert.deepEqual(posts,[]);
+ if(role==='owner')assert.deepEqual(await p.locator('#draft').evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),['Keep exact profile chat draft',1,7,'backward']);
+ if(mode==='newer focus')assert.equal(after.id,role==='owner'?'side-close':'close');
+ else if(mode==='remove focused'){assert.equal(after.id,'person-more');assert.ok(after.hit);await p.keyboard.press('Enter');assert.equal(await p.locator('#person').innerText(),'Sam');}
+ else {assert.ok(connected&&after.report==='dev-1'&&after.full&&after.hit&&after.focusVisible,JSON.stringify({before,after,connected}));await p.keyboard.press('Enter');await p.waitForFunction(()=>document.getElementById('person').textContent==='Alex Reed');if(role==='owner'){await p.waitForSelector('#messages:has-text("Note from dev-1")');assert.equal(await p.inputValue('#draft'),'');}else assert.ok(await p.locator('#close:focus').count());assert.deepEqual(posts,[]);}
+});
+
+for(const mode of ['wheel','wheel offscreen','held added','held removed'])test(`Current report reader ${mode}`,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width:320,wheel:mode.startsWith('wheel')});await p.setViewportSize({width:320,height:340});await pauseBeforeOpen(p,2);
+ const snap=handlers.snapshot(),roster=snap.members,dev=roster.find(m=>m.id==='dev-1'),extra={...dev,id:'dev-2',name:'Fictional second report'};
+ if(mode.startsWith('wheel'))roster.push({...dev,id:'dev-3',name:'Fictional later report'});
+ handlers.snapshot=()=>snap;handlers.messages=member=>({member,items:[{id:4,member_id:member,body:'Note from '+member,created_at:now}]});
+ await open();await p.click('#team-people');await p.click('#people [data-member="eng"]');await p.waitForSelector('#messages:has-text("Note from eng")');await p.fill('#draft','Exact reader draft');await p.locator('#draft').evaluate(e=>e.setSelectionRange(1,5,'backward'));await p.click('#profile-toggle');
+ const target=p.locator('#reports [data-report="dev-1"]'),pane=p.locator('#person-more');await target.waitFor();await target.focus();await p.keyboard.press('Shift+Tab');await p.keyboard.press('Tab');
+ if(mode.startsWith('wheel'))await target.evaluate(e=>e.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'}));
+ const geometry=()=>p.evaluate(async()=>{const e=document.querySelector('#reports [data-report="dev-1"]'),pane=document.getElementById('person-more'),{elementPlacement}=await import('/ui.js'),a=e&&elementPlacement(e);return {active:document.activeElement===e,focus:document.activeElement.id,report:document.activeElement.dataset?.report||null,full:a?.full??false,hit:e?e.contains(document.elementFromPoint(a.rect.x+a.rect.width/2,a.rect.y+a.rect.height/2)):false,y:a?.rect.y,pane:pane.scrollTop,paneBox:pane.getBoundingClientRect().toJSON()}});
+ const before=await geometry();assert.ok(before.active&&before.full&&before.hit&&before.pane>12,JSON.stringify(before));
+ const old=await target.elementHandle();let chosen=before;
+ if(mode.startsWith('wheel')){
+   await pane.evaluate(el=>{window.reportWheel=false;el.addEventListener('wheel',e=>window.reportWheel=e.isTrusted,{once:true,passive:true})});
+   const r=await pane.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,mode==='wheel'?-8:-90);await p.waitForFunction(y=>window.reportWheel&&document.getElementById('person-more').scrollTop<y,before.pane);await p.waitForTimeout(250);
+   chosen=await geometry();assert.ok(chosen.active&&chosen.pane<before.pane&&(mode==='wheel'?chosen.full&&chosen.hit:!chosen.full),JSON.stringify({before,chosen}));
+ }else await p.keyboard.down('Space');
+ await p.evaluate(()=>{window.reportReveals=0;const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches('#reports [data-report="dev-1"]'))window.reportReveals++;return native.apply(this,args)}});
+ const beforeRead=reads.length,sync=await p.textContent('#sync');if(mode==='held removed')dev.manager_id='coordinator';else roster.splice(roster.indexOf(dev),0,extra);
+ await p.clock.fastForward(5200);await p.waitForFunction(s=>document.getElementById('sync').textContent!==s,sync);
+ if(mode==='held removed')await target.waitFor({state:'detached'});else await p.locator('#reports [data-report="dev-2"]').waitFor();
+ await p.waitForTimeout(100);const after=await geometry(),reveal=await p.evaluate(()=>window.reportReveals),delta=reads.slice(beforeRead),connected=await old.evaluate(e=>e.isConnected);
+ assert.deepEqual(delta,['session','messages','snapshot']);assert.deepEqual(posts,[]);assert.deepEqual(await p.locator('#draft').evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),['Exact reader draft',1,5,'backward']);
+ if(mode.startsWith('wheel')){assert.ok(connected&&after.active);assert.equal(reveal,0);assert.equal(after.pane,chosen.pane);assert.equal(await p.locator('#person').innerText(),'Sam');}
+ else if(mode==='held added'){assert.ok(connected&&after.active&&after.full&&after.hit);await p.keyboard.up('Space');await p.waitForFunction(()=>document.getElementById('person').textContent==='Alex Reed');await p.waitForSelector('#messages:has-text("Note from dev-1")');assert.deepEqual(posts,[]);}
+ else {assert.ok(!connected&&after.focus==='person-more');await p.keyboard.up('Space');assert.equal(await p.locator('#person').innerText(),'Sam');assert.deepEqual(posts,[]);}
+});
+
+
 async function pausedPermissionFocus(t,width){
  const page=await learningPage(t,width,"settings"),{p,handlers,config,inspect}=page;
  await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep the exact permission draft");

@@ -99,12 +99,21 @@ def _public(raw):
     raise ValueError("Use a GitHub issue or pull request, a public X post or a canonical Reddit comment link.")
 
 
+def _public_host(host):
+    """Public-looking DNS hostname, without resolving or fetching the link."""
+    return (bool(re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}",host))
+            and not host.endswith((".local",".internal",".localhost")))
+
+
+def public_evidence_host(host):
+    return _public_host(host) and not host.endswith((".invalid",".test",".example"))
+
+
 def _evidence(raw):
     u = _parts(raw)
-    github = u.hostname=="github.com" and re.fullmatch(r"/[\w.-]+/[\w.-]+(?:/.*)?",u.path,re.ASCII)
-    if (not github and not re.fullmatch(r"(?:[a-z0-9-]+\.)*syscoin\.org",u.hostname)
+    if (not public_evidence_host(u.hostname)
             or u.query or any(part in (".","..") for part in u.path.split("/"))):
-        raise ValueError("Cite a public GitHub repository page or Syscoin documentation without query parameters.")
+        raise ValueError("Cite a public HTTPS reference without query parameters.")
     return u.geturl()
 
 

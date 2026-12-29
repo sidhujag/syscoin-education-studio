@@ -184,7 +184,7 @@ with deployment() as fleet:
         from tests.test_agent_cooperation import charter, advance
 
         with pg_pool(shared=True) as team:
-            app = Workspace(team, ROOT / "sources")
+            app = Workspace(team)
             charter(None, workspace=app, slots=self.fleet, create=True)
             def reopen():
                 return charter(None, workspace=app, slots=cloud.Fleet(self.pool, self.key))
@@ -202,7 +202,7 @@ with deployment() as fleet:
         from tests.test_agent_cooperation import charter, advance, OBJECTIVE, example
 
         with pg_pool(shared=True) as team:
-            app = Workspace(team, ROOT / "sources")
+            app = Workspace(team)
             terms = dict(workspace=app, slots=self.fleet, include_update=False)
             charter(None, create=True, **terms)
             advance(lambda: charter(None, **terms))

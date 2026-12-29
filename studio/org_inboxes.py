@@ -91,8 +91,7 @@ def _email_states(db, *, manager=None, actor=None):
     return db.execute("""SELECT m.id,m.sector,(a.member_id IS NOT NULL)::int AS linked,
         coalesce((a.issue!='')::int,0) AS attention,
         coalesce((e.decided_at IS NOT NULL AND e.plan=%s)::int,0) AS asked,
-        CASE WHEN a.member_id IS NOT NULL AND lower(a.handle) NOT LIKE 'syscoin-%%'
-             AND lower(a.handle) NOT LIKE 'studio-%%' THEN 'personal'
+        CASE WHEN a.member_id IS NOT NULL THEN 'personal'
              WHEN EXISTS(SELECT 1 FROM org_mail_requests r JOIN org_mail_pool p USING(provider)
                    WHERE r.member_id=m.id AND (p.enabled!=1 OR p.retry_at>0 AND r.attempt='')) THEN 'needs_manager'
              WHEN e.member_id IS NULL THEN 'unassigned'

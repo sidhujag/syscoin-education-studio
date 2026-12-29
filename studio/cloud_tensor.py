@@ -3,14 +3,6 @@ import math
 import operator
 
 
-LANGUAGE = (
-    'GPU plan = JSON array of up to 64 steps. Each step is [op,...args]. Use "$0" to reference step 0, '
-    '"$1" for step 1, and so on. Numbers are constants. Vectors use float32. '
-    'Steps: ["values", [numbers]], ["uniform",count,seed], ["normal",count,seed], ["range",count], '
-    '["add"|"sub"|"mul"|"div"|"lt"|"gt"|"pow"|"dot",a,b], ["sum"|"mean"|"min"|"max"|"std"|"sqrt"|"abs"|"log"|"exp",a], '
-    '["pack",scalar,...]. Last step must contain 1 to 64 numbers. Up to 100 million values per vector. '
-    'Example: [["normal",10000000,7],["gt","$0",1.5],["mean","$1"]]. Use public data only.'
-)
 BINARY = {"add":operator.add, "sub":operator.sub, "mul":operator.mul, "div":operator.truediv,
           "lt":operator.lt, "gt":operator.gt, "pow":operator.pow}
 REDUCE = {"sum","mean","min","max","std"}

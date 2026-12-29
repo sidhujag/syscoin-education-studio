@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_private_notes, org_private_records as private, org_store as store
+from studio import org_private_records as private, org_store as store
 from tests import test_org_private_notes as fixture
 from tests.test_org_private_notes import A, B, LABEL, LOGIN, NOW, OPAQUE, TEXT
 
@@ -22,9 +22,6 @@ class PodRecords(TestCase):
         with patch.object(self.trusted,"_open",wraps=self.trusted._open) as opened:
             self.assertEqual(self.notes.count(self.db,A),1)
             self.assertEqual(self.notes.list(self.db,A),[dict(slot="note",revision=1,label=LABEL,kind="note")])
-            self.assertTrue(self.f.snapshot())
-            self.assertEqual(self.f.lookup("@private:label:Desk account")[0],[])
-            self.assertEqual(self.f.lookup("@private:login:1")[0],[])
             self.assertFalse(any(call.args[1] in service for call in opened.call_args_list))
         self.assertEqual(self.trusted.count(self.db,A),2)
         self.assertIsNone(private.notes_for(None,A))
@@ -57,31 +54,22 @@ class PodRecords(TestCase):
         with self.assertRaises(store.Conflict):
             self.notes.put_note(self.db,A,"login",2,LABEL,TEXT)
 
-    def test_worker_lookup_and_edit_follow_one_note_across_a_credential_change(self):
-        f=self.f
+    def test_note_remains_independent_of_credential_revision(self):
         self.trusted.put_credential(self.db,A,"login",1,LABEL,LOGIN,OPAQUE)
-        f.snapshot()
-        proof=fixture.proof()
-        proof.personal_scope=(f.who,f.context)
-        proof.private_records=self.notes
-        result=org_private_notes.lookup(self.db,f.who,"@private:label:WEEKEND PLAN",proof,NOW,f.context,records=self.notes)
-        item,=result["private_notes"]
-        self.assertEqual(item,dict(slot="note",label=LABEL,revision=1,text=TEXT))
+        self.assertEqual(self.notes.read_note(self.db,A,"note",1),TEXT)
         self.trusted.put_credential(self.db,A,"login",2,"Desk",LOGIN,OPAQUE)
-        self.assertTrue(f.current(proof))
+        self.assertEqual(self.notes.read_note(self.db,A,"note",1),TEXT)
         self.notes.put_note(self.db,A,"note",1,"Straße café","Sunday.")
-        self.assertFalse(f.current(proof))
-        rows,fresh=f.lookup("@private:label:STRASSE CAFE\u0301")
-        self.assertEqual(rows,[dict(slot="note",revision=2,label="Straße café",text="Sunday.")])
+        with self.assertRaises(store.Conflict):
+            self.notes.read_note(self.db,A,"note",1)
+        self.assertEqual(self.notes.read_note(self.db,A,"note",2),"Sunday.")
         self.notes.forget(self.db,A,"note",2)
-        self.assertFalse(f.current(fresh))
         self.assertEqual(self.notes.list(self.db,A),[])
         self.assertEqual(self.trusted.count(self.db,A),1)
 
     def test_save_and_forget_preserve_revisions_and_retirement(self):
-        self.f.snapshot()
         self.notes.put_note(self.db,A,"weekday",0,"Weekday",TEXT)
-        item,=self.f.lookup("@private:label:Weekday")[0]
+        item,=[row for row in self.notes.list(self.db,A) if row["slot"]=="weekday"]
         self.f.writer.close()
         with store.database(self.f.path,write=True) as db:
             self.assertEqual(self.notes.read_note(db,A,item["slot"],1),TEXT)

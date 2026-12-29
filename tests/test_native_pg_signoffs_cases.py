@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import (org_store, org_roster, org_work, org_projects, org_signoffs,
-                    org_growth, org_cases, org_engineering, org_coding, org_weekly,
+                    org_growth, org_cases, org_engineering, org_coding,
                     org_improve, org_repairs, org_storyboard, org_voice_outcomes, pg_workspace)
 from tests.native_pg_fixture import native_workspace
 
@@ -39,7 +39,7 @@ class SignoffsCases(TestCase):
         with self.workspace.org_database() as db:
             self.assertEqual(org_signoffs.report(db)["counts"],{"supported":0,"held":2})
 
-    def test_actual_public_case_exact_source_revision_and_read_only_weekly(self):
+    def test_actual_public_case_exact_source_revision(self):
         with self.workspace.org_database(write=True) as db:
             args=dict(action="case_create",approved=True,url="https://github.com/example/repo/issues/3",
                 title="Question",lead_id="coordinator",due_at=200,call_budget=2,
@@ -57,11 +57,7 @@ class SignoffsCases(TestCase):
                 org_cases.act(db,107,change)
             self.assertEqual(org_cases.board(db,107)["cases"][0]["status"],"drafted")
             # No public platform call or actual send; only exact owner metadata.
-            report=org_weekly._support(db,1,108)
-            self.assertEqual(report["unanswered"],1)
-            self.assertEqual(report["responses"],0)
         with self.workspace.org_database() as db:
-            self.assertEqual(org_weekly._support(db,1,108)["unanswered"],1)
             self.assertEqual(db.execute("SELECT count(*) FROM org_case_sources").fetchone()[0],1)
 
     def test_anonymous_voice_count_replay_and_no_content(self):

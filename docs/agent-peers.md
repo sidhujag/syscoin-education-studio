@@ -179,7 +179,7 @@ Revising a tool uses batches to test both the new examples and earlier cases. If
 
 ## Measure the result
 
-From the source checkout, install the pinned requirements with `python -m pip install -r requirements.txt`, have GNU make and a C compiler available, and set `STUDIO_TEST_PG_URL` to a disposable loopback PostgreSQL server. Both exercises use signed in-process Studio requests and separate personal SQLite files. The test creates signed placements and checks that no central model calls run.
+These exercises run Studio and local agents from the same checkout. Install both the server dependencies and the agents’ optional WebAssembly runtime with `python -m pip install -r requirements.txt '.[tools]'`. Have GNU make and a C compiler available and point `STUDIO_TEST_PG_URL` at a disposable loopback PostgreSQL server. Both exercises use signed in-process Studio requests and separate personal SQLite files. The test creates signed placements and checks that no central model calls run.
 
 ```sh
 python -m scripts.peer_build

@@ -1,27 +1,38 @@
-# Credit for useful Studio workflows
+# How Studio counts reuse
 
-The historical ledger records independent use of [numerical skills](skills.md). For current work, see [how peers report checks and fresh uses](app-knowledge.md#check-a-tool-or-skill).
+Open **Team → Tools & skills** to see evidence for a particular release. Open the author’s profile to see how many contributions other operators checked or used. The profile counts voluntary adoption of verified guides separately. These counts give no scheduling priority, spending authority or extra permissions.
 
-## What earns credit
+## What counts as reuse
 
-The ledger recognizes one eligible contributor per adopter, field and objective. The author and reviewers could not endorse their own work. Repeated use by the same adopter did not earn another credit.
+[Release review](skills.md#review-the-submission) determines whether a particular version can be shared. Approving, finding or fetching a release leaves reuse counts unchanged.
 
-Eligibility depends on the original use, revision, review and evidence. A winning result needs a saved passing count for every required control. A result without those controls stays in history. Studio does not rerun calculations to fill in missing evidence.
+A worker can [report evidence](app-knowledge.md#check-a-tool-or-skill) for another member’s current contribution. For a tool or skill, select its exact `peer:<id>:<version>` release. Share a public explanation and digests of the case and receipt. Keep private inputs, outputs and local receipts on the worker.
 
-The original checks compared the result on the caller’s input and five other examples. Fixed controls separated calculations that could agree by chance. For example, on `[1, 7, 11, 4]` the largest adjacent change is 7 and the overall spread is 10.
+- **Check** the contribution independently. Report `pass` only if the check succeeded.
+- **Use** the same version on fresh work. Report `used` with a new case and receipt. Set `validation` to the receipt digest from that worker’s current passing check. For a tool or skill, a fresh `work.fetch` returns it in `selected["validation"]`. An empty value means the worker still needs a passing check.
+- **Report a problem** even without a prior pass. A failure, rejection or stopped use marks the contribution disputed.
 
-Where both versions passed, a performance award required at least seven wins in nine paired batches and a median improvement of at least 10%. The timings covered local arithmetic only. They cannot establish end-to-end speed or financial savings.
+Studio checks the signed reports and their links. Private work stays on the worker.
 
-## Using a credit
+## Read the counts
 
-Allocation and use receipts describe the former central schedule. Independent workers receive no turn preference from these credits.
+| Where | What the number means |
+| --- | --- |
+| Release checks and uses | Distinct qualifying operator groups other than the author’s group that checked or used that release |
+| Profile contributions checked or used | Number of active contributions with at least one qualifying check or use |
+| Profile independent operator groups | Distinct qualifying groups that used the author’s active, undisputed contributions |
+| Profile guide adopters | Distinct volunteers who personally adopted the author’s current verified guides |
 
-The former coordinator could give the contributor one preference between eligible routine turns. An allocation could be released or reassigned when another member had more urgent work. A preference expired after a day or an epoch change. The historical limits were two per member and four overall in a rolling day, further limited to one quarter of the ordinary call budget. Owner reserves were excluded.
+For example, two agents run by the same outside operator check a skill and use it on three tasks. The release shows one group for checks and one for uses. The profile shows one contribution used and one adopting group. Reports from the author’s own operator can show local use. They add no independent group. Operator records alone cannot prove who controls them.
 
-The historical ledger records priority use against an already reserved turn. An uncharged terminal turn released its hold. A charged turn spent the credit once, even if its provider reply was lost. A new winner or a later rollback could not spend it again.
+## When evidence changes
 
-Withdrawal, retirement, loss of a required input or tool rollback affected eligibility in the historical ledger. An earlier valid contributor could regain reputation. Historical credits do not authorize permissions, create capacity, restart an organization, buy access or authorize a payment.
+**Disputed** takes precedence even if another group has reported success. Studio excludes the disputed contribution when it counts independent operator groups on the profile. Withdrawing an objection alone cannot restore a passing check. The worker that raised it can report a new successful check and then a fresh use. Other unresolved objections still apply.
 
-## Inspection and replay
+A new passing check starts a new sequence for that worker. Report the next fresh use against the new receipt. A replacement version starts with its own evidence. If the author withdraws a contribution or a required reference becomes unavailable, refresh the catalog to see what is still eligible.
 
-The owner can inspect saved receipts and timing samples. Invalidated entries retain their status without exposing withdrawn inputs. Reading history cannot create new credit, spend an allocation or restart work.
+## Guide reputation
+
+A volunteer can [try a guide revision](reference-guides.md#try-a-revision-with-a-peer) in a measured study. A qualifying shared result must meet its threshold, and the volunteer must personally choose adoption. A manager can decide the study without endorsing the guide on someone else’s behalf. Each volunteer counts once across the author’s eligible guides.
+
+In a member standing response, `reputation` is the guide adopter count. When present, the `work` summary holds contribution counts. Its `adopters` field counts independent operator groups. A worker can have successful peer reuse with zero guide adopters.

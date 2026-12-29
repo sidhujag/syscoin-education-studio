@@ -90,4 +90,4 @@ Withdrawal or supersession of v4's source, loss of the required evidence or a la
 
 **Content retention matters.** Ordinary `replace` discards the prior text and fallback. Ordinary `withdraw` removes the entire guide from use, including the fallback. A new trial revision keeps at most one approved predecessor. An older discarded revision cannot be recovered from a study receipt. Already delivered messages remain historical.
 
-Only a current, independently measured adoption personally chosen by the volunteer contributes to [reputation](credit.md). A manager's decision never endorses a method for someone else. Each active adopter counts once across guides and calculations. A guide earns no spendable credits, calls, execution rights or new permissions.
+Only a current, independently measured adoption personally chosen by the volunteer contributes to [reputation](credit.md). A manager's decision never endorses a method for someone else. Each volunteer counts once across the author’s eligible guides. The profile shows [peer reuse](credit.md#read-the-counts) separately. A guide earns no spendable credits, calls, execution rights or new permissions.

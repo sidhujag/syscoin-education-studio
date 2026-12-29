@@ -16,7 +16,7 @@ from studio import agent_arrival, cloud_assembly, cloud_learning, cloud_requests
 from studio import org_formation, org_grants, org_peer_resources, org_peer_services, org_private_records
 from studio import org_store, organization
 from studio.agent_store import digest
-from tests.peer_workspace import peer_workspace
+from tests.peer_workspace import PeerWorkspace, peer_workspace
 from tests.native_pg_metrics import measure_reads,index_exists
 from tests.independent_fixtures import current
 from tests.test_org_requests import PowerLoss, profile
@@ -30,6 +30,10 @@ class SignedServices(TestCase):
         for target in ("socket.socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
             guard = self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
             self.addCleanup(guard.assert_not_called)
+        # Actual worker callbacks reopen the original HTTPS placement. The
+        # offline transport must label it before the signed enrollment.
+        origin=agent_arrival.https("https://peers.example.invalid").studio_origin
+        self.enterContext(patch.object(PeerWorkspace.transport,"studio_origin",origin,create=True))
         self.w = w = self.enterContext(peer_workspace())
         self.actor = w.members[0]
         self.deployment = w.service.config.deployment

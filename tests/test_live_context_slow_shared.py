@@ -211,7 +211,7 @@ class SlowShared(TestCase):
                     await relay.terminal(SimpleNamespace(reason="remote_hangup",
                         session=SimpleNamespace(id="fixture"),usage=None))
                 elif stop=="revoked":
-                    self.grant.current=lambda:False
+                    self.grant.current=lambda db=None:False
                 elif stop=="withdrawn":
                     self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
                     self.assertTrue(self.grant.current())

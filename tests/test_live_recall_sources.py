@@ -139,7 +139,7 @@ class RecallSources(TestCase):
         _,_,key,other=self.shared()
         def revoke(packet):
             result=self.f.team.exchange(packet)
-            self.grant.current=lambda:False
+            self.grant.current=lambda db=None:False
             return result
         with patch.object(agent_arrival,"https",return_value=revoke):
             self.recall(ids=[key,other],expect_none=True)

@@ -808,8 +808,10 @@ class NativeReader:
             return dict(state="unavailable")
 
 
-    def approved_results(self):
+    def approved_results(self,db=None):
         # Retained local results do not permit a new choice after approval changes.
+        if db is not None:
+            return self.authorized(db)
         with self.agent.store() as db:
             return self.authorized(db)
 
@@ -837,8 +839,8 @@ class NativeReader:
             checks[key]=fields
         return list(checks.values())
 
-    def checked_results(self,records,valid):
-        if not self.approved_results():
+    def checked_results(self,records,valid,*,db=None):
+        if not self.approved_results(db):
             return set()
         return {call for call,record in records.items()
                 if record["kind"]!="call" or record["value"]["request_id"] in valid}

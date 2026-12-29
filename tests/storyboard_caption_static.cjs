@@ -3,6 +3,7 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test");
 const {chromium}=require("playwright-core");
+const {rasterChange}=require("./support/static_raster.cjs");
 const css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
@@ -58,6 +59,23 @@ for(const width of [320,1180])for(const scale of [1,2])test("Caption reading dir
       assert.ok(result.control.sameLine && result.caption.sameLine,"single-line witness");
       assert.equal(result.control.order,result.expected,"explicit direction reference");
       assert.equal(result.caption.order,result.control.order,"terminal punctuation matches native paragraph direction");
+    }
+    // Directional Range geometry alone can pass with invisible text. Compare
+    // each candidate caption with the same box after suppressing only its text fill.
+    // Keep the background painted: a background alone cannot prove glyph visibility.
+    const captions=page.locator(".storyboard li > p:first-of-type");
+    assert.equal(await captions.count(),samples.length);
+    for(const caption of await captions.all()){
+      const clip=await caption.evaluate(e=>{
+        const r=e.getBoundingClientRect();return {x:Math.floor(r.x),y:Math.floor(r.y),
+          width:Math.ceil(r.right)-Math.floor(r.x),height:Math.ceil(r.bottom)-Math.floor(r.y)};
+      });
+      const painted=await page.screenshot({clip,scale:"css",animations:"disabled"});
+      await caption.evaluate(e=>e.style.setProperty("-webkit-text-fill-color","transparent","important"));
+      const hidden=await page.screenshot({clip,scale:"css",animations:"disabled"});
+      await caption.evaluate(e=>e.style.removeProperty("-webkit-text-fill-color"));
+      const ink=await rasterChange(page,hidden,painted);
+      assert.ok(ink.sameSize&&ink.changed>3&&ink.maxRGB>=64,"Visible caption paint: "+JSON.stringify(ink));
     }
     assert.deepEqual(requests,[]);
   }finally{await page.close();}

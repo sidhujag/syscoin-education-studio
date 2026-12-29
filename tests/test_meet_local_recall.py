@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_inference, agent_live, agent_live_sdk, agent_model_pool, client_live
+from studio import agent_arrival, agent_call_memory, agent_inference, agent_live, agent_live_sdk, agent_model_pool, client_live
 from studio.agent import Agent
 
 
@@ -299,7 +299,10 @@ class Recall(TestCase):
                     self.assertEqual(len(private),1)
                     self.assertIn(NOTE,private[0])
                 else:
-                    self.assertEqual(private,[])
+                    self.assertEqual(len(private),1)
+                    self.assertEqual(json.loads(private[0]),{"error":agent_call_memory.RECALL_UNAVAILABLE})
+                    self.assertNotIn(NOTE,private[0])
+                    self.assertNotIn(self.key,private[0])
 
     def test_renderer_rechecks_at_request_admission_after_executor_return(self):
         from collections import deque
@@ -373,6 +376,261 @@ class Recall(TestCase):
                 else:
                     self.assertNotIn(NOTE,str(request["input"]))
                     self.assertIn("Original private tool result is no longer available.",str(request["input"]))
+
+    def test_renderer_admission_uses_one_coherent_local_snapshot(self):
+        from collections import deque
+        from concurrent.futures import ThreadPoolExecutor
+        from contextlib import closing
+        import sqlite3
+        from studio import agent_anam
+
+        # WAL allows an independent writer to commit between two reads of a
+        # still-open reader snapshot. Ordinary rollback journal would simply
+        # delay the writer's commit; either mode must produce one coherent read.
+        with closing(sqlite3.connect(self.agent.path)) as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode=WAL").fetchone()[0],"wal")
+        second_text="Second independent Indigo note."
+        second=self.agent.remember(second_text)
+        original=agent_live.Grant.recall_current
+        original_thread=asyncio.to_thread
+        requests,proofs,final_reads=[],[],[]
+        mode="healthy"
+        final=False
+        switched=False
+
+        def replace_notes(a,b):
+            with self.agent.store(write=True) as db:
+                db.execute("UPDATE memories SET text=? WHERE id=?",(a,self.key))
+                db.execute("UPDATE memories SET text=? WHERE id=?",(b,second))
+
+        def snapshot(shared,native):
+            self.assertEqual((shared,native),([{}, {}, {}],[]))
+            proofs.append(shared)
+            return {},set()
+
+        async def run():
+            renderer=object.__new__(agent_anam.Conversation)
+            renderer.calls={}
+            renderer.private_tools=set()
+            renderer.turn=1
+            renderer.closing=False
+            renderer.speaker=None
+            renderer.history=deque([[{"role":"user","content":"Keep the meeting question."}]],maxlen=96)
+            renderer.continue_turn=None
+            renderer.image=None
+            renderer.directed=False
+            renderer.runtime="Synthetic renderer"
+            renderer.config=packet()["session"]
+            renderer.preparing=1
+
+            class Events:
+                async def __aenter__(self):return self
+                async def __aexit__(self,*args):pass
+                async def __aiter__(self):
+                    yield NS(type="response.completed",response=NS(id="fresh",usage=None))
+            async def create(**kwargs):
+                requests.append(kwargs)
+                return Events()
+            async def record(*args,**kwargs):pass
+            renderer.client=NS(responses=NS(create=create))
+            renderer._event=record
+            relay=agent_live_sdk._Relay(self.grant,renderer,None,{"local_recall"},"fixture")
+            renderer.private_input_context=relay.current_renderer_context
+
+            for call,key in (("a-first",self.key),("b-second",second)):
+                args=dict(query="",cursor="",open=[key])
+                raw=self.grant.local_recall(json.dumps(args))
+                value=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+                self.assertEqual([item["id"] for item in value["items"]],[key])
+                renderer.calls[call]=(1,tool("local_recall",call,args).event["item"])
+                event=dict(type="response.item.create",item=dict(type="function_call_output",
+                    call_id=call,output=json.dumps(value)))
+                self.assertIsNot(await renderer.send_current_tool(event),False)
+                relay.remember_recall(call,value,raw)
+
+            async def held(fn,*args,**kwargs):
+                nonlocal final
+                result=await original_thread(fn,*args,**kwargs)
+                if fn==relay.current_renderer_context and mode=="switch":
+                    self.assertEqual(result[:2],("",{"a-first","b-second"}))
+                    # First final check must see A-current/B-replaced.
+                    replace_notes(NOTE,"Changed Indigo note.")
+                    final=True
+                return result
+
+            def observed(grant,value,pins,visible,**kwargs):
+                nonlocal switched
+                result=original(grant,value,pins,visible,**kwargs)
+                if final:
+                    key=value["items"][0]["id"]
+                    final_reads.append((key,result==value,kwargs.get("db")))
+                    if key==self.key and not switched:
+                        switched=True
+                        # Commit the exact opposite current view atomically,
+                        # *after* the first actual group check has returned.
+                        with ThreadPoolExecutor(max_workers=1) as writer:
+                            writer.submit(replace_notes,"Changed Cedar note.",second_text).result(timeout=3)
+                return result
+
+            nonlocal mode,final
+            with (patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot),
+                  patch.object(agent_live.Grant,"recall_current",observed),
+                  patch.object(asyncio,"to_thread",side_effect=held)):
+                await renderer._reply(1)
+                mode="switch"
+                await renderer._reply(1)
+                final=False
+                mode="restored"
+                replace_notes(NOTE,second_text)
+                await renderer._reply(1)
+
+        asyncio.run(run())
+        self.assertTrue(switched)
+        self.assertEqual(len(proofs),3) # One signed proof per fresh request.
+        self.assertEqual(len(requests),3)
+        healthy,changed,recovered=(str(request["input"]) for request in requests)
+        self.assertIn(NOTE,healthy)
+        self.assertIn(second_text,healthy)
+        self.assertIn(NOTE,changed)
+        self.assertNotIn(second_text,changed)
+        self.assertIn("Original private tool result is no longer available.",changed)
+        self.assertIn(NOTE,recovered)
+        self.assertIn(second_text,recovered)
+        self.assertEqual([(key,ok) for key,ok,_ in final_reads],[(self.key,True),(second,False)])
+        self.assertIsNotNone(final_reads[0][2])
+        self.assertIs(final_reads[0][2],final_reads[1][2])
+
+    def test_voice_revoked_after_read_discards_without_completion(self):
+        sent,room,completed=[],[],[]
+        cut=False
+        original=asyncio.to_thread
+
+        async def held(fn,*args,**kwargs):
+            nonlocal cut
+            result=await original(fn,*args,**kwargs)
+            if getattr(fn,"__func__",None) is agent_live.Grant.current_recall:
+                self.assertIn(NOTE,str(result))
+                completed.append(result)
+                cut=True
+            return result
+
+        async def run():
+            discarded=asyncio.Event()
+            class Socket:
+                def discard_tool(self,call):
+                    self_outer.assertEqual(call,"private-note")
+                    discarded.set()
+                async def __aiter__(self):
+                    yield tool("local_recall","private-note",dict(query=QUERY,cursor="",open=[]))
+                    await asyncio.wait_for(discarded.wait(),3)
+                    yield NS(type="session.closed",reason="remote_hangup",session=NS(id="fixture"),
+                             usage=NS(seconds=3))
+                async def send(self,event):
+                    sent.append(event)
+            self_outer=self
+            async def notice(event):
+                room.append(event)
+            relay=agent_live_sdk._Relay(self.grant,Socket(),notice,{"local_recall"},"fixture")
+            with (patch.object(agent_live.Grant,"current",side_effect=lambda db=None,**kw:not cut),
+                  patch.object(asyncio,"to_thread",side_effect=held)):
+                await asyncio.wait_for(relay.outgoing(),5)
+        asyncio.run(run())
+        self.assertEqual(len(completed),1)
+        self.assertEqual(self.proofs,[({},[])])
+        self.assertEqual(sent,[])
+        self.assertEqual([event["type"] for event in room],["session.closed"])
+
+    def test_renderer_initial_local_recall_denial_completes_current_turn(self):
+        from collections import deque
+        from studio import agent_anam
+        original=asyncio.to_thread
+        for mode in ("healthy","permission","source"):
+            with self.subTest(mode=mode):
+                requests,proofs,room,completed=[],[],[],[]
+                def snapshot(shared,native):
+                    self.assertEqual(native,[])
+                    self.assertTrue(shared=={} or shared==[{},{}])
+                    proofs.append(shared)
+                    return {},set()
+                async def run():
+                    continued=asyncio.Event()
+                    request=tool("local_recall","private-note",dict(query=QUERY,cursor="",open=[]))
+                    request.origin_turn=1
+
+                    class Events:
+                        async def __aenter__(self):return self
+                        async def __aexit__(self,*args):pass
+                        async def __aiter__(self):
+                            yield NS(type="response.completed",response=NS(id="fresh",usage=None))
+                    async def create(**kwargs):
+                        requests.append(kwargs)
+                        return Events()
+
+                    class Renderer(agent_anam.Conversation):
+                        def __init__(self):
+                            self.calls={"private-note":(1,request.event["item"])}
+                            self.private_tools=set()
+                            self.turn=1
+                            self.closing=False
+                            self.speaker=None
+                            self.history=deque(maxlen=96)
+                            self.continue_turn=None
+                            self.directed=False
+                            self.image=None
+                            self.runtime="Synthetic renderer"
+                            self.config=packet()["session"]
+                            self.preparing=1
+                            self.client=NS(responses=NS(create=create))
+                            self.next_reply=None
+                        async def _event(self,*args,**kwargs):pass
+                        def answer(self):
+                            self_outer.assertIsNone(self.next_reply)
+                            # Actual Conversation.send handles response.create,
+                            # invoking one new real _reply on this same turn.
+                            self.next_reply=asyncio.create_task(self._reply(self.turn))
+                            continued.set()
+                        async def __aiter__(self):
+                            yield request
+                            await asyncio.wait_for(continued.wait(),3)
+                            await self.next_reply
+                            yield NS(type="session.closed",reason="remote_hangup",session=NS(id="fixture"),
+                                     usage=NS(seconds=3))
+
+                    self_outer=self
+                    renderer=Renderer()
+                    async def notice(event):
+                        room.append(event)
+                    relay=agent_live_sdk._Relay(self.grant,renderer,notice,{"local_recall"},"fixture")
+                    renderer.private_input_context=relay.current_renderer_context
+                    async def held(fn,*args,**kwargs):
+                        result=await original(fn,*args,**kwargs)
+                        if getattr(fn,"__func__",None) is agent_live.Grant.current_recall:
+                            self.assertIn(NOTE,str(result))
+                            completed.append(result)
+                            self.change_after_read(mode)
+                        return result
+                    with (patch.object(agent_live.Grant,"source_snapshot",side_effect=snapshot),
+                          patch.object(asyncio,"to_thread",side_effect=held)):
+                        await asyncio.wait_for(relay.outgoing(),5)
+                    self.assertEqual(renderer.private_tools,{"private-note"} if mode=="healthy" else set())
+                    self.assertEqual(set(relay.recall_results),{"private-note"} if mode=="healthy" else set())
+                    self.assertEqual(relay.recalled,mode=="healthy")
+                try:
+                    asyncio.run(run())
+                finally:
+                    self.restore_read()
+                self.assertEqual(len(completed),1)
+                self.assertEqual(len(requests),1)
+                self.assertEqual(proofs,[{},[{},{}]] if mode=="healthy" else [{}])
+                self.assertEqual([event["type"] for event in room],["session.closed"])
+                outputs=[row["output"] for row in requests[0]["input"] if row.get("type")=="function_call_output"]
+                self.assertEqual(len(outputs),1)
+                if mode=="healthy":
+                    self.assertIn(NOTE,outputs[0])
+                else:
+                    self.assertEqual(json.loads(outputs[0]),{"error":agent_call_memory.RECALL_UNAVAILABLE})
+                    self.assertNotIn(NOTE,outputs[0])
+                    self.assertNotIn(self.key,outputs[0])
 
     def test_signed_visit_revoke_during_recall_never_sends_private_result(self):
         self.cut=True

@@ -121,6 +121,147 @@ class SignedServices(TestCase):
         with self.w.db() as db:
             return tuple(org_grants._usage(db, self.w.now, self.approved["id"]))
 
+    def _independent_service_requests(self, action, maximum):
+        rule=dict(action=action,fields=["state"],max_micros=maximum)
+        if maximum:
+            rule["spent_field"]="cost"
+        self.connection(action,allow={"check":rule})
+        self.share()
+        requests=[]
+        for index,actor in enumerate(self.w.members):
+            self.approve(dict(self.permission(),actor=actor,max_micros=maximum,limit_micros=3*maximum))
+            menu=self.menu(index)
+            service,=menu["services"]
+            self.assertEqual((service["grant_id"],service["remaining"],service["available_micros"]),
+                             (self.approved["id"],3,3*maximum))
+            args=dict(action="preview",grant=menu["grant"],grant_id=service["grant_id"],
+                      revision=service["revision"],target=service["target"],method="check",
+                      purpose="Read the current build",arguments={"id":"private-input"})
+            preview=self.call(args,index=index)
+            self.assertEqual(preview["max_micros"],maximum)
+            requests.append(dict(args,action="request",operation="identical-read",digest=preview["digest"]))
+        self.assertEqual(requests[0]["digest"],requests[1]["digest"])
+        self.assertNotEqual(requests[0]["grant_id"],requests[1]["grant_id"])
+        self.assertNotEqual(requests[0]["grant"],requests[1]["grant"])
+        return requests
+
+    def test_independent_zero_cost_read_can_continue_after_other_actor_unknown(self):
+        first,other=self._independent_service_requests("service_read",0)
+        original=self.call(first)
+        self.assertEqual(original["state"],"queued")
+        self.denied(dict(first,operation="another-read"))
+        self.transport.side_effect=TimeoutError()
+        self.assertTrue(self.tick())
+        lookup=dict(action="result",operation=first["operation"],grant=first["grant"])
+        unknown=self.call(lookup)
+        self.assertEqual((unknown["id"],unknown["state"],unknown["spent_micros"]),
+                         (original["id"],"unknown",0))
+        self.denied(dict(first,operation="another-read"))
+        self.assertEqual(self.call(first),unknown)
+        self.denied(dict(lookup,grant=other["grant"]),index=1)
+        self.transport.assert_called_once()
+        # A different read also remains available under the second actor's
+        # own live grant. The unknown first read does not consume its budget.
+        preview=dict(other,action="preview",arguments={"id":"other-input"})
+        del preview["operation"],preview["digest"]
+        digest2=self.call(preview,index=1)["digest"]
+        different=dict(preview,action="request",operation="different-read",digest=digest2)
+        self.assertEqual(self.call(different,index=1)["state"],"queued")
+        self.transport.side_effect=None
+        self.assertTrue(self.tick())
+        self.assertEqual(self.call(dict(action="result",grant=other["grant"],operation="different-read"),
+                                  index=1)["state"],"succeeded")
+        queued=self.call(other,index=1)
+        self.assertEqual(queued["state"],"queued")
+        self.assertNotEqual(queued["id"],original["id"])
+        # The original actor still cannot repeat an unknown operation under
+        # another ID. The second actor also cannot duplicate its own pending read.
+        self.denied(dict(first,operation="another-read"))
+        self.denied(dict(other,operation="another-read"),index=1)
+        self.assertEqual(self.call(first),unknown)
+        self.assertEqual(self.call(other,index=1),queued)
+        self.assertTrue(self.tick())
+        result=self.call(dict(action="result",grant=other["grant"],operation=other["operation"]),index=1)
+        self.assertEqual((result["id"],result["state"],result["spent_micros"],result["response"]),
+                         (queued["id"],"succeeded",0,{"state":"worker-only"}))
+        self.assertEqual(self.call(lookup),unknown)
+        self.denied(dict(first,operation="another-read"))
+        # A new permission for the same actor does not clear that actor's
+        # unresolved effect or permit another request ID for it.
+        self.approve(dict(action="revoke",id=first["grant_id"],revision=first["revision"],
+                          request_id="revoke-original-read"))
+        new=self.approve(dict(self.permission(),actor=self.w.members[0],max_micros=0,limit_micros=0))
+        menu=self.menu()
+        self.assertNotEqual(new["id"],first["grant_id"])
+        self.denied(dict(first,operation="after-grant-change",grant=menu["grant"],
+                         grant_id=new["id"],revision=new["revision"]))
+        self.assertEqual(self.call(dict(lookup,grant=menu["grant"])),unknown)
+        self.assertEqual(self.transport.call_count,3)
+        with self.w.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_service_requests").fetchone()[0],3)
+
+    def test_independent_zero_cost_read_can_queue_while_other_actor_pending(self):
+        first,other=self._independent_service_requests("service_read",0)
+        queued=self.call(first)
+        independent=self.call(other,index=1)
+        self.assertEqual((queued["state"],independent["state"]),("queued","queued"))
+        self.assertNotEqual(queued["id"],independent["id"])
+        self.denied(dict(first,operation="another-read"))
+        self.denied(dict(other,operation="another-read"),index=1)
+        self.assertEqual(self.call(first),queued)
+        self.assertEqual(self.call(other,index=1),independent)
+        self.transport.assert_not_called()
+        self.assertTrue(self.tick())
+        self.assertTrue(self.tick())
+        for index,request in enumerate((first,other)):
+            result=self.call(dict(action="result",grant=request["grant"],
+                                  operation=request["operation"]),index=index)
+            self.assertEqual((result["state"],result["spent_micros"],result["response"]),
+                             ("succeeded",0,{"state":"worker-only"}))
+        self.assertFalse(self.tick())
+        self.assertEqual(self.transport.call_count,2)
+
+    def _global_paid_claim_witness(self, action):
+        first,other=self._independent_service_requests(action,80)
+        original=self.call(first)
+        self.assertEqual(original["state"],"queued")
+        self.denied(other,index=1)
+        self.transport.side_effect=TimeoutError()
+        self.assertTrue(self.tick())
+        self.assertEqual(self.call(dict(action="result",grant=first["grant"],operation=first["operation"]))["state"],"unknown")
+        self.denied(other,index=1)
+        self.denied(dict(first,operation="another-read"))
+        self.transport.assert_called_once()
+
+    def test_paid_read_unresolved_claim_stays_global(self):
+        self._global_paid_claim_witness("service_read")
+
+    def test_compute_unresolved_claim_stays_global(self):
+        self._global_paid_claim_witness("service_compute")
+
+    def test_zero_cost_write_unresolved_claim_stays_global(self):
+        # Shared agent SDK admission excludes writes; preserve the existing
+        # owner-approved claim ledger's global write boundary directly.
+        self.connection("service_write",allow={"check":dict(action="service_write",fields=["state"],max_micros=0)})
+        self.share()
+        grants=[]
+        for actor in self.w.members:
+            permission=dict(self.permission(),actor=actor,max_micros=0,limit_micros=0)
+            grants.append((self.approve(permission)["id"],permission["target"]))
+        self.assertEqual(grants[0][1],grants[1][1])
+        target=grants[0][1]
+        plan=cloud_services.prepare(target,"check",{"id":"private-input"})
+        with self.w.db(write=True) as db:
+            def claim(index,operation):
+                return org_grants.claim(db,self.w.now,self.w.members[index],"service_write",target,operation,
+                    max_micros=0,evidence=plan["digest"],grant_id=grants[index][0])
+            first=claim(0,"write-first")
+            self.assertTrue(first)
+            self.assertIsNone(claim(1,"write-other"))
+            self.assertTrue(org_grants.finish(db,self.w.now,first,"unknown",spent_micros=0))
+            self.assertIsNone(claim(1,"write-other"))
+        self.transport.assert_not_called()
+
     def test_lost_receipt_reopens_without_a_repeat_or_model_call(self):
         self.prepare()
 

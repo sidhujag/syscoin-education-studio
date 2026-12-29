@@ -1,5 +1,6 @@
 """Same-origin Studio API. Background work runs only on the authorized daemon."""
 from contextlib import nullcontext
+from functools import partial
 from decimal import Decimal, InvalidOperation
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
@@ -213,7 +214,7 @@ class Service:
                     from . import app_resources
                     return response(app_resources.owner_uses(db,now,before=before))
                 page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention",
-                                     omit=org_team_board.listed_peer_tool)
+                                     omit=partial(org_team_board.listed_peer_tool,reviewers={}))
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
         if op=="public":
             from . import cloud_public

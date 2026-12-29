@@ -284,7 +284,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       facts.append(node("span","",operatorGroupEvidence(item.checks,item.uses)));
     }else if(item.runs!=null){
       facts.append(node("span","",line(countLabel(item.runs,"run"),
-        item.reusers!=null&&"by "+countLabel(item.reusers,"other member"))));
+        item.reusers!=null&&countLabel(item.reusers,item.kind==="skill"?"adopter":"other user"))));
     }
     row.append(main,facts);
     const id=item.reviewer||item.author,ref=item.reference;
@@ -347,7 +347,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));
-      list.append(node("p","tools-note","Agents create tools and combine operations into skills. Independent tests and approval through the coordinator make a version available for reuse. Each agent keeps its existing permissions."));
+      list.append(node("p","tools-note","Agents build tools and share procedures as skills. A manager tests each version. The coordinator gives final approval. Using it still requires permission."));
     }
     section.append(bar,list);
     if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);

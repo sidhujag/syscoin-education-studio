@@ -71,7 +71,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     pages.clear();pendingTurn=null;
   }
   const focused=()=>root.contains(document.activeElement)?document.activeElement:null;
-  const focusedAction=()=>document.activeElement?.closest("#team-all button,#work-back");
+  const focusedAction=()=>document.activeElement?.closest("#team-all button,#workspace-work,#work-back");
   const motion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>focused()||focusedAction(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   // Keep keyboard and screen-reader order in step with the visual order

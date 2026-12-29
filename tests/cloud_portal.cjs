@@ -104,7 +104,7 @@ after(async()=>{
   await within(closing,"Isolated browser cleanup did not finish");
 });
 
-async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,portraitRaster=false}={}){
+async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativeClock=false,wheel=false,rasterScreenshot=false}={}){
   // WebKit accepts a real wheel only in desktop mode. Keep touch and the narrow viewport.
   const mobile=width<500&&!(wheel&&engine.browserType().name()==="webkit");
   const p=await engine.newPage({viewport:{width,height:760},isMobile:mobile,hasTouch:width<500,
@@ -151,7 +151,7 @@ async function portal(t,{role="owner",width=1150,timezoneId,engine=browser,nativ
         assert.match(url.pathname,/^\/(index\.html|signin\.html|apps-shell\.js|apps-shell\.css|apps\.js|apps\.css|app-view\.js|app\.js|worklog\.js|team-board\.js|team-board\.css|chat-nav\.js|chat-size\.js|knowledge\.css|knowledge\.js|participants\.js|participants\.css|thread-files\.js|peer-compute\.js|chat\.js|message-edits\.js|oversight\.js|hosting\.js|public\.js|research\.js|community\.js|inbox\.js|learning\.js|peers\.js|media\.js|groups\.js|ui\.js|access\.js|work\.js|storyboard\.js|voice\.js|turn\.js|portraits\.js|portraits\.css|portrait-image\.js|p01\.png|team\.png|call-media\.js|call-media\.css|stage\.js|stage\.css|presence\.js|resources\.js|engineering\.js|signin\.js|style\.css|syscoin\.svg)?$/);
         const rules=headers.filter(rule=>new RegExp("^"+rule.source+"$").test(url.pathname));
         const responseHeaders=Object.fromEntries(rules.flatMap(rule=>rule.headers.map(h=>[h.key,h.value])));
-        if(portraitRaster&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
+        if(rasterScreenshot&&engine.browserType().name()==="webkit"&&(url.pathname==="/"||url.pathname==="/index.html")){
           // WebKit Playwright screenshots synchronize painting by injecting
           // the literal no-op stylesheet "body {}". Permit only its hash in
           // these synthetic raster cases; retain every console CSP assertion.
@@ -23755,8 +23755,8 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
 
 // Exercise the mounted editor through its real owner Settings launcher.
 for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])test(`Portrait picker · mounted focused option ${width}x${height} text=${scale} ${forcedColors}`,async t=>{
- const portraitRaster=width===1180&&height===760&&scale===1;
- const {p,open,handlers,posts}=await portal(t,{width,portraitRaster});
+ const rasterScreenshot=width===1180&&height===760&&scale===1;
+ const {p,open,handlers,posts}=await portal(t,{width,rasterScreenshot});
  const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01"});
  await p.emulateMedia({forcedColors,reducedMotion:"reduce"});
  await open("/#settings");await p.waitForSelector("#portraits > summary");
@@ -23779,7 +23779,7 @@ for(const [width,height] of [[320,240],[320,340],[568,300],[1180,340],[1180,760]
  });
  await p.keyboard.press("ArrowRight");await p.keyboard.press("ArrowLeft");
  const first=await measure();
- if(portraitRaster)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
+ if(rasterScreenshot)await portraitPaintedRing(p,p.locator(".portrait-option input:checked + span"));
  for(let i=0;i<15;i++)await p.keyboard.press("ArrowRight");const last=await measure();
  for(const [m,value] of [[first,"p01"],[last,"p16"]]){
    assert.equal(m.value,value);assert.ok(m.active&&m.checked&&m.outline==="solid"&&m.width===2&&m.marker.includes("✓")&&m.visible&&m.hit,JSON.stringify(m));
@@ -39665,7 +39665,7 @@ for(const width of [320,1180])test("Team Work · full history and Back to Team k
   await p.locator("#work-back").press("Enter");await p.waitForSelector("#team-board .team-card");
   assert.ok(await visible("#workspace-work"),"Team origin");
   await nextAction(p);
-  assert.ok(await visible("#team-sharing"),"Next Team action");
+  assert.ok(await visible("#ask-aster"),"Next Team action");
   await nextAction(p,true);
   assert.ok(await visible("#workspace-work"),"Back to Team origin");
   assert.ok(!reads.includes("messages"));
@@ -39694,7 +39694,11 @@ test("Team Work · delayed Back keeps the reader's place after "+mode,async t=>{
   const before=await position();
   assert.ok(before.focused&&before.visible,JSON.stringify(before));
   if(mode!=="stay"){
-    await p.mouse.move(650,310);await boardWheel(p,-before.y);await boardWheel(p,before.y);
+    await p.mouse.move(650,310);
+    // The history launcher now starts at the top of a normal viewport.
+    // Visit the same reader position after actual motion, not a no-op wheel.
+    const delta=before.y?-before.y:Math.min(120,await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight));
+    await boardWheel(p,delta);await boardWheel(p,-delta);
     if(mode==="refocus"){await nextAction(p);await nextAction(p,true);}
     assert.ok((await position()).focused);
   }
@@ -41400,7 +41404,11 @@ test("Team Work · one snapshot per page turn supersedes an older poll",async t=
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.deepEqual(requests,[[null,null],["ready:3",null]]);
   assert.ok(await selected.evaluate(el=>el===document.activeElement));
+  // The board is still idle while the next workspace snapshot is pending.
+  // Wait for the actual board read before checking the polling count.
+  const poll=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
   await p.clock.fastForward(5200);
+  await (await poll).finished();
   await p.waitForSelector('#team-board:not([aria-busy="true"])');
   assert.equal(requests.length,3);assert.ok(await selected.isVisible());
   assert.ok(posts.every(post=>post.op==="apps"));
@@ -41837,9 +41845,66 @@ test("Team masthead · the Apps label stays readable on focus and return at "+wi
   assert.ok(posts.every(row=>row.op==="apps"&&row.body.action==="catalog"));
 });
 
+// A DOM Range includes font ascent/descent beyond the painted glyphs.
+// Compare normal ink against the same geometry with ancestor clips removed
+// and the entire label stacking chain above ordinary overlapping siblings.
+async function visibleTextInk(p,label,{surface=null}={}){
+  const snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  const frame=surface?await surface.elementHandle():null;
+  const geometry=await label.evaluate((el,frame)=>{
+    const box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
+    const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
+    const originalBox=box(),originalLines=lines(),originals=[],originalSurface=frame?.getBoundingClientRect().toJSON();
+    const hit=originalLines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    for(let node=el;node&&node!==document.documentElement;node=node.parentElement){
+      originals.push(node.style.cssText);
+      Object.assign(node.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
+      if(getComputedStyle(node).position==="static")node.style.position="relative";
+      node.style.zIndex="2147483647";
+    }
+    return {box:originalBox,lines:originalLines,hit,originals,originalSurface,referenceBox:box(),referenceLines:lines(),referenceSurface:frame?.getBoundingClientRect().toJSON()};
+  },frame);
+  let reference,bare;
+  try{
+    reference=await snap();
+    await label.evaluate(el=>el.style.visibility="hidden");bare=await snap();
+  }finally{
+    await label.evaluate((el,originals)=>{
+      for(let node=el;node&&node!==document.documentElement;node=node.parentElement)node.style.cssText=originals.shift();
+    },geometry.originals);
+  }
+  assert.deepEqual([geometry.referenceBox,geometry.referenceLines,geometry.referenceSurface],[geometry.box,geometry.lines,geometry.originalSurface]);
+  assert.ok(geometry.hit&&geometry.lines.length>0,JSON.stringify(geometry));
+  const {rasterChange}=require("./support/static_raster.cjs");
+  const delta=await rasterChange(p,painted,reference);
+  assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,
+    "Visible glyph raster changed: "+JSON.stringify(delta));
+  const {left,top,right,bottom}=geometry.box;
+  const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
+  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
+}
+
+
+test("Team text ink · ancestor clipping and pointer-transparent obstruction fail the same oracle",async t=>{
+  const p=await browser.newPage({viewport:{width:400,height:180}});
+  t.after(()=>p.close());
+  await p.setContent('<style>body{margin:0;background:white;color:black}#outer{position:relative;width:300px;height:70px;margin:24px}#label{display:block;font:34px/40px sans-serif;box-sizing:border-box;width:270px;height:60px;padding:10px}#cover{position:absolute;left:0;top:35px;width:250px;height:20px;background:white;pointer-events:none;z-index:2;display:none}</style><div id="outer"><span id="label">Visible glyphs</span><div id="cover"></div></div>');
+  const label=p.locator("#label");
+  await visibleTextInk(p,label);
+  await p.locator("#outer").evaluate(el=>Object.assign(el.style,{height:"36px",overflow:"hidden"}));
+  await assert.rejects(()=>visibleTextInk(p,label),/Visible glyph raster changed/);
+  await p.locator("#outer").evaluate(el=>Object.assign(el.style,{height:"70px",overflow:"visible"}));
+  await p.locator("#cover").evaluate(el=>el.style.display="block");
+  await assert.rejects(()=>visibleTextInk(p,label),/Visible glyph raster changed/);
+  await p.locator("#cover").evaluate(el=>el.style.display="none");
+  await visibleTextInk(p,label);
+});
+
 for(const [width,height] of [[320,340],[501,300],[568,300],[761,410],[820,360]])
 test("Team masthead · enlarged identity, navigation and activity at "+width+"×"+height,async t=>{
-  const {p,user,members,ready}=await boardDesk(t,width);
+  const {p,user,members,ready}=await boardDesk(t,width,{rasterScreenshot:true});
   user.email="testing-a-very-long-name-to-cover-the-account-layout@example.invalid";
   members[2].name="李明";members[2].portrait="";
   await p.setViewportSize({width,height});
@@ -41851,14 +41916,46 @@ test("Team masthead · enlarged identity, navigation and activity at "+width+"×
     for(const [el,size] of sizes)el.style.fontSize=2*size+"px";
   });
   assert.equal(await p.textContent("#account"),user.email+" · "+user.role);
+  // A DOM Range includes font ascent/descent beyond the painted glyphs.
+  // Compare the actual account ink with the same text at the same geometry
+  // without ancestor clipping or overlapping controls, not with its font box.
+  const account=p.locator("#account"),snap=()=>p.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+  const painted=await snap();
+  const geometry=await account.evaluate(el=>{
+    const box=()=>el.getBoundingClientRect().toJSON(),range=new Range();range.selectNodeContents(el);
+    const lines=()=>[...range.getClientRects()].filter(r=>r.width&&r.height).map(r=>r.toJSON());
+    const originalBox=box(),originalLines=lines(),originals=[];
+    const hit=originalLines.every(r=>r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+    for(let node=el;node&&node!==document.body;node=node.parentElement){
+      originals.push(node.style.cssText);
+      Object.assign(node.style,{overflow:"visible",clipPath:"none",clip:"auto",maskImage:"none"});
+    }
+    Object.assign(el.style,{position:"relative",zIndex:"2147483647"});
+    return {box:originalBox,lines:originalLines,hit,originals,referenceBox:box(),referenceLines:lines()};
+  });
+  const reference=await snap();
+  await account.evaluate(el=>el.style.visibility="hidden");
+  const bare=await snap();
+  await account.evaluate((el,originals)=>{
+    for(let node=el;node&&node!==document.body;node=node.parentElement)node.style.cssText=originals.shift();
+  },geometry.originals);
+  assert.deepEqual([geometry.referenceBox,geometry.referenceLines],[geometry.box,geometry.lines]);
+  assert.ok(geometry.hit&&geometry.lines.length>0);
+  const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+  restoredRaster(await rasterChange(p,painted,reference));
+  const {left,top,right,bottom}=geometry.box;
+  const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
+  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
   const m=await p.evaluate(()=>{
     const one=s=>document.querySelector(s),box=e=>e.getBoundingClientRect();
     const lines=e=>{const r=new Range();r.selectNodeContents(e);return [...r.getClientRects()];};
     const inside=(a,b)=>a.left>=b.left-1&&a.right<=b.right+1&&a.top>=b.top-1&&a.bottom<=b.bottom+1;
     const words=[...one(".brand").childNodes].filter(n=>n.textContent.trim());
     const account=one("#account"),activity=box(one("#team-working .team-activity"));
-    return {overflow:document.documentElement.scrollWidth-innerWidth,wordLines:words.map(n=>lines(n).length),
-      full:lines(account).every(r=>inside(r,box(account))),context:box(one("#workspace-goal")).top<innerHeight,
+    return {overflow:document.documentElement.scrollWidth-innerWidth,
+      full:lines(account).every(r=>r.left>=box(account).left-1&&r.right<=box(account).right+1),wordLines:words.map(n=>lines(n).length),
+      context:box(one("#workspace-goal")).top<innerHeight,
       portraits:[...document.querySelectorAll("#team-working .avatar")].every(e=>{
         const rects=lines(e);
         return rects.length===1&&inside(rects[0],box(e))&&(rects[0].right<=activity.left||rects[0].bottom<=activity.top);
@@ -41937,13 +42034,13 @@ for(const mode of ["wheel","wheel return","refocus"])test("Team Work · delayed 
 
 for(const [width,height] of [[320,568],[390,620],[501,300],[568,320],[819,410],[820,360]])
 test("Team Work · adjacent clocks keep title, contributors and department count readable at "+width+"×"+height,async t=>{
-  const {p,board,members,data,cards,ready}=await boardDesk(t,width);
+  const {p,board,members,data,cards,ready}=await boardDesk(t,width,{rasterScreenshot:true});
   members[3].name="Alex Chen";members[5].name="Jamie Reed";
   const lane=data.lanes.find(g=>g.id==="attention"),issue=cards[1];
   Object.assign(issue,{title:"Check build evidence",assignees:["dev-2","com1"],assignee_count:2,
     updated:now-3,reported_at:now-7200});
   lane.items.push({...issue,key:"peer:99",reported_at:null});lane.count++;
-  await p.setViewportSize({width,height});await ready();
+  await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await ready();
   const tasks=board.locator('[data-lane="attention"] .team-card');
   assert.deepEqual(await tasks.locator(".team-place").allTextContents(),["2 departments","2 departments"]);
   assert.deepEqual(await tasks.locator(".team-owner b").allTextContents(),["Alex Chen & Jamie Reed","Alex Chen & Jamie Reed"]);
@@ -41955,11 +42052,23 @@ test("Team Work · adjacent clocks keep title, contributors and department count
     });
     for(const dir of ["ltr","rtl"]){
       await board.evaluate((root,value)=>root.dir=value,dir);
-      const clipped=await tasks.evaluateAll(cards=>cards.flatMap(card=>
-        [...card.querySelectorAll(".team-objective,.team-owner b,.team-place,time,.avatar")]
-          .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1||el.scrollHeight>el.clientHeight+1)
-          .map(el=>el.textContent)));
+      const labels=".team-objective,.team-owner b,.team-place,time,.avatar";
+      const clipped=await tasks.evaluateAll((cards,labels)=>cards.flatMap(card=>
+        [...card.querySelectorAll(labels)]
+          .filter(el=>!el.clientWidth||!el.clientHeight||el.scrollWidth>el.clientWidth+1)
+          .map(el=>el.textContent)),labels);
       assert.deepEqual(clipped,[],JSON.stringify({scale,dir,clipped}));
+      // Logical font descent may extend past the painted glyphs. Preserve
+      // strict nonzero/horizontal checks above and qualify vertical overflow
+      // with the same ancestor-unclipped, unobscured raster oracle.
+      for(const card of await tasks.all())for(const label of await card.locator(labels).all()){
+        if(!await label.evaluate(el=>el.scrollHeight>el.clientHeight+1))continue;
+        await label.scrollIntoViewIfNeeded();
+        // Sample the readable label away from the viewport edge, including
+        // the font ascent/descent that may lie just outside its CSS box.
+        await label.evaluate(el=>el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+        await visibleTextInk(p,label,{surface:card});
+      }
     }
   }
 });
@@ -50260,4 +50369,89 @@ test("Agent2 current invitation reader does not reclaim · "+mode,async t=>{
  if(mode==="wheel before")assert.ok(after.active&&!after.full);
  else if(mode==="wheel pending")assert.ok(!after.active);
  else {assert.equal(after.focused,"invite-address");assert.equal(await address.inputValue(),"other@example.invalid");}
+});
+
+// History belongs in the same first viewport as Team modes, without
+// taking space from the current decision and blocker. It is not a new tab.
+for(const [width,height] of [[320,640],[1180,820]])test("Team Work · full history is discoverable in the first viewport at "+width,async t=>{
+  const {p,ready,posts,reads,cards,shared_work}=await boardDesk(t,width);
+  await p.setViewportSize({width,height});await ready();await pauseAfterSetup(p);
+  const all=p.locator("#workspace-work");
+  const placement=()=>all.evaluate(el=>{
+    const r=el.getBoundingClientRect(),g=document.querySelector("#workspace-goal-link"),b=g.getBoundingClientRect();
+    const tabs=[...document.querySelectorAll(".roster-mode button")].map(e=>{
+      const t=e.getBoundingClientRect();return {left:t.left,right:t.right,top:t.top,bottom:t.bottom,
+        hit:e.contains(document.elementFromPoint(t.x+t.width/2,t.y+t.height/2))};});
+    const range=document.createRange();range.selectNodeContents(el.firstChild);
+    const fragments=[...range.getClientRects()].map(t=>({left:t.left,right:t.right,top:t.top,bottom:t.bottom,
+      hit:el.contains(document.elementFromPoint(t.x+t.width/2,t.y+t.height/2))}));
+    return {y:scrollY,top:r.top,bottom:r.bottom,left:r.left,x:r.x+r.width/2,center:r.y+r.height/2,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      goalHit:g.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),
+      width:r.width,height:r.height,host:el.parentElement.id||"roster-toolbar",focused:document.activeElement===el,tabs,fragments};
+  });
+  const initial=await placement(),original=await all.elementHandle();
+  assert.equal(await p.locator("#team-board .team-card").count(),cards.length);
+  assert.equal(await all.count(),1);assert.equal(await all.innerText(),"History");assert.equal(await all.getAttribute("aria-label"),"All work & history");
+  assert.equal(await all.getAttribute("aria-pressed"),null);
+  assert.ok(initial.y===0&&initial.top>=0&&initial.bottom<=height&&initial.hit&&initial.goalHit,JSON.stringify(initial));
+  assert.ok(initial.width>=44&&initial.height>=(width===320?44:40),JSON.stringify(initial));
+  assert.ok(initial.tabs.every(t=>t.hit&&t.top>=0&&t.bottom<=height&&t.right<=initial.left&&t.bottom-t.top>=(width===320?44:42)),JSON.stringify(initial));
+  assert.ok(initial.tabs.every(t=>Math.abs(t.top-initial.tabs[0].top)<1),JSON.stringify(initial));
+  assert.ok(initial.fragments.length&&initial.fragments.every(t=>t.hit&&t.left>=initial.left&&t.right<=initial.left+initial.width&&t.top>=initial.top&&t.bottom<=initial.bottom),JSON.stringify(initial));
+  const before=reads.filter(op=>op==="worklog").length;
+  if(width===320)await p.touchscreen.tap(initial.x,initial.center);else await p.mouse.click(initial.x,initial.center);
+  await p.waitForSelector("#activity #task-directory[open] .task-card");
+  assert.ok(await p.locator("#directory-work").getByRole("searchbox").isVisible());
+  assert.equal(reads.filter(op=>op==="worklog").length,before+1);
+  await p.locator("#work-back").press("Enter");await p.waitForSelector("#team-board .team-card");
+  const back=await placement();assert.ok(back.focused&&back.hit&&back.top>=0&&back.bottom<=height,JSON.stringify(back));
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  await resizeViewport(p,width,420);await p.clock.runFor(160);
+  const compact=await placement();assert.equal(compact.host,"team-all");assert.ok(compact.focused&&compact.hit,JSON.stringify(compact));
+  await resizeViewport(p,width,height);await p.clock.runFor(160);
+  const returned=await placement();assert.equal(returned.host,"roster-toolbar");assert.ok(returned.focused&&returned.hit,JSON.stringify(returned));
+  const savedGoal=shared_work.goal;shared_work.goal="";
+  await p.clock.fastForward(5200);await p.waitForSelector("#workspace-goal[hidden]",{state:"attached"});
+  const noGoal=await placement();assert.equal(noGoal.host,"roster-toolbar");assert.ok(noGoal.focused&&noGoal.hit,JSON.stringify(noGoal));
+  shared_work.goal=savedGoal;await p.clock.fastForward(5200);await p.waitForSelector("#workspace-goal:visible");
+  const restored=await placement();assert.ok(restored.focused&&restored.hit,JSON.stringify(restored));
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  assert.ok(await all.evaluate(el=>el.parentElement.classList.contains("workspace-heading")&&el.getClientRects().length));
+  await p.locator('[data-view="team"]').press("Enter");await p.waitForSelector("#team-board .team-card");
+  assert.ok(await all.evaluate(el=>el.parentElement.classList.contains("roster-toolbar")&&el.getClientRects().length));
+  console.log("TEAM_HISTORY_FIRST_VIEW",JSON.stringify({width,height,initial,back,compact,returned,noGoal,restored}));
+  await all.focus();
+  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+  assert.equal(reads.filter(op=>op==="worklog").length,before+1);
+  assert.ok(!reads.some(op=>["messages","conversation"].includes(op)));assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,1180])test("Team Work · history keeps current open-decision accessible name outside Team at "+width,async t=>{
+  const {p,data,ready,question,posts}=await boardDesk(t,width);
+  await ready();await p.waitForSelector('#work-count:has-text("1")',{state:"attached"});
+  const work=p.locator("#workspace-work"),team=p.locator("#team-work"),count=p.locator("#work-count");
+  const sample=()=>work.evaluate(el=>({label:el.getAttribute("aria-label"),title:el.getAttribute("title"),visible:el.innerText,count:document.querySelector("#work-count").textContent,hidden:document.querySelector("#work-count").hidden}));
+  assert.equal(await work.getAttribute("aria-label"),"All work & history");
+  assert.equal(await team.getAttribute("aria-label"),"Work, 1 open decision");
+  assert.equal(await count.getAttribute("aria-hidden"),"true");
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  const initial=await sample(),initialNamed=await work.and(p.getByRole("button",{name:"Work, 1 open decision",exact:true})).count();
+  await pauseAfterSetup(p);
+  data.decisions.items.push({...question,id:41,revision:19});data.decisions.count=2;
+  await p.clock.fastForward(5200);await p.waitForSelector('#work-count:has-text("2")');
+  const updated=await sample(),updatedNamed=await work.and(p.getByRole("button",{name:"Work, 2 open decisions",exact:true})).count();
+  data.decisions.items.splice(0);data.decisions.count=0;
+  await p.clock.fastForward(5200);await count.waitFor({state:"hidden"});
+  const cleared=await sample();
+  await p.locator('[data-view="team"]').press("Enter");await p.waitForSelector("#team-board .team-card");
+  assert.equal(await work.getAttribute("aria-label"),"All work & history");
+  await p.locator("#prefs").press("Enter");await p.waitForSelector("#settings:visible");
+  const empty=await sample();
+  console.log("WORK_ARIA_DESK",JSON.stringify({width,initial,initialNamed,updated,updatedNamed,cleared,empty}));
+  assert.equal(initial.label,"Work, 1 open decision");assert.equal(updated.label,"Work, 2 open decisions");
+  assert.equal(initialNamed,1);assert.equal(updatedNamed,1);
+  assert.equal(cleared.label,null);assert.equal(empty.label,null);
+  assert.equal(await work.and(p.getByRole("button",{name:"Work",exact:true})).count(),1);
+  assert.ok(posts.every(post=>post.op==="apps"));
 });

@@ -728,14 +728,20 @@ class OwnArchive(TestCase):
                     self.assertEqual(receipts,[("completed",30,10,0,1)]*3)
 
     def test_recent_excerpt_hint_follows_direct_discard_on_final_report(self):
+        self.check_recent_discard((2,25),60)
+
+    def test_only_packed_excerpt_removed_before_dispatch_releases_summary_request(self):
+        self.check_recent_discard((*range(2,10),25),15,packed=True)
+
+    def check_recent_discard(self,keep,repeats,*,packed=False):
         from studio import agent_context
         f=self.fixture(); f.hide_anchor=True
         entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
         source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
-        long="SEEDLING-19203: The private calibration plan continues. "*60
-        # Keep one genuine short independent source; no count/byte-gap pressure.
+        long="SEEDLING-19203: The private calibration plan continues. "*repeats
+        # Current independent neighbors survive the same late direct discard.
         f.agent.consume_observations([attention.qualify(agent_messages.event_source(row),row["id"],f.scope,row)
-                                     for row in f.rows if row["id"] not in (2,25)],retain=False)
+                                     for row in f.rows if row["id"] not in keep],retain=False)
         short="TULIP-28291: I selected the resource."
         attempts=[]; sent=[]
         def model(route,prompt,**kw):
@@ -763,6 +769,13 @@ class OwnArchive(TestCase):
         self.assertIs(prior.get("excerpt"),True)
         self.assertEqual(pre_guide.count(agent_context.HISTORY_HINT),1)
         self.assertEqual(post_guide.count(agent_context.HISTORY_HINT),0)
+        if packed:
+            self.assertEqual(pre_guide.count(agent_context.CONTINUATION),1)
+            self.assertNotIn(agent_context.CONTINUATION,post_guide)
+            rows=json.loads(pre)["your_memory"]["recent_observations"]
+            self.assertEqual(len(rows),len(keep))
+            self.assertEqual(json.loads(post)["your_memory"]["recent_observations"],
+                             [r for r in rows if r!=prior])
         self.assertNotIn("SEEDLING-19203",post)
         self.assertNotIn("TULIP-28291",post)
         self.assertNotIn(prior["id"],post)

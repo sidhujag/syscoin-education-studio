@@ -59,7 +59,7 @@ class AgentContextTests(TestCase):
         from studio import agent_inference
         excerpt=dict(id="earlier",text="Short … end",excerpt=True)
         short=dict(id="neighbor",text="Complete result.")
-        frame=SimpleNamespace(recent_observations=(excerpt,short))
+        frame=agent_memory.Context(1,"personal","",recent_observations=(excerpt,short))
         hint=agent_context.HISTORY_HINT
         guide="Current authorized task."
         for records,want in (([excerpt,short],1),([short],0),([],0),
@@ -77,6 +77,19 @@ class AgentContextTests(TestCase):
         for raw in ("ordinary raw prose", "[]", "null", '{"your_memory":null}',
                     '{"recent_observations":"unexpected"}','{"recent_observations":[null,{"id":[]}]}'):
             self.assertEqual(agent_inference._presented_history(raw,guide,frame),guide)
+
+    def test_discarded_previous_words_do_not_leave_a_hint_without_a_memory_frame(self):
+        from studio import agent_inference
+        pin=("model:earlier","proof")
+        words=dict(source_id=pin[0],text="Long … passage",excerpt=True)
+        hint=agent_context.HISTORY_HINT
+        for body,prior,want in (({},pin,0),(dict(previous_action_text=words),None,0),
+                                (dict(previous_action_text=dict(words,source_id="other")),pin,0),
+                                (dict(previous_action_text=words),pin,1)):
+            prompt=encode(body)
+            self.assertEqual(agent_inference._presented_history(prompt,"guide",None,prior).count(hint),want)
+            self.assertEqual(agent_inference._bound(prompt,"guide",None,prior=prior)-
+                             agent_inference._bound(prompt,"guide",None),want*(len(hint.encode())+2))
 
     def test_limit_counts_admitted_rows_and_preserves_source_text(self):
         stop=dict(text="Pickup cancelled.")
@@ -274,7 +287,7 @@ class AgentContextTests(TestCase):
         with patch.object(agent_call_memory,"natural_authority",return_value=(1,self.sources)), \
              patch.object(agent_recall,"record_pin",side_effect=lambda db,key,agent: ("pin",key)):
             records,pins,omitted=agent_reflection._recent(self.db,"approved")
-        self.assertTrue(omitted)
+        self.assertFalse(omitted)  # All five handles survived. The four excerpts are marked below.
         self.assertEqual([r["at"] for r in records],[1,2,3,4,5])
         self.assertLessEqual(len(encode(records).encode()),3600)
         self.assertEqual(records[-1],self.rows.return_value[-1]["body"])

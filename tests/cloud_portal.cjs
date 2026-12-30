@@ -54539,3 +54539,44 @@ for(const width of [320,1180])test("Work exact decision identities · same sende
  assert.deepEqual(targets,[12,12]);await dialog.getByRole("button",{name:"Later",exact:true}).press("Enter");await dialog.waitFor({state:"detached"});
  assert.ok(await current.evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
 });
+
+for(const [width,mode] of [[1180,"resize"],[1320,"resize"],[1180,"escape resize"],[1180,"stationary"],[1180,"parked"],[1180,"pointer open"],[1180,"pointer back"]])
+test("Knowledge keyboard Back retains exact visible card after desktop resize · "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width);
+ const rows=Array.from({length:15},(_,i)=>({...item,key:"method:"+(100+i),title:"Reading reference "+i,task_key:""}));
+ handlers.knowledge=(_m,_b,_j,q)=>q.has("item")?{item:rows.find(r=>r.key===q.get("item"))}:{items:rows,before:"",total:rows.length,disputed:0};
+ await p.fill("#draft","Keep this unrelated draft.");await p.click("#top-knowledge");
+ const card=p.locator('[data-item="method:107"]'),scroll=p.locator("#knowledge-results");await card.waitFor();
+ const geometry=()=>card.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),s=document.querySelector("#knowledge-results"),b=s.getBoundingClientRect(),
+     pl=elementPlacement(e),title=e.querySelector("strong"),tr=title.getBoundingClientRect();
+   return {focused:e===document.activeElement,full:pl?.full,clip:pl?.clip,
+     hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),titleFull:elementPlacement(title)?.full,
+     top:r.top,bottom:r.bottom,height:r.height,titleTop:tr.top,titleBottom:tr.bottom,scrollTop:s.scrollTop,
+     scrollHeight:s.clientHeight,scrollBounds:[b.top,b.bottom],viewport:innerHeight};
+ });
+ await card.evaluate(e=>{e.focus({preventScroll:true});const s=document.querySelector("#knowledge-results"),b=s.getBoundingClientRect(),r=e.getBoundingClientRect();s.scrollTop+=r.bottom-(b.top+s.clientHeight-10);});
+ if(mode==="parked"){
+   const before=await geometry(),b=await scroll.boundingBox();
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+   await p.waitForFunction(old=>document.querySelector("#knowledge-results").scrollTop<old,before.scrollTop);
+ }
+ const before=await geometry();
+ assert.ok(before.focused&&before.hit&&(mode==="parked"?!before.full:before.full),JSON.stringify(before));
+ if(mode==="pointer open")await card.click();else await p.keyboard.press("Enter");
+ await p.locator("#knowledge-detail h3").getByText(rows[7].title,{exact:true}).waitFor();
+ const shrink=mode==="stationary"?0:mode==="parked"?20:Math.floor(before.height*.8);
+ if(shrink)await p.setViewportSize({width,height:760-shrink});
+ const back=p.locator("#knowledge-back");
+ if(mode==="pointer back")await back.click();
+ else if(mode==="escape resize")await p.keyboard.press("Escape");else await back.press("Enter");
+ await card.waitFor();
+ const after=await geometry();console.log("KNOWLEDGE_DESKTOP_BACK",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focused,JSON.stringify(after));
+ if(mode.endsWith("resize"))assert.ok(after.full&&after.titleFull&&after.hit,JSON.stringify(after));
+ else{
+   assert.ok(Math.abs(after.scrollTop-before.scrollTop)<=1&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+   assert.equal(after.full,mode==="stationary");
+ }
+ assert.deepEqual(posts,[]);await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+});

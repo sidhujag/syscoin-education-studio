@@ -430,17 +430,17 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(item.release||item.status!=="reference")detail.append(evidence(item));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
-  async function inspect(id,from,top){
+  async function inspect(id,from,top,loaded){
     if(!valid())return;
     anchor=top??offsetOf(from);
     resetDetail();key=id;target=from;back.hidden=false;
-    const request=pick=new AbortController(),sourceVersion=contact?.version();
+    const request=pick=new AbortController(),sourceVersion=loaded?loaded.sourceVersion:contact?.version();
     target?.setAttribute("aria-current","true");
     box.classList.add("kb-selected");
     detail.replaceChildren(showProgress(node("p","kb-info"),"Opening…","Still opening this record…"));
     detail.focus({preventScroll:true});
     try{
-      const {item}=await get({item:id},request);
+      const {item}=loaded||await get({item:id},request);
       if(!valid()||request!==pick||request.signal.aborted)return;
       if(!item||item.key!==id)throw Error();
       if(resolved(from,item))return;
@@ -463,10 +463,19 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     function action(label,symbol,mode){
       const control=button(label,async()=>{
         if(!valid()||!entry.isConnected)return;
+        // Details opens the exact current reader, not a preliminary inline
+        // read that would fetch the same record once more before displaying it.
+        if(mode==="source"&&label==="Details")return inspect(item.key,b);
         const closing=control.getAttribute("aria-expanded")==="true";
         resetInline();
         if(closing)return;
-        const request=peek=new AbortController();
+        const request=peek=new AbortController(),sourceVersion=contact?.version();
+        // The source shortcut may become Details while this read is held.
+        // A later focus choice owns the visible reader, not that old action.
+        const openingFocus=document.activeElement;
+        let moved=false;
+        const abandon=()=>{moved=true;};
+        if(mode==="source")openingFocus?.addEventListener("blur",abandon,{once:true,signal:request.signal});
         activeRow={control,inline,mode};
         if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
         showProgress(inline,"Opening…","Still opening…");
@@ -491,7 +500,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             jump(current,inline,b);
           }
           else if(current.source)inline.append(source(current));
-          else inspect(current.key,b);
+          else if(!moved&&document.activeElement===openingFocus&&
+            [control,box,document.body].includes(openingFocus))
+            inspect(current.key,b,undefined,{item:current,sourceVersion});
+          else inline.textContent=(label==="Topic"?"No topic":"No source")+" is now recorded. Open this reference to read its details.";
         }catch(e){
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
           if([403,404,409].includes(e.status)){
@@ -505,7 +517,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
             }
           }else inline.textContent="Couldn’t load this reference. Try again.";
           closeInline(control,mode);
-        }
+        }finally{openingFocus?.removeEventListener("blur",abandon);}
       },symbol==="cite"?"kb-cite":"");
       if(mode==="evidence")control.setAttribute("aria-expanded","false");
       control.prepend(icon(symbol));row.append(control);

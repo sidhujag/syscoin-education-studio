@@ -53784,3 +53784,63 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])for(const team of [false,true])
+test("Task reader · retain the exact visible key of a matching task "+width+" "+(team?"Team":"Tasks"),async t=>{
+ const f=team?await boardDesk(t,width):await chatDesk(t,width),{p,handlers,posts}=f;
+ const base=handlers.worklog,queries=[],title="Fictional matching task";
+ let items,origins,panel;
+ if(team){
+   const lane=f.data.lanes.find(g=>g.id==="working"),first=lane.items[0],second=lane.items[1],secondKey=second.key;
+   first.title=title;Object.assign(second,first,{key:secondKey});items=[first,second];
+   await f.ready();origins=f.board.locator('[data-lane="working"] .team-card');panel=p.locator("#team-task");
+ }else{
+   const card=base(null,null,null,new URLSearchParams("item=peer:31")).card;
+   items=[{...card,key:"peer:101",title},{...card,key:"peer:102",title}];
+   await f.start();await p.locator("#rail-tasks").press("Enter");panel=p.locator("#rail-board");origins=panel.locator(".task-card");
+ }
+ handlers.worklog=(...args)=>{
+   const q=args[3],key=q.get("item");if(key)queries.push(key);
+   const data=base(...args);
+   return key?{...data,card:items.find(c=>c.key===key)||data.card}:{...data,items};
+ };
+ // In the non-Team reader, install the two exact list rows before opening it.
+ if(!team){await p.locator("#rail-board .task-refresh").press("Enter");await origins.nth(1).waitFor();}
+ else await origins.nth(1).waitFor();
+ for(const [i,card] of items.entries()){
+   const origin=team?f.board.locator('[data-task-key="'+card.key+'"]'):panel.locator('[data-key="'+card.key+'"]');
+   await origin.press("Enter");const heading=panel.locator(".task-title");await heading.waitFor();
+   assert.equal(await heading.textContent(),title);
+   assert.equal(await heading.getAttribute("data-work-control"),"detail:title:"+card.key);
+   const meta=panel.locator(".task-byline").first().locator(":scope > span").first();
+   console.log("TASK_DETAIL_EXACT",JSON.stringify({width,team,key:card.key,heading:await heading.textContent(),meta:await meta.textContent(),queries}));
+   assert.equal(await meta.textContent(),"Shared task · "+card.key,"Reader must name the exact chosen task, not merely its title");
+   // Only the existing reader's own scrollport is changed to expose static
+   // metadata. Do not activate a task action or a linked discussion.
+   const readableKey=()=>meta.evaluate(async(e,key)=>{
+     const {elementPlacement}=await import("/ui.js"),place=elementPlacement(e),r=e.getBoundingClientRect(),n=e.firstChild,start=n.length-key.length,glyphs=[];
+     for(let j=start;j<n.length;j++){const q=new Range();q.setStart(n,j);q.setEnd(n,j+1);const g=q.getBoundingClientRect();glyphs.push(g.width>0&&g.height>0&&g.left>=Math.max(r.left,place.clip.left)-.5&&g.right<=Math.min(r.right,place.clip.right)+.5&&g.top>=Math.max(r.top,place.clip.top)-.5&&g.bottom<=Math.min(r.bottom,place.clip.bottom)+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));}
+     return glyphs.length===key.length&&glyphs.every(Boolean);
+   },card.key);
+   await meta.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));assert.ok(await readableKey());
+   if(team&&width===320&&i===1){
+     const h=await p.locator("#team-task > .row").evaluate(e=>e.getBoundingClientRect().height);
+     await p.setViewportSize({width:320,height:180});
+     await p.locator("#team-task,#team-task *").evaluateAll(es=>{const sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.fontSize=sizes[i]*3+"px");});
+     const geometry=await panel.evaluate(d=>{const w=d.querySelector("#team-task-work"),r=d.querySelector(":scope > .row").getBoundingClientRect();return {outer: d.clientHeight,header:r.height,reader:w.clientHeight,range:w.scrollHeight-w.clientHeight,overflow:d.scrollHeight-d.clientHeight};});
+     console.log("TASK_DETAIL_SHORT_APERTURE",JSON.stringify({h,geometry}));
+     assert.ok(geometry.reader>=112&&geometry.range>0&&geometry.overflow>0,JSON.stringify(geometry));
+     await meta.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));assert.ok(await readableKey(),"Exact key still readable at the short enlarged aperture");
+     await heading.evaluate(e=>e.scrollIntoView({block:"start",behavior:"instant"}));
+     const titleVisible=await heading.evaluate(e=>{const n=e.firstChild,q=new Range();q.setStart(n,0);q.setEnd(n,1);const r=q.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+     assert.ok(titleVisible,"Existing short reader still exposes the actual title glyph");
+     await p.setViewportSize({width:320,height:760});
+     await p.locator("#team-task,#team-task *").evaluateAll(es=>es.forEach(e=>e.style.removeProperty("font-size")));
+   }
+   if(team){await p.keyboard.press("Escape");await panel.waitFor({state:"hidden"});}
+   else{await panel.locator(".task-back").press("Enter");await origins.nth(1).waitFor();}
+   assert.ok(await origin.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual([...new Set(queries)],items.map(c=>c.key));
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});

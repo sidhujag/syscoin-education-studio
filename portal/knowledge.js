@@ -258,9 +258,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function toResults(){
     resetDetail();
-    (target?.isConnected?target:search).focus({preventScroll:true});
     const y=offsetOf(target);
-    if(y===undefined)return;
+    if(y===undefined){
+      search.focus({preventScroll:true});
+      if(!elementPlacement(search)?.full)search.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      return;
+    }
+    target.focus({preventScroll:true});
     if(Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0)
       scroll.scrollTop+=y-anchor;
     else target.scrollIntoView({block:"nearest"});

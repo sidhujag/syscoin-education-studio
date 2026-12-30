@@ -53009,6 +53009,26 @@ test("Channel People receipt identifies the exact "+action+" target at "+width,a
   else assert.equal(posts[0].body.name,other.name);
 });
 
+for(const width of [320,1180])test("Email invitation · matching masked addresses and reference prefixes at "+width,async t=>{
+ const first={...pendingEmail,ref:"a".repeat(32)},second={...pendingEmail,ref:"a".repeat(31)+"b"};
+ const other={...pendingEmail,ref:"a".repeat(31)+"c",masked:"m•••@e•••.invalid"};
+ const f=await emailPage(t,{width,invites:[first,other,second]}),{p,email,posts}=f;
+ const rows=p.locator("#email-invitations article");await rows.nth(2).waitFor();
+ const labels=[first,other,second].map(item=>item.masked+" · "+(item===other?item.ref.slice(0,8):item.ref));
+ assert.deepEqual(await rows.locator("strong").allTextContents(),labels);
+ for(const action of ["Reissue","Revoke"])for(const label of labels)
+   assert.equal(await rows.getByRole("button",{name:action+" invitation for "+label,exact:true}).count(),1);
+ const revoke=rows.getByRole("button",{name:"Revoke invitation for "+labels[2],exact:true});
+ let prompt;p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await revoke.press("Enter");
+ assert.equal(prompt,"Revoke the invitation for "+labels[2]+"?");assert.deepEqual(posts,[]);
+ email.invites=[second,first,other];await p.locator("#hosting-refresh").press("Enter");
+ await rows.first().getByText(labels[2],{exact:true}).waitFor();
+ f.submit=()=>{second.state="revoked";second.revision++;return f.submitReceipt();};
+ p.once("dialog",d=>d.accept());await revoke.press("Enter");await rows.first().getByText(/Revoked/).waitFor();
+ assert.deepEqual(emailWrites(posts),[{action:"email_revoke",ref:second.ref,revision:1}]);
+ assert.equal(first.state,"pending");assert.ok(await rows.evaluateAll(es=>es.every(e=>e.scrollWidth<=e.clientWidth+1)));
+});
+
 for(const width of [320,1180])test("Email invitation · exact masked action names at "+width,async t=>{
  const first={...pendingEmail,ref:"1".repeat(32)},second={...pendingEmail,ref:"2".repeat(32)},terminal={...pendingEmail,ref:"3".repeat(32),state:"claimed",revision:2};
  const {p,posts}=await emailPage(t,{width,invites:[first,second,terminal]});

@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus, identitySuffixes, line } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -90,11 +90,15 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     clearDraft();
     sendMail("email_invite",{email,...(proposal?{proposal:proposal.id}:{}),...(note?{note}:{})});
   };
-  function inviteRow(item,source){
-    const card=node("article"), summary=node("div"), actions=node("div","buttons");
-    const valid=/^[a-f0-9]{32}$/.test(item.ref)&&Number.isSafeInteger(item.revision)&&item.revision>0;
+  function inviteIdentity(item){
+    const valid=typeof item.ref==="string"&&/^[a-f0-9]{32}$/.test(item.ref)&&Number.isSafeInteger(item.revision)&&item.revision>0;
     const mask=/^.•••@.•••\.[a-z0-9-]+$/i.test(item.masked)?item.masked:"Invitation";
-    const label=mask+(valid?" · "+item.ref.slice(0,8):"");
+    return {item,id:valid?item.ref:"",mask};
+  }
+  const inviteLabel=({id,mask},mark)=>line(mask,mark||id.slice(0,8));
+  function inviteRow(row,source,mark){
+    const card=node("article"), summary=node("div"), actions=node("div","buttons");
+    const {item,id}=row,valid=!!id,label=inviteLabel(row,mark);
     const delivery={queued:"queued",sending:"sending",sent:"sent",unknown:"delivery unconfirmed",failed:"delivery failed"};
     const terminal={revoked:"Revoked",expired:"Expired",claimed:"Claimed"};
     const pending=item.state==="pending", proof=item.stage==="proof";
@@ -130,7 +134,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     return card;
   }
   function drawInvitations(current,previous){
-    const rows=(current?.invites||[]).map(item=>inviteRow(item,current));
+    const entries=(current?.invites||[]).map(inviteIdentity);
+    // Keep short references unless two final labels look the same.
+    const marks=identitySuffixes(entries.filter(row=>row.id),row=>row.mask,row=>row.id,
+      {labels:(row,mark)=>[inviteLabel(row,mark)]});
+    const rows=entries.map(row=>inviteRow(row,current,marks.get(row.id)));
     const prior=[...invitations.children],selection=document.getSelection();
     // Only the exact current read-only receipt may remain attached. All
     // actionable cards retain freshly bound handlers from this response.

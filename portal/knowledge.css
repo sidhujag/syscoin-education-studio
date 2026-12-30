@@ -82,7 +82,7 @@
 #knowledge .kb-card{flex:1;display:flex;flex-direction:column;align-items:stretch;text-align:left;font:inherit;white-space:normal;padding:0;background:transparent;border:0;border-radius:4px;overflow-wrap:anywhere}
 #knowledge button.kb-card:focus-visible{outline-offset:4px}
 .kb-tags{display:flex;gap:4px 12px;flex-wrap:wrap;align-items:center;font-size:12px;line-height:1.4}
-.kb-kind{color:var(--sub);margin-left:auto;font-weight:400}
+.kb-kind{color:var(--sub);margin-inline-start:auto;font-weight:400}
 .kb-status{display:flex;align-items:center;gap:6px;color:var(--accent);font-weight:580}
 .kb-status svg,#knowledge-issues svg,.kb-link svg{width:16px;height:16px}
 .kb-status.contested,.kb-status.untested,.kb-status.local{color:var(--amber)}
@@ -103,8 +103,8 @@
 #knowledge .kb-card .kb-meta{margin-top:auto;padding:12px 0 7px}
 #knowledge .kb-row{display:flex;gap:4px;flex-wrap:wrap;align-items:center;border-top:1px solid #31413b;padding-top:4px}
 #knowledge .kb-row button{display:inline-flex;align-items:center;gap:5px;font:400 13px/1.3 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:0 6px;color:#cdddd6;background:none;border:0;min-height:39px;white-space:nowrap;border-radius:8px}
-#knowledge .kb-row button:first-child{margin-left:-5px}
-#knowledge .kb-row .kb-cite{margin-left:auto;color:var(--accent)}
+#knowledge .kb-row button:first-child{margin-inline-start:-5px}
+#knowledge .kb-row .kb-cite{margin-inline-start:auto;color:var(--accent)}
 .kb-row svg{width:15px;height:15px}
 .kb-row button[aria-expanded=true] svg{transform:rotate(180deg)}
 #knowledge-status:not(:empty){color:var(--sub);padding:20px 4px;line-height:1.5}

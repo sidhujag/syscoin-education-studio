@@ -79,16 +79,29 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     if(ready()&&pick&&confirm("Dismiss this suggestion from the coordinator? No email will be sent."))
       sendMail("email_dismiss",{proposal:pick.id});
   };
+  const noteHint=$("invite-message-hint"),noteHelp=noteHint.textContent;
   function checkNote(){
     const note=message.value.trim();
     // Match the server's Unicode character count, even for emoji.
     message.setCustomValidity([...note].length>240?"Use up to 240 characters.":
       /[\p{C}\p{Zl}\p{Zp}<>@]|:\/\/|www\.|join1_/iu.test(note.normalize("NFKC"))?
       "Use plain text without addresses, links or codes.":"");
+    const invalid=message.validity.customError;
+    if(invalid)message.setAttribute("aria-invalid","true");
+    else message.removeAttribute("aria-invalid");
+    const hint=invalid?message.validationMessage:noteHelp;
+    if(noteHint.textContent!==hint)noteHint.textContent=hint;
     send.textContent=note?"Review invitation":"Invite by email";
     return note;
   }
   message.oninput=checkNote;
+  // Keep validation in the existing description. A floating browser warning
+  // can cover the next action after the user corrects a long draft.
+  message.oninvalid=event=>{event.preventDefault();message.focus();};
+  $("email-invite").addEventListener("focusin",({target})=>{
+    if(target.matches("input")&&!elementPlacement(target)?.full)
+      target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  });
   function clearDraft(){
     address.value=message.value="";
     checkNote();
@@ -201,6 +214,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   function lockMail(){
     if(!recent())clearDraft();
     message.disabled=address.disabled=!newEmail()||!recent()||!settings();
+    // Some browsers keep a disabled submit button or select focused.
+    // Release it for the read lock. The existing ownership check is what
+    // restores an unchanged action if the reader has not moved elsewhere.
+    if(inFlight&&[send,suggestion].includes(document.activeElement))document.activeElement.blur();
     send.disabled=address.disabled||inFlight;
     suggestion.disabled=inFlight;
     const locked=!ready();

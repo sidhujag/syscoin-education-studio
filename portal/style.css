@@ -167,7 +167,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
-@media(any-pointer:coarse){.trace>summary{min-height:24px}}
+@media(any-pointer:coarse){
+ .trace>summary{min-height:24px}
+ #initiatives>.initiative>details.trace>summary{min-height:44px;align-content:center}
+}
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
 #managed-card{margin:18px 0}
@@ -474,7 +477,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
-@media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 /* Keep the focused full-width row visible inside its clipped scrollport. */
 #inbox-items .lineitem:focus-visible{outline-offset:-2px}
@@ -1276,16 +1279,16 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn-facts dd{margin:0;white-space:pre-wrap;max-width:68ch}
 /* Read each supplied fact or message in its own paragraph direction. */
 .learn-facts dd,.learn-message{unicode-bidi:plaintext}
-/* Saved Studies and decision progress need reading space at enlarged text
-   sizes, not a fixed narrow label column. Keep other fact groups unchanged. */
-#experiments :is([data-study-id],.learn-progress){container:learning-facts/inline-size}
+/* Saved Studies, decision progress and peer reports need reading space at
+   enlarged text sizes, not a fixed narrow label column. */
+:is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item){container:learning-facts/inline-size}
 @media(min-width:521px){
-  #experiments :is([data-study-id],.learn-progress)>.learn-facts{
+  :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts{
     grid-template-columns:minmax(max(7rem,6.5em),20%) minmax(0,1fr)
   }
   @container learning-facts (max-width:20em){
-    #experiments :is([data-study-id],.learn-progress)>.learn-facts{display:block}
-    #experiments :is([data-study-id],.learn-progress)>.learn-facts dt{margin-top:9px}
+    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts{display:block}
+    :is(#experiments :is([data-study-id],.learn-progress),#peer-records>.learn-item)>.learn-facts dt{margin-top:9px}
   }
 }
 .learn fieldset{border:0;padding:0;margin:12px 0 0;max-width:42rem;display:grid;gap:14px}
@@ -1333,7 +1336,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-link small,.shelf-work small{display:block;margin-top:3px}
 .shelf-link small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .shelf-work summary{cursor:pointer;color:var(--mint)}
-.shelf-document{white-space:pre-wrap;max-height:32dvh;overflow:auto;margin:10px 0;color:var(--fg)}
+.shelf-document{white-space:pre-wrap;max-height:max(32dvh,1lh + 6px);overflow:auto;margin:10px 0;color:var(--fg)}
 .shelf-document>span{display:block;padding:3px;unicode-bidi:plaintext}
 .shelf-document:focus-visible{outline-offset:-2px}
 .shelf-work button{padding:6px 10px;font-size:13px}
@@ -1925,7 +1928,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  color:var(--muted);font-size:14px}
 #detail .chat-head #top-knowledge[aria-expanded=true]{color:var(--mint);background:#183d31}
 #detail.channel-chat .chat-head #chat-avatar{display:none}
-#detail.channel-chat #person::before{content:"# "}
+#detail.channel-chat #person::before{content:attr(data-prefix)}
 #detail.channel-chat .chat-head .identity{margin-left:0}
 @container heading (min-width:530px) and (width >= 34em){
  #detail.channel-chat .chat-head #sector:not(:empty)::after{content:" · Studio channel"}

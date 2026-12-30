@@ -258,9 +258,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function toResults(){
     resetDetail();
-    (target?.isConnected?target:search).focus({preventScroll:true});
     const y=offsetOf(target);
-    if(y===undefined)return;
+    if(y===undefined){
+      search.focus({preventScroll:true});
+      if(!elementPlacement(search)?.full)search.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      return;
+    }
+    target.focus({preventScroll:true});
     if(Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0)
       scroll.scrollTop+=y-anchor;
     else target.scrollIntoView({block:"nearest"});
@@ -283,8 +287,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     return box;
   }
   function jump(item,feedback,from){
-    const saved={...position(from),key:item.key};
-    if(task(item.task_key,()=>show(saved))){
+    const saved={...position(from),key:item.key},opener=returnFocus,restore=restoreFocus;
+    if(task(item.task_key,returnToOrigin=>{
+      show(saved);
+      if(returnToOrigin&&box.open){returnFocus=opener;restoreFocus=restore;}
+    })){
       close(false);showChat();
     }else feedback.textContent="Finish the current action or save your thread draft to open this task.";
   }

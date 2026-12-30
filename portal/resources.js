@@ -351,7 +351,7 @@ export function resourcePanel({api,visible,expires,members}){
   function captureHelpFocus(){
     const moved=helpScroll.snapshot()===help;
     if(!helpFocused()||!help.getClientRects().length)return;
-    return {slot:serverControl.value,reveal:elementPlacement(help)?.full&&!moved};
+    return {slot:serverControl.value,reveal:elementPlacement(help)?.full&&!moved,position:moved?scrollY:null};
   }
   function restoreHelpFocus(prior){
     if(!prior||!resourceVisible()||help.getClientRects().length||
@@ -362,7 +362,10 @@ export function resourcePanel({api,visible,expires,members}){
     const target=inventory&&serverControl.value===prior.slot?serverControl:refresh;
     if(target.disabled||!target.getClientRects().length)return;
     target.focus({preventScroll:true});
-    if(prior.reveal&&document.activeElement===target)revealResourceControl(target);
+    if(document.activeElement!==target)return;
+    if(prior.position!==null&&scrollY!==prior.position)
+      scrollTo({top:prior.position,behavior:"instant"});
+    else if(prior.reveal)revealResourceControl(target);
   }
   function resetResources(){
     // Reconfirmation can close an owned request while Settings stays open.

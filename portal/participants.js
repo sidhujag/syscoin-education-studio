@@ -329,7 +329,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const channel=id=>overview?.channels.find(g=>g.id===id);
   let channelLabels=new Map();
   const channelName=g=>line(channelLabel(authoredDisplayName(g.title)),channelLabels.get(g.id));
-  const member=id=>overview?.members.find(m=>m.id===id);
+  let directoryMembers=new Map();
+  const member=id=>directoryMembers.get(id);
   // Use the whole authorized directory for collisions, even in a filtered
   // list or a channel with only one of two equally named members.
   let directoryNames=new Map();
@@ -479,7 +480,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     apps()?.workspace(null);
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
-    main=detail=overview=directoryVersion=null;directoryNames.clear();channelLabels.clear();stack=[];menu=false;pages=[];wanted=[];
+    main=detail=overview=directoryVersion=null;directoryNames.clear();directoryMembers.clear();channelLabels.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
@@ -555,11 +556,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // composer's controls are hidden. The channel heading survives the read.
     const pane=detail||main;
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
-    if(leaving?.type==="task"&&(pane.type==="tasks"||pane.type==="person")){
-      // The restored public list may have reordered or lost the task. Use
+    const anchor=leaving?.type==="task"&&(pane.type==="tasks"||pane.type==="person")?"task:"+leaving.key:
+      leaving?.type==="person"&&(pane.type==="task"||pane.type==="people")?"member:"+leaving.id:null;
+    if(anchor){
+      // The restored public list may have reordered or lost the row. Use
       // its exact key, not the first row or a detached button instance.
-      const rows=[...target.querySelectorAll(":scope > .ph-content > .ph-task")]
-        .filter(row=>row.dataset.anchor==="task:"+leaving.key);
+      const rows=[...target.querySelectorAll(":scope > .ph-content > button[data-anchor]")]
+        .filter(row=>row.dataset.anchor===anchor);
       focusNavigation(rows.length===1?rows[0]:target.querySelector("h2"));
     }else focusNavigation(target.querySelector("button:not(.ph-mobile)")||target.querySelector("h2"));
   }
@@ -1078,7 +1081,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // People opens the current roster, so a new display name keeps
       // the same action. The first successful read adds it in place.
       const room=entry.room,prior=el.firstChild;
-      const roster=new Map(overview.members.map(p=>[p.id,p]));
+      const roster=directoryMembers;
       const stamp=room&&JSON.stringify([channel(id).title,room.revision,session()?.role,
         room.members.map(id=>[id,roster.get(id)?.role]),room.people.map(p=>[p.id,p.role])]);
       if(stamp===headerVersion)return;
@@ -1818,7 +1821,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const retryFocused=notice.contains(document.activeElement);
     const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
     notice.replaceChildren();space.hidden=false;
-    overview=next;pages=path;directoryNames=memberLabels();channelLabels=channelDisambiguators(overview.channels);
+    overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
+    directoryNames=memberLabels();channelLabels=channelDisambiguators(overview.channels);
     apps()?.workspace({space,sidebar,side,list});
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);

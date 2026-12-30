@@ -41076,7 +41076,7 @@ async function visibleTextInk(p,label,{surface=null}={}){
     "Visible glyph raster changed: "+JSON.stringify(delta));
   const {left,top,right,bottom}=geometry.box;
   const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
-  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
+  assert.ok(ink.sameSize&&ink.insideChanged>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB<=2,JSON.stringify(ink));
 }
 
 
@@ -41139,7 +41139,7 @@ test("Team masthead · enlarged identity, navigation and activity at "+width+"×
   restoredRaster(await rasterChange(p,painted,reference));
   const {left,top,right,bottom}=geometry.box;
   const ink=await rasterChange(p,bare,reference,{left:Math.floor(left),top:Math.floor(top),right:Math.ceil(right),bottom:Math.ceil(bottom)});
-  assert.ok(ink.sameSize&&ink.changed>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
+  assert.ok(ink.sameSize&&ink.insideChanged>3&&ink.insideMaxRGB>2&&ink.outsideMaxRGB===0,JSON.stringify(ink));
   const m=await p.evaluate(()=>{
     const one=s=>document.querySelector(s),box=e=>e.getBoundingClientRect();
     const lines=e=>{const r=new Range();r.selectNodeContents(e);return [...r.getClientRects()];};

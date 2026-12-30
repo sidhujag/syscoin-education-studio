@@ -3,6 +3,7 @@
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test");
 const {chromium}=require("playwright-core");
+const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
 const root=path.resolve(__dirname,"..");
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
@@ -43,7 +44,7 @@ function inside(a, b, tolerance = 0.5) {
     a.top >= b.top - tolerance && a.bottom <= b.bottom + tolerance;
 }
 
-async function measure(browser, width, height, scale, hiddenText = []) {
+async function measure(browser, width, height, scale, hiddenText = [], paint = null) {
   const page = await browser.newPage({
     viewport: { width: 480, height }, offline: true, serviceWorkers: "block",
     reducedMotion: "reduce"
@@ -51,6 +52,7 @@ async function measure(browser, width, height, scale, hiddenText = []) {
   const requests = [];
   await page.route("**/*", route => { requests.push(route.request().url()); return route.abort(); });
   try {
+    if (paint) await page.emulateMedia({forcedColors:paint});
     await page.setContent(fixture);
     await page.evaluate(({ width, height, scale, hiddenText }) => {
       const dialog = document.querySelector("#knowledge");
@@ -170,9 +172,49 @@ async function measure(browser, width, height, scale, hiddenText = []) {
       if (!actual.owned||!actual.focusVisible||!actual.hit||actual.outline!=="solid"||!(parseFloat(actual.outlineWidth)>=2))
         violations.push(id+" native keyboard focus not visibly outlined");
     }
+    const ink=[];
+    if (paint) {
+      // Geometry and hit testing cannot detect fully transparent text. Blank
+      // only the direct text nodes, leaving the SVG, focus ring and control
+      // background/borders painted. The compact hidden title is intentional.
+      const labels=[...(!geometry.title.hidden?[{id:"knowledge-title",textRects:geometry.title.textRects}]:[]),
+        ...geometry.controls.filter(c=>c.id==="knowledge-back"||c.id==="knowledge-close")];
+      for(const label of labels){
+        if(!label.textRects.length)continue; // The geometry oracle already reports this.
+        const target=page.locator("#"+label.id),shot=()=>target.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+        const layout=()=>target.evaluate(el=>{
+          const rect=r=>[r.left,r.top,r.width,r.height],box=el.getBoundingClientRect();
+          const nodes=[...el.childNodes].flatMap(n=>n.nodeType===Node.TEXT_NODE?[n]:n.matches?.("[data-text-mask]")?[...n.childNodes]:[]);
+          const text=nodes.filter(n=>n.textContent.trim()).flatMap(n=>{const range=new Range();range.selectNodeContents(n);return [...range.getClientRects()].filter(r=>r.width&&r.height).map(rect);});
+          return {box:rect(box),text,icon:el.querySelector("svg")?rect(el.querySelector("svg").getBoundingClientRect()):null,focus:el===document.activeElement};
+        });
+        const original=await layout(),markup=await target.innerHTML(),style=await target.getAttribute("style"),before=await shot();
+        const count=await target.evaluate(el=>{
+          const nodes=[...el.childNodes].filter(n=>n.nodeType===Node.TEXT_NODE&&n.textContent.trim());
+          for(const n of nodes){const span=document.createElement("span");span.dataset.textMask="";span.style.display="contents";n.before(span);span.append(n);}
+          return nodes.length;
+        });
+        assert.ok(count,label.id+" has direct text nodes");assert.deepEqual(await layout(),original);
+        const wrapped=await shot();restoredRaster(await rasterChange(page,before,wrapped));
+        // visibility also masks text in forced colors, unlike transparent color.
+        await target.locator(":scope > [data-text-mask]").evaluateAll(els=>els.forEach(e=>e.style.visibility="hidden"));
+        const blank=await shot();assert.deepEqual(await layout(),original);
+        await target.locator(":scope > [data-text-mask]").evaluateAll(els=>els.forEach(e=>e.replaceWith(...e.childNodes)));
+        assert.equal(await target.innerHTML(),markup);assert.equal(await target.getAttribute("style"),style);assert.deepEqual(await layout(),original);
+        const region={left:Math.floor(Math.min(...original.text.map(r=>r[0]))-original.box[0])-2,
+          right:Math.ceil(Math.max(...original.text.map(r=>r[0]+r[2]))-original.box[0])+2,
+          top:Math.floor(Math.min(...original.text.map(r=>r[1]))-original.box[1])-2,
+          bottom:Math.ceil(Math.max(...original.text.map(r=>r[1]+r[3]))-original.box[1])+2};
+        const change=await rasterChange(page,wrapped,blank,region);
+        ink.push({id:label.id,change});
+        if(!change.sameSize||change.alphaChanged||change.insideChanged<8||change.insideMaxRGB<32||change.outsideMaxRGB>2)
+          violations.push(label.id+" has no isolated visible text ink");
+        restoredRaster(await rasterChange(page,before,await shot()));
+      }
+    }
     const interactions = await page.evaluate(()=>window.interactions);
     if (interactions.length || requests.length) violations.push("Unexpected activation or network attempt");
-    return { requested:{width,height,scale}, geometry, focus, interactions, requests, violations };
+    return { requested:{width,height,scale}, geometry, focus, interactions, requests, violations, ink };
   } finally {
     await page.close();
   }
@@ -197,3 +239,10 @@ test("Passive Knowledge header detects missing visible control glyphs", async()=
     "knowledge-close visible control has no text geometry"
   ],JSON.stringify(result));
 });
+
+for(const [width,height] of [[374,340],[450,760]])for(const scale of [1,2])for(const forcedColors of ["none","active"])
+  test("Passive Knowledge header paints visible text at "+width+"x"+height+" text="+scale+" "+forcedColors,async()=>{
+    const result=await measure(browser,width,height,scale,[],forcedColors);
+    assert.deepEqual(result.violations,[],JSON.stringify(result));
+    assert.deepEqual(result.ink.map(x=>x.id),width===374?["knowledge-back","knowledge-close"]:["knowledge-title","knowledge-back","knowledge-close"]);
+  });

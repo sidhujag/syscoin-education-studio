@@ -611,6 +611,91 @@ class IterativeMemory(TestCase):
         self.assertEqual(len(self.a.reflections(limit=128)),90)
         self.assertEqual(counts,[counts[0]]*5)  # Same bounded window, not a timing threshold.
 
+    def test_withdrawn_goal_hides_retained_learning_from_its_ordinary_and_earlier_response(self):
+        from dataclasses import replace
+        from studio import agent_reflection
+        from studio.agent_connector import Binding
+        self.f.grant(loops.A,calls=50)
+        for clarified in (False,True):
+            with self.subTest(clarified=clarified):
+                topic=f"Source only {'clarified' if clarified else 'ordinary'} workshop"
+                marker=f"Synthetic {'clarified' if clarified else 'ordinary'} Amber-71251."
+                unrelated=self.a.goal("Independent prior orchard worksheet")
+                self.provider.side_effect=None
+                self.provider.return_value=self.choice("answer","Unrelated prior answer.",memories.lesson("Orchard","Independent unwithdrawn knowledge."))
+                self.assertEqual(self.a.run(goal=unrelated,route=loops.A,decide=True)["state"],"completed")
+                seed=self.a.goal(topic)
+                self.provider.return_value=self.choice("clarify" if clarified else "answer",marker)
+                result=self.a.run(goal=seed,route=loops.A,decide=True,steps=1)
+                self.assertEqual(result["state"],"help" if clarified else "completed")
+                source=f"work:{seed}:0" if clarified else seed
+                with self.a.store() as db:
+                    earlier=agent_recall.exact_record(db,source,self.a)
+                    self.assertIn(marker,str(earlier))
+                    self.assertTrue(agent_recall.work_pin(db,source,self.a,authored=True))
+                real_recent,real_personal=agent_reflection._recent,agent_memory.personal
+                def no_cards(db,key,now):
+                    frame=real_personal(db,key,now)
+                    return replace(frame,cards=()) if frame else frame
+                def only_source(*a,**kw):
+                    result=real_recent(*a,**kw)
+                    if not result:
+                        return None
+                    rows,pins,omitted=result
+                    return tuple(r for r in rows if r["id"]==source),{k:v for k,v in pins.items() if k==source},omitted
+                child=self.a.goal("Independent derived worksheet")
+                def learn(route,prompt,**kw):
+                    body=json.loads(prompt)["your_memory"]
+                    self.assertFalse(body["reminders"])
+                    self.assertEqual([r["id"] for r in body["recent_observations"]],[source])
+                    self.assertIn(marker,prompt)
+                    return self.choice("answer","Derived answer without the source text.",memories.lesson(topic,"Retain "+marker))
+                self.provider.side_effect=learn
+                with patch.object(agent_memory,"personal",side_effect=no_cards),patch.object(agent_reflection,"_recent",side_effect=only_source):
+                    self.assertEqual(self.a.run(goal=child,route=loops.A,decide=True)["state"],"completed")
+                derived=next(r for r in self.a.reflections() if r["insight"]=="Retain "+marker)
+                with self.a.store() as db:
+                    self.assertTrue(agent_recall.work_pin(db,child,self.a,authored=True))
+                    self.assertTrue(agent_memory.open_reflection(db,"reflection:"+derived["id"]))
+                    context=json.loads(db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?",(child,)).fetchone()[0])
+                    self.assertFalse(context["parents"])
+                    self.assertEqual(set(context["recent"]),{source})
+                if clarified:
+                    self.a.provide(seed,"The requested new information arrived.")
+                    self.provider.side_effect=None
+                    self.provider.return_value=json.dumps(dict(text="Different completed answer.",reflection=memories.lesson("",""))),(30,8)
+                    self.assertEqual(self.a.run(goal=seed,route=loops.A)["text"],"Different completed answer.")
+                    with self.a.store() as db:
+                        self.assertEqual(agent_recall.exact_record(db,source,self.a),earlier)
+                self.a._binding=Binding("fictional-offline-workspace",self.a.actor,self.a.identity,1)
+                operation=self.a.share("result",seed)
+                cold=Agent(self.f.path)
+                self.assertFalse(cold.withdraw(operation))
+                with cold.store() as db:
+                    self.assertIsNone(agent_recall.exact_record(db,source,cold))
+                    self.assertIsNone(agent_recall.work_pin(db,child,cold,authored=True))
+                    recent={r["id"] for r,_ in agent_recall.recent_work(db,cold,authored=True)}
+                    self.assertTrue({source,seed,child}.isdisjoint(recent))
+                    self.assertIsNotNone(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone())
+                self.assertEqual(cold.run(goal=child)["text"],"Derived answer without the source text.")
+                self.assertEqual(cold.run(goal=seed)["text"],"Different completed answer." if clarified else marker)
+                # Actual later unrelated private model input, including passive lessons.
+                test_goal=cold.goal("Fresh unrelated calibration")
+                seen=[]
+                def inspect_next(route,prompt,**kw):
+                    seen.append(prompt)
+                    return self.choice("answer","Checked unrelated worksheet.")
+                self.provider.side_effect=inspect_next
+                self.assertEqual(cold.run(goal=test_goal,route=loops.A,decide=True)["state"],"completed")
+                self.assertEqual(len(seen),1)
+                self.assertNotIn(marker,seen[0])
+                self.assertIn("Independent unwithdrawn knowledge.",seen[0])
+                rows=cold.reflections()
+                self.assertNotIn(derived["id"],{r["id"] for r in rows})
+                self.assertTrue(any(r["insight"]=="Independent unwithdrawn knowledge." for r in rows))
+                with cold.store() as db:
+                    self.assertIsNone(agent_memory.open_reflection(db,"reflection:"+derived["id"]))
+
     def test_explicit_forget_crosses_a_completed_response_bridge(self):
         self._completed_response_bridge(withdraw=False)
 

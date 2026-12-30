@@ -351,19 +351,25 @@ def _response_refs(pins):
     return {key:stamp for key,stamp in pins.items() if agent_recall._work_observation_key(key)}
 
 
-def _receipt_dependencies(source,*,completed=False):
+def _withdrawn_work_source(ref, goals):
+    """An explicit selected result identifies its goal and any earlier own work record."""
+    key=agent_recall._work_observation_key(ref)
+    return ref in goals or bool(key and key[0] in goals)
+
+
+def _receipt_dependencies(source,*,completed=False,withdrawn_goals=()):
     """Direct recorded context edges, not an inferred meaning or a new index."""
     refs=set(source.get("parents",{}))
     refs.update(i["id"] for page in source.get("observations",{}).values() for i in page["items"])
     for key in (*source.get("recent",{}),*source.get("local_records",{})):
         if key.startswith("reflection:"):
             refs.add(key.removeprefix("reflection:"))
-        elif not completed or agent_recall._work_observation_key(key):
+        elif not completed or agent_recall._work_observation_key(key) or key in withdrawn_goals:
             refs.add(key)
     return refs
 
 
-def _retire_responses(db,keys):
+def _retire_responses(db,keys,*,withdrawn_goals=()):
     """Explicit withdrawal walks direct receipts once; normal recall stays bounded."""
     if not keys:
         return
@@ -385,8 +391,12 @@ def _retire_responses(db,keys):
     # Do not change completed answer receipts or their existing semantics.
     completed={ref for ref in reverse if re.fullmatch(r"[0-9a-f]{32}",ref)}
     for goal,source in _paid_sources(db,list(completed)):
-        for ref in _receipt_dependencies(source,completed=True):
+        for ref in _receipt_dependencies(source,completed=True,withdrawn_goals=withdrawn_goals):
             reverse[ref].add(goal)
+    # The selected goal has already been excluded from current work. Its
+    # earlier typed response can still be named by a dependent receipt.
+    keys=set(keys)
+    keys.update(ref for ref in reverse if _withdrawn_work_source(ref,withdrawn_goals))
     frontier=list(keys);seen=set(keys);rows=set()
     for ref in frontier:
         for child in reverse.get(ref,()):
@@ -403,7 +413,7 @@ def _retire_responses(db,keys):
 def withdraw_result(db, goal):
     """An explicit selected-result cancellation affects live linked context, not the audit."""
     if _present(db):
-        _retire_responses(db,{goal,*_withdrawn_reflections(db)})
+        _retire_responses(db,{goal,*_withdrawn_reflections(db)},withdrawn_goals={goal})
 
 
 def forget(db, key):
@@ -778,9 +788,11 @@ def _withdrawn_reflections(db):
         # Only inspect retained producers, using their recorded exact input.
         typed={}
         for goal,source in _paid_sources(db,list(producers)):
-            for ref in _receipt_dependencies(source,completed=True):
+            for ref in _receipt_dependencies(source,completed=True,withdrawn_goals=roots):
                 reverse[ref].update(producers[goal])
-                if key:=agent_recall._work_observation_key(ref):
+                if _withdrawn_work_source(ref,roots):
+                    hidden.add(ref)
+                elif key:=agent_recall._work_observation_key(ref):
                     typed[key]=ref
         if typed:
             # Explicit retirement removes a bound context, not the original

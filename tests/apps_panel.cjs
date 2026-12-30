@@ -100,6 +100,32 @@ async function fill(p){
   await p.getByLabel("Build",{exact:true}).fill("735");
   await p.getByLabel("Days",{exact:true}).selectOption({label:"30"});
 }
+for(const dir of ["ltr","rtl"])test("Long selected label stays in the panel at 3x · "+dir,async t=>{
+  const p=await mount(t,320,640);
+  const regions=["Monthly reporting bundle · Northern region","Monthly reporting bundle · Southern region"];
+  await p.evaluate(({dir,regions})=>{
+    document.documentElement.dir=dir;
+    fx.tool.inputSchema.properties.region={title:"Region",type:"string",enum:regions};
+    fx.open();
+  },{dir,regions});
+  await fill(p);
+  const select=p.getByLabel("Region",{exact:true});
+  await select.selectOption("1");
+  await p.evaluate(async()=>{
+    const fields=[...document.querySelectorAll(".ap-field,.ap-field *")];
+    const sizes=fields.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    fields.forEach((e,i)=>e.style.setProperty("font-size",3*sizes[i]+"px","important"));
+    await document.fonts.ready;
+    await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+  });
+  const view=await select.evaluate(e=>{
+    const reader=e.closest(".ap-scroll"),label=e.parentElement.querySelector(".ap-exact-choice");
+    return {index:e.value,selected:label.innerText,overflow:reader.scrollWidth-reader.clientWidth,
+      labelOverflow:label.scrollWidth-label.clientWidth};
+  });
+  assert.equal(view.index,"1");assert.ok(view.selected.includes(regions[1]));
+  assert.ok(view.overflow<=1&&view.labelOverflow<=1,JSON.stringify(view));
+});
 async function inspect(p,tag){
   const clipping=await p.evaluate(()=>{
     const panel=document.querySelector(".ap-panel");

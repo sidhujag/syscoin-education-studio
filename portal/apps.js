@@ -478,20 +478,27 @@ function field(schema,required,native,textBytes=0){
     input.append(new Option(required?"Choose…":"Use default",""));
     const labels=choices.map((v,i)=>named&&!schema.enum?named[i].title:textBytes&&v===""?"Empty text":native&&kind==="boolean"?display(v):exact(v)?v.rawJSON:String(v));
     const distinct=new Set(labels).size===choices.length;
-    choices.forEach((v,i)=>input.append(new Option(distinct?labels[i]:JSON.stringify(v),String(i))));
+    // A native option collapses whitespace. Keep the signed value and draft
+    // index separate from the label, including the default prompt.
+    const entries=labels.map((label,id)=>({
+      id,label:memberDisplayName(distinct&&visibleName(label)?label:JSON.stringify(choices[id]))
+    }));
+    const marks=identitySuffixes(entries,o=>o.label,o=>"Option "+(o.id+1),{reserved:[[-1,input.options[0].label]]});
+    for(const {id,label} of entries)input.append(new Option(line(label,marks.get(id)),String(id)));
     const index=choices.length===1&&required?0:choices.findIndex(v=>v===schema.default||
       exact(v)&&exact(schema.default)&&v.rawJSON===schema.default.rawJSON);
     if(index>=0)input.value=String(index);
     const value=()=>input.value===""?undefined:choices[Number(input.value)];
-    // A closed native select can clip the distinguishing final digits of
-    // a lossless numeric choice. Render its exact selected value as text.
-    const exactChoice=choices.some(exact)?node("small","ap-detail ap-exact-choice"):null;
+    // A closed native select can clip a distinguishing suffix. Keep the
+    // selected text label or lossless numeric value fully readable.
+    const exactChoice=choices.some(v=>exact(v)||typeof v==="string")?node("small","ap-detail ap-exact-choice"):null;
     if(exactChoice){
       exactChoice.setAttribute("aria-hidden","true"); // already the select's accessible value
       const sync=()=>{
-        const current=value(),raw=exact(current);
-        exactChoice.hidden=!raw;
-        exactChoice.textContent=raw?"Selected exact value: "+current.rawJSON:"";
+        const current=value(),raw=exact(current),text=typeof current==="string";
+        exactChoice.hidden=!raw&&!text;
+        exactChoice.textContent=raw?"Selected exact value: "+current.rawJSON:
+          text?"Selected value: "+(input.selectedOptions[0].label||JSON.stringify(current)):"";
       };
       input.addEventListener("input",sync);input.addEventListener("change",sync);sync();
     }

@@ -31,7 +31,29 @@ function projectLabels(projects){
   const marks=identitySuffixes(rows,p=>p.label,p=>"Project "+p.id,{
     labels:(p,mark)=>[line(p.label,mark),line(p.label,p.when,mark)]
   });
-  return new Map(rows.map(p=>[p.id,{when:p.when,marker:marks.get(p.id),baseline:line(p.label,p.when,marks.get(p.id))}]));
+  return new Map(rows.map(p=>{
+    const marker=marks.get(p.id),description=line(p.label,p.when);
+    return [p.id,{when:p.when,marker,description,baseline:line(description,marker)}];
+  }));
+}
+// A closed native select may clip an otherwise distinct option suffix.
+function baselineContext(select,projectNames){
+  const context=node("small","community-baseline-context");
+  context.id="community-baseline-context";
+  select.parentElement.after(context);
+  const sync=()=>{
+    const selected=select.selectedOptions.length&&projectNames.get(select.value),mark=selected?.marker;
+    context.hidden=!mark;
+    if(mark){
+      context.replaceChildren("Selected cohort · ",node("bdi","",mark)," · ",node("bdi","",selected.description));
+      select.setAttribute("aria-describedby",context.id);
+    }else{
+      context.textContent="";select.removeAttribute("aria-describedby");
+    }
+  };
+  select.addEventListener("input",sync);
+  select.addEventListener("change",sync);
+  sync();return sync;
 }
 function section(title,authored=false,marker){
   const box=node("details","trace"),summary=node("summary","",authored?undefined:title);
@@ -51,6 +73,7 @@ export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
   const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet();
+  const baselineContexts=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
@@ -259,6 +282,7 @@ export function communityPanel(api){
       for(const p of projects)if(p.end<=now)
         baseline.add(new Option(projectNames.get(p.id)?.baseline??(p.label+" · "+date(p.start)),p.id));
       baseline.parentElement.hidden=baseline.length===1;
+      baselineContexts.set(baseline,baselineContext(baseline,projectNames));
     }
     field(f,"Approved viewer email","email",254);
     f.append(go);box.append(f);return box;
@@ -402,6 +426,7 @@ export function communityPanel(api){
           return;
         }
         replacement.value=field.value;
+        baselineContexts.get(replacement)?.();
         if(field===focused){
           replacement.focus({preventScroll:true});
           if(field.selectionStart!=null)

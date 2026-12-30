@@ -239,6 +239,19 @@ class Text(TestCase):
         self.assertNotIn("Never committed.", str(self.f.a.reflections()))
         self.assertEqual(len(self.f.runs()), 5)
 
+    def test_late_edit_reopens_the_corrected_experience_once(self):
+        self.overlap(before_delivery=True)
+        self.model.side_effect = None
+        self.model.return_value = mail.offer("Fourteen.", topic="Explorer", lesson="Use fourteen fields.")
+        self.worker.wake("held")
+        self.worker.wake()
+        self.assertIn(CORRECTION, str(self.worker.packet()))
+        self.worker.wake("held")
+        self.assertEqual([i["body"] for i in self.f.history()].count("Fourteen."), 1)
+        self.assertIn("Use fourteen fields.", str(self.f.a.reflections()))
+        self.assertNotIn("Never committed.", str(self.f.a.reflections()))
+        self.assertEqual(len(self.f.runs()), 6)
+
     def test_correction_during_generation(self):
         self.overlap(before_delivery=False)
 

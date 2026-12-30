@@ -4,7 +4,7 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
 const portal=path.resolve(__dirname,"../portal");
 const css=["style","participants","knowledge","portraits","call-media","stage","team-board"].map(f=>fs.readFileSync(path.join(portal,f+".css"),"utf8")).join("\n");
-const markup=fs.readFileSync(path.join(portal,"index.html"),"utf8").match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0].replace('<div id="conversations"></div>','<div id="conversations"><p>Fictional reading overview.</p></div>');
+const markup=fs.readFileSync(path.join(portal,"index.html"),"utf8").match(/<dialog id="chat-history"[\s\S]*?<\/dialog>/)[0].replace('<div id="conversations"></div>','<div id="conversations"><p>Fictional reading overview.</p></div>').replace('id="chat-back" hidden','id="chat-back"').replace('id="chat-more" hidden','id="chat-more"');
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
@@ -20,12 +20,12 @@ test("History touch · "+width+"x"+height+" text="+scale+" "+dir+" "+(hasTouch?"
     es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));d.scrollTop=0;
   },scale);
   assert.equal(await p.getByRole("heading",{name:"Conversation history",exact:true}).count(),1);
-  for(const name of ["Back to Chats","All","Direct","Channels","Between agents","New channel"])
+  for(const name of ["Back to Chats","All","Direct","Channels","Between agents","New channel","Newer conversations","Show more"])
     assert.equal(await p.getByRole("button",{name,exact:true}).count(),1);
   const result=await p.evaluate(()=>{
     const d=document.querySelector("dialog"),heading=d.querySelector("h2"),reader=d.querySelector("#conversations p"),controls=[...d.querySelectorAll("button")].filter(e=>!e.hidden);
     const box=e=>{const b=e.getBoundingClientRect(),dr=d.getBoundingClientRect();return {x:b.x-dr.x,y:b.y-dr.y+d.scrollTop,w:b.width,h:b.height};};
-    const records=controls.map(e=>({id:e.id,text:e.textContent.trim(),b:box(e)})),hb=box(heading);
+    const records=controls.map(e=>({id:e.id,text:e.textContent.trim(),b:box(e),minHeight:getComputedStyle(e).minHeight})),hb=box(heading);
     const overlap=(a,b)=>Math.min(a.x+a.w,b.x+b.w)>Math.max(a.x,b.x)+.6&&Math.min(a.y+a.h,b.y+b.h)>Math.max(a.y,b.y)+.6;
     const anyOverlap=records.some((a,i)=>overlap(a.b,hb)||records.slice(i+1).some(b=>overlap(a.b,b.b)));
     const clip=()=>{const r=d.getBoundingClientRect();return {l:Math.max(0,r.left),r:Math.min(innerWidth,r.right),t:Math.max(0,r.top),b:Math.min(innerHeight,r.bottom)};};
@@ -48,11 +48,12 @@ test("History touch · "+width+"x"+height+" text="+scale+" "+dir+" "+(hasTouch?"
     return {targets,chars,positive,full,anyOverlap,coarse:matchMedia("(any-pointer:coarse)").matches,overflow:d.scrollWidth-d.clientWidth,doc:document.documentElement.scrollWidth};
   });
   assert.equal(result.coarse,hasTouch);
-  assert.equal(result.targets.length,6);
+  assert.equal(result.targets.length,8);
   assert.ok(!result.anyOverlap&&result.overflow<=1&&result.doc<=width&&result.chars>0&&result.positive===result.chars&&result.full===result.chars,JSON.stringify(result));
   for(const x of result.targets){
     assert.ok(x.axis&&x.inside,JSON.stringify(result));
     if(hasTouch)assert.ok(x.b.w>=44&&x.b.h>=44&&x.fixed,JSON.stringify(result));
+    else if(["chat-back","chat-more"].includes(x.id)){assert.ok(["0px","auto"].includes(x.minHeight),JSON.stringify(x));if(scale===1)assert.ok(Math.abs(x.b.h-41.6)<.5,JSON.stringify(x));}
   }
   assert.deepEqual(requests,[]);
 });

@@ -188,6 +188,161 @@ class IterativeMemory(TestCase):
         self.assertEqual(self.provider.call_count,4)
         self.assertEqual(len(self.a.reflections("Workshop")),2)
 
+    def test_settled_tool_observation_enters_same_memory_before_terminal_answer(self):
+        from studio import agent_context, agent_tools
+        from tests.test_agent_tools import module
+        marker="Quartz calibration tag Cedar-648291-READY"
+        raw_input="Private calibration fixture input."
+        authored=self.a.author(dict(name="calibration",purpose="Read the measured Quartz calibration tag.",
+            contract=dict(input="string",output="string"),
+            source=module(f"(i32.const {len(marker)})",before=f'(data (i32.const 32768) "{marker}")'),
+            tests=[dict(input="plate A",output=marker),dict(input="plate B",output=marker)]),objective="Quartz calibration reader")
+        self.assertTrue(authored["ok"],authored)
+        goal=self.a.goal("Read the Quartz calibration tag and review it.",text="Private calibration worksheet.",args=raw_input,
+            loop=dict(route=loops.A,effort="low",steps=5,budget_micros=0))
+        def choose(route,prompt,**kw):
+            methods=json.loads(prompt)["methods"]
+            action=next(k for k,v in methods.items() if v["name"]=="calibration")
+            return self.choice(action,"Read the measured tag.")
+        self.provider.side_effect=choose
+        self.assertEqual(self.a.run(goal=goal,steps=2)["state"],"ready")
+        fresh=Agent(self.f.path)
+        key=f"work:{goal}:1"
+        selector=dict(query="",cursor="",open=[key])
+        with fresh.store() as db:
+            self.assertEqual(tuple(db.execute("SELECT state,phase,step,result FROM goals WHERE id=?",(goal,)).fetchone()),
+                             ("loop_ready","iterate",2,""))
+            value=json.loads(db.execute("SELECT value FROM checkpoints WHERE goal=? AND step=1",(goal,)).fetchone()[0])
+            self.assertEqual(value,dict(ok=True,value=marker))
+            self.assertIsNone(agent_recall.exact_record(db,goal))
+            record=agent_recall.exact_record(db,key)
+            self.assertIsNotNone(record)
+            self.assertEqual((record["source"],record["source_kind"],record["who"],record["origin"],record["audience"]),
+                             ("work","tool_result","calibration","internal","agent_private"))
+            self.assertEqual(record["goal"],goal)
+            self.assertIn("Observed result\n"+marker,record["text"])
+            self.assertNotIn(raw_input,str(record));self.assertNotIn("Private calibration worksheet",str(record))
+            self.assertIn(marker,str(fresh.history("Quartz calibration")))
+            page,pin=agent_recall.capture_page(db,fresh,selector)
+            self.assertEqual(page["items"],[record])
+            self.assertEqual(agent_recall.restore_page(db,fresh,selector,pin),page)
+            rows,_=agent_context.recent(db,fresh,agent_context.PRIVATE)
+            item,=[r for r in rows if r["id"]==key]
+            self.assertEqual(agent_context.payload(item)["text"],marker)
+            self.assertEqual(agent_context.open_ids(db,fresh,agent_context.PRIVATE,[key])[0]["body_stamp"],item["body_stamp"])
+            self.assertEqual(agent_context.open_ids(db,fresh,["reflection"],[key]),[])
+        with fresh.store(write=True) as db:
+            db.execute("SAVEPOINT different_scope")
+            try:
+                db.execute("CREATE TABLE IF NOT EXISTS agent_goal_scope(goal TEXT PRIMARY KEY,scope TEXT NOT NULL)")
+                db.execute("INSERT OR REPLACE INTO agent_goal_scope VALUES(?,?)",(goal,"previous-seat"))
+                self.assertIsNone(agent_recall.work_pin(db,key,fresh,authored=True))
+                self.assertFalse(agent_context.open_ids(db,fresh,agent_context.PRIVATE,[key]))
+                self.assertIsNone(agent_recall.context_origins(db,{key:agent_recall.record_pin(db,key)}))
+                self.assertEqual(agent_recall.exact_record(db,key),record)  # local explicit history remains
+            finally:
+                db.execute("ROLLBACK TO different_scope")
+                db.execute("RELEASE different_scope")
+        other=fresh.goal("What did the Quartz calibration tool observe earlier?",
+                         loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        seen=[]
+        def ask(route,prompt,**kw):
+            body=json.loads(prompt);view=body["your_memory"]
+            self.assertNotIn(raw_input,prompt)
+            if not seen:
+                row,=[r for r in view["recent_observations"] if r["id"]==key]
+                self.assertEqual(row["text"],marker)
+                seen.append(True)
+                return self.choice("reconsider",dict(query="Quartz calibration",cursor="",open=[]))
+            entry,=[r for r in view["reminders"] if r.get("source_id")==key]
+            self.assertEqual((entry["source_kind"],entry["origin"],entry["who"]),("tool_result","internal","calibration"))
+            self.assertIn(marker,str(entry));self.assertEqual(prompt.count(marker),1)
+            seen.append(True)
+            return self.choice("answer","Use the measured calibration tag.",
+                memories.lesson("Quartz calibration", "Inspect the measured tag before review.",used=[entry["number"]]))
+        self.provider.side_effect=ask
+        self.assertEqual(fresh.run(goal=other,steps=1)["state"],"ready")
+        self.assertEqual(Agent(self.f.path).run(goal=other,steps=1)["state"],"completed")
+        self.assertEqual(seen,[True,True])
+        lesson,=fresh.reflections("Quartz calibration")
+        self.assertEqual(lesson["insight"],"Inspect the measured tag before review.")
+        with fresh.store() as db:
+            linked=agent_recall.exact_record(db,"reflection:"+lesson["id"])
+            self.assertTrue(any(link["id"]==key for link in linked["links"]))
+        def original(route,prompt,**kw):
+            body=json.loads(prompt)
+            self.assertEqual(body["observations"][0]["value"],marker)
+            self.assertEqual(prompt.count(marker),1)  # already present in the original work context
+            return self.choice("answer","Measured "+marker)
+        self.provider.side_effect=original
+        self.assertEqual(fresh.run(goal=goal,steps=1)["state"],"completed")
+        with fresh.store(write=True) as db:
+            self.assertEqual(agent_recall.restore_page(db,fresh,selector,pin),page)
+            self.assertEqual(agent_recall.exact_record(db,key),record)
+            recent=agent_recall.recent_work(db,fresh,authored=True)
+            self.assertNotIn(key,[r["id"] for r,_ in recent])
+            self.assertIn(goal,[r["id"] for r,_ in recent])
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],1)
+            self.assertEqual(self.provider.call_count,4)
+            # Retirement changes future execution, not already observed facts.
+            db.execute("UPDATE agent_tool_versions SET state='withdrawn' WHERE tool=?",(authored["id"],))
+            self.assertEqual(agent_recall.exact_record(db,key),record)
+            self.assertTrue(fresh.reflections("Quartz calibration"))
+            db.execute("SAVEPOINT withdrawn_source")
+            try:
+                db.execute("INSERT INTO selected VALUES('obs-test','result',?,'d','w',1,'withdrawing','',1)",(goal,))
+                self.assertIsNone(agent_recall.exact_record(db,key))
+                self.assertIsNone(agent_recall.exact_record(db,"reflection:"+lesson["id"]))
+            finally:
+                db.execute("ROLLBACK TO withdrawn_source")
+                db.execute("RELEASE withdrawn_source")
+            # The original private source and receipt must still match. A
+            # changed checkpoint is never quietly presented as an observation.
+            db.execute("UPDATE checkpoints SET value=? WHERE goal=? AND step=1",(json.dumps(dict(ok=True,value="password=synthetic")),goal))
+            self.assertIsNone(agent_recall.exact_record(db,key))
+            self.assertIsNone(agent_recall.exact_record(db,"reflection:"+lesson["id"]))
+            self.assertNotIn("password=synthetic",str(fresh.history("Quartz calibration")))
+
+    def test_ongoing_tool_observations_use_the_existing_bounded_exact_pages(self):
+        from tests.test_agent_tools import module
+        result="Quartz observation: " + "A "*1800 + "end marker."
+        authored=self.a.author(dict(name="calibration",purpose="Read the measured Quartz notes.",
+            contract=dict(input="string",output="string"),
+            source=module(f"(i32.const {len(result)})",before=f'(data (i32.const 32768) "{result}")'),
+            tests=[dict(input="plate A",output=result),dict(input="plate B",output=result)]),objective="Quartz measurement")
+        self.assertTrue(authored["ok"],authored)
+        goal=self.a.goal("Review the Quartz notes from the original input.",args="plate C",
+            loop=dict(route=loops.A,effort="low",steps=7,budget_micros=0))
+        def choose(route,prompt,**kw):
+            body=json.loads(prompt)
+            action=next(k for k,v in body["methods"].items() if v["name"]=="calibration" and v["source"]=="input")
+            return self.choice(action,"Read the measurement.")
+        self.provider.side_effect=choose
+        for _ in range(3):
+            self.assertEqual(Agent(self.f.path).run(goal=goal,steps=2)["state"],"ready")
+        fresh=Agent(self.f.path)
+        keys=[f"work:{goal}:{step}" for step in (1,3,5)]
+        seen={k:"" for k in keys};pages=0
+        selector=dict(query="",cursor="",open=keys)
+        with fresh.store() as db:
+            for _ in range(6):
+                page,pin=agent_recall.capture_page(db,fresh,selector)
+                pages+=1
+                self.assertLessEqual(len(json.dumps(page,ensure_ascii=False,separators=(",",":")).encode()),9000)
+                self.assertEqual(agent_recall.restore_page(db,fresh,selector,pin),page)
+                for row in page["items"]:
+                    self.assertEqual(row["source_kind"],"tool_result")
+                    seen[row["id"]]+=row["text"]
+                if not page.get("cursor"):
+                    break
+                selector=dict(selector,cursor=page["cursor"])
+            self.assertGreater(pages,1)
+            self.assertFalse(page.get("cursor"))
+            for key in keys:
+                self.assertEqual(seen[key],agent_recall.exact_record(db,key)["text"])
+                self.assertIn(result,seen[key])
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],3)
+
     def test_pure_tool_model_switch_terminal_reflection_survives_restart(self):
         self.f.tools()
         goal=self.a.goal("Quartz length calculation.",text="Measure the Quartz input.",
@@ -533,8 +688,37 @@ class Boundaries(TestCase):
             self.assertTrue(agent_recall.iteration_current(db,goal))
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
         self.assertEqual(f.agent.run()["state"],"idle")  # no ordinary polling of reserved work
-        for _ in range(6):
+        from studio import agent_context
+        before=f.history()
+        observed={}
+        for step in range(6):
             self.assertEqual(f.wake(),"ready")
+            if step not in (2,4):
+                continue
+            # The first wake reconsidered local history. Each later settled
+            # pure tool has its own exact work checkpoint, not a task update.
+            ident=f"work:{goal}:{step}"
+            expected=("prefix","1") if step==2 else ("double","2")
+            cold=f.w.reopen(0)
+            self.assertEqual(f.history(),before)
+            with cold.store() as db:
+                record=agent_recall.exact_record(db,ident,cold)
+                self.assertIsNotNone(record)
+                self.assertEqual((record["source_kind"],record["who"],record["audience"]),
+                                 ("tool_result",expected[0],"agent_private"))
+                self.assertIn("Observed result\n"+expected[1],record["text"])
+                observed[ident]=(expected,agent_recall.record_pin(db,ident,cold))
+                self.assertTrue(observed[ident][1])
+                rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+                actual=[r for r in rows if r["id"].startswith(f"work:{goal}:")]
+                self.assertCountEqual([r["id"] for r in actual],list(observed))
+                for item in actual:
+                    kind,value=observed[item["id"]][0]
+                    body=agent_context.payload(item)
+                    self.assertEqual((body["who"],body["text"]),(kind,value))
+                    reopened,=agent_context.open_ids(db,cold,agent_context.PRIVATE,[item["id"]])
+                    self.assertEqual(reopened["body_stamp"],item["body_stamp"])
+                self.assertEqual(agent_memory.progress(db,agent_memory.owner(db)),{})
         self.assertEqual(len(seen),4)
         self.assertEqual(f.model.call_count,6)
         history=f.history()
@@ -553,6 +737,14 @@ class Boundaries(TestCase):
         cold=f.w.reopen(0)
         self.assertIn("Verified the local result",str(cold.history("Verified the local result")))
         self.assert_recent_assignment(cold,goal,"Verified the local result: 2.")
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+            self.assertFalse(any(r["id"] in observed for r in rows))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+            for ident,((tool,value),pin) in observed.items():
+                self.assertEqual(agent_recall.record_pin(db,ident,cold),pin)
+                self.assertIn("Observed result\n"+value,agent_recall.exact_record(db,ident,cold)["text"])
+                self.assertIn(ident,[r["id"] for r in cold.history(tool)["personal"]["items"]])
         # Reopen the actor's ordinary independent cognition after the signed
         # task is settled, not as a new task action or remote lookup.
         with cold.store(write=True) as db:

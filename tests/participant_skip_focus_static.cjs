@@ -4,7 +4,9 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
 const source=name=>fs.readFileSync(path.join(__dirname,"../portal",name),"utf8");
 const css=["style.css","participants.css"].map(source).join("\n"),js=source("participants.js");
-const visibility=js.slice(js.indexOf("function visibleBounds("),js.indexOf("function restoreRowFocus("));
+assert.match(js,/readerBounds as visibleBounds,fullyInReader as fullyVisible/);
+const visibility=source("ui.js").match(/export function readerBounds\(pane\)\{[\s\S]*?\n\}\nexport function fullyInReader\(control,pane\)\{[\s\S]*?\n\}/)[0]
+  .replaceAll("export function","function")+"\nconst visibleBounds=readerBounds,fullyVisible=fullyInReader;";
 const watch=js.match(/fields\.set\(skip,\(\)=>\{[\s\S]*?\n      \}\);/)[0];
 assert.ok(watch.includes("--ph-skip-height")&&watch.includes("fullyVisible(skip)"));
 const rows=Array.from({length:5},()=>'<article class="ph-post"><div class="ph-message"><p>Fictional reading row</p></div></article>').join("");

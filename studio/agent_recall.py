@@ -1188,8 +1188,6 @@ def _work_candidates(db, agent, *, limit=None, ident=None, authored=False, memo=
 def work_text(fields, meta):
     """One recent view of both actual prose and its selected local effect."""
     answer=_snippet(fields[-1],set())
-    if not answer:
-        return {}
     result=dict(text=answer)
     reduced=answer!=fields[-1]
     if fields[1] and meta.get("source_kind") in _WORK_RESPONSE_TITLES:
@@ -1197,6 +1195,8 @@ def work_text(fields, meta):
         if private:
             result["own_private_text"]=private
         reduced|=private!=fields[1]
+    if not answer and not result.get("own_private_text"):
+        return {}
     if reduced:
         result["excerpt"]=True
     return result

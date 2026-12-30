@@ -545,12 +545,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function back(){
     if(apps()?.leave(side)===false)return;
+    const leaving=detail;
     detail=stack.pop()||null;layout();
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
     const pane=detail||main;
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
-    focusNavigation(target.querySelector("button:not(.ph-mobile)")||target.querySelector("h2"));
+    if(leaving?.type==="task"&&pane.type==="tasks"){
+      // The restored public list may have reordered or lost the task. Use
+      // its exact key, not the first row or a detached button instance.
+      const rows=[...target.querySelectorAll(":scope > .ph-content > .ph-task")]
+        .filter(row=>row.dataset.anchor==="task:"+leaving.key);
+      focusNavigation(rows.length===1?rows[0]:target.querySelector("h2"));
+    }else focusNavigation(target.querySelector("button:not(.ph-mobile)")||target.querySelector("h2"));
   }
   // Keep the keyboard position of the loading list or its retry action
   // until the reader moves, changes focus or the read finishes.

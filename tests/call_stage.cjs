@@ -79,6 +79,133 @@ test("Shared renderer accepts bounded steps and sends no data, markup or actions
     animated:true,caption:"<img src='/never'>",executable:0});
 });
 
+for(const width of [320,1040])test("Text-only presentation skips hidden canvas paint, then reveals the exact frame "+width,async t=>{
+  const p=await mount(t,width),start=Date.UTC(2026,0,1);
+  await p.clock.install({time:start});
+  await p.clock.pauseAt(start+1000);
+  await p.getByLabel("Draft").fill("Keep the unfinished lesson question");
+  await p.evaluate(({deck,width})=>{
+    const stage=document.querySelector("#stage");
+    // At a wide viewport use the actual container query boundary, not a
+    // viewport/media-query approximation of the compact reader.
+    if(width===1040)stage.style.width="539px";
+    window.paints=[];window.measured=0;window.canvasSizes=[];
+    const NativeObserver=ResizeObserver;
+    window.ResizeObserver=class extends NativeObserver{
+      constructor(callback){
+        super((entries,observer)=>{
+          callback(entries,observer);
+          for(const {target} of entries)if(target.matches(".stage-player canvas"))
+            canvasSizes.push(!!target.getClientRects().length);
+        });
+      }
+    };
+    const context=CanvasRenderingContext2D.prototype,fill=context.fillRect,measure=context.measureText;
+    context.fillRect=function(...args){
+      if(this.canvas.closest(".stage-player"))paints.push(performance.now());
+      return fill.apply(this,args);
+    };
+    context.measureText=function(...args){
+      if(this.canvas.closest(".stage-player"))measured++;
+      return measure.apply(this,args);
+    };
+    window.offeredAt=performance.now();
+    player.offer(deck);
+  },{deck,width});
+  const canvas=p.locator(".stage-player canvas"),caption=p.locator(".stage-text");
+  const counts=()=>p.evaluate(()=>({paints:paints.length,measured}));
+  const observations=()=>p.evaluate(()=>canvasSizes.length);
+  // The presentation clock is held. Advancing it does not guarantee delivery
+  // of a real browser layout observation; wait for that exact native event.
+  async function observed(after,visible){
+    const deadline=Date.now()+1500;
+    while(Date.now()<deadline){
+      if(await p.evaluate(({after,visible})=>canvasSizes.slice(after).includes(visible),{after,visible}))return;
+      await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    assert.fail("No native canvas resize to "+(visible?"visible":"hidden"));
+  }
+  async function reader(){
+    assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
+    assert.equal(await p.getByLabel("Draft").inputValue(),"Keep the unfinished lesson question");
+  }
+  const exactFrame=()=>p.evaluate(deck=>{
+    const actual=document.querySelector(".stage-player canvas"),expected=document.createElement("canvas");
+    expected.width=actual.width;expected.height=actual.height;
+    const time=(paints.at(-1)-offeredAt)/8000,index=Math.min(Math.floor(time),deck.steps.length-1);
+    drawStep(expected.getContext("2d"),deck,index,Math.min(1,time-index));
+    return actual.toDataURL()===expected.toDataURL();
+  },deck);
+  assert.ok(await caption.isVisible()&&!await canvas.isVisible());
+  await p.clock.runFor(6300);
+  const hidden=await counts();
+  assert.deepEqual(hidden,{paints:0,measured:0});
+  assert.equal(await caption.locator("li.current").textContent(),deck.steps[0].items[2]);
+  await reader();
+
+  const firstReveal=await observations();
+  if(width===320){
+    await p.locator("#stage").evaluate(stage=>stage.style.width="539px");
+    await p.setViewportSize({width:1040,height:740});
+  }
+  await p.locator("#stage").evaluate(stage=>stage.style.width="540px");
+  await p.clock.runFor(50);
+  await observed(firstReveal,true);
+  assert.ok(await canvas.isVisible()&&!await caption.isVisible());
+  assert.equal((await counts()).paints,1);
+  assert.ok(await exactFrame());
+  await p.clock.runFor(200);
+  assert.equal((await counts()).paints,3);
+  assert.ok(await exactFrame());
+  await reader();
+
+  const rehide=await observations();
+  await p.locator("#stage").evaluate(stage=>stage.style.width="539px");
+  const previous=await counts();
+  await p.clock.runFor(300);
+  await observed(rehide,false);
+  assert.ok(await caption.isVisible()&&!await canvas.isVisible());
+  assert.deepEqual(await counts(),previous);
+  await p.clock.fastForward(18000);
+  assert.equal(await caption.locator("strong").textContent(),deck.steps[2].title);
+  assert.equal(await caption.locator("li.current").textContent(),deck.steps[2].items[2]);
+  assert.deepEqual(await counts(),previous);
+
+  // The presentation timer has stopped. Reopening the wide visual must
+  // still paint the current completed frame without restarting that timer.
+  const finalReveal=await observations();
+  await p.locator("#stage").evaluate(stage=>stage.style.width="540px");
+  await p.clock.runFor(50);
+  await observed(finalReveal,true);
+  assert.ok(await canvas.isVisible());
+  assert.equal((await counts()).paints,previous.paints+1);
+  assert.ok(await exactFrame());
+  const completed=await counts();
+  await p.clock.runFor(1000);
+  assert.deepEqual(await counts(),completed);
+
+  // A return to the same width in one rendering cycle may coalesce the
+  // native size observations. A finished deck must still show the exact
+  // frame without restarting the timer or requiring another resize.
+  const same=await p.locator("#stage").evaluate(stage=>{
+    stage.style.width="539px";
+    const hidden=!stage.querySelector("canvas").getClientRects().length;
+    stage.style.width="540px";
+    const visible=!!stage.querySelector("canvas").getClientRects().length;
+    window.sameCycleSettled=false;
+    const barrier=new ResizeObserver(()=>{barrier.disconnect();sameCycleSettled=true;});
+    barrier.observe(stage);
+    return {hidden,visible};
+  });
+  assert.deepEqual(same,{hidden:true,visible:true});
+  const deadline=Date.now()+1500;
+  while(!await p.evaluate(()=>sameCycleSettled)&&Date.now()<deadline)
+    await new Promise(resolve=>setTimeout(resolve,20));
+  assert.ok(await p.evaluate(()=>sameCycleSettled));
+  assert.deepEqual(await counts(),completed);assert.ok(await exactFrame());
+  await reader();
+});
+
 test("The active line stays visible when a draft takes space",async t=>{
   const p=await mount(t,320);
   await p.clock.install();

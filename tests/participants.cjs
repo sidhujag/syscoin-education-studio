@@ -5323,6 +5323,40 @@ for(const width of [320,1180])for(const state of ["refused","unknown-conflict","
     }
   });
 
+for(const width of [320,1180])for(const mode of ["same","reordered","removed"])test("Public Tasks Back restores the exact invoking row · "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480,passiveDirectory:true});
+ await p.evaluate(async()=>{
+   fixture.info.tasks=Array.from({length:20},(_,i)=>({key:"peer:"+(100+i),title:"Review public lesson "+(100+i),state:"open",workers:[],links:[]}));
+   await home.refresh();fixture.calls.length=0;
+ });
+ const main=p.locator(".ph-main"),detail=p.locator(".ph-side"),row=main.locator('[data-anchor="task:peer:110"]');
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await taskGeometry(p,'.ph-main [data-anchor="task:peer:110"]');
+ assert.ok(before.focused&&before.scroll>0&&before.top>=before.paneTop&&before.bottom<=Math.min(before.paneBottom,before.height),JSON.stringify(before));
+ await p.keyboard.press("Enter");await detail.getByText("Review public lesson 110",{exact:true}).waitFor();
+ const back=detail.getByRole("button",{name:"Back",exact:true});assert.ok(await back.evaluate(el=>el===document.activeElement));
+ if(mode!=="same")await p.evaluate(async mode=>{
+   const at=fixture.info.tasks.findIndex(item=>item.key==="peer:110"),[item]=fixture.info.tasks.splice(at,1);
+   if(mode==="reordered")fixture.info.tasks.splice(14,0,item);
+   await home.refresh();
+ },mode);
+ await back.press("Enter");await detail.waitFor({state:"hidden"});
+ const active=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor||"",id:document.activeElement.id}));
+ if(mode==="removed"){
+   assert.equal(active.id,"ph-current",JSON.stringify(active));
+   assert.ok(await main.locator("#ph-current").evaluate(el=>{const r=el.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;}));
+ }else{
+   assert.equal(active.anchor,"task:peer:110",JSON.stringify(active));
+   const after=await taskGeometry(p,'.ph-main [data-anchor="task:peer:110"]');
+   assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=Math.min(after.paneBottom,after.height),JSON.stringify({before,after}));
+   assert.ok(await row.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await p.keyboard.press("Tab");
+   const next=mode==="same"?"111":"115";
+   assert.ok(await main.locator('[data-anchor="task:peer:'+next+'"]:focus').count());
+ }
+ assert.ok(await p.evaluate(()=>fixture.calls.every(call=>call.op==="channel-list"&&call.body==null)));
+});
+
 // The desktop directory can own keyboard focus when the compact drawer
 // takes over. Keep the exact working filter, choice and reader intent.
 for(const [width,mode] of [[320,"search"],[568,"search"],[320,"result"],[568,"result"],[320,"main"],[320,"same detail"],[320,"reader"]])

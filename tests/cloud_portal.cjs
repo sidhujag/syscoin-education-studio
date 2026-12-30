@@ -12644,10 +12644,61 @@ test("Learning · observation window and reference checked before confirmation",
   await p.fill("#experiments [name=source_ref]","https://example.invalid");
   assert.ok(await p.isDisabled(send));
   await p.fill("#experiments [name=source_ref]","cohort-5");
-  await p.clock.fastForward(10000);
+  // Move the wall clock without running timers. Submission must still check the deadline.
+  await p.clock.setSystemTime(new Date(await p.evaluate(()=>Date.now()+10000)));
   await click(send);await p.getByText(/Outside the observation window/).waitFor();
-  assert.equal(posts.length,0);
+  assert.ok(await p.isDisabled(send));assert.equal(posts.length,0);
 });
+
+for(const width of [320,1180]){
+  test("Learning allocation · missing and inconsistent invoice fields recover at "+width,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"activity");
+    await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice or allocation");
+    const form=p.locator("#experiments form:has([name=numerator])"),field=name=>form.locator("[name="+name+"]");
+    const submit=form.getByRole("button",{name:"Record observation",exact:true});
+    const invoice=field("expense_ref"),share=field("allocation"),cost=field("cost");
+    async function feedback(input,reason){
+      const hint=p.locator("#"+await input.getAttribute("aria-describedby"));
+      assert.equal(await hint.count(),1);
+      const actual=await input.evaluate(el=>[el.validity.valid,el.validationMessage,el.getAttribute("aria-invalid")]);
+      if(reason){
+        assert.ok(await hint.isVisible()&&await submit.isDisabled());
+        assert.match(actual[1],reason);
+        assert.deepEqual(actual,[false,await hint.innerText(),"true"]);
+      }else{
+        assert.deepEqual(actual,[true,"",null]);
+        assert.ok(await hint.isHidden());
+      }
+    }
+    await field("numerator").fill("1");await field("denominator").fill("3");await field("source_ref").fill("report-29");
+    await invoice.fill("  ");await share.fill("0");
+    await feedback(invoice,/invoice reference/i);await feedback(share,/full invoice cost/i);
+    await cost.fill("1");await feedback(share);await feedback(invoice,/invoice reference/i);
+    await invoice.fill("x");await feedback(invoice,/2–100/);
+    await invoice.fill("inv-21");await feedback(invoice);assert.ok(await submit.isEnabled());
+    await share.fill("1.000001");await feedback(share,/exceed/);
+    await share.fill("0.0000001");await feedback(share,/decimal/);
+    await share.fill("0.5");await feedback(share);assert.ok(await submit.isEnabled());
+    await cost.fill("");await feedback(share,/full invoice cost/i);
+    await invoice.fill("");await feedback(invoice,/invoice reference/i);
+    await share.fill("");await feedback(invoice);await feedback(share);
+    assert.ok(await submit.isEnabled());assert.deepEqual(posts,[]);
+  });
+  for(const owns of [true,false])test("Learning allocation · observation expiry respects focus at "+width+" owned="+owns,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{board.studies[0].end=now+30;});
+    await inspect("Faster first transfer");await inspect("Add observation");
+    const form=p.locator("#experiments form:has([name=numerator])");
+    await form.locator("[name=numerator]").fill("1");await form.locator("[name=denominator]").fill("4");
+    const report=form.locator("[name=source_ref]");await report.fill("study-A");
+    const submit=form.getByRole("button",{name:"Record observation",exact:true});
+    assert.ok(await submit.isEnabled());await (owns?submit:report).focus();
+    await p.clock.fastForward(35000);
+    const status=form.getByText(/Outside the observation window/);
+    assert.ok(await status.isVisible()&&await submit.isDisabled());
+    assert.ok(await (owns?status:report).evaluate(el=>el===document.activeElement));
+    assert.equal(await report.inputValue(),"study-A");assert.deepEqual(posts,[]);
+  });
+}
 
 // Exact report/invoice IDs are Unicode code points on the owner API; HTML's
 // maxlength counts UTF-16 units and must not turn a valid ID into a different one.
@@ -38849,6 +38900,9 @@ test("Team tools & skills · one discoverable entry for an empty workspace at "+
   for(const group of [...data.lanes,data.decisions])Object.assign(group,{count:0,items:[],before:""});
   data.tool_reviews={count:0,items:[],before:""};data.approved_tools={count:0,items:[],before:""};
   await p.clock.fastForward(5200);await board.locator(".empty-board").waitFor();
+  const history=p.locator("#workspace-work");assert.ok(await history.isVisible());
+  assert.equal(await history.innerText(),"History");assert.equal(await history.getAttribute("aria-label"),"All work & history");
+  assert.match(await board.locator(".empty-board").innerText(),/Earlier work is in History\./);
   assert.equal(await about.getAttribute("aria-expanded"),"true");assert.equal(await board.locator(".board-retry").count(),0);
   await p.keyboard.press("Escape");await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
   assert.equal(await about.getAttribute("aria-expanded"),"false");

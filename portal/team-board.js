@@ -539,7 +539,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(!prior&&!anchors.length)return;
     const controls=[...root.querySelectorAll("button")];
     if(prior){
-      const target=(follow&&move&&move())||controls.find(b=>focus&&focusMarker(b)===focus)||
+      const equivalent=controls.find(b=>focus&&focusMarker(b)===focus);
+      // A changed or retired decision is not a request for another page.
+      // Return to neutral Work even when the expanded lane has a pager.
+      const retiredDecision=prior.dataset.decisionId&&!equivalent;
+      const target=retiredDecision?$("team-work"):(follow&&move&&move())||equivalent||
         root.querySelector(".board-retry")||(inCatalog&&(controls.find(b=>b.dataset.boardAction===lane+"-toggle")||catalog.querySelector("button")))||
         controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");
       if(document.activeElement!==target)target.focus({preventScroll:true});

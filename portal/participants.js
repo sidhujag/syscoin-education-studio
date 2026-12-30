@@ -1372,9 +1372,16 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     function readError(unavailable,...content){
       const interrupted=position,reveal=followPendingFeed(feed);
+      const pager=unavailable&&drawn.get("older")?.row;
+      const owned=pager&&document.activeElement===pager&&el.getClientRects().length;
       if(unavailable)reset();
       note.replaceChildren(...content);
       interrupted?.reveal(note);
+      // A refused earlier page retires its actual pager. Keep that keyboard
+      // stop in the empty named message reader, without revealing a new
+      // position or taking focus from a later workspace choice.
+      if(owned&&!pager.isConnected&&[pager,document.body].includes(document.activeElement))
+        focusNavigation(feed,false);
       if(reveal&&document.activeElement===feed)fitPendingFeed();
     }
     function update(){

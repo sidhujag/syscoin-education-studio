@@ -204,6 +204,11 @@ def observation_identity(body):
     return {k:body[k] for k in _CONVERSATION if k in body}
 
 
+def observation_flow(body):
+    """Keep the screened direction, timing and predecessor on every source view."""
+    return {k:body[k] for k in ("direction","speech","timing","delivery","recipient","supersedes") if k in body}
+
+
 def observation_text(item):
     """Only the same screened attribution and visible prose for lookup or recall."""
     body=item["body"]
@@ -308,8 +313,8 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             if type(at) is not int:
                 continue
             meta=dict(pending=item["pending"],audience=body.get("audience","private"),**observation_identity(body))
-            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender","recipient",
-                                             "superseded","superseded_sources") if k in body})
+            meta.update(observation_flow(body))
+            meta.update({k:body[k] for k in ("claimed_sender","superseded","superseded_sources") if k in body})
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
 
     # A reflection is a fallible interpretation, not a replay of the original.

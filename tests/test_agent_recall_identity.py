@@ -207,6 +207,63 @@ class ConversationIdentity(TestCase):
                     self.assertFalse(selector["cursor"])
                     self.check(rows)
 
+    def corrected_sources(self):
+        cases=[(5,self.events[-1],"Inspect the corrected blue crate label."),
+               (6,self.events[0],"Check the corrected amber inventory code.")]
+        self.replay([dict(original,id=event,at=1800000000+event,text=text,supersedes=original["id"])
+                     for event,original,text in cases])
+        with self.agent.store() as db:
+            items=attention.observations(db,self.agent,["studio_chat"],limit=20)
+        return [(next(item["id"] for item in items if item["source_id"]==event),
+                 next(row["id"] for row in self.exact.values() if row["id"].startswith(f"studio_chat:{original['id']}:")),
+                 original["thread"],text) for event,original,text in cases]
+
+    def test_signed_correction_predecessor_survives_ranked_and_exact_history(self):
+        for ident,prior,thread,text in self.corrected_sources():
+            with self.subTest(thread=thread),self.agent.store() as db:
+                exact=recall.exact_record(db,ident,self.agent)
+                self.assertEqual((exact["thread"],exact.get("supersedes")),(thread,prior))
+                selector=dict(query=text,cursor="",open=[])
+                page,pin=recall.capture_page(db,self.agent,selector)
+                ranked=next(row for row in page["items"] if row["id"]==ident)
+                self.assertEqual((ranked["thread"],ranked.get("supersedes")),(thread,prior))
+                self.assertEqual(recall.restore_page(db,self.agent,selector,pin),page)
+                self.assertIn("supersedes",pin["labels"])
+                self.assertEqual(next(stamp for key,stamp in pin["rows"] if key==ident),
+                                 recall.record_pin(db,ident,self.agent))
+
+    def test_signed_correction_predecessor_reaches_ordinary_model_reminder(self):
+        cases=self.corrected_sources()
+        self.agent.memory(enabled=True)
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+        for ident,prior,thread,text in cases:
+            with self.subTest(thread=thread):
+                goal=self.agent.goal(text)
+                with patch.object(agent_models,"complete",return_value=practice.response("answer","Checked.")) as model:
+                    self.assertEqual(Agent(self.agent.path).run(goal=goal,route=practice.ROUTE,decide=True)["state"],"completed")
+                    model.assert_called_once()
+                memory=json.loads(model.call_args.args[1])["your_memory"]
+                card,=[row for row in memory["reminders"] if row.get("source_id")==ident]
+                self.assertEqual((card["record"]["thread"],card.get("supersedes")),(thread,prior))
+                self.assertEqual(card["audience"],"group" if thread.startswith("group:") else "direct")
+                self.assertEqual(card["direction"],"incoming")
+                self.assertFalse(any(row["id"]==ident for row in memory.get("recent_observations",())))
+
+    def test_signed_correction_predecessor_reaches_linked_source_detail(self):
+        cases=self.corrected_sources()
+        self.agent.consume_observations([ident for ident,_,_,_ in cases],retain=True)
+        with self.agent.store() as db:
+            for ident,prior,thread,text in cases:
+                with self.subTest(thread=thread):
+                    row,=attention.open_ids(db,self.agent,[ident])
+                    page=attention.pin(dict(source="mixed",scope=row["scope"],items=[row]))
+                    terms=recall._terms(text)
+                    detail,=agent_memory._observation_detail(db,dict(observations={store.digest(page):page}),terms,set(),terms)
+                    self.assertEqual((detail["id"],detail["thread"],detail.get("supersedes")),(ident,thread,prior))
+                    self.assertEqual(detail["audience"],"group" if thread.startswith("group:") else "direct")
+                    self.assertEqual(detail["direction"],"incoming")
+
     def test_correction_then_withdrawal_keeps_the_other_room_distinct(self):
         selector=dict(query="crate",cursor="",open=[])
         with self.agent.store() as db:

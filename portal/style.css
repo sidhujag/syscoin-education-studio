@@ -304,6 +304,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #meet-connection>summary{cursor:pointer;font-weight:560;line-height:1.5}
 #meet-connection>summary .pill{margin-inline-start:6px;vertical-align:middle}
 #meet-connection p{margin:8px 0 14px}
+#host-summary{overflow-wrap:anywhere}
 #meet-choice{max-width:30rem}
 #access-resources,#service-health{margin-top:20px}
 #access-resources>p{margin:10px 0 18px}
@@ -331,16 +332,6 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
-#project-accounts{margin:12px 0;border-block:1px solid var(--hair)}
-#project-accounts[open]{padding-bottom:18px}
-#project-accounts>summary{padding-block:12px}
-#project-accounts[open]>summary{padding-bottom:0}
-#project-accounts details>summary{padding-block:8px}
-#project-accounts summary{min-height:44px}
-#project-accounts p{margin:8px 0}
-#project-accounts p:empty{display:none}
-#project-accounts details{margin-top:16px}
-#project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
 #resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
@@ -563,19 +554,16 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @media(any-pointer:coarse){#detail #meet-dismiss{min-width:44px;min-height:44px}}
 #meet-warning{min-width:0;overflow-wrap:anywhere}
 #meet-warning,#former-note{color:#eccb85}
-/* An unresolved Meet receipt must remain readable even beside an enlarged chat. */
-#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-notice:not([hidden])){
+/* Keep status and the composer reachable together, including when delivery
+   guidance replaces a dismissed warning. */
+#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(:is(#meet-notice,#meet-bar):not([hidden])){
  overflow-y:auto;overscroll-behavior-y:contain
 }
 @container chat (width < 16em) and (height < 11em){
  #detail #meet-notice{flex-wrap:wrap}
  #meet-warning{flex:1 0 100%}
 }
-@container chat (height < 9em){
- #detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-notice:not([hidden])) #chat{
-  min-height:max(44px,1lh)
- }
-}
+#detail :is(#meet-notice,#meet-bar):not([hidden])~#chat{min-height:max(60px,calc(1lh + 22px))}
 #detail.former :is(#send button,#emoji-tray,#mentions,.reply-action,.correction-action){display:none}
 #detail.former #draft{grid-column:1/-1}
 #meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
@@ -2398,6 +2386,17 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #side-close:dir(rtl) .thread-back{transform:scaleX(-1);transform-origin:center;transform-box:view-box}
 .chat-options,#chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
+/* Reserve room for the name, subtitle, a full editing line and controls.
+   Compact the header when this vertical text budget would be too tight. */
+@container chat (height < 5em){
+ #detail[open]:not(.view-only,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]) .chat-head:not(:has(#rail-toggle:not([hidden]))){
+  padding-block:0;
+  & .identity{display:flex;align-items:center;gap:2px;min-width:0}
+  & .identity h2{flex:0 1 auto;min-width:0;display:block}
+  & #profile-toggle{display:flex;align-items:center;max-width:100%;gap:2px;margin-block-end:0}
+  & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
+ }
+}
 /* A second header would crowd out the reader beside a reply and its status. */
 #detail[data-side=discussion]{--thread-open:1}
 @container chat ((max-width:500px) and (max-height:320px)) or (height < 240px)

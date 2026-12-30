@@ -9,7 +9,7 @@ sys.path.insert(0, str(ROOT))
 from scripts import setup_org_models, stage_call_assets
 from scripts.stage_call_assets import plain_file
 
-ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledge.js","knowledge.css","oversight.js","hosting.js","public.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","work.js","storyboard.js","voice.js","turn.js",
+ASSETS = {"index.html","app.js","chat.js","chat-nav.js","chat-size.js","knowledge.js","knowledge.css","oversight.js","hosting.js","community.js","inbox.js","learning.js","media.js","groups.js","ui.js","work.js","storyboard.js","voice.js","turn.js",
           "portraits.js","portraits.css","portrait-image.js","p01.png","team.png","message-edits.js",
           "call-media.js","call-media.css","stage.js","stage.css","presence.js",
           "resources.js","peers.js","peer-compute.js","worklog.js","thread-files.js","team-board.js","team-board.css",

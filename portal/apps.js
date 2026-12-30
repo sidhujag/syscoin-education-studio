@@ -106,7 +106,8 @@ function row(title,subtitle,run,name){
   if(name)b.append(logo(name));
   const copy=node("span","ap-copy");
   copy.append(...labelPair(title,subtitle));
-  b.append(copy,icon("next"));return b;
+  const forward=icon("next");forward.classList.add("ap-forward");
+  b.append(copy,forward);return b;
 }
 // The array supplies order only. Keep the exact values in the document and
 // treat the sparkline as a visual aid, with no assumed units or time scale.
@@ -753,6 +754,9 @@ export function createApps(host){
   frame.addEventListener("focusin",e=>{
     if(directoryView(current())&&e.target.matches(".ap-search input:focus-visible")&&e.target!==restoredOffscreen&&e.target!==movingFocus){
       const input=e.target;
+      // Keyboard focus can arrive before ResizeObserver sees larger text.
+      // Place the tabs in the right pane before exposing the editor.
+      followDirectoryReader();
       if(!elementPlacement(input)?.full)revealInPane(input,body);
       trackDirectorySearch(input);
     }

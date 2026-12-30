@@ -590,18 +590,26 @@ export function graphemePrefix(text,count){
   }
   return result;
 }
-export function displayMark(name){
-  const first=graphemePrefix(name,1);
-  if(visibleName(first))return first.toUpperCase();
-  for(const part of displaySegmenter?displaySegmenter.segment(name):name){
+function visibleGraphemePrefix(text,count){
+  const prefix=graphemePrefix(text,count);
+  if(count===1?visibleName(prefix):/^[!-~]*$/.test(prefix))return prefix;
+  const preserveSelector=!displaySegmenter&&count>1;
+  let result="",adjacent=false;
+  for(const part of displaySegmenter?displaySegmenter.segment(text):text){
     const segment=typeof part==="string"?part:part.segment;
-    if(visibleName(segment))return segment.toUpperCase();
+    const visible=!!visibleName(segment);
+    if(!visible&&!(preserveSelector&&adjacent&&/\p{Variation_Selector}/u.test(segment))){adjacent=false;continue;}
+    adjacent=visible;
+    result+=segment;
+    if(--count===0)break;
   }
-  return first.toUpperCase();
+  return result||prefix;
 }
+export function displayMark(name){return visibleGraphemePrefix(name,1).toUpperCase();}
 export function avatarInitials(name){
-  const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
-  const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
+  const words=memberDisplayName(name).trim().split(/\s+/u);
+  const visible=words.filter(visibleName),[first,second]=visible.length?visible:words;
+  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,2);
   return graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
@@ -674,13 +682,17 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
     const collisions=new Set();
     for(const [variant,group] of groups.entries())for(const [key,indices] of group){
       if(variant===0&&held.has(key))for(const i of indices)if(held.get(key)!==current[i].id)collisions.add(i);
-      if(key&&indices.length===1)continue;
+      // Repeated rows of the same exact destination are not ambiguous.
+      if(key&&new Set(indices.map(i=>current[i].id)).size===1)continue;
       const plain=indices.filter(i=>!suffixes.has(current[i].id));
       for(const i of plain.length?plain:indices)collisions.add(i);
     }
     if(!collisions.size)return suffixes;
+    const applied=new Set();
     for(const i of collisions){
       const item=current[i],prior=suffixes.get(item.id);
+      if(applied.has(item.id))continue;
+      applied.add(item.id);
       suffixes.set(item.id,prior?prior+" · Option "+(i+1):identityOf(item));
     }
   }
@@ -1272,6 +1284,12 @@ export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
 export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
+// Share lazy native short-time formatting for one synchronous reader draw.
+export function shortTimeFormatter(){
+  const options={hour:"numeric",minute:"2-digit"};
+  let format;
+  return date=>Number.isFinite(date.getTime())?(format??=new Intl.DateTimeFormat([],options).format)(date):date.toLocaleTimeString([],options);
+}
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
   month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
@@ -1327,7 +1345,7 @@ function linkEnd(raw){
   for(const c of raw)balance[c]=(balance[c]||0)+1;
   while(raw){
     const c=raw.at(-1),open=pairs[c];
-    if(!/[.,!?:;’”»'。，、！？]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
+    if(!/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
     balance[c]--;raw=raw.slice(0,-1);
   }
   return raw;
@@ -1339,7 +1357,9 @@ export function answerWithSources(answer){
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
   for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s<>"\x60]+)/gi)){
-    const raw=linkEnd(match[2]);
+    // A matched <…> marks the exact destination. Only infer where bare prose ends.
+    const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
+    const raw=explicit?match[2]:linkEnd(match[2]);
     const a=citation(raw);
     if(a){
       const start=match.index+match[1].length;

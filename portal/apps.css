@@ -197,7 +197,7 @@
 .ap-panel .ap-search input::placeholder{color:var(--ap-note);opacity:1}
 .ap-list{display:grid;margin-top:-7px}
 :is(#participant-home,.ap-panel) .ap-btn.ap-row{
-  display:flex;gap:12px;min-height:72px;width:100%;padding:13px 5px;text-align:left;color:inherit;
+  display:flex;gap:12px;min-height:72px;width:100%;padding:13px 5px;text-align:start;color:inherit;
   border-radius:0;border:0;border-bottom:1px solid var(--ap-line);
 }
 .ap-person-result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;container:find-person/inline-size;border-bottom:1px solid var(--ap-line)}
@@ -221,6 +221,7 @@
   .ap-row:is([data-return-key^='["solution",'],[data-return-key^='["guide",']) .ap-copy strong{-webkit-line-clamp:unset}
 }
 .ap-row svg{width:16px;color:var(--ap-note)}
+.ap-row>.ap-forward:dir(rtl){transform:scaleX(-1)}
 .ap-kind{display:block;color:var(--ap-accent);font-size:13px;font-weight:550;line-height:1.4}
 .ap-copy .ap-kind{margin-bottom:4px}
 .ap-kind+.ap-title{margin-top:-7px}

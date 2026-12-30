@@ -270,7 +270,6 @@ def _chart(packet, pending=0, current=0):
     axes=(incoming,existing)
     ends=starts.copy()
     selected=[[],[]]
-    text_only=set(packet["rules"]["text_only"])
     blocked=set()
 
     def render():
@@ -278,9 +277,8 @@ def _chart(packet, pending=0, current=0):
         chart={name:dict(start=starts[i],count=len(axis),next=ends[i] if ends[i]<len(axis) else None)
                for i,(name,axis) in enumerate(zip(names,axes))}
         rows=selected[0]+selected[1]
-        refs={p["application"] for p in rows}|{p["manager"] for p in packet["leads"]}
         rules=dict(packet["rules"],partial_required=True,remaining_applications=len(incoming)-len(selected[0]),
-                   text_only=sorted(refs&text_only),chart=chart)
+                   chart=chart)
         return dict(packet,applications=rows,rules=rules),chart
 
     # Alternate actual complete rows: keep a manager choice available while

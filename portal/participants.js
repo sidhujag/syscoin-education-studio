@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,trimUnicodeWhitespace} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -1684,7 +1684,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const item=drafts.get(key),group=panel.room,body=item?.body||"";
       if(item)item.checked=group.revision;
       if(prior!==key||draft.value!==body){dismiss();reader.reset();draft.value=body;mentions.restore(item?.mentions||[]);}
-      const size=[...body.trim()].length;
+      // Match the server's raw plain-text check before Unicode trimming.
+      // Never send an altered message or discard the reader's raw draft.
+      const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(body);
+      const size=[...trimUnicodeWhitespace(body)].length;
+      const error=invalid?"Use plain text for your message.":size>1200?"Shorten your message to 1,200 characters.":"";
+      draft.setCustomValidity(error);
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
       const stale=item?.staleAudience&&item.revision===group.revision;
       const label=panel.thread?"Reply in thread":"Message "+channelLabel(group.title);
@@ -1779,7 +1784,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           forget(key);
           main.sync();
         }));
-      }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";
+      }else if(error)note.textContent=error;
       else note.textContent=item?.error||"";
       // Move focus before disabling the editor. Otherwise a later keystroke
       // in the message list can still edit the re-enabled field.
@@ -1787,7 +1792,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       draft.disabled=!!pending;
       checkJump(el);
       mention.hidden=!agents().length;mention.disabled=!!pending;
-      send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
+      send.disabled=!size||!!error||!!pending||!!changed||!!item?.standalone;
       resize();
     }
     async function submit(retry){
@@ -1800,7 +1805,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const selected=retry?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
       if(selected===null)return;
       const request=retry??{group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
-        body:item.body.trim(),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
+        body:trimUnicodeWhitespace(item.body),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
       // The submitting control is disabled or replaced while delivery is
       // pending. Keep the keyboard in this composer until the user leaves.
       const keyboard=el.contains(document.activeElement)&&document.activeElement.matches(":focus-visible");

@@ -99,8 +99,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   // can cover the next action after the user corrects a long draft.
   message.oninvalid=event=>{event.preventDefault();message.focus();};
   $("email-invite").addEventListener("focusin",({target})=>{
-    if(target.matches("input")&&!elementPlacement(target)?.full)
-      target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    if(target.matches(":focus-visible"))
+      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   });
   function clearDraft(){
     address.value=message.value="";

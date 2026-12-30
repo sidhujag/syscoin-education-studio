@@ -1115,10 +1115,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .frames video{width:320px}
 .preview span{position:absolute;right:9px;bottom:9px;font-size:12px;border-radius:13px;color:white;background:#101e1ae0;padding:3px 9px}
 /* Put Close outside the original, using the longer viewport axis for its space. */
-#photo-view{--photo-tools:56px;padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
+#photo-view{font-size:24px;--photo-tools:max(56px,calc(.8em + 12px));padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
  background:#0a100e;max-width:96vw;max-height:96dvh;min-width:min(96px,96vw);min-height:min(96px,96dvh)}
 #photo-view[open]{display:grid;place-items:center}
-#photo-close{position:absolute;right:6px;top:6px;width:44px;height:44px;background:#1b3029;color:white}
+#photo-close{position:absolute;right:6px;top:6px;width:max(44px,.8em);height:max(44px,.8em);font-size:inherit;
+ grid-template:minmax(min(1em,48px),1fr)/minmax(0,1fr);background:#1b3029;color:white}
 #photo-full{display:block;max-width:96vw;max-height:min(88dvh,96dvh - var(--photo-tools))}
 @media(orientation:landscape){
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}

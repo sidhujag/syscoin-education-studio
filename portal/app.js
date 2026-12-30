@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, buttonAction, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
@@ -3396,7 +3396,7 @@ function setFormer(value){
     chat.closePickers();
     guidance.reset();inspection.reset();portraits.show(null);
     clearSchedule();
-    drawMeet();
+    drawMeet(undefined,false,true);
   }
 }
 function refreshComposer(){
@@ -3444,8 +3444,10 @@ function drawMeet(meet,stale=false,passive=false){
   const active=document.activeElement;
   const prior=passive&&document.hasFocus()&&modal.open&&owner()&&!thread&&[leave,back,status].includes(active)?active:null;
   const reveal=prior&&elementPlacement(prior)?.full;
+  const destination=prior&&prior!==status?buttonAction(prior):null;
   function retireMeetFocus(){
-    if(!prior||!bar.hidden&&!prior.hidden&&!prior.disabled||
+    const changed=prior&&prior!==status&&buttonAction(prior)!==destination;
+    if(!prior||!bar.hidden&&!prior.hidden&&!prior.disabled&&!changed||
        ![prior,document.body,modal].includes(document.activeElement))return;
     // A passive read may retire a focused action. Do not select another
     // meeting operation or reclaim a newer reader's keyboard position.

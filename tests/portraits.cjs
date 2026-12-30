@@ -98,7 +98,7 @@ test("Portraits · keyboard choice stays visible when the preview resizes at "+w
   },{dir,scale});
   const opener=p.locator(".portrait-self"),dialog=p.locator(".portrait-picker");
   await opener.press("Enter");await dialog.waitFor();
-  for(const [key,value] of [["ArrowUp","p16"],["ArrowDown",""],["ArrowDown","p01"],["ArrowUp",""]]){
+  for(const [key,value] of [["ArrowUp","p16"],["ArrowUp","p15"],["ArrowDown","p16"],["ArrowDown",""]]){
     await p.keyboard.press(key);
     const state=await dialog.evaluate(async el=>{
       await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));

@@ -56381,3 +56381,25 @@ test("Inbox decision passive focus · exact current revision "+width+" "+mode,as
  assert.deepEqual(posts,[]);
  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
 });
+
+for(const width of [320,1180])for(const mode of ["rail","group"])
+test("Member discovery · Unicode casefold aliases preserve exact colleague "+mode+" "+width,async t=>{
+ const {p,start,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members;
+ const samples=[{id:"eng",name:"Straße Müller"},{id:"dev-1",name:"Νίκος Παππάς"},{id:"tr-sample",name:"Işık"}];
+ for(const sample of samples){const person=people.find(m=>m.id===sample.id);if(person)Object.assign(person,{name:sample.name,role:"Reader",sector:"education"});else people.push({...sample,role:"Reader",sector:"education"});}
+ if(mode==="rail")await start();else {await open();await enterNewChannel(p);await p.locator("#group-people .contact").first().waitFor();}
+ const field=p.locator(mode==="rail"?"#rail-search":"#group-find"),rows=p.locator(mode==="rail"?"#rail-dms [data-thread]":"#group-people [data-member]");
+ const queries=[["Straße Müller","eng"],["STRASSE MULLER","eng"],["Strasse","eng"],["Μίλα",""],["Νίκος","dev-1"],["Νίκοσ","dev-1"],["Işık","tr-sample"],["Isik",""],["eng","eng"],["dev-1","dev-1"]];
+ const seen=[];const expected=[];
+ for(const [term,id] of queries){
+  await field.fill(term);
+  const actual=await rows.evaluateAll((els,rail)=>els.map(e=>[rail?e.dataset.thread.slice(3):e.dataset.member,e.querySelector(rail?".rail-name":"strong").textContent]),mode==="rail");
+  seen.push(actual);expected.push(id?[[id,samples.find(s=>s.id===id).name]]:[]);
+ }
+ console.log("MEMBER_CASEFOLD",JSON.stringify({width,mode,seen,expected}));assert.deepEqual(seen,expected);
+ await field.fill("STRASSE MULLER");const exact=rows.first();
+ if(mode==="rail"){await exact.click();await p.waitForSelector("#messages:has-text('Hello from eng')");}
+ else{await exact.locator("input").first().check();assert.deepEqual(await rows.evaluateAll(es=>es.filter(e=>e.querySelector("input").checked).map(e=>e.dataset.member)),["eng"]);}
+ assert.deepEqual(posts,[]);
+});

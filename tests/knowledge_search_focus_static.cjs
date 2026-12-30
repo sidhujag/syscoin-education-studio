@@ -56,16 +56,43 @@ async function evidence({width,height,scale,mode}){
     assert.equal(before.focused,"field");
     if(["baseline","wheel","renew"].includes(mode)){
       assert.ok(before.limit>0,"actual pending reader has a scroll range");
-      await page.mouse.move(before.x,before.y);await page.mouse.wheel(0,200);
-      await page.waitForFunction(()=>sample().outer>0);
-      // Wait for the real native wheel gesture to settle before completion.
-      await page.waitForTimeout(150);
+      // Drive the actual reader to a deterministic edge. A shorter wheel
+      // can stop at different native momentum offsets on separate pages.
+      await page.evaluate(()=>{
+        const pane=document.querySelector(".kb-browser");
+        const gate=window.wheelGate={supported:"onscrollend" in pane,wheel:null,ended:null};
+        pane.addEventListener("wheel",e=>{
+          if(e.isTrusted){gate.wheel=e.timeStamp;gate.ended=null;}
+        },{capture:true,passive:true});
+        pane.addEventListener("scrollend",e=>{
+          if(e.isTrusted&&e.target===pane&&gate.wheel!==null&&e.timeStamp>=gate.wheel){
+            const {outer,inner,limit}=sample();
+            if(outer>=limit-1)gate.ended=[outer,inner,limit].join(":");
+          }
+        },{passive:true});
+      });
+      await page.mouse.move(before.x,before.y);await page.mouse.wheel(0,1000);
+      // CSSOM dimensions round separately, so a native edge can be one
+      // pixel short of scrollHeight-clientHeight (observed in Chromium).
+      // Require the fresh native scrollend at that edge when available.
+      // Otherwise confirm a stable edge over rendered frames, restarting
+      // the interval whenever the sampled reader offsets change.
+      await page.waitForFunction(()=>{
+        const {outer,inner,limit}=sample(),now=performance.now(),gate=window.wheelGate;
+        const key=[outer,inner,limit].join(":");
+        if(gate.edge?.key!==key)gate.edge={key,since:now};
+        return gate.wheel!==null&&outer>=limit-1&&
+          (gate.supported?gate.ended===key:now-gate.edge.since>=120);
+      });
     }else if(mode==="synthetic"){
       await page.locator(".kb-browser").dispatchEvent("wheel",{deltaY:200,bubbles:true});
     }
     const pending=await page.evaluate(()=>sample());
     assert.equal(pending.focused,"field");
-    if(["baseline","wheel","renew"].includes(mode))assert.ok(pending.outer>before.outer);
+    if(["baseline","wheel","renew"].includes(mode)){
+      assert.ok(pending.outer>before.outer);
+      assert.ok(pending.outer>=pending.limit-1,"native reader reached its edge");
+    }
     if(mode==="renew")await page.keyboard.press("ArrowDown");
     await page.evaluate(()=>finish());
     const final=await page.evaluate(()=>sample());
@@ -79,6 +106,8 @@ for(const [width,height,scale] of [[320,180,1],[320,180,2],[320,180,3]]){
     const baseline=await evidence({...viewport,mode:"baseline"});
     const corrected=await evidence({...viewport,mode:"wheel"});
     assert.equal(corrected.final.focused,"field","late result must not steal field focus");
+    assert.deepEqual([corrected.pending.outer,corrected.pending.inner],[baseline.pending.outer,baseline.pending.inner],
+      "independent gestures parked the same reader offsets before completion");
     assert.deepEqual([corrected.final.outer,corrected.final.inner],[baseline.final.outer,baseline.final.inner],
       "late completion must not add a focus-driven scroll beyond ordinary reflow");
   });

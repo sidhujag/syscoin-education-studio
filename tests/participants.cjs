@@ -5676,3 +5676,21 @@ test("Exact caption-only selection 793 "+width+" "+dir+" "+focus,async t=>{
  assert.deepEqual(await p.evaluate(()=>({old:captionProbe.h.isConnected,selection:String(getSelection())})),{old:false,selection:""});
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
 });
+
+for(const [width,height,scale,touch,dir] of [[320,340,1,true,"ltr"],[568,300,1,true,"rtl"],[1180,480,1,true,"ltr"],[320,480,2,true,"ltr"],[1180,480,1,false,"ltr"]])
+test("Public directory · native search target footprint "+[width,height,scale,touch,dir].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height,passiveDirectory:true,touch});await menu(p,width);
+ const sidebar=p.locator(".ph-sidebar"),search=sidebar.getByRole("searchbox");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale===2)await search.evaluate(el=>el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*2+"px");
+ await search.focus();await search.evaluate(el=>el.scrollIntoView({block:"nearest",behavior:"instant"}));
+ await p.waitForFunction(()=>{const e=document.querySelector(".ph-search input"),r=e.getBoundingClientRect(),h=window.searchFootprintLayout,k=JSON.stringify([r.top,r.bottom,r.left,r.right]);window.searchFootprintLayout={k,n:h?.k===k?h.n+1:1};return r.height>0&&window.searchFootprintLayout.n>=3;});
+ const observed=await search.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=(x,y)=>el===document.elementFromPoint(x,y)||el.contains(document.elementFromPoint(x,y));return {coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,edges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y],[x,y]].map(([x,y])=>hit(x,y)),footprint:[[x,y-21],[x,y+21],[x-21,y],[x+21,y]].map(([x,y])=>hit(x,y))};});
+ console.log("PUBLIC_SEARCH_FOOTPRINT",JSON.stringify({width,height,scale,touch,dir,observed}));
+ assert.ok(observed.coarse===touch&&observed.focus&&observed.full&&observed.edges.every(Boolean),JSON.stringify(observed));
+ if(touch)assert.ok(observed.width>=44&&observed.height>=44&&observed.footprint.every(Boolean),JSON.stringify(observed));
+ else assert.ok(observed.height<44,JSON.stringify(observed));
+ await search.fill("Salma");assert.equal(await sidebar.locator(".ph-member").count(),1);assert.equal(await sidebar.locator(".ph-member strong").textContent(),"Salma Hassan");
+ assert.equal(await search.inputValue(),"Salma");assert.ok(await search.evaluate(el=>el===document.activeElement));
+ assert.ok(await p.evaluate(()=>fixture.calls.length===1&&fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+});

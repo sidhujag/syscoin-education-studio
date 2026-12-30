@@ -356,7 +356,11 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(len(self.calls),3)
         self.assertNotIn("lookup",self.calls[2])
-        self.assertNotIn(secret,str(self.calls[2]))
+        self.assertIn(secret,str(self.calls[2]["your_memory"]))
+        self.assertNotIn(secret,str({k:v for k,v in self.calls[2].items() if k!="your_memory"}))
+        submitted = [r["data"] for r in self.f.sent if r["data"].get("action")=="host_request"]
+        self.assertEqual(len(submitted),1)
+        self.assertNotIn(secret,str(submitted))
         self.assertEqual(self.h.sweep(),"completed")
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.calls[3]["receipt"]["response"]["remaining"],2)

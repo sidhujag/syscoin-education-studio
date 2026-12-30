@@ -1581,7 +1581,8 @@ export function createApps(host){
       search.append(filter);filters(filter,input);
     }
     more.hidden=true;main.append(search,out,notice,more);
-    let seq=0,next,loaded=0,composing=false;
+    let seq=0,next,loaded=0,composing=false,pendingSubmit=null;
+    const submitKey=()=>JSON.stringify([v.kind,v.author||"",(v.query||"").trim(),v.filter||"all",v.pages||1]);
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
       clearTimeout(timer);v.query=input.value;composing=e.isComposing;
@@ -1605,7 +1606,14 @@ export function createApps(host){
         if(first){e.preventDefault();(first.querySelector("button")||first).focus();}
       }
     };
-    search.onsubmit=e=>{e.preventDefault();if(!local&&!composing)reset();};
+    search.onsubmit=e=>{
+      e.preventDefault();
+      if(local||composing)return;
+      // An explicit Enter can follow the debounce while its first page is
+      // still in flight. Do not invalidate that very same current search.
+      if(pendingSubmit?.number===seq&&pendingSubmit.key===submitKey())return;
+      reset();
+    };
     const filterText=()=>(v.query||"").trim().toLocaleLowerCase();
     function filterRows(complete=false){
       const term=filterText();
@@ -1663,6 +1671,7 @@ export function createApps(host){
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}return;
       }
+      pendingSubmit=!local&&!append&&!park&&(v.pages||1)===1?{number,key:submitKey()}:null;
       more.disabled=true;
       const paneLayout=()=>[innerWidth,innerHeight,body.clientWidth,body.clientHeight].join(":");
       const paneLimit=()=>Math.max(0,body.scrollHeight-body.clientHeight);
@@ -1761,6 +1770,7 @@ export function createApps(host){
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
         restore();
       }finally{
+        if(pendingSubmit?.number===number)pendingSubmit=null;
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}
         if(number===seq)more.disabled=false;

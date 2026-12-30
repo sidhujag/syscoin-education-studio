@@ -56897,3 +56897,39 @@ test("Member standing · passive report retirement "+mode+" at "+width,async t=>
  assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
  assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"stationary"],[1180,180,3,"stationary"],[1180,240,3,"stationary"],...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","wheel return","raw","raw return","newer","unchanged"].map(m=>[w,h,s,m]))])test("Learning · native partial Study summary retirement "+width+"x"+height+" "+scale+" "+mode,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:i===10?"Long archived experiment with independently recorded transfer outcomes and detailed comparison": "Archived study "+i,subject:i===10?"Detailed comparison of confirmed first transfer outcomes in a local educational cohort":"Study cohort"}));},{wheel:mode.startsWith("wheel")});
+ const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary'),target=summary(110),outer=section.locator(":scope > summary");
+ await p.setViewportSize({width,height});
+ await p.evaluate(scale=>{const els=[...document.querySelectorAll("#experiments,#experiments *")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};
+ await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+ await summary(109).evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});await p.keyboard.press("Tab");
+ const geom=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect();let x=Math.max(0,r.left)+Math.min(r.width,innerWidth)/2,y=(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2;return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,y:scrollY,full:pos?.full,hit:e.contains(document.elementFromPoint(x,y))};});
+ const before=await geom(target);assert.ok(before.focus&&before.hit&&!before.full,JSON.stringify(before));
+ if(mode.startsWith("wheel")){
+   await p.evaluate(()=>{window.learningPartialWheel=[];window.addEventListener("wheel",e=>{if(e.isTrusted)learningPartialWheel.push(e.deltaY);},{capture:true,passive:true});});
+   await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,40);
+   await p.waitForFunction(y=>scrollY===y+40&&JSON.stringify(learningPartialWheel)==="[40]",before.y);
+   if(mode==="wheel return"){await p.mouse.wheel(0,-40);await p.waitForFunction(y=>scrollY===y&&JSON.stringify(learningPartialWheel)==="[40,-40]",before.y);}
+ }
+ if(mode.startsWith("raw")){
+   await p.evaluate(()=>scrollBy({top:40,behavior:"instant"}));await p.waitForFunction(y=>scrollY>=y+30,before.y);
+   await p.clock.runFor(32);
+   if(mode==="raw return"){await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),before.y);await p.waitForFunction(y=>scrollY===y,before.y);}
+ }
+ if(mode==="newer")await outer.focus();
+ await p.clock.runFor(32);
+ const prior=mode==="newer"?await geom(outer):await geom(target);
+ assert.ok(prior.focus,JSON.stringify({mode,prior}));
+ if(mode.endsWith("return"))assert.equal(prior.y,before.y);
+ const count=reads.filter(n=>n==="learning").length;
+ late.resolve({...data,studies:mode==="unchanged"?data.studies:data.studies.filter(s=>s.id!==110)});await waitOutcomeRefresh(p);
+ const after=await geom(mode==="unchanged"?target:outer);
+ assert.ok(after.focus,JSON.stringify({mode,before,prior,after}));
+ if(mode==="stationary"||mode==="newer")assert.ok(after.hit,JSON.stringify({mode,prior,after}));
+ if(mode==="stationary"&&!(width===320&&scale===3))assert.equal(after.full,true);
+ if(["wheel","wheel return","raw","raw return"].includes(mode))assert.ok(!after.hit&&after.bottom<0,JSON.stringify({mode,prior,after}));
+ assert.equal(reads.filter(n=>n==="learning").length,count);assert.deepEqual(posts,[]);
+});

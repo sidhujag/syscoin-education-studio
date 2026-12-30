@@ -53113,3 +53113,34 @@ for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"
    assert.equal(retained,24);assert.ok(await old.evaluate(el=>el.isConnected));assert.equal(after.y,chosen.y);assert.equal(after.active,chosen.active);assert.equal(after.hit,chosen.hit);assert.equal(after.member,chosen.member);assert.equal(after.title,chosen.title);
  }
 });
+for(const height of [180,240])for(const scale of [2,3])for(const dir of ["ltr","rtl"])for(const id of [9,10])test("Message menu · short enlarged command aperture "+[height,scale,dir,id].join(" "),async t=>{
+ const {p,requests}=await editDesk(t,320);await p.setViewportSize({width:320,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const row=p.locator('#messages article[data-message="'+id+'"]'),trigger=row.locator(".message-more"),menu=row.locator(".message-actions"),buttons=menu.locator("button");
+ await buttons.evaluateAll((es,scale)=>es.forEach(e=>e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+"px"),scale);
+ await trigger.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));await trigger.press("Enter");await menu.waitFor();
+ const samples=[];
+ for(let i=0;i<await buttons.count();i++){
+  if(i)await p.keyboard.press("ArrowDown");
+  const sample=await buttons.nth(i).evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),m=e.parentElement,r=e.getBoundingClientRect(),b=m.getBoundingClientRect(),trigger=m.previousElementSibling,a=trigger.getBoundingClientRect(),clip={top:Math.max(0,b.top+m.clientTop),bottom:Math.min(innerHeight,b.top+m.clientTop+m.clientHeight),left:Math.max(0,b.left+m.clientLeft),right:Math.min(innerWidth,b.left+m.clientLeft+m.clientWidth)};
+   const fits=r=>r.width>0&&r.height>0&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5;
+   const range=document.createRange(),text=[...e.childNodes].find(n=>n.nodeType===Node.TEXT_NODE);range.selectNodeContents(text);
+   const glyphs=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+   const triggerHit=trigger.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2));
+   return {name:e.textContent,focused:e===document.activeElement,full:fits(r),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),glyphs:glyphs.length,glyphsFull:glyphs.filter(fits).length,button:r.toJSON(),menu:b.toJSON(),trigger:a.toJSON(),triggerVisible:elementPlacement(trigger)?.visible,triggerHit};
+  });
+  samples.push(sample);
+ }
+ console.log("MENU_APERTURE",JSON.stringify({height,scale,dir,id,samples}));
+ await p.keyboard.press("Escape");assert.ok(await trigger.evaluate(e=>e===document.activeElement));assert.deepEqual(requests("message"),[]);
+ assert.ok(samples.every(s=>s.focused&&s.full&&s.hit&&s.glyphs>0&&s.glyphs===s.glyphsFull&&s.triggerHit),JSON.stringify(samples));
+ // The same physical trigger remains an actual dismiss target, not a
+ // command underneath the second tap. Neither tap activates a command.
+ await trigger.tap();await menu.waitFor();
+ const point=await trigger.boundingBox();
+ await p.touchscreen.tap(point.x+point.width/2,point.y+point.height/2);
+ await menu.waitFor({state:"hidden"});
+ assert.equal(await trigger.getAttribute("aria-expanded"),"false");
+ assert.ok(!await p.locator("#message-edit").isVisible()&&!await p.locator("#side-work").isVisible()&&!await p.locator("#quote").isVisible());
+ assert.deepEqual(requests("message"),[]);
+});

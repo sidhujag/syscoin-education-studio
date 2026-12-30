@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelLabel, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
@@ -1808,7 +1808,7 @@ function showConversation(row,fresh=false,cursor=null){
   if(kind==="dm"&&roster.has(id)){inspect(id,cursor);return;}
   resetThread();thread=row.thread;selected=thread;version++;
   messageCursor=cursor;pendingPost=null;
-  chat.begin({title:threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",group:kind==="group",person:kind==="group",
+  chat.begin({title:threadTitle(row),sub:kind==="group"?"Channel":"Private exchange · Read only",groupId:kind==="group"?id:null,person:kind==="group",
     channel:kind==="group"&&session.channel_previews===true,identity:kind==="group"?row.identity:""});
   tools.begin();
   text("description","Loading conversation…");
@@ -1993,7 +1993,8 @@ function acceptChannelRead(room,seq,group){
 }
 function conversationLabel(group){
   const title=authoredDisplayName($("person").textContent);
-  return [group?channelLabel(title):title,$("chat-member-key").textContent].filter(Boolean).join(" · ")||
+  const key=$("chat-member-key");
+  return [group?channelTitle(group.title,group.id,"#"):title,!key.hidden&&key.textContent].filter(Boolean).join(" · ")||
     (group?"Channel #"+group.id:memberName(selected));
 }
 function changeGroupStatus(group,action){
@@ -2314,7 +2315,7 @@ function drawAudience(list){
     return;
   }
   const next=list.group;
-  if(next.title){text("person",next.title);chat.channelIdentity(next.title,rail.channelIdentity(next.id,next.title));}
+  if(next.title)chat.channelIdentity(next.title,rail.channelIdentity(next.id,next.title));
   if(next.members.some(id=>!roster.has(id))){
     audienceReview.remove();
     $("group-status").hidden=true;
@@ -2662,9 +2663,9 @@ function drawBriefing(next){
   const rows=filtered.slice(0,maxChats).map(row=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     btn.dataset.thread=row.thread;
-    copy.append(node("strong","",threadTitle(row)),node("small","",row.preview||"New conversation"));
-    const badge=row.thread.startsWith("group:")?"# ":row.thread.startsWith("pair:")?"↔ ":"";
-    if(badge)copy.firstChild.prepend(badge);
+    const title=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"# "):threadTitle(row);
+    copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
+    if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){
       if(row[kind])copy.append(node("span","chat-state "+kind,kind[0].toUpperCase()+kind.slice(1)));
     }

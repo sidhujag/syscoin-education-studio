@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelLabel, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -1043,7 +1043,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     input.classList.toggle("in-scroll-pane",pane.scrollHeight>pane.clientHeight);
     const width=input.offsetWidth,padding=style.paddingTop;
     const font=style.fontSize+" "+style.fontFamily,wrap=style.whiteSpace;
-    const placeholder=active.group?"Message "+channelLabel(active.title):"Message "+memberDisplayName(active.title.split(" ")[0])+"…";
+    const placeholder=active.group?"Message "+channelTitle(active.title,active.groupId,"#"):"Message "+memberDisplayName(active.title.split(" ")[0])+"…";
     if(measured&&measured.width===width&&measured.padding===padding&&measured.font===font&&measured.wrap===wrap&&
        measured.placeholder===placeholder&&measured.value===input.value)return;
     measured={width,padding,font,wrap,placeholder,value:input.value};
@@ -1229,8 +1229,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
   }
   function identifyContact(id){
-    text("chat-member-key",id);$("chat-member-key").hidden=!id;
-    if(id)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
+    const separate=id&&(!active?.group||id!==$("person").textContent);
+    text("chat-member-key",id);$("chat-member-key").hidden=!separate;
+    if(separate)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
     else $("profile-toggle").removeAttribute("aria-describedby");
   }
   // Keep a complete identity when the compact heading runs out of room.
@@ -1267,15 +1268,18 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     // rename or conversation. Paging the directory does not erase that fact.
     if(active.title!==title){active.title=title;active.identity="";}
     if(identity)active.identity=identity;
+    const label=title&&channelTitle(title,active.groupId);
+    if($("person").textContent!==label)text("person",label);
     identifyContact(active.identity||"");
-    fitProfile(title);
+    fitProfile(label);
   }
-  function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false,identity=""}){
-    active={title,group,owner,independent,channel,identity,dm:owner&&person&&!group};
+  function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity=""}){
+    const group=groupId!=null;
+    active={title,group,groupId,owner,independent,channel,identity,dm:owner&&person&&!group};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
     if(person&&!group)setMemberName($("person"),title);
-    else{text("person",title);$("person").removeAttribute("title");}
+    else{text("person",group?channelTitle(title,groupId):title);$("person").removeAttribute("title");}
     text("sector",sub);$("sector").removeAttribute("title");
     identifyContact(identity);
     paintPortrait($("chat-avatar"),null);

@@ -37234,6 +37234,30 @@ for(const width of [320,568,1180])test("Chats channel collision · long current 
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Channel labels · an unlisted linked channel carries its identity through Team and chat at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const channel=handlers.conversation("group:7");
+ channel.group.title=channel.items[0].title="\u2800";
+ handlers.conversations=()=>({channels:[{id:25,title:"Other",updated_at:now}],recent:[],before:"c".repeat(34)});
+ await open();await p.click("#team-people");await p.fill("#find","Sam");
+ await p.click('#filters [data-group="engineering"]');
+ await p.locator("#people .task-jump").press("Enter");
+ const source=p.locator("#team-task .task-conversation");
+ await source.waitFor();
+ for(const [name,label] of [["Channel #7","Channel #7"],["\u2801","#\u2801"]]){
+   assert.equal(await source.locator(".task-byline strong").innerText(),label);
+   await source.press("Enter");await p.waitForSelector("#team-task .task-target");
+   assert.equal(await p.locator("#team-task .task-title").innerText(),label);
+   await p.click("#team-task .task-open");await p.waitForSelector("#messages [data-message='44']:focus");
+   assert.equal(await p.locator("#person").innerText(),name);
+   assert.ok(await p.locator("#profile-toggle").isVisible());
+   assert.ok(await p.locator("#chat-member-key").isHidden());
+   channel.group.title=channel.items[0].title="\u2801";
+   await p.click("#close");await p.waitForSelector("#team-task .task-conversation:focus");
+ }
+ assert.ok(!posts.some(x=>x.op==="send"||x.op==="reply"));
+});
+
 for(const width of [320,1180])test("Channel labels · nested authored identity suffixes cannot collide at "+width,async t=>{
  const {p,start,handlers,rail,posts}=await chatDesk(t,width);
  const rows=[

@@ -1,4 +1,4 @@
-import { $, node, text, channelLabel, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -720,7 +720,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       },"task-conversation");
       go.dataset.source=m.thread+":"+m.id;
       const by=node("div","task-byline");
-      by.append(node("strong","",team?discussionTitle(m):m.title),time(m.created_at,now));
+      by.append(node("strong","",discussionTitle(m)),time(m.created_at,now));
       if(m.superseded_by||m.superseded)by.append(node("small","","Amended · historical discussion"));
       const author=team&&m.member_id==="owner"?"You":display(names,m.member_id);
       go.append(by,node("span","task-sample",author+" · "+m.body));
@@ -784,8 +784,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     }
     paginator(box,"events",data.before);
   }
-  function discussionTitle(m,title=m.title||"Discussion"){
-    return m.thread.startsWith("group:")?channelLabel(title):title;
+  function discussionTitle(m,title=m.title){
+    return m.thread.startsWith("group:")?channelTitle(title,m.thread.slice(6),team?"#":""):title||"Discussion";
   }
   function discussion(box,data){
     const m=page.message;
@@ -796,8 +796,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       box.append(node("p","task-caption","This message is no longer available."));
       return;
     }
-    const title=data.group?.title||m.title;
-    if(team)nav.prepend(node("h2","task-title",discussionTitle(m,title)));
+    const title=discussionTitle(m,data.group?.title);
+    if(team)nav.prepend(node("h2","task-title",title));
     else box.append(node("h4","task-title",title));
     const row=node("div","task-nav");
     const warning=node("p","task-warning");

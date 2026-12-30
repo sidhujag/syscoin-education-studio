@@ -180,8 +180,7 @@ function resultBody(result,choose){
   const titled=item=>item&&typeof item.title==="string"&&visibleName(item.title)&&
     typeof item.summary==="string"&&item.summary.trim();
   // Compare complete accessible names without rewriting visible labels.
-  const labelKey=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
-    .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim().toLowerCase();
+  const labelKey=text=>visibleName(text).toLowerCase();
   const titleKey=item=>labelKey(item.title);
   function disambiguateLabels(entries,context){
     if(entries.length<2)return;

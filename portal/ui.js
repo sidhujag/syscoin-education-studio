@@ -714,10 +714,14 @@ export const channelPrefix=(title,prefix="#")=>{
   return name&&!name.startsWith("#")?prefix:"";
 };
 export const channelLabel=(title,prefix)=>title&&channelPrefix(title,prefix)+title;
+const channelKey=id=>"Channel #"+id;
+// A task or open conversation can identify a channel outside the directory
+// page. Render its own ID when there is no readable authored title.
+export const channelTitle=(title,id,prefix="")=>title&&visibleName(title)?channelLabel(title,prefix):channelKey(id);
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
 // Reserve the rail title and both compact and spaced # presentations.
-export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id,{
+export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>channelKey(c.id),{
   labels:({title},mark)=>{
     const name=visibleName(title);
     return [line(name,mark),line(channelLabel(name),mark),line(channelLabel(name,"# "),mark)];

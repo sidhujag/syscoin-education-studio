@@ -17,7 +17,9 @@ const styles = ["style.css", "knowledge.css"].map(file => {
 // The selected state and sample reading below are fictional and supplied
 // directly; none of the controls has an application event handler.
 const fixture = '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
-  '<style>' + styles + '</style>' +
+  // The query engine may round a fractional width differently from CSSOM.
+  // Probe the expected cutoff independently of the title and its styling.
+  '<style>' + styles + '\n@container (width <= 374px){.kb-top{--probe-compact:1}}</style>' +
   '<dialog id="knowledge" class="kb-selected" aria-labelledby="knowledge-title">' +
   '<div class="kb-top">' +
   '<button type="button" id="knowledge-back">‹ Results</button>' +
@@ -98,6 +100,7 @@ async function measure(browser, width, height, scale, hiddenText = []) {
       const titleHidden = titleStyle.position === "absolute" && titleStyle.clipPath !== "none" && title.clientWidth <= 1;
       return {
         containerWidth: parseFloat(getComputedStyle(dialog).width),
+        compact: getComputedStyle(top).getPropertyValue("--probe-compact").trim() === "1",
         dialog: rect(dialog), header: rect(top),
         headerClientWidth:top.clientWidth, headerScrollWidth:top.scrollWidth,
         readerContentHeight:Math.max(0,reader.clientHeight-parseFloat(readerStyle.paddingTop)-parseFloat(readerStyle.paddingBottom)),
@@ -114,8 +117,10 @@ async function measure(browser, width, height, scale, hiddenText = []) {
     });
 
     const violations = [];
-    const narrow = geometry.containerWidth <= 374;
-    if (geometry.title.hidden !== narrow) violations.push("Title narrow breakpoint differs from measured container width");
+    const narrow = geometry.compact;
+    if (geometry.containerWidth !== width) violations.push("Dialog width differs from requested width");
+    if (Number.isInteger(width) && narrow !== (width <= 374)) violations.push("Unexpected compact header cutoff");
+    if (geometry.title.hidden !== narrow) violations.push("Title visibility differs from the reference container query");
     if (geometry.headerScrollWidth > geometry.headerClientWidth + 1) violations.push("Header has horizontal overflow");
     if (height===760&&scale===1&&Math.abs(geometry.header.height-(narrow?54:64))>.5)
       violations.push("Ordinary tall header baseline height changed");

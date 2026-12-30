@@ -214,10 +214,6 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   function lockMail(){
     if(!recent())clearDraft();
     message.disabled=address.disabled=!newEmail()||!recent()||!settings();
-    // Some browsers keep a disabled submit button or select focused.
-    // Release it for the read lock. The existing ownership check is what
-    // restores an unchanged action if the reader has not moved elsewhere.
-    if(inFlight&&[send,suggestion].includes(document.activeElement))document.activeElement.blur();
     send.disabled=address.disabled||inFlight;
     suggestion.disabled=inFlight;
     const locked=!ready();
@@ -627,6 +623,19 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     };
     return Object.assign(finish,{owns});
   }
+  // A disabled control can retain native focus or temporarily lose it to the
+  // page. Preserve native Tab order during the read, then reconcile the exact
+  // action. Never restore an obsolete choice or override a newer gesture.
+  function lockedFocus(prior,stamp,available=()=>true){
+    const before=stamp(),stayed=followFocus(prior,true);
+    return current=>{
+      const owned=stayed();
+      if(!current)return;
+      if(!owned||!available()||prior.disabled||!prior.getClientRects().length||stamp()!==before){
+        if(document.activeElement===prior)prior.blur();
+      }else if(document.activeElement===document.body)prior.focus({preventScroll:true});
+    };
+  }
   function capturePanelFocus(kind,body){
     const prior=document.activeElement,action=invitationAction.get(prior);
     const firstRetry=prior===refresh&&(founder()||!team&&settings()?.founder_pending===true);
@@ -643,16 +652,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         const option=selected();
         return JSON.stringify([host?.slot,host?.revision,host?.reader,option?.slot,option?.proof,option?.label]);
       };
-      const before=stamp(),stayed=followFocus(prior,true);
-      return current=>{
-        const owned=stayed();
-        if(!current)return;
-        // A disabled control can keep native focus through the lock. Retire
-        // that exact stop even if a newer gesture already cancelled restoration.
-        if(!owned||prior.disabled||!prior.getClientRects().length||stamp()!==before){
-          if(document.activeElement===prior)prior.blur();
-        }else if(document.activeElement===document.body)prior.focus({preventScroll:true});
-      };
+      return lockedFocus(prior,stamp);
     }
     if(kind==="pulse"&&[suggestion,send].includes(prior)){
       // Locking a pending read can blur an unchanged invitation draft action.
@@ -661,11 +661,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         return JSON.stringify([team?.batch,team?.founder_pending,team?.founder_revision,suggestion.value,
           proposal?.role,proposal?.reason,proposal?.created,address.value,message.value]);
       };
-      const before=stamp();
-      return captureFocus(()=>{
-        if(ready()&&newEmail()&&document.activeElement===document.body&&!prior.disabled&&
-           prior.getClientRects().length&&stamp()===before)prior.focus({preventScroll:true});
-      });
+      return lockedFocus(prior,stamp,()=>ready()&&newEmail());
     }
     if(kind==="pulse"&&action){
       const reveal=elementPlacement(prior)?.full;

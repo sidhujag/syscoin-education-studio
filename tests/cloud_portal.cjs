@@ -29250,7 +29250,12 @@ for(const [width,mode,scale=1] of [
   const pending=Promise.withResolvers(),started=Promise.withResolvers(),base=handlers.assembly,count=reads.filter(op=>op==="assembly").length;
   t.after(()=>pending.resolve(team));handlers.assembly=body=>{if(body)return base(body);started.resolve();return pending.promise;};
   const tick=p.clock.fastForward(16000);await started.promise;await p.waitForFunction(()=>document.querySelector("#email-send").disabled);
-  const held=await geometry();assert.equal(held.active,mode==="draft input"?before.active:"BODY",JSON.stringify({before,held}));
+  const held=await geometry();
+  if(mode==="draft input")assert.equal(held.active,before.active,JSON.stringify({before,held}));
+  else{
+    assert.ok(await exact.evaluate(el=>el.disabled&&(document.activeElement===el||document.activeElement===document.body)),JSON.stringify({before,held}));
+    assert.equal(held.y,before.y,JSON.stringify({before,held}));
+  }
   let newRead=false;
   if(["newer focus","return to disabled action"].includes(mode)){
     await p.keyboard.press("Shift+Tab");assert.ok(await message.evaluate(el=>el===document.activeElement));

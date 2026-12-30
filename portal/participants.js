@@ -877,7 +877,22 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(previousContent&&!hasInfoActions(previousContent)&&(nextPager?nextPager.isEqualNode(pager):!pager)&&
        previousContent.childNodes.length===content.childNodes.length&&
        [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
-      el.firstElementChild.replaceWith(head);
+      const priorHead=el.firstElementChild;
+      const caption=type==="person"&&person&&priorHead.querySelector(".ph-heading small");
+      const nextCaption=head.querySelector(".ph-heading small");
+      let keepHead=false;
+      if(caption&&nextCaption){
+        // This panel owns one fixed member identity. Keep its unchanged
+        // heading text only when the caption is the sole rendered change.
+        const comparable=priorHead.cloneNode(true);
+        comparable.querySelector(".ph-heading small").textContent=nextCaption.textContent;
+        const title=comparable.querySelector(".ph-heading h2"),nextTitle=head.querySelector(".ph-heading h2");
+        if(title?.getAttribute("tabindex")==="-1"&&!nextTitle?.hasAttribute("tabindex"))title.removeAttribute("tabindex");
+        keepHead=comparable.isEqualNode(head);
+        if(keepHead&&caption.textContent!==nextCaption.textContent)caption.textContent=nextCaption.textContent;
+      }
+      if(!keepHead)priorHead.replaceWith(head);
+      else if(revealHeading&&(focusedHeading||focusedHeadControl)&&document.activeElement===activeBefore&&!fullyVisible(activeBefore))restoreRowFocus(activeBefore,true);
       if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
       restoreHeading();watchInfoReaders();
       return;

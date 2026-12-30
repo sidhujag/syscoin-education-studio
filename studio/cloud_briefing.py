@@ -30,8 +30,7 @@ def _projects(db, now, page):
     inputs = org_lineage.Inputs()
     with db.stream("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
           (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
-          FROM org_projects p WHERE NOT EXISTS
-          (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=p.id)
+          FROM org_projects p
           ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC""") as rows:
         while batch:=rows.fetchmany(size+1):
             allowed = inputs.projects(db,now,[dict(r) for r in batch],summary=True)
@@ -155,8 +154,7 @@ def details(swarm,item,now=None):
                     p.body,p.blocker,p.work_id,p.last_update AS revision,u.body AS latest,u.member_id AS updated_by
                     FROM org_projects p LEFT JOIN org_project_updates u
                       ON u.id=p.last_update AND u.project_id=p.id
-                    WHERE p.id=%s AND NOT EXISTS
-                      (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)""",(key,)).fetchone()
+                    WHERE p.id=%s""",(key,)).fetchone()
             inputs = org_lineage.Inputs()
             if row and (visible:=inputs.projects(db,now,[dict(row)])):
                 detail = visible[0]

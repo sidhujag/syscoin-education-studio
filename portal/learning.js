@@ -136,13 +136,13 @@ function aggregateField(area,name,title,required=true){
 }
 function referenceField(area,name="source_ref"){
   const ref=aggregateField(area,name,"Report reference");
-  ref.input.placeholder="e.g. study-report-07";
+  ref.input.placeholder="e.g. report-07";
   return ref.value;
 }
 function expenseFields(area){
   const shared=detail("Shared invoice or allocation");
   const ref=aggregateField(shared,"expense_ref","Invoice reference (optional)",false);
-  const share=field(shared,"allocation","This study’s share in USD (optional)","usd");share.required=false;
+  const share=field(shared,"allocation","This experiment’s share in USD (optional)","usd");share.required=false;
   const explain=fieldFeedback(shared,share);
   shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
     "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
@@ -164,7 +164,7 @@ function expenseFields(area){
 function allocationText(fields){
   if(!fields.expense_ref)return "";
   const split=fields.allocation_micros;
-  return "\nInvoice "+fields.expense_ref+(split==null?" · Shared in full":" · Study share "+dollars(split));
+  return "\nInvoice "+fields.expense_ref+(split==null?" · Shared in full":" · Experiment share "+dollars(split));
 }
 function finalCost(item,commit){
   return editor("Record final cost","Confirm cost",commit,area=>{
@@ -233,7 +233,8 @@ function study(item,people,ask,commit,now){
     ["Metric",[label(item.metric),item.unit].filter(Boolean).join(" · ")],["Source",item.source==="owner"?"Owner report":label(item.source)],
     ["Window",date(item.start)+" – "+date(item.end)],["Minimum sample",item.minimum],
     ["Target",item.threshold!=null?(item.direction==="down"?"Decrease":"Increase")+" by "+item.threshold+" percentage points":null],
-    ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],["Baseline source",label(item.baseline_source)],
+    ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],
+      ["Baseline source",item.baseline_source==="previous_study"?"Previous experiment":label(item.baseline_source)],
       ["Observed",quantity(item.observed)],
       ["Change",item.change_pp==null?null:(item.change_pp>0?"+":"")+item.change_pp+
         " percentage points"+(roundedMiss?" (rounded)":"")+" · target "+(item.meets_threshold==null?"not assessed":item.meets_threshold?"met":"missed")],
@@ -253,7 +254,7 @@ function study(item,people,ask,commit,now){
       ["Reused from",item.reused_from?"Experiment #"+item.reused_from:null]]),
     ["Stop rule",item.stop_rule],["Decision",label(item.decision)],["Reason",item.reason],["Lesson",item.lesson]
   ]));
-  if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the study. The comparison alone cannot establish what caused a change."));
+  if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the experiment. The comparison alone cannot establish what caused a change."));
   if(!item.simulated&&item.metric==="return_7d"){
     box.append(note("A community follow-up records a voluntary visit."));
   }
@@ -307,7 +308,7 @@ function progressProjection({progress,costs}){
   return {headline,studies,wait};
 }
 function progressView({headline,studies,wait}){
-  const box=detail("Studies and decisions",headline);box.classList.add("learn-progress");
+  const box=detail("Experiments and decisions",headline);box.classList.add("learn-progress");
   if(studies)box.append(facts(studies));
   if(wait)box.append(facts(wait),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
   return box;
@@ -327,20 +328,20 @@ function objectiveView(data,people,commit){
       ["Verified results",row.outcomes],["Per verified result",result],
       ["Measured tokens",row.inputs+" in · "+row.outputs+" out"],["Live seconds",row.seconds||null],
       ["Missing usage",row.missing_usage||null],
-      ...Object.entries(row.kinds).map(([k,n])=>[label(k),n])
+      ...Object.entries(row.kinds).map(([k,n])=>[k==="studies"?"Experiments":label(k),n])
     ]));
     box.append(item);
   }
   if(data.confirmed_usage?.length){
-    const list=detail("Recent confirmed charges","References for study invoices");
-    list.append(note("To use an existing charge in a study, copy its full invoice reference and amount."));
+    const list=detail("Recent confirmed charges","References for experiment invoices");
+    list.append(note("To use an existing charge in an experiment, copy its full invoice reference and amount."));
     for(const row of data.confirmed_usage)
       list.append(facts([["Invoice reference","usage:"+row.usage_ref],["Cost",dollars(row.cost_micros)],
         ["Member",receiptMember(people,row)],["Started",date(row.started)],["Objective",row.objective]]));
     box.append(list);
   }
-  if(data.unpriced_studies?.length)box.append(editor("Record a late study invoice","Confirm invoice",commit,area=>{
-    const item=field(area,"price_study","Study","select");
+  if(data.unpriced_studies?.length)box.append(editor("Record a late experiment invoice","Confirm invoice",commit,area=>{
+    const item=field(area,"price_study","Experiment","select");
     for(const id of data.unpriced_studies){
       const study=data.studies.find(row=>row.id===id);
       item.add(new Option("#"+id+(study?" · "+study.title:""),id));
@@ -348,12 +349,12 @@ function objectiveView(data,people,commit){
     const reference=referenceField(area,"price_ref");
     const cost=field(area,"price_total","Confirmed total in USD","usd");
     area.append(note("Use the original report reference. The final amount updates accounting across all metrics "+
-      "on the same invoice. The original study evidence and decisions stay unchanged."));
+      "on the same invoice. The experiment’s evidence and decisions stay unchanged."));
     return ()=>{
       const id=Number(item.value),source_ref=reference(),cost_micros=micros(cost);
       if(!data.unpriced_studies.includes(id)||!source_ref||!Number.isSafeInteger(cost_micros))return;
       return [{action:"study_price",id,source_ref,cost_micros},
-        "Record "+dollars(cost_micros)+" for the invoice on study #"+id+" · "+source_ref+"? This price is final."];
+        "Record "+dollars(cost_micros)+" for the invoice on experiment #"+id+" · "+source_ref+"? This price is final."];
     };
   }));
   if(data.unpriced?.length)box.append(editor("Record a missing price","Confirm price",commit,area=>{
@@ -379,7 +380,7 @@ function costView(costs,people){
   box.append(note("Each category includes failed attempts. Costs can overlap across categories. "+
     "An average needs every price. Amounts use recorded expenses only. Calls and time have no estimated price."));
   const kinds={
-    studies:["Study findings","Verified findings","Lead"],
+    studies:["Experiment findings","Verified findings","Lead"],
     tasks:["Managed tasks with criteria","Verified tasks","Member"],
     unscored:["Other managed tasks",null,"Member"],
     publication:["Publications",null,"Member"],
@@ -706,7 +707,7 @@ function receipt(data,intent){
   if(!Number.isSafeInteger(r?.id)||r.id<1||(b.id!=null&&r.id!==b.id))throw Error();
   if(b.action==="study_price"){
     if(r.cost_micros!==b.cost_micros)throw Error();
-    return "Invoice recorded for study #"+r.id+" · "+dollars(r.cost_micros)+".";
+    return "Invoice recorded for experiment #"+r.id+" · "+dollars(r.cost_micros)+".";
   }
   if(b.action==="service_review"){
     if(r.status!=="reviewed"||r.observation!==b.observation||r.evidence!==b.evidence)throw Error();
@@ -932,6 +933,28 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const row=control?.tagName==="SUMMARY"?control.closest("details[data-study-id]"):null;
     return row?.parentElement===body?row:null;
   }
+  function studyPassages(row){
+    // Only fresh readable blocks in the outer disclosure, never an editor
+    // or a nested disclosure that a save intentionally closes.
+    return [...row.children].flatMap(el=>el.matches("dl,ul,ol")?[...el.children]:[el])
+      .filter(el=>!el.matches("summary,details,form,button")&&
+        !el.querySelector("details,form,button,input,select,textarea")&&el.textContent.trim());
+  }
+  function visibleStudyPassage(row){
+    let partial=null;
+    for(const [index,el] of studyPassages(row).entries()){
+      const place=elementPlacement(el);
+      if(!place?.visible)continue;
+      const {rect:r,clip:c}=place;
+      const x=(Math.max(r.left,c.left)+Math.min(r.right,c.right))/2;
+      const y=(Math.max(r.top,c.top)+Math.min(r.bottom,c.bottom))/2;
+      if(!el.contains(document.elementFromPoint(x,y)))continue;
+      const anchor={index,tag:el.tagName,text:el.textContent,top:r.top};
+      if(place.full)return anchor;
+      partial??=anchor;
+    }
+    return partial;
+  }
   function reportControl(){
     const active=document.activeElement;
     if(active?.tagName!=="SUMMARY"||!body.contains(active))return null;
@@ -949,23 +972,37 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       const editor=form.closest("[data-attempt]");
       if(editor)drafts.set(editor.dataset.attempt,editor);
     }
+    const previousStudies=board?.studies;
     board=data;
     const people=roster(data);
     team=signature(people);offset=data.now*1000-Date.now();
     asOf.textContent="Updated "+date(data.now);
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
-    const reading=!saved&&box.id==="experiments";
+    const reading=!saved&&box.id==="experiments",focused=document.activeElement;
+    const reader=studyDisclosure(focused);
+    // A save must retire its editor and changed evidence. Preserve only the
+    // exact unchanged study summary the reader currently owns.
+    const savedReader=(()=>{
+      if(!saved||box.id!=="experiments"||!reader||focused.parentElement!==reader)return false;
+      const id=Number(reader.dataset.studyId);
+      if(saved.id===id)return false;
+      const before=previousStudies?.filter(item=>item.id===id),after=data.studies.filter(item=>item.id===id);
+      return before?.length===1&&after.length===1&&JSON.stringify(before[0])===JSON.stringify(after[0]);
+    })();
     const openStudies=reading?new Set([...body.querySelectorAll(":scope > details[data-study-id][open]")]
-      .map(item=>item.dataset.studyId)):null;
-    const focused=document.activeElement;
-    const focusedStudyRow=reading?studyDisclosure(focused):null;
+      .map(item=>item.dataset.studyId)):savedReader?new Set(reader.open?[reader.dataset.studyId]:[]):null;
+    const focusedStudyRow=reading||savedReader?reader:null;
     const focusedStudy=focusedStudyRow?.dataset.studyId;
     const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
-    const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight&&
-      (focused.parentElement===focusedStudyRow||nestedReveal);
-    const studyViewport=previous&&!reveal?(()=>{
+    const reveal=previous&&(savedReader?elementPlacement(focused)?.full:
+      previous.top>=0&&previous.bottom<=innerHeight)&&(focused.parentElement===focusedStudyRow||nestedReveal);
+    // PageDown may leave the summary focused while a fact is now being
+    // read. Preserve that in-view passage, not the retired editor or a
+    // summary the reader scrolled away from.
+    const savedPassage=savedReader&&reader.open&&!reveal?visibleStudyPassage(reader):null;
+    const studyViewport=reading&&previous&&!reveal?(()=>{
       const rows=[...body.querySelectorAll(":scope > details[data-study-id]")];
       const marker=rows.find(row=>{
         const summary=row.querySelector(":scope > summary"),r=summary?.getBoundingClientRect();
@@ -1003,10 +1040,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         const target=studySummary||box.querySelector(":scope > summary");
         target.focus({preventScroll:true});
         if(reveal&&document.activeElement===target){
+          if(savedReader)scrollBy({top:target.getBoundingClientRect().top-previous.top,behavior:"instant"});
           target.scrollIntoView({block:"nearest",behavior:"instant"});
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+        }else if(savedPassage&&studySummary&&document.activeElement===target){
+          const anchor=studyPassages(studySummary.parentElement)[savedPassage.index];
+          if(anchor?.tagName===savedPassage.tag&&anchor.textContent===savedPassage.text&&anchor.getClientRects().length)
+            scrollBy({top:anchor.getBoundingClientRect().top-savedPassage.top,behavior:"instant"});
         }else if(retained&&studyViewport&&document.activeElement===target){
           // Keeping an unrelated report row attached can change the browser's
           // scroll anchor when the surrounding Study rows are replaced.

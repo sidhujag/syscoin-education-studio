@@ -14,7 +14,7 @@ if (not os.getenv("STUDIO_TEST_PG_URL")
     raise SkipTest("Requires a disposable STUDIO_TEST_PG_URL, cloud dependencies and httpx2 or httpx.")
 
 from fastapi.testclient import TestClient
-from studio import cloud, cloud_identity, org_cases, org_coordination, org_store, sdk
+from studio import cloud, cloud_identity, org_cases, org_store, sdk
 from tests import independent_pg_fixture
 
 API = "/api/studio?op="
@@ -340,15 +340,14 @@ class VercelHTTP(TestCase):
         path = DM
         with org_store.database(self.service.swarm.db_path,write=True) as db:
             now = int(time.time())
-            key = archived.brief(db,now,dict(track="joint",title="Original",body="Review this."))["project_id"]
             report = org_store.event(db,now,"coordinator","progress","Withheld title","Withheld body")
             db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:coordinator')", (report,))
-            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)", (report,key))
+            _,source=archived.reviewed(db,now,"coordinator",events=[report])
             for i in range(51):
                 org_store.event(db,now,"owner","message","New direction",str(i),peer="coordinator")
         self.assertEqual(self.client.get(path).json()["reports"][0]["title"],"Withheld title")
         with org_store.database(self.service.swarm.db_path,write=True) as db:
-            db.execute("UPDATE org_briefs_workflow SET phase='archived' WHERE project_id=%s", (key,))
+            archived.withdraw_review(db,now,source)
         latest = self.client.get(path)
         earlier = self.client.get(path+"&before="+str(latest.json()["before"]))
         for page in (latest,earlier):

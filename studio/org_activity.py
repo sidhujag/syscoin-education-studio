@@ -6,7 +6,7 @@ not a member's permission to read another person's assignments.
 
 import re
 
-from . import org_coordination, org_lineage, org_project_sources, org_projects, org_quality
+from . import org_lineage, org_project_sources, org_projects, org_quality
 from . import org_research, org_sessions, org_store as store
 
 
@@ -46,7 +46,7 @@ def _result(key, title, state, closed, updated, creator, supervisor, person, sum
                 before=page[_HISTORY - 1]["id"] if len(page) > _HISTORY else 0)
 
 
-def _timeline(db, key, before, workflow):
+def _timeline(db, key, before):
     # Current-field redaction alone would replay a withdrawn quotation from
     # an older update. Check the specific saved body, never its current title.
     visible = "TRUE"
@@ -69,8 +69,6 @@ def _timeline(db, key, before, workflow):
             if not row["usable"]:
                 continue
             actor = row["member_id"]
-            if workflow and (row["kind"] == "create" or not actor and row["kind"] == "update"):
-                actor = "owner"
             yield _event(row["id"], actor, row["created_at"], row["kind"], row["body"])
             remaining -= 1
             if not remaining:
@@ -97,16 +95,11 @@ def _project(db, now, key, before):
     if not visible or inputs.filter(db, now, "work", [row["work_id"]]):
         return
     project = visible[0]
-    workflow = org_coordination.brief(db, key)
-    if workflow and (workflow["phase"] == "archived" or org_coordination.evidence_issue(db, now, workflow)):
-        return
     state = project["status"]
-    if workflow and state not in ("blocked", "paused"):
-        state = workflow["phase"]
-    return _result(f"project:{key}", project["title"], state, state in ("done", "accepted"),
-                   project["updated_at"], "owner" if workflow else project["proposer_id"],
+    return _result(f"project:{key}", project["title"], state, state == "done",
+                   project["updated_at"], project["proposer_id"],
                    project["manager_id"], project["lead_id"], project["body"],
-                   _timeline(db, key, before, workflow), before)
+                   _timeline(db, key, before), before)
 
 
 def _work(db, now, key, before):
@@ -122,11 +115,6 @@ def _work(db, now, key, before):
     # Saving to the author's gallery by itself isn't a submission.
     submitted = any(org_projects.confirmed(db, p[0], key) and _project(db, now, p[0], None)
                     for p in db.execute("SELECT id FROM org_projects WHERE work_id=%s", (key,)))
-    if not submitted and org_coordination.integrated(db):
-        # A joint brief keeps its engineering handoff alongside the later
-        # marketing submission. A return for revision moves both to prior_*.
-        submitted = any(_project(db, now, p[0], None) for p in db.execute(
-            "SELECT project_id FROM org_briefs_workflow WHERE %s IN (engineering_work,marketing_work)", (key,)))
     if not submitted and _installed(db, "org_chat_update_work"):
         events = db.execute("""SELECT e.id FROM org_chat_update_work u
             JOIN org_events e ON e.id=u.message JOIN org_chat_log l ON l.event_id=e.id
@@ -254,9 +242,6 @@ def _sources(db, *, titles=False):
     yield f"""SELECT 'case:'||id,updated_at{title('c.title')} FROM org_cases c
         WHERE (%(who)s='' OR lead_id=%(who)s)"""
     attachments = "SELECT work_id FROM org_projects WHERE work_id IS NOT NULL"
-    if org_coordination.integrated(db):
-        attachments += """ UNION SELECT engineering_work FROM org_briefs_workflow
-                           UNION SELECT marketing_work FROM org_briefs_workflow"""
     if _installed(db, "org_chat_update_work"):
         attachments += " UNION SELECT work_id FROM org_chat_update_work"
     yield f"SELECT 'work:'||id,created_at{title('title')} FROM org_work WHERE id IN ({attachments}) AND (%(who)s='' OR member_id=%(who)s)"

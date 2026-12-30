@@ -248,7 +248,7 @@ def oversight(db, now, *, requested=()):
             row["reported_micros"]=None
         compact[key]={k:v for k,v in row.items() if v or k in ("outcomes","reported_micros","per_outcome_micros")}
     return dict(scope="All recorded attempts in USD micros, including failures. Categories overlap. Never add them.",
-        outcomes="Verified study findings or confirmed operations. "
+        outcomes="Verified experiment findings or confirmed operations. "
             "Holds are separate. No price inferred from calls or timing.",
         objectives=objectives[:8],other_objectives=max(len(objectives)-8,0),
         objective_basis="Per verified finding. Excludes operation confirmations. "

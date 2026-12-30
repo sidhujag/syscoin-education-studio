@@ -117,28 +117,28 @@ class Recall(TestCase):
             self.assertEqual(agent_recall.restore_page(db,a,lower,current_pin),current)
             self.assertIn("IT budget approved.",fresh["items"][0]["text"])
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),fresh)
-            # A saved older exact excerpt is not a fresh ranked search.
+            # The same source is not enough: an altered excerpt can't replay
+            # the original current-page selection.
             with patch.object(agent_recall.client_terms,"_literal_query",return_value=({"budget"},set(),set())):
                 old,prior=agent_recall.capture_page(db,a,lower)
-            prior.pop("ranking")
             self.assertFalse(prior["cursor"])
             self.assertEqual(prior["rows"],pin["rows"])
             self.assertIn("Budget closed.",old["items"][0]["text"])
             self.assertNotEqual(pin["view"],prior["view"])
             prior["binding"]=pin["binding"]
-            self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
-            with self.assertRaises(ValueError):
-                agent_recall.restore_page(db,a,selector,dict(prior,view=pin["view"]))
-            prior.pop("view")
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,a,selector,prior)
-            self.assertEqual(agent_recall.restore_page(db,a,selector,prior,legacy_offer=True),old)
+            for field in ("view","labels","ranking"):
+                malformed=dict(pin)
+                malformed.pop(field)
+                with self.assertRaises(ValueError):
+                    agent_recall.restore_page(db,a,selector,malformed)
         with a.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(key,))
         with a.store() as db:
             for receipt in (prior,pin,current_pin):
                 with self.assertRaises(ValueError):
-                    agent_recall.restore_page(db,a,selector,receipt,legacy_offer=True)
+                    agent_recall.restore_page(db,a,selector,receipt)
 
     def test_an_oversized_identifier_sentence_does_not_hide_a_readable_match(self):
         a=self.agent
@@ -161,14 +161,15 @@ class Recall(TestCase):
             legacy="mem1_"+base64.urlsafe_b64encode(agent_store.encode([binding,rank]).encode()).decode().rstrip("=")
             with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
                 agent_recall.page(db,"Syscoin Core",agent=a,cursor=legacy,limit=6)
-            previous="mem2_"+old["cursor"][5:]
-            with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
-                agent_recall.page(db,"Syscoin Core",agent=a,cursor=previous,limit=6)
-            self.assertEqual(agent_recall.restore_page(db,a,selector,dict(pin,cursor=previous)),dict(old,cursor=previous))
+            for previous in (legacy,*(f"mem{version}_"+old["cursor"][5:] for version in range(2,6))):
+                with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
+                    agent_recall.page(db,"Syscoin Core",agent=a,cursor=previous,limit=6)
+                with self.assertRaisesRegex(ValueError,"Reopen the current memory search"):
+                    agent_recall.restore_page(db,a,selector,dict(pin,cursor=previous))
             self.assertTrue(old["cursor"].startswith("mem6_"))
             more=agent_recall.page(db,"Syscoin Core",agent=a,cursor=old["cursor"],limit=6)
             self.assertEqual(len(more["items"]),2)
-            self.assertEqual(agent_recall.restore_page(db,a,selector,dict(pin,cursor=legacy)),dict(old,cursor=legacy))
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),old)
         with a.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(pin["rows"][0][0],))
         with a.store() as db,self.assertRaises(ValueError):
@@ -180,12 +181,13 @@ class Recall(TestCase):
         old=dict(query="BTC",cursor="",open=[])
         with self.agent.store() as db:
             selected,pin=agent_recall.capture_page(db,self.agent,query)
-            # Legacy aliases selected this exact source. The old pin saved
-            # only full source stamps and selected order, not the excerpt.
+            # An absent view digest cannot authorize an alias-based replay.
+            self.assertEqual(agent_recall.restore_page(db,self.agent,query,pin),selected)
             pin.pop("view")
             pin["binding"]=agent_recall._history_binding(db,old["query"],"")
             self.assertFalse(agent_recall.model_page(db,self.agent,old)["items"])
-            self.assertEqual(agent_recall.restore_page(db,self.agent,old,pin),selected)
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,self.agent,old,pin)
         with self.agent.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(pin["rows"][0][0],))
         with self.agent.store() as db,self.assertRaises(ValueError):
@@ -206,7 +208,7 @@ class Recall(TestCase):
                 agent_recall.restore_page(db,self.agent,query,pin)
             pin.pop("ranking")
             pin["binding"]=agent_recall._history_binding(db,old["query"],"")
-            with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
+            with self.assertRaisesRegex(ValueError,"Check the original local history selection"):
                 agent_recall.restore_page(db,self.agent,old,pin)
 
     def test_batched_exact_open_keeps_first_typed_record_and_prior_pin(self):
@@ -357,7 +359,6 @@ class Recall(TestCase):
             for label, action, expected in (
                 ("capture",lambda:agent_recall.capture_page(db,a,selector),(original,pin)),
                 ("restore",lambda:agent_recall.restore_page(db,a,selector,pin),original),
-                ("legacy",lambda:agent_recall.restore_page(db,a,selector,old),original),
             ):
                 with self.subTest(label=label), patch.object(agent_recall,"exact_record",
                                                             wraps=agent_recall.exact_record) as read:
@@ -366,6 +367,8 @@ class Recall(TestCase):
                     # source must still be checked, exactly once in this read.
                     self.assertEqual(Counter(call.args[1] for call in read.call_args_list),
                                      Counter([*notes,*refs]))
+            with self.assertRaises(ValueError),patch.object(agent_recall,"exact_record",side_effect=AssertionError("Invalid pin must not read sources.")):
+                agent_recall.restore_page(db,a,selector,old)
             self.assertEqual(db.total_changes,before)
         with a.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(notes[0],))
@@ -633,8 +636,10 @@ class Recall(TestCase):
         with a.store() as db:
             page,pin=agent_recall.capture_page(db,a,selector)
             ranked,ranked_pin=agent_recall.capture_page(db,a,query)
-            legacy=dict(ranked_pin)
-            legacy.pop("view")
+            malformed=dict(ranked_pin)
+            malformed.pop("view")
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,query,malformed)
             self.assertEqual([item["id"] for item in ranked["items"]],[goal])
             self.assertIsNone(agent_recall.exact_record(db,reserved,a))
             source=agent_recall.exact_record(db,lesson,a)
@@ -645,13 +650,13 @@ class Recall(TestCase):
             db.execute("PRAGMA query_only=ON")
             def selected():
                 return (agent_recall.capture_page(db,a,selector),agent_recall.restore_page(db,a,selector,pin),
-                        agent_recall.restore_page(db,a,query,ranked_pin),agent_recall.restore_page(db,a,query,legacy),
+                        agent_recall.restore_page(db,a,query,ranked_pin),
                         agent_recall.page(db,"package",agent=a,only={goal,reused}))
             before=db.total_changes
             result,work=instruction_count(db,selected)
             self.assertEqual(db.total_changes,before)
-            self.assertEqual(result[:4],((page,pin),page,ranked,ranked))
-            self.assertEqual({item["id"] for item in result[4]["items"]},{goal,reused})
+            self.assertEqual(result[:3],((page,pin),page,ranked))
+            self.assertEqual({item["id"] for item in result[3]["items"]},{goal,reused})
             return result,work
 
         with a.store() as db:

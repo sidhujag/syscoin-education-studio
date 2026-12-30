@@ -6,7 +6,7 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_activity as activity, org_cases, org_chat, org_coordination
+from studio import org_activity as activity, org_cases, org_chat
 from studio import org_knowledge, org_projects, org_store as store
 from tests import test_org_cases as cases, test_org_project_sources as sources
 from tests import test_org_projects as projects, org_quality_fixture as quality
@@ -82,57 +82,6 @@ class Activity(TestCase):
         self.p.work("engineering", previous=key)
         self.assertFalse(self.keys())
 
-    def test_retired_investigation_stays_withheld_without_hiding_current_brief(self):
-        from studio import org_lineage
-        db, now = self.db, self.p.now
-        request = dict(track="joint", title="Scope", body="An outdated investigation.")
-        with self.assertRaises(store.Conflict):
-            archived.brief(db, now, dict(request, source_id="old", source_version="1"))
-        old = archived.brief(db, now, request)["project_id"]
-        new = archived.brief(db, now, dict(request, title="Current", body="Fresh."))["project_id"]
-        # Reopen an old desktop-linked row whose source can no longer be read.
-        db.execute("UPDATE org_briefs_workflow SET source_id='old',source_version='1' WHERE project_id=%s", (old,))
-        self.hidden(f"project:{old}")
-        self.assertIn(f"project:{new}", self.keys())
-        self.assertFalse(org_lineage._state(db, now, old)[0])
-        self.assertTrue(org_lineage._state(db, now, new)[0])
-        # The live owner detail and source fence, not a retired hosted
-        # context, must withhold the old brief and preserve the current one.
-        self.assertEqual(org_coordination.evidence_issue(db,now,org_coordination.brief(db,old)),"source")
-        self.assertEqual(org_coordination.evidence_issue(db,now,org_coordination.brief(db,new)),"")
-        self.assertNotIn(request["body"],str(activity.cards(db,now)))
-        self.assertEqual(self.detail(f"project:{new}")["summary"],"Fresh.")
-        db.execute("UPDATE org_briefs_workflow SET source_id='' WHERE project_id=%s", (old,))
-        self.hidden(f"project:{old}")
-        self.assertFalse(org_lineage._state(db, now, old)[0])
-
-    def test_joint_brief_preserves_both_submissions_until_return_for_revision(self):
-        archived.brief(self.db, self.p.now, dict(track="joint", title="Release", body="Check and explain."))
-
-        def update(actor, lead="", status="", work=None):
-            self.p.now += 1
-            row = org_coordination.brief(self.db, 1)
-            evidence = [dict(id=i) for i in org_coordination.work_refs(row)]
-            context = dict(studio=dict(briefs=[dict(project_id=1, revision=row["revision"])]),
-                           my_work=dict(also_attached=evidence))
-            org_projects.apply(self.db, self.p.person(actor), self.p.now,
-                dict(action="update", id=1, title="", body="Follow the approved scope.",
-                     lead_id=lead, status=status), work, context=context)
-
-        update("coordinator", "engineering", "active")
-        update("engineering", work=self.p.work("engineering"))
-        update("coordinator", "marketing", "active")
-        update("marketing", work=self.p.work("marketing"))
-        update("coordinator", status="done")
-        self.assertEqual(self.keys(), ["project:1", "work:2", "work:1"])
-        self.assertEqual(self.keys("engineering"), ["work:1"])
-        self.assertEqual(self.detail("project:1")["card"]["state"], "owner")
-        row = org_coordination.brief(self.db, 1)
-        org_coordination.owner_review(self.db, self.p.now, dict(project_id=1, revision=row["revision"],
-                                                              decision="return", body="Revise both."))
-        self.assertEqual(self.keys(), ["project:1"])
-        self.assertEqual(self.detail("project:1")["events"][0]["actor"], "owner")
-
     def test_manager_change_preserves_the_actual_proposer_and_current_supervisor(self):
         self.p.decide("protocol", title="Keep receipt", lead="auxpow")
         successor = self.p.depart("protocol", replace=True)
@@ -192,7 +141,7 @@ class Activity(TestCase):
             with self.assertRaises(store.Conflict):
                 self.keys(**kwargs)
 
-    def test_private_simulation_and_archived_brief_stay_out(self):
+    def test_private_simulation_stays_out(self):
         key=org_projects.apply(self.db,self.p.person("protocol"),self.p.now,
             dict(action="create",id=0,title="Reading",body="What caught your attention?",
                  status="active",lead_id="auxpow"))
@@ -208,12 +157,6 @@ class Activity(TestCase):
                              assigned=True,notify_manager=True)
         self.hidden("project:1")
         self.hidden("work:1")
-        archived.brief(self.db, self.p.now + 2, dict(track="joint", title="Brief", body="Owner plan."))
-        self.assertEqual(self.detail("project:2")["card"]["creator"], "owner")
-        revision = org_coordination.brief(self.db, 2)["revision"]
-        org_coordination.owner_review(self.db, self.p.now + 3,
-                                      dict(project_id=2, revision=revision, decision="archive"))
-        self.hidden("project:2")
 
     def test_project_history_does_not_replay_a_withdrawn_intermediate_update(self):
         f = self.fixture(sources.ProjectSources)

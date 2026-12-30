@@ -1,7 +1,7 @@
 """Prior explicit owner questions preserve wall-clock wait and authority scope."""
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
-from studio import cloud_briefing, org_coordination, org_decisions, org_store as store, org_work
+from studio import cloud_briefing, org_decisions, org_store as store, org_work
 from tests import test_org_decisions as route
 from tests.historical_workspace_fixture import BRIEF
 
@@ -56,7 +56,7 @@ class OwnerWait(TestCase):
         f.now=first_answer+30*store.DAY
         self.assertEqual(self.wait()["answered_30d"],1)
 
-    def test_superseded_work_and_returned_brief_do_not_prove_an_answer(self):
+    def test_superseded_work_and_withdrawn_review_do_not_prove_an_answer(self):
         f=self.f
         self.question(draft=True)
         card,=self.route.work()
@@ -67,11 +67,10 @@ class OwnerWait(TestCase):
         self.question("marketing")
         other,=self.route.work()
         with store.database(f.path,write=True) as db:
-            project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(other["id"],project))
-            org_coordination.owner_review(db,f.now,dict(project_id=project,revision=org_coordination.brief(db,project)["revision"],
-                                                       decision="return",body="Change the scope."))
-        self.assertEqual(self.wait()["superseded_30d"],2)
+            _,source=archived.reviewed(db,f.now,"engineering",events=[other["id"]])
+            archived.withdraw_review(db,f.now,source)
+        self.assertEqual(self.wait()["superseded_30d"],1)
+        self.assertEqual(self.wait()["unavailable"],1)
         self.assertEqual(self.wait()["answered_30d"],0)
         self.assertNotIn("Private choice",str(self.wait()))
         with self.assertRaises(store.Conflict):
@@ -155,10 +154,8 @@ class OwnerWait(TestCase):
         f=self.f
         card,=self.route.work()
         with store.database(f.path,write=True) as db:
-            project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(card["id"],project))
-            org_coordination.owner_review(db,f.now,dict(project_id=project,revision=org_coordination.brief(db,project)["revision"],
-                                                       decision="archive"))
+            _,source=archived.reviewed(db,f.now,"engineering",events=[card["id"]])
+            archived.withdraw_review(db,f.now,source)
         f.restart()
         self.assertFalse(self.route.work())
         self.assertEqual(self.wait()["answered_30d"],0)

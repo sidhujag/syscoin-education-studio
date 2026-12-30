@@ -1834,14 +1834,30 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       const active=document.activeElement;
       let next=null;
       const refs=(row.tasks||[]).map(ref=>({...ref,id:ref.key}));
-      const marks=identitySuffixes(refs,ref=>ref.title,ref=>ref.key);
+      // Distinct authored titles can share the same clipped prefix. Give
+      // every choice in a multi-link message its exact visible destination.
+      const initial=refs.length>1?new Map(refs.map(ref=>[ref.key,ref.key])):new Map();
+      const marks=identitySuffixes(refs,ref=>ref.title,ref=>ref.key,{initial});
       for(const ref of refs.reverse()){
         const key=row.id+":"+ref.key;
-        const mark=marks.get(ref.key),label=line(authoredDisplayName(ref.title),mark);
+        const mark=marks.get(ref.key),title=authoredDisplayName(ref.title),label=line(title,mark);
         const chip=links.get(key)||button(label,()=>postTask(chip,ref.key),"linked-task");
         links.delete(key);
         chip.dataset.workTrigger=key;
-        if(chip.textContent!==label)chip.textContent=label;
+        if(mark){
+          let titleText=chip.querySelector(":scope > .linked-task-title"),keyText=chip.querySelector(":scope > .linked-task-key");
+          if(!titleText||!keyText){
+            titleText=node("span","linked-task-title",title);keyText=node("small","linked-task-key",mark);
+            chip.replaceChildren(titleText,keyText);
+          }else{
+            if(titleText.textContent!==title)titleText.textContent=title;
+            if(keyText.textContent!==mark)keyText.textContent=mark;
+          }
+          chip.ariaLabel=label;
+        }else{
+          if(chip.firstElementChild||chip.textContent!==label)chip.textContent=label;
+          chip.removeAttribute("aria-label");
+        }
         chip.classList.toggle("linked-task-identity",!!mark);
         chip.title="Open task · "+label;
         if(!chip.parentNode||chip.nextSibling!==next)article.insertBefore(chip,next);

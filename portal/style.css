@@ -1747,6 +1747,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
+/* Bound oversized fallback graphemes without changing ordinary portraits. */
+#chat-rail .rail-face:not([data-portrait]){max-width:min(8rem,max(3em,25%));overflow-x:clip}
+#chat-rail .rail-link:has(>.rail-face:not([data-portrait])):has(>.count){
+ flex-wrap:wrap;
+ &>:is(.rail-name,.rail-contact-name){flex:1 1 min(100%,1.5em)}
+ &>.rail-name{text-align:start}
+}
 :is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
 :is(.rail-face,.avatar)[data-hue="2"]{background:#504024;color:#ffdc99}
 :is(.rail-face,.avatar)[data-hue="3"]{background:#233f51;color:#add8ff}

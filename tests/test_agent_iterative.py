@@ -18,6 +18,24 @@ from tests.test_agent_authoring import DOUBLE, CASES
 A, B = "llama:iterate-a", "llama:iterate-b"
 
 
+def native_reply(action, body="Ready.", next="keep"):
+    """Synthetic native provider output for explicit mechanical test actions."""
+    if action=="answer":
+        return agent_models.NativeTurn(body),(30,8)
+    if action in ("clarify","decline"):
+        name,key=("request_input","question") if action=="clarify" else ("stop_goal","reason")
+        args={key:body}
+    else:
+        name,args="work_tool",dict(choice=action,text=body,next=next)
+    return agent_models.NativeTurn("",dict(id="fixture-call",name=name,arguments=args)),(30,8)
+
+
+def tool_options(kw, field):
+    menu=next((t["parameters"]["properties"] for t in kw["functions"] if t["name"]=="work_tool"),{})
+    return menu.get(field,{}).get("enum",[])
+
+
+
 class Loops(TestCase):
     def setUp(self):
         for name in ("socket.socket.connect", "socket.getaddrinfo"):
@@ -37,7 +55,7 @@ class Loops(TestCase):
             loop=dict(route=A, effort="low", steps=steps, budget_micros=budget), **kw)
 
     def response(self, action, text="Ready.", next="keep"):
-        return json.dumps(dict(action=action, text=text, next=next)), (30, 8)
+        return native_reply(action,text,next)
 
     def tools(self):
         count = self.a.author(dict(name="count", purpose="Count a short ASCII value.",
@@ -59,7 +77,7 @@ class Loops(TestCase):
         seen = []
         def model(route,prompt,**kw):
             body = json.loads(prompt)
-            options = kw["schema"]["properties"]["next"]["enum"]
+            options = tool_options(kw,"next")
             self.assertNotIn("llama:other-payer/low", options)
             self.assertNotIn("llama:higher-ceiling/low", options)
             self.assertNotIn("Unrelated private notebook entry.", prompt)
@@ -107,7 +125,7 @@ class Loops(TestCase):
         seen=[]
         def model(route,prompt,**kw):
             body=json.loads(prompt)
-            actions=kw["schema"]["properties"]["action"]["enum"]
+            actions=tool_options(kw,"choice")
             seen.append(actions)
             if len(seen)==1:
                 self.assertIn("author",actions)
@@ -212,7 +230,7 @@ class Loops(TestCase):
         revised=program(name="double",purpose="Double one digit.",tests=[dict(input=2,output=4),dict(input=4,output=8)])
         def model(route,prompt,**kw):
             body=json.loads(prompt)
-            actions=kw["schema"]["properties"]["action"]["enum"]
+            actions=tool_options(kw,"choice")
             if not body["observations"]:
                 use,=[k for k,v in body["methods"].items() if v["name"]=="double"]
                 self.assertIn(use.replace("use:","revise:"),actions)
@@ -231,7 +249,7 @@ class Loops(TestCase):
         def observe(route,prompt,**kw):
             body=json.loads(prompt)
             use,=[k for k,v in body["methods"].items() if v["name"]=="double" and v["source"]=="input"]
-            actions=kw["schema"]["properties"]["action"]["enum"]
+            actions=tool_options(kw,"choice")
             if not body["observations"]:
                 return self.response(use)
             self.assertIn("author",actions)
@@ -246,7 +264,7 @@ class Loops(TestCase):
         from studio import agent_wasm
         goal=self.goal(args=4,steps=2)
         def short(route,prompt,**kw):
-            self.assertNotIn("author",kw["schema"]["properties"]["action"]["enum"])
+            self.assertNotIn("author",tool_options(kw,"choice"))
             return self.response("answer","Proceed without authoring.")
         self.provider.side_effect=short
         self.assertEqual(self.a.run(goal=goal)["text"],"Proceed without authoring.")
@@ -392,7 +410,7 @@ class Loops(TestCase):
     def test_total_steps_bound_and_no_repeated_answer(self):
         goal = self.goal(steps=2)
         def model(route,prompt,**kw):
-            options = kw["schema"]["properties"]["action"]["enum"]
+            options = tool_options(kw,"choice")
             if self.provider.call_count==1:
                 self.assertIn("reconsider",options)
                 return self.response("reconsider",next=B+"/low")
@@ -848,7 +866,7 @@ class HostedLoop(TestCase):
             else:
                 self.assertEqual(payload["observations"][0]["value"],"hello observed")
                 decision = dict(action="answer",text=payload["observations"][0]["value"],next="keep")
-            return json.dumps(decision), (30,8)
+            return native_reply(decision["action"],decision["text"],decision["next"])
 
         with patch.object(agent_models,"complete",side_effect=infer) as provider:
             # Model receipt survives worker loss, even before its checkpoint.

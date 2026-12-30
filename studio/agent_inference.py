@@ -816,6 +816,18 @@ def _guidance(db, actor, now, instructions, decision):
             " progress and cost. Keep these figures out of messages and tool arguments."), private_totals
 
 
+def _response_contract(schema, functions, frame, *, ordinary):
+    """Use the same reply contract when estimating a reservation and dispatching it."""
+    reflection = (schema or {}).get("properties", {}).get("reflection")
+    if not functions and not (ordinary and frame and frame.source and reflection):
+        return schema, functions
+    if reflection:
+        functions = (*functions, dict(type="function", name="remember_reflection", strict=True,
+            description="Optionally retain your own useful private reflection, grounded in current source-labelled context.",
+            parameters=reflection))
+    return None, functions
+
+
 def _bound(prompt, instructions, schema, *, preview_count=0):
     # Each low-detail preview has its own reserve, independent of JPEG byte size.
     return len(_json([prompt, instructions, schema]).encode()) + 512 + 4096 * preview_count
@@ -960,13 +972,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 or delegate != bool(personal.peers) or context != "private"):
             raise ValueError("Choose one authorized personal decision.")
         instructions, schema = personal.contract()
-        if getattr(personal,"task_actions",()):
+        if personal.native_enabled():
             functions=personal.native_contract()
-            instructions=("Work on your accepted assignment using your own judgment and current evidence. "
-                          "Respond in ordinary text when the turn is finished. This text stays local and does not update the assignment. "
-                          "Use an available work function only when you deliberately need its actual effect. "
-                          "Update or submit the assignment using task_update when appropriate; no task action occurs without that call. "
-                          "Use current observations, do not disclose private material, and respect the remaining allowance.")
+            instructions=("Work on your objective using your own judgment and current evidence. "
+                          "Respond in ordinary text when the turn is finished. Use an offered function only for its actual effect. "
+                          "Do not disclose private material; respect current permissions and remaining allowance.")
+            if getattr(personal,"task_actions",()):
+                instructions+=(" Your ordinary text stays local and does not update the assignment. "
+                               "Update or submit the assignment using task_update when appropriate; no task action occurs without that call.")
             schema=None
         request.extend([instructions, schema, personal.pin])
         if functions:
@@ -1033,13 +1046,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 prompt, instructions, schema, frame = agent_reflection.augment(
                     db, now, prompt, instructions, schema, goal=goal, frame=memory,
                     decision=personal,route=preview["route"])
-        if functions and schema:
-            reflection_schema=schema.get("properties",{}).get("reflection")
-            if reflection_schema:
-                functions=(*functions,dict(type="function",name="remember_reflection",strict=True,
-                    description="Optionally retain your own useful private reflection, grounded in current source-labelled context.",
-                    parameters=reflection_schema))
-            schema=None
+        schema, functions = _response_contract(schema, functions, frame, ordinary=personal is None and goal)
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
@@ -1084,6 +1091,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # Keep its original answer surface and never expose a reminder.
             prompt, instructions, schema = plain
             frame = None
+            functions=()
         if personal is not None and target != route:
             # Decision recovery names the route actually charged. The offer
             # and consent pin must also match on this route before sending.
@@ -1174,6 +1182,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     unspent = False
     counts = None
     text, proposal, reflection = "", None, None
+    native_effect = False
     delay = 0
     try:
         def throttle(seconds):
@@ -1252,8 +1261,20 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
             if any(k in normalized for k in keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
-            answer,selection,reflection=personal.native_unpack(answer)
-            proposal=_json(selection)
+            from .agent_decisions import native_calls
+            actual,_ = native_calls(answer)
+            native_effect = bool(actual and actual["name"] != "prefer_next_model")
+            if personal is not None:
+                answer,selection,reflection=personal.native_unpack(answer)
+                proposal=_json(selection)
+            else:
+                call,reflection=native_calls(answer)
+                if call is not None:
+                    raise ValueError("Only an optional private reflection was offered.")
+                answer=answer.text
+                if reflection is not None:
+                    selection=dict(reflected=True)
+                    proposal=_json(selection)
         elif frame and frame.source:
             answer, reflection = agent_reflection.unpack(answer, keys)
             if action_schema is None:
@@ -1323,6 +1344,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+        # A completed provider turn is not necessarily a usable goal result.
+        # A valid offered operation can continue without prose; changing a
+        # preference alone cannot. An optional lesson must pass the current
+        # source validator before it can supply the otherwise absent result.
+        # Settle this known failure before making the cost receipt immutable.
+        if (state == "completed" and goal and functions and not text and not native_effect
+                and not (frame and frame.candidate(db, reflection).get("topic"))):
+            state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, "", None
         # A typed local private effect may retain its arguments only in the
         # original local slot. The portable model receipt keeps an opaque pin.
         if state=="completed" and personal is not None and hasattr(personal,"seal_result"):

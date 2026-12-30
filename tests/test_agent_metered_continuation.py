@@ -2,14 +2,15 @@
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
-from studio import agent_inference, agent_local, agent_models, agent_studio_turn
+from studio import agent_arrival, agent_inference, agent_local, agent_models, agent_studio_turn
 from studio.agent import Agent
 from tests import test_peer_services as fixture
 from tests.peer_workspace import PeerWorkspace
 
 ROUTE="llama:private-metered"
-ORIGIN="https://peers.example.invalid"
+ORIGIN=agent_arrival.https("https://peers.example.invalid").studio_origin
 
 
 class MeteredContinuation(TestCase):
@@ -40,7 +41,7 @@ class MeteredContinuation(TestCase):
         self.agent.prefer(ROUTE)
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=7,budget_micros=0,
             studio_actions=["services"]))
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.seen=[]
 
     def goal(self,cap=80):

@@ -229,8 +229,9 @@ class Placement(TestCase):
         self.agent.memory(enabled=True)
         private = "The Bluebell dossier belongs to Lin."
         goal = self.agent.goal("Build verification", text=private)
-        reflection = dict(topic="Build verification", insight=private, importance="high", aspect="view")
-        with patch.object(agent_models, "complete", return_value=(json.dumps(
+        reflection = dict(topic="Build verification", insight=private, importance="high")
+        from tests.native_work_fixture import NativeMemoryFixture
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,return_value=(json.dumps(
                 dict(text="Reviewed.", reflection=reflection)), (25,8))):
             self.assertEqual(self.agent.run(goal=goal, route="llama:test")["state"], "completed")
         self.approve()
@@ -239,7 +240,7 @@ class Placement(TestCase):
             packet = json.loads(prompt)
             self.assertNotIn("Bluebell", str([packet, kwargs]))
             self.assertIn("verification", str(packet["familiar_topics"]))
-            self.assertEqual(packet["familiar_topics"][0]["aspect"], "view")
+            self.assertIn("verification",packet["familiar_topics"][0]["related"])
             return json.dumps(chart(packet)), (21,17)
         with patch.object(agent_models, "complete", side_effect=decide) as model:
             self.assertEqual(placement.idle(Agent(self.agent.path),self.exchange), "completed")
@@ -756,7 +757,8 @@ class Placement(TestCase):
             methods={v["name"]:k for k,v in packet["methods"].items()}
             action=methods.get("contacts") or methods.get("more_contacts") or "answer"
             return json.dumps(dict(action=action,text="Complete." if action=="answer" else "",next="keep")),(20,30)
-        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",side_effect=select):
+        from tests.native_work_fixture import NativeMemoryFixture
+        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=select):
             for _ in range(12):
                 outcome=Agent(boss_agent.path).run(goal=goal,steps=1)
                 if outcome["state"]!="ready":
@@ -766,7 +768,7 @@ class Placement(TestCase):
         requests=[p["data"] for p in self.sent[sends_before:] if p["action"]=="chat"]
         self.assertTrue(any(r.get("after")==first["after"] and r.get("grant")==first["grant"] for r in requests))
         stale_goal=boss_agent.goal("Review a current contact page.")
-        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",side_effect=select):
+        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=select):
             for _ in range(2):
                 self.assertEqual(Agent(boss_agent.path).run(goal=stale_goal,steps=1)["state"],"ready")
         view,refs=chart()

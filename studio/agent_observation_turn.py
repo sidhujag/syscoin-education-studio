@@ -321,8 +321,6 @@ def _item(source,scope,key,original,observed):
         body["supersedes"]=qualify(source,original["supersedes"],scope,{})
     body["direction"]=_direction(original,source,scope)
     if source=="personal_mail" and body["direction"]=="incoming" and not body.get("withheld"):
-        if original.get("substance"):
-            item["substance"]=original["substance"]
         if preview is not None:
             if agent_store.digest(preview)!=original["preview_stamp"] or not _safe_prose([preview]):
                 raise ValueError("The screened mailbox excerpt changed.")

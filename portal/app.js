@@ -2585,7 +2585,7 @@ function prepareWork(){
   $("briefing").inert=true;
   showProgress($("sync"),"Loading work…","Still loading…");
 }
-let briefingCoordinator,workProjection;
+let workProjection,historyProjection;
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -2597,9 +2597,7 @@ function drawBriefing(next){
     return;
   }
   const head=coordinatorId(),coordinator=roster.get(head)?.name;
-  const same=historyOpen()&&briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   const prior=briefing;
-  briefingCoordinator=coordinator;
   briefing=next;
   if(view==="activity"){
     const pagerHandoff=prior?captureWorkPager():null;
@@ -2642,13 +2640,28 @@ function drawBriefing(next){
     }
   }
   if(!historyOpen())return;
-  if(same&&!revealChats&&$("conversations").childElementCount){
+  const channels=new Map();
+  for(const row of next.threads)if(row.thread.startsWith("group:"))
+    channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
+  const labels=channelDisambiguators(channels.values());
+  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
+    ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
+  const presented=filtered.slice(0,maxChats).map(row=>{
+    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
+    return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row)};
+  });
+  // Only the current History projection can invalidate its selectable rows.
+  // An unrelated Work update must not detach a reader's native selection.
+  const historyKey=JSON.stringify([chatPage,chatKind,maxChats,filterRemote,next.stale_groups||0,
+    next.archived_groups||0,!!next.more_threads,filtered.length,presented]);
+  if(prior&&historyProjection===historyKey&&!revealChats&&$("conversations").childElementCount){
     for(const stamp of $("conversations").querySelectorAll("[data-work-conversation-at]")){
       const age=elapsed(Number(stamp.dataset.workConversationAt));
       if(stamp.textContent!==age)stamp.textContent=age;
     }
     return;
   }
+  historyProjection=historyKey;
   const dialog=$("chat-history"),focused=document.activeElement,keep=dialog.contains(focused)&&!revealChats;
   const rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect(),scroll=dialog.scrollTop;
   const top=keep&&rect.top,visible=rect.top>=bounds.top&&rect.bottom<=bounds.bottom;
@@ -2661,17 +2674,9 @@ function drawBriefing(next){
   }
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
-  const channels=new Map();
-  for(const row of next.threads)if(row.thread.startsWith("group:"))
-    channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
-  const labels=channelDisambiguators(channels.values());
-  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
-    ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
-  const rows=filtered.slice(0,maxChats).map(row=>{
+  const rows=presented.map(({row,identity,title})=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     btn.dataset.thread=row.thread;
-    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
-    const title=channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row);
     copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
     if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){

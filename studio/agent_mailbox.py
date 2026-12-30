@@ -41,14 +41,21 @@ _OBSERVATION_ORDER = ("json_extract(payload,'$.at')",
 
 def _observation_index(db):
     # Same current-generation, source-local time order as recent recall.
-    # Existing mailboxes acquire it only with an ordinary authorized writer.
+    # Install on an ordinary authorized writer, never during a read.
     # Once installed, avoid issuing even a no-op schema statement per poll.
-    if db.execute("""SELECT 1 FROM sqlite_master WHERE type='index'
-        AND name='personal_mail_observations_recent' AND tbl_name='personal_mail_observations'""").fetchone():
-        return
-    db.execute(f"""CREATE INDEX IF NOT EXISTS personal_mail_observations_recent
-        ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
-        WHERE payload IS NOT NULL""")
+    existing={row[0] for row in db.execute("""SELECT name FROM sqlite_master WHERE type='index'
+        AND tbl_name='personal_mail_observations'
+        AND name IN ('personal_mail_observations_recent','personal_mail_observations_pending')""")}
+    if "personal_mail_observations_recent" not in existing:
+        db.execute(f"""CREATE INDEX IF NOT EXISTS personal_mail_observations_recent
+            ON personal_mail_observations(mailbox,generation,{",".join(_OBSERVATION_ORDER)})
+            WHERE payload IS NOT NULL""")
+    # Pending attention repeatedly reads its oldest current sources. Keep
+    # the equality prefix distinct from the mixed-history chronology.
+    if "personal_mail_observations_pending" not in existing:
+        db.execute(f"""CREATE INDEX IF NOT EXISTS personal_mail_observations_pending
+            ON personal_mail_observations(mailbox,generation,pending,{",".join(_OBSERVATION_ORDER)})
+            WHERE payload IS NOT NULL AND pending=1""")
 
 
 def _install(db):

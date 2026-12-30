@@ -53491,3 +53491,25 @@ for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[1180,241,3,"rtl"]])tes
  await p.keyboard.type("F");await p.waitForTimeout(100);const fresh=await geometry();
  assert.ok(fresh.focus&&fresh.full&&fresh.hit&&fresh.value==="F",JSON.stringify(fresh));assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale] of [...[[320,180],[240,180],[320,240]].flatMap(([w,h])=>[1,2,3].map(s=>[w,h,s])),[240,240,2],[240,240,3]])for(const dir of ["ltr","rtl"])test("Knowledge Browse · full search aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,terms,posts}=await libraryDesk(t,320);await p.fill("#draft","Keep my draft");await p.click("#top-knowledge");
+ const dialog=p.locator("#knowledge"),field=p.locator("#knowledge-search");await field.waitFor();await p.locator("#knowledge-list .kb-card").first().waitFor();
+ await p.setViewportSize({width,height});await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;const d=document.querySelector("#knowledge"),nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const measure=()=>field.evaluate(async e=>{
+  const g=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect(),d=e.closest("dialog"),h=d.querySelector(".kb-top"),b=d.querySelector(".kb-browser"),t=d.querySelector("#knowledge-title");
+  return {focused:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:g?.clip,header:h.getBoundingClientRect().height,reader:b.clientHeight,title:t.getBoundingClientRect().height,dialog:d.getBoundingClientRect().height,value:e.value};
+ });
+ await field.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const before=await measure();console.log("KNOWLEDGE_BROWSE_APERTURE",JSON.stringify({width,height,scale,dir,before}));
+ assert.equal(await dialog.getAttribute("aria-labelledby"),"knowledge-title");
+ assert.equal(await p.getByRole("dialog",{name:"Knowledge",exact:true}).count(),1);
+ assert.ok(before.full&&before.hit,JSON.stringify(before));
+ await p.mouse.click(before.rect.x+before.rect.width/2,before.rect.y+before.rect.height/2);
+ await p.keyboard.type("QA");const after=await measure();
+ assert.ok(after.focused&&after.full&&after.hit&&after.value==="QA",JSON.stringify(after));
+ await p.clock.fastForward(200);await p.waitForFunction(()=>document.querySelector("#knowledge-results")&&!document.querySelector("#knowledge-results").matches('[aria-busy="true"]'));
+ assert.equal(terms.at(-1).search,"QA");assert.equal(await p.inputValue("#draft"),"Keep my draft");assert.deepEqual(posts,[]);
+});

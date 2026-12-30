@@ -755,6 +755,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(timer)load();
     return read;
   },"strong");
+  // A newer reader gesture supersedes an ArrowDown waiting on the search,
+  // even when scrolling the compact results browser leaves the field focused.
+  for(const type of ["wheel","touchstart","pointerdown"])box.addEventListener(type,e=>{
+    if(e.isTrusted)resultFocus.cancel();
+  },{capture:true,passive:true});
   search.onkeydown=e=>{
     if(e.defaultPrevented||e.isComposing||e.keyCode===229)return;
     if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}

@@ -3208,7 +3208,14 @@ function liveVisit(){
      meetRead.reference!==lastMeet.reference)return null;
   return lastMeet.reference;
 }
-$("meet-dismiss").onclick=()=>{$("meet-notice").hidden=true;chat.showDelivery();};
+$("meet-dismiss").onclick=()=>{
+  const owned=document.activeElement===$("meet-dismiss");
+  $("meet-notice").hidden=true;chat.showDelivery();
+  if(owned){
+    if(owner()&&!retired)chat.focusComposer();
+    if(document.activeElement===$("meet-dismiss")||document.activeElement===document.body)$("close").focus({preventScroll:true});
+  }
+};
 function clearMeetActions(){
   for(const button of [$("meet-leave"),$("meet-return")]){
     setButtonDestination(button,null);

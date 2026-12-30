@@ -124,8 +124,8 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     event.preventDefault();
     const actor=person(),server=host(),jobs=limit.valueAsNumber,duration=minutes.valueAsNumber;
     if(!allowed()||!data.enabled||prior()||!actor||!server||!form.reportValidity())return;
-    const consent="Allow "+choiceLabel(agent)+" to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on "+
-      choiceLabel(machine)+" for "+duration+(duration===1?" minute?":" minutes?")+"\n\n"+description.textContent;
+    const consent="Allow "+JSON.stringify(choiceLabel(agent))+" to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on "+
+      JSON.stringify(choiceLabel(machine))+" for "+duration+(duration===1?" minute?":" minutes?")+"\n\n"+description.textContent;
     if(confirm(consent)&&allowed()&&actor===person()&&server===host())
       send({action:"compute_grant",operation:crypto.randomUUID(),actor:actor.actor,scope:actor.scope,
         slot:server.slot,revision:server.revision,limit:jobs,minutes:duration});

@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
+import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -191,22 +191,43 @@ function measureDraft(value,style,visit){
   }finally{lines.remove();}
 }
 
-export function draftReader(input){
-  let layout,reading,top,tabEntry;
+export function draftReader(input,{reveal,port=input}={}){
+  let layout,reading,top,tabEntry,editScroll=false;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
-  let pageKey,following;
+  let pageKey,following,navigation;
   function stopFollowing(){
-    pageKey=null;following?.close();following=null;
+    navigation=pageKey=null;following?.close();following=null;
+  }
+  function followCaret(move){
+    if(navigation!==move||move.defaultPrevented||document.activeElement!==input)return;
+    reading=null;
+    if(input.scrollHeight>input.clientHeight)fit();
+    reveal?.();
   }
   input.addEventListener("keydown",e=>{
-    if(e.isTrusted&&["PageUp","PageDown","Home","End"].includes(e.key)){
+    if(!e.isTrusted||e.isComposing)return;
+    if(["PageUp","PageDown","Home","End"].includes(e.key)){
       stopFollowing();
       if(input.scrollHeight>input.clientHeight)pageKey=e;
     }
+    // A native caret can be visible while its line is clipped. Fit that
+    // line after the move. A newer scroll takes precedence, even if the
+    // reader is still holding the key.
+    if(!["Home","End","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key))return;
+    navigation=e;
+    requestAnimationFrame(()=>followCaret(e));
   });
+  // WebKit can finish scrolling the native caret after the first paint.
+  // Only finish the same move. A wheel, pointer or edit ends its ownership.
+  input.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.isComposing||navigation?.key!==e.key)return;
+    followCaret(navigation);
+    navigation=null;
+  });
+  port.addEventListener("wheel",stopFollowing,{passive:true});
   input.addEventListener("blur",stopFollowing);
-  input.addEventListener("pointerdown",stopFollowing);
+  port.addEventListener("pointerdown",stopFollowing);
   input.addEventListener("scrollend",()=>{
     if(!following)return;
     if(following.focused()||document.activeElement!==input)return stopFollowing();
@@ -229,6 +250,7 @@ export function draftReader(input){
   }
   // Ignore native clamping during reflow and our own scroll restoration.
   function scrolled(){
+    editScroll=false;
     if(top===input.scrollTop||!input.value||changed())return;
     top=input.scrollTop;
     reading={end:activeEnd(),length:input.value.length,top};
@@ -274,23 +296,32 @@ export function draftReader(input){
     else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
     top=input.scrollTop;
   }
-  function reset(){stopFollowing();reading=layout=tabEntry=null;}
+  function reset(){stopFollowing();reading=layout=tabEntry=null;editScroll=false;}
   // Rapid reflow can restore the dimensions between observer samples
   // but leave a different scroll offset. An intentional scroll updates top.
   function resize(){
-    if(!layout||!changed()&&top===input.scrollTop)return;
+    // A delayed viewport notification can precede the edit's scroll
+    // event. Don't undo a newer reading position in the same layout.
+    if(!layout||!changed()&&(top===input.scrollTop||editScroll))return;
+    editScroll=false;
     const clamped=input.scrollTop<Math.min(top,input.scrollHeight-input.clientHeight);
     fit();
     return clamped;
   }
   function edit(){
+    navigation=null;
     if(pageKey&&!pageKey.defaultPrevented&&document.activeElement===input){
       following=watchComposer(input,()=>document.activeElement===input?input:null);
       pageKey=null;
     }
-    const follow=reading||changed();
+    // Native scrolling can precede the scroll event during an edit.
+    const follow=reading||changed()||top!==input.scrollTop;
     reading=null;
-    if(follow&&document.activeElement===input)fit();
+    if(follow&&document.activeElement===input){
+      const before=input.scrollTop;
+      fit();
+      if(before!==input.scrollTop)editScroll=true;
+    }
   }
   // The caller restores only the same authorized draft. Keep the old
   // wrapping too, in case the window changes while access is checked.
@@ -1245,7 +1276,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function identifyContact(id){
     const separate=id&&(!active?.group||id!==$("person").textContent);
-    text("chat-member-key",id);$("chat-member-key").hidden=!separate;
+    statusText($("chat-member-key"),id);$("chat-member-key").hidden=!separate;
     if(separate)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
     else $("profile-toggle").removeAttribute("aria-describedby");
   }
@@ -1806,8 +1837,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         media.available()?"Independent worker · Previews":
         sharedVoice()===false?"Independent worker · Text only":"Independent worker"):
         phase||(!p.live&&p.working?"Working now":memberRole(p));
-      text("sector",status);$("sector").title=status;
-    }else if(active.independent){text("sector","Former member");$("sector").removeAttribute("title");}
+      statusText($("sector"),status);$("sector").title=status;
+    }else if(active.independent){statusText($("sector"),"Former member");$("sector").removeAttribute("title");}
     if(!active.group)identifyContact(detail?memberIdentity(p,detail)||p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);

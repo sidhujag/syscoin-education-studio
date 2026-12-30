@@ -8,23 +8,14 @@ from . import cloud_services, org_grants, org_readers, org_requests as requests,
 
 _LEASE=120
 _NEXT="""SELECT * FROM org_service_requests
-         WHERE (state='queued' OR (state='dispatch' AND deadline<=%s))
-         AND (substr(request,1,5)='peer:' OR (SELECT enabled FROM org_control WHERE id=1)=0
-              OR (epoch>=0 AND epoch!=(SELECT epoch FROM org_control WHERE id=1)))
+         WHERE state='queued' OR (state='dispatch' AND deadline<=%s)
          ORDER BY state='dispatch' DESC,id LIMIT 1"""
 
 
 def _current(db,swarm,row,plan,now,response=None):
-    if row["request"].startswith("peer:"):
-        from . import org_peer_services
-        if not org_peer_services.current(db,now,row,getattr(swarm,"org_deployment","")):
-            return False
-    else:
-        # Retired hosted requests can only be settled. A prior central
-        # reservation is not a signed independent service authorization.
-        return False
-    if (authority.shutdown(swarm) or not org_grants.current(db,now,row["claim"])
-            or not requests.question_current(db,row["actor"],now,row["question"])):
+    from . import org_peer_services
+    if (not org_peer_services.current(db,now,row,getattr(swarm,"org_deployment",""))
+            or authority.shutdown(swarm) or not org_grants.current(db,now,row["claim"])):
         return False
     who=store.member(db,row["actor"],active=False)
     if not who["active"] or org_readers.reading(who) or requests.role(who)!=row["role"]:
@@ -81,9 +72,7 @@ def tick(service,clock=time.time):
     with store.database(swarm.db_path,write=True) as db:
         now=int(clock())
         row=db.execute(_NEXT,(now,)).fetchone()
-        if (not row or authority.shutdown(swarm) or
-                (not row["request"].startswith("peer:") and not authority.maintenance_allowed(
-                    db,swarm,epoch=None if row["epoch"]==-1 else row["epoch"]))):
+        if not row or authority.shutdown(swarm):
             return False
         if row["state"]=="dispatch":
             requests.report(db,row,now,"unknown")

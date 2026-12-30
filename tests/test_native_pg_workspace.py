@@ -40,6 +40,95 @@ class NativeWorkspace(TestCase):
             self.assertIsNone(pg.execute("SELECT to_regclass('studio_block')").fetchone()[0])
             self.assertEqual(pg.execute("SELECT count(*) FROM org_control").fetchone()[0], 1)
 
+    def service_config(self, **changes):
+        from dataclasses import replace
+        from secrets import token_urlsafe
+        from studio import cloud
+        return replace(cloud.Config("https://studio.example.invalid",
+            "123-fixture.apps.googleusercontent.com","owner@example.org",(),token_urlsafe(32),"",
+            deployment="fixture"),**changes)
+
+    def test_previous_format_is_rejected_before_workspace_and_service_mutation(self):
+        from studio import cloud, cloud_identity, cloud_media, cloud_vault
+        from tests.native_signed_checks import schema
+        # Reproduce the preceding incompatible native schema, not a migration.
+        with patch.object(pg_workspace,"FORMAT",5):
+            prior=self.workspace()
+        with prior.org_database(write=True) as db:
+            db.execute("UPDATE org_control SET goal='Preserve preceding work'")
+            db.execute("ALTER TABLE org_service_requests ADD COLUMN epoch BIGINT NOT NULL")
+            db.execute("ALTER TABLE org_service_requests ADD COLUMN question BIGINT REFERENCES org_events(id)")
+            db.execute("ALTER TABLE org_service_requests ADD COLUMN report BIGINT REFERENCES org_events(id)")
+            db.execute("DROP TABLE studio_calendar_check")  # any startup repair would be observable
+        def snapshot(pg):
+            return (schema(pg),
+                    pg.execute("SELECT * FROM studio_workspace").fetchall(),
+                    pg.execute("SELECT goal FROM org_control").fetchall(),
+                    pg.execute("""SELECT column_name,is_nullable FROM information_schema.columns
+                        WHERE table_schema=current_schema() AND table_name='org_service_requests'
+                        ORDER BY ordinal_position""").fetchall())
+        cfg=self.service_config()
+        with (patch.object(cloud_media,"install",wraps=cloud_media.install) as media,
+              patch.object(cloud_identity,"Identity",wraps=cloud_identity.Identity) as identity,
+              patch.object(cloud_vault,"Vault",wraps=cloud_vault.Vault) as vault):
+            # Independent cold startup and a caught error inside a caller-owned
+            # transaction must both leave the prior format and data untouched.
+            with self.pool.connection() as pg:
+                before=snapshot(pg)
+            self.assertEqual(before[1][0][1],5)
+            self.assertIn(("epoch","NO"),before[3])
+            with self.assertRaisesRegex(RuntimeError,"fresh native PostgreSQL workspace"):
+                self.workspace()
+            with self.assertRaisesRegex(RuntimeError,"fresh native PostgreSQL workspace"):
+                cloud.Service(cfg,self.pool)
+            with self.pool.connection() as pg:
+                self.assertEqual(snapshot(pg),before)
+                with self.assertRaisesRegex(RuntimeError,"fresh native PostgreSQL workspace"):
+                    cloud.Service(cfg,self.pool)
+                self.assertEqual(snapshot(pg),before)
+            media.assert_not_called()
+            identity.assert_not_called()
+            vault.assert_not_called()
+        with self.pool.connection() as pg:
+            self.assertEqual(snapshot(pg),before)
+
+    def test_fresh_format_six_and_current_service_restart_preserve_namespace(self):
+        from studio import cloud
+        from tests.native_signed_checks import schema
+        self.assertEqual(pg_workspace.FORMAT,6)
+        cfg=self.service_config()
+        service=cloud.Service(cfg,self.pool)
+        w=service.swarm.db_path
+        with self.pool.connection() as pg:
+            marker=pg.execute("SELECT format,revision FROM studio_workspace").fetchone()
+            self.assertEqual(marker,(6,1))
+            fields={row[0] for row in pg.execute("""SELECT column_name FROM information_schema.columns
+                WHERE table_schema=current_schema() AND table_name='org_service_requests'""")}
+            self.assertFalse(fields & {"epoch","question","report"})
+            before=schema(pg)
+        current=cloud.Service(cfg,self.pool)
+        self.assertEqual(current.swarm.db_path.record_namespace,w.record_namespace)
+        self.bootstrap.assert_called_once()
+        with self.pool.connection() as pg:
+            self.assertEqual(pg.execute("SELECT format,revision FROM studio_workspace").fetchone(),marker)
+            self.assertEqual(schema(pg),before)
+        self.assertTrue(current.settings()["independent"])
+
+    def test_invalid_service_config_cannot_leave_partial_startup(self):
+        from studio import cloud
+        from tests.native_signed_checks import schema
+        # Wrong vault key syntax fails after auth initialization, and an
+        # invalid Apps path fails after workspace initialization.
+        for change in ({"encryption":"invalid"}, {"apps_file":"relative.json"}):
+            with self.subTest(change=change), self.pool.connection() as pg:
+                before=schema(pg)
+                with self.assertRaises(ValueError):
+                    cloud.Service(self.service_config(**change),self.pool)
+                self.assertEqual(schema(pg),before)
+                self.assertIsNone(pg.execute("SELECT to_regclass('studio_workspace')").fetchone()[0])
+        with self.pool.connection() as pg:
+            self.assertEqual(schema(pg),())
+
     def test_actual_native_revision_noop_and_outer_rollback(self):
         w = self.workspace()
         self.assertEqual(w.revision(), 1)

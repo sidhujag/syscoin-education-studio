@@ -1839,6 +1839,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
     apps()?.workspace({space,sidebar,side,list});
+    // Capture the current keyboard stop in a pane that is being withdrawn,
+    // before hiding or replacing it. The response owns only this exact
+    // retired target, never a later directory or composer selection.
+    const active=document.activeElement,focusedPane=[main,detail].find(pane=>pane?.el.contains(active));
+    const withdrawn=focusedPane&&(main?.type==="chat"&&!channel(main.id)||
+      focusedPane.type==="chat"&&!channel(focusedPane.id));
+    const revealWithdrawn=withdrawn&&elementPlacement(active)?.full;
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);
     if(!main||main.id&&!channel(main.id)||main.type==="tasks"&&!overview.tasks||
@@ -1864,6 +1871,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       focusNavigation(pane===sidebar?input:pane?.querySelector(".ph-heading h2"),!!revealRetry);
     }
     if(returnToChannel&&document.activeElement===document.body)base.focus({preventScroll:true});
+    if(withdrawn&&!active.isConnected&&document.activeElement===document.body&&!menu){
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading,!!revealWithdrawn);
+    }
     await pending;
     if(returnToChannel===main&&serial===readNumber&&isCurrent(visit)&&!detail&&!menu&&document.activeElement===base){
       const heading=base.querySelector("#ph-current");

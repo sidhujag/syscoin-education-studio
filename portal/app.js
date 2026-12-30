@@ -513,7 +513,7 @@ function notice(value=""){
   // but carry a newer deliberate reader gesture through that later observer.
   const focused=document.activeElement,sticky=focused?.matches("#alert:not(.delivery-flow) .dismiss-notice");
   const panel=$("alert");
-  let row,offset;
+  let row,offset,noticeReaderParked=false;
   if(sticky){
     const page=noticePageMotion.snapshot(),local=noticePanelMotion.snapshot();
     noticeReaderParked=!!(page||local);
@@ -582,15 +582,12 @@ function revealNoticeFocus(){
   // its whole scrollport. Use ordinary document flow only in that case.
   const flow=!!dismiss&&dismiss.getBoundingClientRect().height>innerHeight*.45;
   const changed=flow!==panel.classList.contains("delivery-flow");
-  // Keep newer reader motion across observer deliveries of a mode change
-  // or warning replacement, until a new focus lifetime releases ownership.
-  if(changed){
-    const page=noticePageMotion.snapshot(),local=noticePanelMotion.snapshot();
-    noticeReaderParked=!!(page||local);
-  }
-  const motion=(flow||noticeReaderParked)&&(noticePageMotion.focused()||noticePanelMotion.focused());
-  const parked=noticeReaderParked&&motion;
-  if(!parked)noticeReaderParked=false;
+  // A deferred observer can run after a newer gesture even if nothing
+  // changed modes. Both readers already track the current focus lifetime.
+  const page=changed?noticePageMotion.snapshot():noticePageMotion.focused();
+  const local=changed?noticePanelMotion.snapshot():noticePanelMotion.focused();
+  const motion=page||local;
+  const parked=!flow&&motion;
   panel.classList.toggle("delivery-flow",flow);
   if(flow||parked){
     if(flow&&!motion&&panel.contains(button)){
@@ -620,7 +617,7 @@ function revealNoticeFocus(){
 }
 // A connection warning or its Retry button can move the focused message
 // inside an already full panel without changing the panel's height.
-let observedNotice=null,noticeReaderParked=false;
+let observedNotice=null;
 const noticeFocus=()=>document.activeElement?.matches("#alert .dismiss-notice")?document.activeElement:null;
 const noticePageMotion=watchReaderScroll({events:document,scrollEvents:window,focused:noticeFocus,
   position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});

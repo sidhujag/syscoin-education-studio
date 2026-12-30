@@ -53,10 +53,18 @@ for(const [width,height] of [[320,760],[568,760],[860,760],[960,760],[1180,760],
         });
         const original=await iconGeometry();assert.ok(original.full&&original.hit,JSON.stringify({id,original}));
         const image=()=>svg.screenshot({animations:"disabled",caret:"hide",scale:"css"});
-        const visible=await image(),style=await svg.getAttribute("style");
-        await svg.evaluate(el=>el.style.setProperty("opacity","0","important"));
-        const blank=await image();assert.deepEqual(await iconGeometry(),original);
-        await svg.evaluate((el,style)=>{if(style===null)el.removeAttribute("style");else el.setAttribute("style",style);},style);
+        // Blank the artwork, not its SVG box: an opaque background alone
+        // must never satisfy the visible-icon oracle.
+        const artwork=svg.locator(":scope > :is(path,rect,circle,ellipse,line,polyline,polygon,g,use,text,image)");
+        const visible=await image(),styles=await artwork.evaluateAll(els=>els.map(el=>el.getAttribute("style")));
+        assert.ok(styles.length,id+" has drawn SVG children");
+        await artwork.evaluateAll((els,styles)=>els.forEach((el,i)=>el.setAttribute("style",(styles[i]||"")+";opacity:0!important")),styles);
+        const blank=await image(),blankGeometry=await iconGeometry();
+        await artwork.evaluateAll((els,styles)=>els.forEach((el,i)=>{
+          if(styles[i]===null)el.removeAttribute("style");else el.setAttribute("style",styles[i]);
+        }),styles);
+        assert.deepEqual(await artwork.evaluateAll(els=>els.map(el=>el.getAttribute("style"))),styles);
+        assert.deepEqual(blankGeometry,original);
         const restored=await image(),ink=await rasterChange(p,visible,blank);
         assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.changed>=8&&ink.maxRGB>=32,JSON.stringify({id,ink}));
         restoredRaster(await rasterChange(p,visible,restored));

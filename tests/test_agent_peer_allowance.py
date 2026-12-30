@@ -12,7 +12,7 @@ from studio.agent import Agent
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_inference as personal, test_agent_worker_mail as worker
 from tests import test_agent_operator_accounts as accounts, test_agent_push as push
-from tests.native_work_fixture import actual_functions
+from tests.native_work_fixture import NativeMemoryFixture, actual_functions
 
 
 ROUTE = "openai:test-chat"
@@ -25,7 +25,7 @@ class SignedMail(TestCase):
         f.place()
         self.send = f.p.exchange
         agent_arrival.call(f.a, "status", {}, self.send)
-        self.model = self.enterContext(patch.object(agent_models, "complete", return_value=RESULT))
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=RESULT))
         self.grant(value="synthetic-offline-mail-key")
         f.a.prefer(ROUTE)
 

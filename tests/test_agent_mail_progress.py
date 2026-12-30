@@ -8,6 +8,7 @@ from studio import agent_arrival, agent_arrival_mail as mail, agent_inference, a
 from studio.agent import Agent
 from studio.client_dialogue import MAIL_PAGE
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_mail_routing as routing, test_agent_worker_mail as worker, test_sdk
 
 
@@ -21,7 +22,7 @@ class MailProgress(TestCase):
         self.grant(10000)
         f.a.prefer(routing.FAST, effort="low")
         self.usage = cloud_usage.Usage((5, 3), {}, cost_micros=1)
-        self.model = self.enterContext(patch.object(agent_models, "complete", return_value=("Checked.", self.usage)))
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture, return_value=("Checked.", self.usage)))
 
     def grant(self, budget):
         with self.f.a.store(write=True) as db:

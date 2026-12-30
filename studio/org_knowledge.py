@@ -339,9 +339,13 @@ def covered_page(ranked, candidates, limit, *, exact=lambda item: False):
     page = list(ranked[:limit])
     if len(page) < 2:
         return page
+    # A replacement can only retain or add coverage (the guard below).
+    # Keep the current union instead of rescanning the page for every hit.
+    covered = None
     for candidate in candidates:
         item, words = candidate
-        covered = set().union(*(hits for _, hits in page))
+        if covered is None:
+            covered = set().union(*(hits for _, hits in page))
         if not words - covered:
             continue
         for i in range(len(page) - 1, 0, -1):
@@ -351,6 +355,7 @@ def covered_page(ranked, candidates, limit, *, exact=lambda item: False):
             others = set().union(*(t for j, (_, t) in enumerate(page) if j != i))
             if hits <= others | words:
                 page[i] = candidate
+                covered |= words
                 break
     return page
 

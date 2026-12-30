@@ -12,6 +12,7 @@ assert.ok(loop>=0&&start>loop&&end>start);
 const actual=work.slice(start,end),oldBody='go.append(by,node("span","task-sample",author+" · "+m.body));';
 const newBody='const sample=node("span","task-sample");\n      sample.append(author+" · ",node("bdi","",String(m.body)));\n      go.append(by,sample);';
 const prior=actual.replace(newBody,oldBody);
+assert.notEqual(actual,prior,"The original single-run control must stay independent");
 assert.match(actual,/task-sample/);assert.match(actual,/go\.append\(by,/);
 assert.match(actual,/node\("small","task-source-id",mark\)/);
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
@@ -78,16 +79,49 @@ const geometry=p=>p.locator(".task-sample").evaluate(s=>{
  const r=s.getBoundingClientRect(),b=s.closest("button").getBoundingClientRect(),style=getComputedStyle(s);
  return {raw:s.textContent,sample:[r.x,r.y,r.width,r.height],button:[b.x,b.y,b.width,b.height],client:s.clientHeight,scroll:s.scrollHeight,clamp:style.webkitLineClamp,overflow:style.overflow,doc:document.documentElement.scrollWidth};
 });
+// Compare each visible character to the original unsplit preview. Chromium
+// can place a shaped run one layout unit to the left or right of that text.
+const preview=sample=>sample.evaluate(el=>{
+ const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=new Range();
+ const box=el.getBoundingClientRect(),lines=[],visible=[],edges=[];
+ for(let text=walk.nextNode();text;text=walk.nextNode())for(let i=0;i<text.length;i++){
+   range.setStart(text,i);range.setEnd(text,i+1);
+   const r=range.getBoundingClientRect();
+   lines.push(r.top);
+   if(!r.width||!r.height||r.top>=box.bottom)continue;
+   const hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+   visible.push([lines.length-1,text.data[i],r.bottom,el.contains(hit)]);
+   edges.push(r.left,r.right);
+ }
+ return {lines,visible,edges,box:box.toJSON()};
+});
 test("Linked discussion ordinary and clamped preview preserve geometry and paint",async t=>{
  const p=await pageFor(t,320),author="Alex";
  for(const body of ["Is this ready?", "A short update: check the label (v2.1).","An exact long fictional discussion with ordinary wrapping. ".repeat(9)]){
-  await render(p,"ltr",author,body,true);const old=await geometry(p),image=await shot(p);
-  await render(p,"ltr",author,body);const now=await geometry(p);
+  const legacy=await render(p,"ltr",author,body,true),old=await geometry(p),before=await preview(legacy),original=await shot(p);
+  // Independent, explicitly LTR paint reference for the same two text runs.
+  await legacy.evaluate((sample,length)=>{
+    const run=document.createElement("span");run.dir="ltr";
+    run.append(sample.firstChild.splitText(length));sample.append(run);
+  },author.length+3);
+  const image=await shot(p);
+  const current=await render(p,"ltr",author,body),now=await geometry(p);
   assert.deepEqual(now,old);
+  const after=await preview(current),paint=await shot(p);
+  assert.deepEqual(after.lines,before.lines);
+  assert.ok(before.visible.length>0&&before.visible.every(row=>row[3]));
+  assert.deepEqual(after.visible,before.visible);
+  const delta=await rasterChange(p,image,paint);
+  assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,JSON.stringify(delta));
+  const raw=await rasterChange(p,original,paint,before.box);
+  assert.ok(raw.sameSize&&!raw.alphaChanged&&raw.outsideMaxRGB===0,JSON.stringify(raw));
+  // Identical pixels already prove identical glyph positions. WebKit can
+  // report different caret rectangles at a run boundary even in that case.
+  if(raw.changed)for(const [i,x] of after.edges.entries()){
+    assert.ok(Math.abs(x-before.edges[i])<=1/64,`Edge ${i} moved from ${before.edges[i]} to ${x}`);
+  }
   assert.equal(now.clamp,"3");assert.equal(now.overflow,"hidden");
   if(body.length>120)assert.ok(now.scroll>now.client+1,JSON.stringify(now));
-  const delta=await rasterChange(p,image,await shot(p));
-  assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,JSON.stringify(delta));
  }
  const rtl="هل انتهينا! هذه رسالة طويلة للقراءة. ".repeat(12);
  await render(p,"ltr",author,rtl);const g=await geometry(p);

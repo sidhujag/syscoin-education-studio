@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
+import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -1278,7 +1278,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   }
   function identifyContact(id){
     const separate=id&&(!active?.group||id!==$("person").textContent);
-    text("chat-member-key",id);$("chat-member-key").hidden=!separate;
+    statusText($("chat-member-key"),id);$("chat-member-key").hidden=!separate;
     if(separate)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
     else $("profile-toggle").removeAttribute("aria-describedby");
   }
@@ -1856,8 +1856,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         media.available()?"Independent worker · Previews":
         sharedVoice()===false?"Independent worker · Text only":"Independent worker"):
         phase||(!p.live&&p.working?"Working now":memberRole(p));
-      text("sector",status);$("sector").title=status;
-    }else if(active.independent){text("sector","Former member");$("sector").removeAttribute("title");}
+      statusText($("sector"),status);$("sector").title=status;
+    }else if(active.independent){statusText($("sector"),"Former member");$("sector").removeAttribute("title");}
     if(!active.group)identifyContact(detail?memberIdentity(p,detail)||p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);

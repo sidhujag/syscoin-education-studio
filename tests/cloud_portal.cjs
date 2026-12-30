@@ -56238,3 +56238,39 @@ test("Team decision passive pager focus · "+width+" "+layout+" "+mode,async t=>
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
 });
+
+for(const [width,height,zoom,mode] of [
+  ...[[320,180],[320,240],[1180,240]].flatMap(([w,h])=>[1,2].map(z=>[w,h,z,"retired"])),
+  ...["parked","newer","retained"].map(m=>[320,180,1,m])
+])test(`Inbox · current keyboard retirement and remaining rows ${width}x${height} ${zoom}x ${mode}`,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height});
+ let latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Fictional reference "+i,sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length+76,latest});await open("/#activity");await p.click("#open-inbox");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),row=list.locator('[data-thread="group:1"]');
+ await dialog.evaluate((e,zoom)=>{const els=[e,...e.querySelectorAll("*")],sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=sizes[i]*zoom+"px");},zoom);
+ const focus=()=>p.evaluate(()=>{const e=document.activeElement,d=document.querySelector("#chat-inbox"),l=document.querySelector("#inbox-items"),r=e.getBoundingClientRect(),b=d.getBoundingClientRect(),lb=l.getBoundingClientRect();
+  const clip={top:Math.max(0,b.top+d.clientTop,l.contains(e)?lb.top+l.clientTop:0),bottom:Math.min(innerHeight,b.bottom-d.clientTop,l.contains(e)?lb.bottom-l.clientTop:innerHeight)};
+  const top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom);return {thread:e.dataset.thread,id:e.id,outer:d.scrollTop,inner:l.scrollTop,top:r.top,bottom:r.bottom,clip,hit:top<bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,(top+bottom)/2)),keyboard:e.matches(":focus-visible")};});
+ await p.keyboard.press("Tab");const initial=await focus();assert.equal(initial.thread,"group:1");assert.ok(initial.keyboard&&initial.hit,JSON.stringify(initial));
+ const original=await row.elementHandle();let marker;
+ if(mode==="parked"){
+  await list.evaluate(e=>{window.inboxParkWheel=false;window.inboxParkEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted)inboxParkWheel=true;},{once:true,passive:true});function end(ev){if(ev.isTrusted&&inboxParkWheel&&e.scrollTop>100){inboxParkEnd=true;e.removeEventListener("scrollend",end);}}e.addEventListener("scrollend",end);});
+  const point=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,d.top,r.top)+Math.min(innerHeight,d.bottom,r.bottom))/2};});
+  await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,220);await p.waitForFunction(()=>inboxParkEnd);
+  marker=await list.evaluate((e,point)=>{const n=document.elementFromPoint(point.x,point.y)?.closest("[data-thread]");return {point,thread:n?.dataset.thread,top:n?.getBoundingClientRect().top};},point);
+  assert.ok(marker.thread&&marker.thread!=="group:1",JSON.stringify(marker));
+ }else if(mode==="newer")await p.keyboard.press("Tab");
+ const before=await focus();assert.equal(before.thread,mode==="newer"?"group:2":"group:1");
+ if(mode==="parked")assert.ok(!before.hit&&before.inner>100,JSON.stringify(before));else assert.ok(before.keyboard&&before.hit,JSON.stringify(before));
+ if(mode==="retained")latest[1].title="Updated independent reference";else latest=latest.filter(r=>r.thread!=="group:1");
+ await p.clock.fastForward(5500);await p.waitForFunction(el=>!el.isConnected,original);
+ const after=await focus();assert.equal(await list.locator("button").count(),mode==="retained"?24:23);
+ if(mode==="retired"){
+  assert.equal(after.id,"inbox-close");assert.ok(after.keyboard&&after.hit&&after.top>=after.clip.top&&after.bottom<=after.clip.bottom,JSON.stringify({before,after}));
+ }else if(mode==="parked"){
+  assert.equal(after.id,"inbox-close");assert.equal(after.outer,before.outer);
+  const kept=await list.locator(`[data-thread="${marker.thread}"]`).evaluate((e,m)=>({top:e.getBoundingClientRect().top,hit:e.contains(document.elementFromPoint(m.point.x,m.point.y))}),marker);
+  assert.ok(kept.hit&&Math.abs(kept.top-marker.top)<=1,JSON.stringify({before,after,marker,kept}));
+ }else{assert.equal(after.thread,before.thread);assert.ok(after.keyboard&&after.hit,JSON.stringify({before,after}));}
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});

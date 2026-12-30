@@ -84,16 +84,17 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function remember(){
     const el=focused();
     if(!el){reading=null;return;}
-    // Tasks in adjacent lanes can share a row after rotation. Only
-    // follow the same lane there. Above them, a decision can give way
-    // to any of the tasks the reader scrolled down to.
-    const lane=el.closest("#board-lanes [data-lane]")||root,rows=[],y=scrollY;
-    for(const item of lane.querySelectorAll(".team-card,.board-decision")){
+    // A reader can scroll past the last card of the focused lane.
+    // Remember the other lanes too, before stacking changes their order.
+    const lane=el.closest("#board-lanes [data-lane]")||root,rows=[],others=[],y=scrollY;
+    for(const item of root.querySelectorAll(".team-card,.board-decision")){
       if(item===el)continue;
       const r=item.getBoundingClientRect();
-      rows.push({item,top:r.top+y,bottom:r.bottom+y});
+      if(!r.height||!r.width)continue;
+      const group=lane.contains(item)?rows:others;
+      group.push({item,top:r.top+y,bottom:r.bottom+y});
     }
-    reading={id:marker(el),width:innerWidth,height:innerHeight,rows};
+    reading={id:marker(el),width:innerWidth,height:innerHeight,rows,others};
     rememberLayout();
   }
   root.addEventListener("focusin",remember);
@@ -143,8 +144,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     let anchor;
     if(!before&&reading&&reading.width!==innerWidth){
       const y=reading.position??scrollY;
-      const row=reading.rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
-        reading.rows.find(r=>r.top<=y&&r.bottom>y);
+      const visible=rows=>rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
+        rows.find(r=>r.top<=y&&r.bottom>y);
+      // Only a stacked layout separates neighboring lanes. Aligning one
+      // in a grid can bring an offscreen focused card back in the same row.
+      const row=visible(reading.rows)||(stacked.matches&&visible(reading.others));
       anchor={y,key:row&&marker(row.item),top:row&&row.top-y};
     }
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}

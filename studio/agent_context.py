@@ -115,10 +115,10 @@ def open_ids(db,agent,approved,ids):
     return rows
 
 
-def _personal(db,agent,approved,exclude,origins):
+def _personal(db,agent,approved,exclude,origins,skipped):
     from . import agent_memory, agent_recall
     if "work" in approved:
-        for record,stamp in agent_recall.recent_work(db,agent,authored=True):
+        for record,stamp in agent_recall.recent_work(db,agent,authored=True,skipped=skipped):
             key=record["id"]
             if key not in exclude:
                 pin=private_pin(db,agent,approved,key,authored=True,origins=origins)
@@ -185,6 +185,15 @@ def _excerpt(text):
         return start+" … "+end
 
 
+_CHAT_HISTORY_FIELDS={"_chat_event","_chat_source","_chat_complete"}
+
+
+def call_input(row):
+    """Project a local call history row onto its actual provider input."""
+    return ({k:v for k,v in row.items() if k not in _CHAT_HISTORY_FIELDS}
+            if isinstance(row,dict) and _CHAT_HISTORY_FIELDS.intersection(row) else row)
+
+
 def _short(value):
     if isinstance(value,dict):
         # Keep sender, audience, timing and the exact reference together.
@@ -194,18 +203,21 @@ def _short(value):
         row=value[0]
         # History exchanges are atomic. No tool inputs, private results,
         # screen frames or pending direct messages become ordinary prose.
-        if (isinstance(row,dict) and row.keys()=={"role","content"} and row["role"] in ("user","assistant")
+        if (isinstance(row,dict) and "_chat_event" not in row
+                and call_input(row).keys()=={"role","content"} and row["role"] in ("user","assistant")
                 and (excerpt:=_excerpt(row["content"]))):
-            return [dict(row,content=excerpt)]
+            short=dict(row,content=excerpt)
+            # A shortened passage is not the complete original source.
+            short.pop("_chat_complete",None)
+            return [short]
 
 
 def _cost(value):
     # Call history groups are flattened into the same input array. Count
     # one separator per row, without charging for their internal brackets.
-    size=len(encode(value).encode())
     if isinstance(value,(tuple,list)):
-        return size-1 if value else 0
-    return size+1
+        return len(encode([call_input(row) for row in value]).encode())-1 if value else 0
+    return len(encode(value).encode())+1
 
 
 def pack(entries,*,budget=3600,limit=None,keep_first=False):
@@ -286,7 +298,9 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     ordinary=[kind for kind in approved if kind in attention.SOURCES]
     rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
     origins={}
-    for record,pin in _personal(db,agent,approved,set(prompt_ids).union(exclude or ()),origins):
+    skipped={}
+    excluded=set(prompt_ids).union(exclude or ())
+    for record,pin in _personal(db,agent,approved,excluded,origins,skipped):
         rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],
                          observed=record["at"],body=record,body_stamp=pin))
     # Each adapter reads its own bounded page. A full page can hide older
@@ -350,4 +364,14 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
             continue
         selected.append(item)
         used.update(needed)
+    # A missing preview indicates a gap only if this turn could have read
+    # the original. It never consumes a prompt slot or a receipt.
+    if not omitted:
+        for key,stamp in skipped.items():
+            if key in excluded or key in projected:
+                continue
+            pin=private_pin(db,agent,approved,key,authored=True)
+            if pin and pin.stamp==stamp:
+                omitted=True
+                break
     return selected, omitted

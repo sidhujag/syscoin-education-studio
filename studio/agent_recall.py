@@ -397,7 +397,8 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     authored=authored if isinstance(authored,str) and authored.strip() else None
     update=_recorded_work_update(db,work,proposal) if phase=="iterate" and proposal.get("task_update") else None
     if phase=="decision" and authored:
-        if value.get("assistant_text")!=authored or value.get("goal")!=goal:
+        if (value.get("assistant_text")!=authored or value.get("goal")!=goal
+                or action in _WORK_RESPONSE_TYPES and (value.get("action")!=action or value.get("text")!=run["text"])):
             return
     elif value.get("action")!=action or value.get("text")!=run["text"]:
         return
@@ -433,8 +434,11 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
             "SELECT 1 FROM agent_iteration_context WHERE goal=? AND step=?",(goal,step)).fetchone():
         return  # Do not reopen a source-bound decision as source-free.
     if update:
-        return "task_update",update[0],links,update[1]
-    return ("authored_text",authored,links,None) if authored else (_WORK_RESPONSE_TYPES[action][0],run["text"],links,None)
+        # Its private terminal answer already has the final goal's own ID.
+        return "task_update",update[0],links,update[1],None
+    if action in _WORK_RESPONSE_TYPES and run["text"]:
+        return _WORK_RESPONSE_TYPES[action][0],run["text"],links,None,authored if authored!=run["text"] else None
+    return "authored_text",authored,links,None,None
 
 
 def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _receipt_links=None):
@@ -509,7 +513,9 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             if row["phase"] not in ("iterate_tool","tool"):
                 if (response:=_work_response(db,current,work,row,value,usage,memo,
                                              _receipt_links=_receipt_links is not None)) and _safe(key,work["objective"],response[1]):
-                    kind,result,links,status=response
+                    kind,result,links,status,private=response
+                    if private and not _safe(key,private):
+                        private=None
                     if _receipt_links is not None:
                         _receipt_links[key]=links  # Internal withdrawal ancestry only, never model context.
                     source_meta={}
@@ -517,7 +523,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
                         card=json.loads(work["brief"])
                         source_meta=dict(direction="outgoing" if status=="confirmed" else "local_intent",source_status=status,target=card["id"],
                             **({"source_audience":card["audience"]} if "audience" in card else {}))
-                    yield key,"work",row["recorded"],row["rowid"],(work["objective"],"",result),dict(
+                    yield key,"work",row["recorded"],row["rowid"],(work["objective"],private or "",result),dict(
                         audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step,**source_meta)
                 continue
             choice=json.loads(row["choice"])
@@ -864,7 +870,7 @@ def _record(key, source, at, parts, meta):
         labels = (("Work objective", "Tool", "Observed result") if kind=="tool_result"
                   else ("Work objective", "", "Own text") if kind=="authored_text"
                   else ("Work objective", "", "Own task update") if kind=="task_update"
-                  else ("Work objective", "", _WORK_RESPONSE_TITLES[kind]) if kind in _WORK_RESPONSE_TITLES
+                  else ("Work objective", "Own private text", _WORK_RESPONSE_TITLES[kind]) if kind in _WORK_RESPONSE_TITLES
                   else ("Work objective", "Assigned task (observed)", "Own answer") if meta.get("assignment")
                   else ("Question", "Evidence", "Answer"))
         text = "\n".join(f"{name}\n{part}" for name, part in zip(labels, parts) if part)
@@ -889,7 +895,8 @@ SELECTION_SCHEMA=dict(type="object",properties=dict(
     query=dict(type="string"),cursor=dict(type="string"),
     open=dict(type="array",items=dict(type="string"))),
     required=["query","cursor","open"],additionalProperties=False)
-LOOKUP_GUIDE=(" To catch up, leave query, cursor and open empty for your recent timeline, newest first. "
+LOOKUP_GUIDE=(" Recent context can omit whole records. "
+              "To catch up, leave query, cursor and open empty for your recent timeline, newest first. "
               "Use query to search by topic. For older entries, keep the same query and use the "
               "returned cursor. To reopen exact source or parent IDs, put them in open with empty query and cursor. "
               "To continue a long record or batch, keep the same open IDs and use the returned cursor. "
@@ -1179,8 +1186,25 @@ def _work_candidates(db, agent, *, limit=None, ident=None, authored=False, memo=
     return keys
 
 
-def recent_work(db, agent=None, *, limit=4, authored=False):
-    """Newest private recorded answers and ongoing pure work observations."""
+def work_text(fields, meta):
+    """One recent view of both actual prose and its selected local effect."""
+    answer=_snippet(fields[-1],set())
+    result=dict(text=answer)
+    reduced=answer!=fields[-1]
+    if fields[1] and meta.get("source_kind") in _WORK_RESPONSE_TITLES:
+        private=_snippet(fields[1],set())
+        if private:
+            result["own_private_text"]=private
+        reduced|=private!=fields[1]
+    if not answer and not result.get("own_private_text"):
+        return {}
+    if reduced:
+        result["excerpt"]=True
+    return result
+
+
+def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None):
+    """Return readable work. Keep only IDs and stamps for any skipped previews."""
     from . import agent_history
     db=_recall_read(db)
     if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
@@ -1195,15 +1219,20 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
     observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     model_text=_model_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     for key,source,at,order,fields,meta in chain(completed,observations,model_text):
-        if source != "work" or not (answer := _snippet(fields[-1], set())):
+        if source != "work":
             continue
         record = _record(key, source, at, fields, meta)
         pin = _record_stamp(record)
-        record["text"] = answer
-        if answer != fields[-1]:
-            record["excerpt"] = True
+        if not (view := work_text(fields,meta)):
+            if skipped is not None:
+                skipped[key]=pin
+            continue
+        record.update(view)
         found.append(((at, order), record, pin))
-    return [(record, pin) for _, record, pin in sorted(found,key=lambda item: (*item[0],item[1]["id"]),reverse=True)[:limit]]
+    found.sort(key=lambda item: (*item[0],item[1]["id"]),reverse=True)
+    if skipped is not None:
+        skipped.update((record["id"],pin) for _,record,pin in found[limit:])
+    return [(record, pin) for _, record, pin in found[:limit]]
 
 
 def work_pin(db, ident, agent=None, memo=None, *, authored=False):

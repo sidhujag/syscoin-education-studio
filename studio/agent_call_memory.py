@@ -400,9 +400,10 @@ class ContextPins(dict):
                 yield part,{key:self[key] for key,at in marks.items() if start<=at<stop},keys
                 start=stop
 
-    def renderer_view(self,context,exclude=()):
+    def renderer_view(self,context,exclude=(),*,current=None):
         """A prepared renderer window has not yet entered conversation history."""
-        bodies=tuple(body for body in self.bodies if body.get("id") not in exclude)
+        bodies=tuple(body for body in self.bodies if body.get("id") not in exclude
+                     and (current is None or current(body)))
         # The sweep also carries old direct keys for withdrawal checks.
         # Only the actual bodies of this bounded renderer view need pins.
         keys={body["id"] for body in bodies if "id" in body}
@@ -416,8 +417,8 @@ class ContextPins(dict):
         if len(bodies)!=len(self.bodies):
             context=self.header+encode(bodies) if bodies else ""
         from . import agent_context
-        sources=agent_context.families({k:v for k,v in self.items()
-                                       if k in keys and (k not in exclude or v=="withdrawn")})
+        sources=agent_context.families(pins)
+        sources.update(agent_context.source(key) for body in bodies for key in body.get("unavailable",()))
         return context,sources,pins,agent_context.shared(pins)
 
 

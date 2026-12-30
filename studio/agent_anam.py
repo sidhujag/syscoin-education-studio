@@ -576,8 +576,7 @@ class Conversation:
                     row["_chat_source"]=row.pop("_chat_event")
         # Preserve exact identity only on bounded local history rows.
         # Neither pending nor already admitted event IDs enter provider input.
-        if pending or any("_chat_source" in row for row in items):
-            items=[{k:v for k,v in row.items() if k not in ("_chat_source","_chat_complete")} for row in items]
+        items=[agent_context.call_input(row) for row in items]
         self.preparing = None
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
                                                     store=False, stream=True)

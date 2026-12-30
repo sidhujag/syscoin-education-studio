@@ -1442,7 +1442,28 @@ class _Relay:
             checks=self.native.source_checks(records) if self.native else []
             batch=required if len(required)>1 else required[0]
             visible,valid=read_current(lambda:self.grant.source_snapshot(batch,checks),self._current)
-        def local():
+        def current_pin(key,pin,db):
+            proof={key:pin}
+            return (agent_context.visible(key,pin,visible)
+                    and self.grant.context_access(agent_context.families(proof),pins=proof,db=db))
+
+        def current_view(view,exclude,db):
+            text,kinds,pins,needed=view
+            if not text:
+                return view
+            if not getattr(pins,"bodies",()):
+                # An opaque view cannot be separated into independent source rows.
+                return view if (needed.items()<=visible.items()
+                                and self.grant.context_access(kinds,pins=pins,db=db)) else ("",set(),{}, {})
+            def current(body):
+                if "id" in body:
+                    key=body["id"]
+                    return key in pins and current_pin(key,pins[key],db)
+                kinds={agent_context.source(key) for key in body.get("unavailable",())}
+                return self.grant.context_access(kinds,db=db)
+            return pins.renderer_view(text,exclude,current=current)
+
+        def local(initial=None):
             # Every admitted group, ambient source and native approval must
             # coexist in one actor-local snapshot. The signed proof is already
             # complete; no provider or workspace I/O occurs in this read.
@@ -1459,49 +1480,64 @@ class _Relay:
                         allowed.update(calls)
                 if self.native and native:
                     allowed.update(self.native.checked_results(records,valid,db=db))
+                if initial:
+                    original_allowed,view,original_cards,projection=initial
+                    allowed.intersection_update(original_allowed)
+                else:
+                    view=(context,sources,ambient,shared)
+                    original_cards=frame.cards if personal else ()
+                    projection=None
                 admitted=prior|{key for event,(key,_) in direct.items()
                                 if event in allowed and event in presented}
                 selected=[]
+                selected_indices=[]
                 reminders=None
-                if personal and self.grant.context_access(db=db) and replace(frame,cards=()).current(db):
-                    for card in frame.cards:
+                authority=(agent_call_memory.natural_authority(db,self.grant._agent,self.grant._cfg.live_route)
+                           if personal else None)
+                if authority and self.grant.context_access(db=db) and replace(frame,cards=()).current(db):
+                    for i,card in enumerate(original_cards):
                         key=card["view"]["source_id"]
-                        if (key in links and not agent_context.visible(key,links[key],visible)
+                        if (key in links and (not agent_context.visible(key,links[key],visible)
+                                or agent_context.private_pin(db,self.grant._agent,authority[1],key)!=links[key])
                                 or not replace(frame,cards=(card,)).current(db)):
                             continue
                         # A queued input deduplicates only after its exact
                         # source was actually admitted into this request.
                         if card:=agent_context.without_presented(card,admitted):
                             selected.append(card)
+                            selected_indices.append(i)
                     if selected or frame.profile:
                         reminders=replace(frame,cards=tuple(selected))
                 # A current reminder can already include the exact source.
-                view,kinds,pins,needed=context,sources,ambient,shared
                 # Rejected pending inputs also cannot return through their
-                # cached ambient copies. Retain all other exact source pins.
+                # cached ambient copies. Retain other independent exact pins.
                 denied={key for event,key in pending_keys.items() if event not in allowed}
                 exclude=admitted|denied|agent_context.projected_ids(selected,complete_only=True)
-                if exclude and ambient:
-                    view,kinds,pins,needed=ambient.renderer_view(context,exclude)
-                accepted=view if (view and all(visible.get(key)==stamp for key,stamp in needed.items())
-                                  and self.grant.context_access(kinds,pins=pins,db=db)) else ""
-                if reminders:
-                    # Suppress a quote only when its original really enters this request.
-                    ambient_presented=(b["id"] for b in pins.bodies if "id" in b) if accepted and pins else ()
-                    projection=reminders.projection(presented=ambient_presented)
+                view=current_view(view,exclude,db)
+                accepted,_,pins,_=view
+                if reminders and (not initial or projection is not None):
+                    if initial:
+                        # Only the exact cards and details actually qualified
+                        # in the first snapshot may survive a later withdrawal.
+                        projection=dict(projection,reminders=[projection["reminders"][i] for i in selected_indices])
+                    else:
+                        ambient_presented=(b["id"] for b in pins.bodies if "id" in b) if accepted and hasattr(pins,"bodies") else ()
+                        projection=reminders.projection(presented=ambient_presented)
                     hint=agent_context.HISTORY_HINT if agent_memory.clipped_reminders(projection["reminders"]) else ""
                     accepted=("\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION+
                               (" "+hint if hint else "")+"\n"+agent_store.encode(projection)+accepted)
+                else:
+                    projection=None
                 if not self._current(self.grant.current,db) or not self._can_deliver():
                     raise ValueError("Check the current call authority.")
-                return accepted,allowed
+                return accepted,allowed,(allowed,view,tuple(selected),projection)
 
-        accepted,allowed=local()
+        accepted,allowed,initial=local()
         def admit():
-            # Preserve this exact signed proof and original pin group even
-            # if its executor return sits queued before the fresh request.
-            fresh,remaining=local()
-            return accepted if fresh==accepted else "",allowed & remaining
+            # Recheck only the exact already qualified input. One withdrawal
+            # cannot erase an independent sibling or expose a new record.
+            fresh,remaining,_=local(initial)
+            return fresh,remaining
         return accepted,allowed,admit
 
     async def _native_read(self,item):

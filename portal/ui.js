@@ -1,5 +1,15 @@
 export const $ = id => document.getElementById(id);
 export const text = (id,value) => { $(id).textContent=value; };
+// Match Python strip for supported plain text (raw forbidden controls are
+// validated by the caller). Only scan the two edges: an interior run of
+// spaces can be arbitrarily long and must not backtrack as a suffix.
+export function trimUnicodeWhitespace(value){
+  const space=/\p{White_Space}/u;
+  let start=0,end=value.length;
+  while(start<end&&space.test(value[start]))start++;
+  while(end>start&&space.test(value[end-1]))end--;
+  return value.slice(start,end);
+}
 // Enter acts immediately. WebKit can keep a Space press armed across
 // blur and refocus, even when another action ran in between.
 const heldSpace=new WeakSet();

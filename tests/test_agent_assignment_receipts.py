@@ -83,7 +83,9 @@ class ReceiptCases:
             if unresolved:
                 raise TimeoutError("Original provider receipt remains unconfirmed.")
             if failed:
-                return "invalid structured response",(93,17)
+                # Plain prose is a valid answer. An unoffered action must fail.
+                return assignment.agent_models.NativeTurn("",dict(
+                    id="invalid-call",name="unoffered_action",arguments={})),(93,17)
             return assignment.agent_models.NativeTurn(response),(93,17)
         f.model.side_effect=provider
         original=agent_local.run

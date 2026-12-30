@@ -661,20 +661,27 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     b.append(face(person.name,person.id,person.portrait),copy);
     return b;
   }
-  function taskTitle(tag,cls,item){
-    const label=memberDisplayName(item.title),title=node(tag,cls,label),mark=taskMarks.get(item.key);
+  function taskTitle(tag,cls,item,mark=taskMarks.get(item.key)){
+    const label=memberDisplayName(item.title),title=node(tag,cls,label);
     if(mark){
       const exact=node("bdi","",mark);exact.dir="ltr";
       title.replaceChildren(...(authoredDisplayName(label)?[node("bdi","",label)," · "]:[]),exact);
     }
     return title;
   }
+  // A task list opens the current exact key, not a captured task receipt.
+  // Keep unrelated activity timestamps and detail links out of row identity.
+  function taskRow(item){
+    return {key:item.key,title:item.title,state:taskState(item.state),workers:item.workers,
+      names:workerNames(item).filter(Boolean).map(memberDisplayName).join(", ")||noListedMembers,
+      mark:taskMarks.get(item.key)};
+  }
   function taskButton(item){
-    const b=button("ph-task","",event=>inspect({...info("task"),key:item.key},event));
-    b.dataset.anchor="task:"+item.key;
-    const names=workerNames(item).filter(Boolean).map(memberDisplayName);
-    b.append(node("span","ph-label",taskState(item.state)),taskTitle("strong","",item),
-      node("small","",names.join(", ")||noListedMembers));
+    const row=taskRow(item);
+    const b=button("ph-task","",event=>inspect({...info("task"),key:row.key},event));
+    b.dataset.anchor="task:"+row.key;
+    b.append(node("span","ph-label",row.state),taskTitle("strong","",row,row.mark),
+      node("small","",row.names));
     return b;
   }
   function taskPager(){
@@ -732,7 +739,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
     const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title,channelLabels.get(g.id)]),members.map(p=>[p,directoryNames.get(p.id)]),
-      q?tasks.map(t=>[t,workerNames(t),taskMarks.get(t.key)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+      q?tasks.map(taskRow):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
     myProfile();
@@ -791,7 +798,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const discussions=type==="task"?taskDiscussions(item):null;
     // An unrelated roster change should leave a detail panel intact.
     const signature=JSON.stringify(type==="person"?
-      [person,directoryNames.get(id),visible.map(t=>[t,workerNames(t),taskMarks.get(t.key)]),pages,overview.before]:
+      [person,directoryNames.get(id),visible.map(taskRow),pages,overview.before]:
       type==="people"?[group,group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
         .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
       type==="task"?[item,item?.workers.map(member),item&&workerNames(item),taskMarks.get(key),discussions]:

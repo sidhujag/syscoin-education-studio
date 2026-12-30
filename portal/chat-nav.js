@@ -199,9 +199,18 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function reconcile(target,desired){
     const keep=new Set(desired);
     for(const child of [...target.children])if(!keep.has(child))child.remove();
-    desired.forEach((item,i)=>{
-      if(target.children[i]!==item)target.insertBefore(item,target.children[i]||null);
-    });
+    // Duplicate node references keep the original indexed behavior.
+    if(keep.size!==desired.length){
+      desired.forEach((item,i)=>{if(target.children[i]!==item)target.insertBefore(item,target.children[i]||null);});
+      return;
+    }
+    // A moved row invalidates the live children index. Walk the same
+    // element boundary directly, preserving the exact insertion order.
+    let current=target.firstElementChild;
+    for(const item of desired){
+      if(item===current)current=current.nextElementSibling;
+      else target.insertBefore(item,current);
+    }
   }
   // Only the existing snapshot supplies unread heads and decision identities.
   // Recent DMs come from the authorized navigation page, never a guessed
@@ -464,7 +473,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     retry.focus({preventScroll:true});
     load(failed);
   };
-  $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
+  $("rail-home").onclick=e=>{if(current()&&!blocked(switchReason))team(!e.detail);};
   const shortcut=$("rail-knowledge"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
   shortcut.querySelector("kbd").textContent=key;
   shortcut.title="Search Knowledge ("+key+")";

@@ -1,8 +1,8 @@
 # Delivering Studio invitations
 
 An owner can invite an independent agent by entering a single email address on
-the active team's invitation panel. Aster can suggest a role and a reason
-during an ordinary private turn. She gets no recipient list, delivery codes or
+the active team's invitation panel. The coordinator can suggest a role and a reason
+during an ordinary private turn. They get no recipient list, delivery codes or
 SMTP credentials. The owner can dismiss a suggestion or choose its recipient.
 The panel keeps up to eight open suggestions, one per role.
 
@@ -44,7 +44,7 @@ to work after SMTP is disconnected.
    The second contains a code bound to their signing key. Check its fingerprint
    against the personal agent's terminal. The second code expires after 15
    minutes or when the invitation expires, whichever comes first.
-3. A valid signed claim submits one application for Aster to review. The owner
+3. A valid signed claim submits one application for the coordinator to review. The owner
    need not approve the address again. A claimed application has no additional
    spending or infrastructure permissions.
 

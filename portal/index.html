@@ -332,7 +332,7 @@
 <button data-kind="stale" id="stale-filter" aria-pressed="false" hidden>Stale</button>
 <button data-kind="archived" id="archived-filter" aria-pressed="false" hidden>Archived</button>
 </div>
-<p id="history-notice" role="status" hidden></p><button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section></dialog>
+<p id="history-notice" role="status" hidden></p><p id="history-stale" role="status" hidden>Reconnecting. Conversation history may have changed.</p><button class="quiet" id="chat-back" hidden>Newer conversations</button><div id="conversations"></div><button class="quiet" id="chat-more" hidden>Show more</button></section></dialog>
 <dialog id="chat-inbox" aria-labelledby="inbox-title">
 <div class="row"><h2 id="inbox-title">Inbox</h2><button id="inbox-close" class="icon" aria-label="Close inbox">×</button></div>
 <small id="inbox-stale" role="status" hidden>Reconnecting. These items may have changed.</small>
@@ -495,7 +495,7 @@
 </details>
 <div id="calendar-invite" hidden>
 <div class="row">
-<button id="copy-calendar-tag" type="button" aria-describedby="calendar-tag">Copy Calendar tag</button>
+<button id="copy-calendar-tag" type="button" aria-label="Copy Calendar tag" aria-describedby="calendar-tag"><span>Copy Calendar tag</span><span class="compact-calendar-copy" aria-hidden="true">Copy</span></button>
 <small id="calendar-copy-status" role="status"></small>
 </div>
 <code id="calendar-tag" dir="ltr"></code>
@@ -569,7 +569,6 @@
 <button id="latest" type="button" hidden>Back to latest</button>
 </div>
 <div id="messages" role="log" aria-live="polite" aria-labelledby="chat-label"></div>
-<small id="reply-hold" role="status"></small>
 <small id="former-note" role="status" hidden>This member has left. You can still copy your draft.</small>
 <button id="audience" hidden>Review members</button>
 <form id="send">

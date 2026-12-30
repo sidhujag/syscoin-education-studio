@@ -1,15 +1,26 @@
 // Passive native Chats search text only. No application or activation.
-const {before,after,test}=require("node:test"),assert=require("node:assert/strict");
+const {after,test}=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),{chromium,webkit}=require("playwright-core");
 const css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
 const markup=fs.readFileSync(path.resolve(__dirname,"../portal/index.html"),"utf8");
 const find=markup.slice(markup.indexOf('<div class="rail-find">'),markup.indexOf('<div class="rail-scroll"'));
 assert.ok(find.includes('id="rail-search"'));
-let browser;const nativeChromium=process.env.STUDIO_STATIC_WEBKIT!=="1";
-before(async()=>browser=await (nativeChromium?chromium:webkit).launch(nativeChromium?{executablePath:process.env.CHROME_PATH}:{}));after(()=>browser?.close());
-for(const width of [320,1180])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])
-test(`Rail search full native text line ${width} ${scale}× ${dir}`,async t=>{
- const p=await browser.newPage({viewport:{width,height:180},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+let browser,browserMonochrome;const nativeChromium=process.env.STUDIO_STATIC_WEBKIT!=="1";
+async function browserFor(monochrome=false){
+ if(!browser||browserMonochrome!==monochrome){
+   await browser?.close();
+   browser=await (nativeChromium?chromium:webkit).launch(nativeChromium?{executablePath:process.env.CHROME_PATH,...(monochrome?{args:["--disable-lcd-text"]}:{})}:{});
+   browserMonochrome=monochrome;
+ }
+ return browser;
+}
+after(()=>browser?.close());
+// Chromium can switch between grayscale and LCD subpixel text at different
+// input heights. Keep default native keyboard/geometry/positive ink coverage;
+// compare the same strict masks in deterministic monochrome as well.
+for(const monochrome of nativeChromium?[true,false]:[false])for(const width of [320,1180])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])
+test(`Rail search full native text line ${width} ${scale}× ${dir}${monochrome?" monochrome":""}`,async t=>{
+ const p=await (await browserFor(monochrome)).newPage({viewport:{width,height:180},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
  const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="'+(width<860?'rail-only':'with-rail')+'"><aside id="chat-rail" aria-label="Chats"><button id="previous" type="button">Back</button>'+find+'<div class="rail-scroll"><p>Fictional results</p></div></aside><div class="chat-head"></div><section id="chat-body"></section></dialog>');
  await p.evaluate(scale=>{document.querySelector("dialog").showModal();const e=document.querySelector("#rail-search");e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*scale+"px","important");},scale);
@@ -42,10 +53,10 @@ test(`Rail search full native text line ${width} ${scale}× ${dir}`,async t=>{
    assert.ok(actual.mask.sameSize&&tall.mask.sameSize&&actual.mask.peak>=100&&tall.mask.peak>=100&&actual.mask.count>0&&tall.mask.count>0,"positive native glyphs in both controls");
    const a=new Set(actual.mask.pixels),b=new Set(tall.mask.pixels),difference=[...a].filter(x=>!b.has(x)).length+[...b].filter(x=>!a.has(x)).length;
    const stats=m=>({peak:m.peak,count:m.count,inkH:m.inkH,minY:m.minY,maxY:m.maxY,h:m.h});
-   const evidence={width,scale,dir,value,difference,actual:stats(actual.mask),tall:stats(tall.mask)};
+   const evidence={width,scale,dir,value,monochrome,difference,actual:stats(actual.mask),tall:stats(tall.mask)};
    console.log("CHAT_SEARCH_INK",JSON.stringify(evidence));
    assert.equal(actual.mask.inkH,tall.mask.inkH,JSON.stringify(evidence));
-   assert.ok(difference<=Math.max(3,Math.ceil(tall.mask.count*.01)),JSON.stringify(evidence));
+   if(!nativeChromium||monochrome)assert.ok(difference<=Math.max(3,Math.ceil(tall.mask.count*.01)),JSON.stringify(evidence));
    assert.ok(actual.mask.minY>=1&&actual.mask.maxY<=actual.mask.h-2&&tall.mask.minY>=1&&tall.mask.maxY<=tall.mask.h-2,"both native ink masks must clear the vertical edges");
    assert.ok(Math.abs((await geometry()).h-actual.g.h)<.5);assert.equal(await field.inputValue(),value);
  }
@@ -56,7 +67,7 @@ const rail=markup.match(/<aside id="chat-rail"[\s\S]*?<\/aside>/)[0]
  .replace('aria-label="Chats" hidden','aria-label="Chats"').replace(/(<img) src="[^"]+"/g,"$1");
 for(const [width,height] of [[320,180],[320,240],[1180,180]])for(const dir of ["ltr","rtl"])
 test(`Chats whole rail enlarged keyboard search ${width}x${height} ${dir}`,async t=>{
- const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+ const p=await (await browserFor()).newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
  const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="'+(width<860?'rail-only':'with-rail')+'">'+rail+'<div class="chat-head"></div><section id="chat-body"></section></dialog>');
  await p.evaluate(()=>{

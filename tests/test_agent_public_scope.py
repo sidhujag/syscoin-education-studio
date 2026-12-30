@@ -100,6 +100,11 @@ class PublicScope(TestCase):
         from studio import agent_recall
         with self.staff.store() as db:
             self.assertIsNone(agent_recall.iteration_receipt(db,self.goal))
+            private=agent_recall.exact_record(db,self.goal)
+            self.assertEqual((private["source"],private["audience"]),("work","agent_private"))
+            self.assertIn(result["text"],private["text"])
+            self.assertNotIn("Public creative intent: new jacket",private["text"])
+            self.assertNotIn("Submit the exact reviewed draft",private["text"])
         self.provider.assert_called_once()
         self.assertEqual(self.provider.call_args.kwargs["source"],self.first)
         self.assertEqual(self.provider.call_args.args[1],"Public creative intent: new jacket, preserve face.")

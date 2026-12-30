@@ -53786,7 +53786,7 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
 });
 
 for(const width of [320,1180])for(const long of [true,false])test("Pass30 Shared Links · exact same-host choices "+width+" "+(long?"long":"ordinary"),async t=>{
- const {p,open,handlers,posts}=await portal(t,{width});
+ const {p,open,handlers,posts}=await portal(t,{width,rasterScreenshot:true});
  const external=[],popups=[];
  p.context().on("request",r=>{if(new URL(r.url()).hostname==="example.invalid")external.push(r.url());});
  p.context().on("page",page=>popups.push(page));

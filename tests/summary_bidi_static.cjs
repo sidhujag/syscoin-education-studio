@@ -96,7 +96,7 @@ for(const width of [320,1180])for(const scale of [1,2])test(`Full summary preser
     assert.ok(region.right>region.left&&region.bottom>region.top,JSON.stringify(region));
     if(i)assert.ok(region.top>=outcome.samples[i-1].region.bottom,'authored paragraph ink regions must not overlap');
     const delta=await rasterChange(p,withoutInk,before,region);
-    assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.changed>3&&delta.insideMaxRGB>32,
+    assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideChanged>3&&delta.insideMaxRGB>32,
       'Full paragraph '+(i+1)+' has visible ink: '+JSON.stringify({region,delta}));
   }
   restoredRaster(await rasterChange(p,before,await image()));

@@ -159,6 +159,14 @@ function contactAction(button,actor,...parts){
   identifyAction(button,...parts,actor);
   button.dataset.workContact=actor;
 }
+export function returnDecisionFocus(source){
+  const cards=[...$("initiatives").children].filter(card=>card.dataset.key==="Decision-"+source.id);
+  const key=JSON.stringify(["answer",source.lead_id,source.revision,source.work_id,source.work_version,source.route]);
+  const button=cards.length===1&&[...cards[0].querySelectorAll("button")].find(b=>initiativeActions.get(b)===key);
+  if(button&&!button.disabled&&button.getClientRects().length){focusWorkRead(button,true);return;}
+  const title=$("initiatives-title");
+  if(title.getClientRects().length){title.tabIndex=-1;focusWorkRead(title,true);}
+}
 function focusedInitiativeAction(){
   const active=document.activeElement;
   return initiativeActions.has(active)&&active.closest("#initiatives")?active:null;
@@ -302,7 +310,7 @@ export function drawWork(items,actions,previous=expandedWork()){
         // Returning Work can retain the exact historical detail off-DOM.
         // Recheck its current contacts before putting it back on the page.
         if(!old.isConnected)reconcileWorkContacts(actions.available,old);
-        if(item.category==="Project"&&uniqueReader&&reader.dataset.key===card.dataset.key&&old.parentElement===reader){
+        if(["Project","Case"].includes(item.category)&&uniqueReader&&reader.dataset.key===card.dataset.key&&old.parentElement===reader){
           // Moving a selected brief through a detached card clears native
           // selection even if its original text and nodes are reused. Leave
           // that exact current brief attached and replace its surrounding

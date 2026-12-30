@@ -28,7 +28,7 @@ _CREDENTIAL = re.compile(
     r"""["']?\s*[:=]\s*\S""", re.I)
 
 
-def _local_goals(db, *, exact=False, within=None, include_assignments=False):
+def _local_goals(db, *, exact=False, within=None, include_assignments=False, withdrawal_links=False):
     # Only project eligible goal text out of SQLite. An ordinary operator retry
     # can have an operation ID. Mail before the reservation marker used mail:.
     exclusions = {
@@ -39,8 +39,9 @@ def _local_goals(db, *, exact=False, within=None, include_assignments=False):
         "goal_collaboration": "workspace!=''",
         "goal_operations": "operation LIKE 'mail:%'",
     }
-    sources = [("originated","goal",""),
-               ("selected","ref","kind='result' AND state IN ('withdrawing','withdrawn')")]
+    sources = [("originated","goal","")]
+    if not withdrawal_links:
+        sources.append(("selected","ref","kind='result' AND state IN ('withdrawing','withdrawn')"))
     for name, condition in exclusions.items():
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone():
             sources.append((name,"goal",condition))
@@ -60,7 +61,7 @@ def _local_goals(db, *, exact=False, within=None, include_assignments=False):
     return prefix + " EXCEPT ".join(operand(*source) for source in sources)
 
 
-def _iteration(db, goal, *, evidence=False, experience=False):
+def _iteration(db, goal, *, evidence=False, experience=False, withdrawal_links=False):
     """Private reasoning, with the stricter ordinary-outcome boundary if requested."""
     from . import agent_iterative, agent_outcomes
     saved = agent_iterative.policy(db, goal)
@@ -74,7 +75,7 @@ def _iteration(db, goal, *, evidence=False, experience=False):
             return
     row = db.execute(f"""SELECT g.*,p.actor,p.identity FROM goals g CROSS JOIN person p
         WHERE g.id=? AND g.context='private' AND g.memories='[]'
-        AND g.id IN ({_local_goals(db, exact=True, include_assignments=assignment)})""", (goal,)).fetchone()
+        AND g.id IN ({_local_goals(db, exact=True, include_assignments=assignment,withdrawal_links=withdrawal_links)})""", (goal,)).fetchone()
     if not row:
         return
     if (config["identity"] != row["identity"] or config.get("local_attention")
@@ -413,9 +414,9 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             if recent is None or _work_scope(db,goal):
                 if decision:
                     work=db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND g.context='private' AND g.memories='[]'
-                        AND g.id IN ({_local_goals(db,exact=True)}) AND NOT EXISTS (
+                        AND g.id IN ({_local_goals(db,exact=True,withdrawal_links=_receipt_links is not None)}) AND NOT EXISTS (
                             SELECT 1 FROM agent_model_trials WHERE goal=g.id)""",(goal,)).fetchone()
-                elif iteration:=_iteration(db,goal,experience=True):
+                elif iteration:=_iteration(db,goal,experience=True,withdrawal_links=_receipt_links is not None):
                     work=iteration[0]
             goals[cache]=work
         if not (work:=goals[cache]):
@@ -965,6 +966,7 @@ def _work_candidates(db, agent, *, limit=None, ident=None, authored=False, memo=
     # or replaced terminal step cannot turn it into an ordinary answer.
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
         where += " AND (c.phase='iterate' OR NOT EXISTS (SELECT 1 FROM agent_goal_loops WHERE goal=g.id))"
+    where += agent_memory.retired_work_clause(db)
     candidates = f"""FROM checkpoints c
         JOIN goals g ON g.id=c.goal AND c.step=g.step-1 WHERE {where}
         AND g.context='private' AND g.memories='[]' AND g.state='completed' AND g.phase='done'

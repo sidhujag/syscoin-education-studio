@@ -31,6 +31,20 @@ test(`Stage current step ${width} ${scale}x ${variant} ${forcedColors} ${colorSc
   }
   const marked=await rasterChange(page,oldPixels,markedPixels);
   assert.ok(marked.sameSize&&marked.changed>3&&marked.maxRGB>2,JSON.stringify(marked));
+  if(forcedColors==='active'){
+    const original=await step.evaluate(e=>{const css=e.style.cssText;e.style.setProperty('outline-style','none','important');return css;});
+    let bare;
+    try{
+      const suppressed=await measure(),withoutMarker=({outline,width,outlineColor,...state})=>state;
+      assert.equal(suppressed.outline,'none');
+      assert.deepEqual(withoutMarker(suppressed),withoutMarker(current));
+      bare=await panel.screenshot({animations:'disabled'});
+    }finally{await step.evaluate((e,css)=>e.style.cssText=css,original);}
+    const outlinePaint=await rasterChange(page,bare,markedPixels);
+    assert.ok(outlinePaint.sameSize&&!outlinePaint.alphaChanged&&outlinePaint.changed>3&&outlinePaint.maxRGB>2,'Visible forced-color step outline: '+JSON.stringify(outlinePaint));
+    assert.deepEqual(await measure(),current);
+    restoredRaster(await rasterChange(page,markedPixels,await panel.screenshot({animations:'disabled'})));
+  }
   await step.evaluate(e=>e.classList.remove('current'));
   assert.deepEqual(await measure(),baseline,'marker style and geometry clear when the current class is removed');
   restoredRaster(await rasterChange(page,oldPixels,await panel.screenshot({animations:'disabled'})));

@@ -188,18 +188,26 @@ def _work_reflection_links(db,key,expected):
             if ident in links and agent_recall._record_stamp(agent_recall._record(ident,source,at,parts,meta))==expected:
                 return links[ident]
         return {}
-    row=db.execute("""SELECT g.step,g.objective,g.brief,g.result,c.recorded,c.phase FROM goals g
+    if row:=_historical_work_record(db,key,expected):
+        if row["phase"] == "iterate":
+            return iteration_context(db,key,row["step"],_receipt_links=True) or {}
+        return next((source for _,source in _paid_sources(db,[key])), {})
+    return {}
+
+
+def _historical_work_record(db,key,expected):
+    """Authenticate a raw work reference, not a coincident note identifier."""
+    assignment=("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id AND json_type(l.config,'$.assignment')='object')"
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else "0")
+    row=db.execute(f"""SELECT g.step,g.objective,g.brief,g.result,c.recorded,c.phase,{assignment} AS assigned FROM goals g
         JOIN originated o ON o.goal=g.id JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
         AND g.memories='[]' AND c.phase IN ('iterate','answer','decision')""",(key,)).fetchone()
     if row:
         parts=(row["objective"],"" if row["brief"]==row["result"] else row["brief"],row["result"])
-        record=agent_recall._record(key,"work",row["recorded"],parts,{})
+        record=agent_recall._record(key,"work",row["recorded"],parts,{"assignment":True} if row["assigned"] else {})
         if agent_recall._record_stamp(record)==expected:
-            if row["phase"] == "iterate":
-                return iteration_context(db,key,row["step"],_receipt_links=True) or {}
-            return next((source for _,source in _paid_sources(db,[key])), {})
-    return {}
+            return row
 
 
 def _reflection_dependencies(db,row,memo,*,lineage=None,response_edges=False):
@@ -314,37 +322,26 @@ def _scrub_pending(db,keys,memo,*,response_edges=False):
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 
 
-def _paid_sources(db, goals):
-    """Reopen only paid checkpoints of the requested goals, never the full history."""
-    if not goals or not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
+def _paid_contexts(db, goals=None):
+    """Exact recorded private inputs; the unbounded form is for explicit retirement only."""
+    if goals == [] or not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
         return
-    for row in db.execute("""SELECT g.id, c.step, r.request_id, r.digest, r.usage_ref, x.sources,
+    where="g.id IN (SELECT value FROM json_each(?))" if goals is not None else "g.state='completed' AND g.phase='done'"
+    for row in db.execute(f"""SELECT g.id, c.step, r.request_id, r.digest, r.usage_ref, x.sources,
             json_extract(c.receipt,'$.memory_context') AS memory_context
         FROM goals g
         CROSS JOIN agent_iteration_context x ON x.goal=g.id AND x.step<g.step
         CROSS JOIN checkpoints c ON c.goal=g.id AND c.step=x.step
         CROSS JOIN agent_model_runs r ON r.usage_ref=json_extract(c.receipt,'$.usage_ref')
-        WHERE g.id IN (SELECT value FROM json_each(?))
-            AND (c.phase='iterate' OR (c.step=g.step-1 AND c.phase IN ('answer','decision')))
-            AND json_valid(c.receipt) AND x.request=r.request_id""", (encode(goals),)):
+        WHERE {where} AND (c.phase='iterate' OR (c.step=g.step-1 AND c.phase IN ('answer','decision')))
+            AND json_valid(c.receipt) AND x.request=r.request_id""", (encode(goals),) if goals is not None else ()):
         if source := _work_sources(row, row["sources"]):
-            yield row["id"],source
+            yield row["id"],row["step"],source
 
 
-def _exposed_lessons(db, keys):
-    """Find only the turn that supplied a recent thought to each saved lesson."""
-    lessons = {key:goal for key,goal in db.execute("""SELECT id,json_extract(origins,'$.work[0]')
-        FROM agent_insights WHERE scope='personal'""") if goal}
-    exposed=set();memo={}
-    for goal,source in _paid_sources(db,list(lessons.values())):
-        if not keys.isdisjoint(source["parents"]) or not keys.isdisjoint(_recent_parents(source.get("recent",{}))):
-            exposed.add(goal)
-            continue
-        records={**_response_refs(source.get("local_records",{})),**_response_refs(source.get("recent",{}))}
-        if records and not keys.isdisjoint(_reflection_dependencies(db,dict(scope="personal",parents="[]",
-                origins=encode(dict(local_records=records))),memo,response_edges=True)):
-            exposed.add(goal)
-    return {key for key,goal in lessons.items() if goal in exposed}
+def _paid_sources(db, goals):
+    for goal,_,source in _paid_contexts(db,goals):
+        yield goal,source
 
 
 def _response_refs(pins):
@@ -357,86 +354,93 @@ def _withdrawn_work_source(ref, goals):
     return ref in goals or bool(key and key[0] in goals)
 
 
-def _receipt_dependencies(source,*,completed=False,withdrawn_goals=()):
-    """Direct recorded context edges, not an inferred meaning or a new index."""
+def _receipt_dependencies(db,source,memo):
+    """Direct exact source edges, with the original record family intact."""
+    from . import agent_observation_turn as attention
     refs=set(source.get("parents",{}))
     refs.update(i["id"] for page in source.get("observations",{}).values() for i in page["items"])
-    for key in (*source.get("recent",{}),*source.get("local_records",{})):
-        if key.startswith("reflection:"):
-            refs.add(key.removeprefix("reflection:"))
-        elif not completed or agent_recall._work_observation_key(key) or key in withdrawn_goals:
-            refs.add(key)
+    for pins in (source.get("recent",{}),source.get("local_records",{})):
+        for key,stamp in pins.items():
+            if key.startswith("reflection:"):
+                refs.add(key.removeprefix("reflection:"))
+            elif agent_recall._work_observation_key(key) or key.partition(":")[0] in attention.SOURCES:
+                refs.add(key)
+            elif ":" not in key:
+                # Raw local IDs can identify a note or a completed work
+                # record. Only the exact original work stamp is this edge.
+                if (key,stamp) not in memo:
+                    memo[key,stamp]=bool(_historical_work_record(db,key,stamp))
+                if memo[key,stamp]:
+                    refs.add(key)
     return refs
 
 
-def _retire_responses(db,keys,*,withdrawn_goals=()):
-    """Explicit withdrawal walks direct receipts once; normal recall stays bounded."""
+def _retire_contexts(db, keys, *, withdrawn_goals=()):
+    """Walk exact direct work and learned source edges only on explicit withdrawal."""
     if not keys:
-        return
+        return set()
     from collections import defaultdict
-    reverse=defaultdict(set); invalid={}; links={}
+    reverse=defaultdict(set); invalid={}; links={}; memo={}
+    for goal,step,source in _paid_contexts(db):
+        invalid[goal]=(goal,max(step,invalid.get(goal,(goal,step))[1]))
+        for ref in _receipt_dependencies(db,source,memo):
+            reverse[ref].add(goal)
     for ident,_,_,_,_,_ in agent_recall._work_observations(db,_receipt_links=links):
         if not (source:=links.pop(ident,None)):
             continue
         goal,step=agent_recall._work_observation_key(ident)
-        # A later loop response may depend on an earlier sealed decision.
         pins=source.get("pins",{})
         invalid[ident]=(goal,max(map(int,pins)) if pins else step)
-        for ref in _receipt_dependencies(source):
+        for ref in _receipt_dependencies(db,source,memo):
             reverse[ref].add(ident)
-    if not invalid:
-        return
-    # A completed answer can be an immediate bridge from a forgotten
-    # reflection or a typed response, not a chain of unrelated completions.
-    # Do not change completed answer receipts or their existing semantics.
-    completed={ref for ref in reverse if re.fullmatch(r"[0-9a-f]{32}",ref)}
-    for goal,source in _paid_sources(db,list(completed)):
-        for ref in _receipt_dependencies(source,completed=True,withdrawn_goals=withdrawn_goals):
-            reverse[ref].add(goal)
-    # The selected goal has already been excluded from current work. Its
-    # earlier typed response can still be named by a dependent receipt.
+    for row in db.execute("SELECT id,parents,origins FROM agent_insights WHERE scope='personal'"):
+        origins=json.loads(row["origins"])
+        refs=_receipt_dependencies(db,dict(origins,parents=json.loads(row["parents"])),memo) | set(origins.get("work",()))
+        for ref in refs:
+            reverse[ref].add(row["id"])
     keys=set(keys)
-    keys.update(ref for ref in reverse if _withdrawn_work_source(ref,withdrawn_goals))
+    if withdrawn_goals:
+        # A selected goal's earlier response and a decayed learned parent's
+        # original request are still exact source identities.
+        keys.update(ref for ref in reverse if _withdrawn_work_source(ref,withdrawn_goals))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
+            keys.update(digest(["reflection",request]) for request, in db.execute("""
+                SELECT r.request_id FROM person p JOIN agent_model_steps s ON s.actor=p.actor
+                JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
+                WHERE s.goal IN (SELECT value FROM json_each(?)) AND r.state='completed'
+                AND r.scope='private' AND s.task IN ('answer','decision','iteration')""",(encode(list(withdrawn_goals)),)))
     frontier=list(keys);seen=set(keys);rows=set()
     for ref in frontier:
+        if ref in invalid:
+            rows.add(invalid[ref])
         for child in reverse.get(ref,()):
-            if child in seen:
-                continue
-            seen.add(child);frontier.append(child)
-            if child in invalid:
-                rows.add(invalid[child])
-    # The checkpoint and its named audit replay remain immutable. The
-    # explicitly discarded private context is no longer eligible to reopen.
-    db.executemany("DELETE FROM agent_iteration_context WHERE goal=? AND step=?",rows)
+            if child not in seen:
+                seen.add(child);frontier.append(child)
+    # Change only the current eligibility. Original authenticated context,
+    # named checkpoint and audit remain available for historical lineage.
+    if rows:
+        db.executemany("UPDATE agent_iteration_context SET retired=1 WHERE goal=? AND step=? AND retired=0",rows)
+    return seen
 
 
 def withdraw_result(db, goal):
     """An explicit selected-result cancellation affects live linked context, not the audit."""
     if _present(db):
-        _retire_responses(db,{goal,*_withdrawn_reflections(db)},withdrawn_goals={goal})
+        _retire_contexts(db,{goal},withdrawn_goals={goal})
 
 
 def forget(db, key):
     identifier(key)
     if not _present(db):
         return 0
-    keys = {key}
-    count = _retire(db, keys)
-    # Check direct exposure once, after expanding explicit dependencies.
-    # An unrelated sequence of recent turns is not a chain of citations.
-    exposed=_exposed_lessons(db,keys)
-    count+=_retire(db,exposed)
-    _retire_responses(db,keys|exposed)
-    return count
+    keys = _retire_contexts(db,{key})
+    return _retire(db,keys)
 
 
 def forget_observations(db,ids):
     """Retire only learned material linked to an explicitly discarded local source."""
     if ids and _present(db):
-        keys=set(ids)
-        count=_retire(db,keys)
-        _retire_responses(db,keys)
-        return count
+        return _retire(db,_retire_contexts(db,set(ids)))
     return 0
 
 
@@ -749,70 +753,48 @@ def _reflection_text(row):
     return " ".join(row[k] for k in ("topic","insight","summary"))
 
 
-def _withdrawn_reflections(db):
-    """Follow existing learned parent links from an explicitly withdrawn result.
+def retired_work_clause(db):
+    """Live final result eligibility, without reopening its historical context."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
+        return " AND NOT EXISTS (SELECT 1 FROM agent_iteration_context x WHERE x.goal=g.id AND x.retired=1 AND (x.step=c.step OR c.phase='iterate' AND x.step<c.step))"
+    return ""
 
-    Aged text is not withdrawal. The result-sharing ledger is authoritative;
-    the settled request ID still identifies an evicted parent's original work.
-    No prior receipt is copied into a child or revalidated recursively.
-    """
-    cache=("withdrawn-reflections",)
+
+def _retired_reflections(db):
+    """Only retained reflection links and explicitly retired producing contexts."""
+    cache=("retired-reflections",)
     proofs=db.proofs if isinstance(db,agent_recall._RecallRead) else {}
     if cache in proofs:
         return proofs[cache]
-    roots={ref for ref, in db.execute("""SELECT DISTINCT ref FROM selected
-        WHERE kind='result' AND state IN ('withdrawing','withdrawn')""")}
     hidden=set()
-    if roots:
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() and db.execute(
+            "SELECT 1 FROM agent_iteration_context WHERE retired=1 LIMIT 1").fetchone():
         from collections import defaultdict
-        reverse=defaultdict(set)
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
-            hidden.update(digest(["reflection",request]) for request, in db.execute("""
-                SELECT r.request_id FROM selected w CROSS JOIN person p
-                JOIN agent_model_steps s ON s.goal=w.ref AND s.actor=p.actor
-                JOIN agent_model_runs r ON r.actor=s.actor AND r.usage_ref=s.usage_ref
-                WHERE w.kind='result' AND w.state IN ('withdrawing','withdrawn')
-                AND r.state='completed' AND r.scope='private'
-                AND s.task IN ('answer','decision','iteration')"""))
-        producers=defaultdict(set)
+        reverse=defaultdict(set);producers=defaultdict(set);present=set()
         for row in db.execute("SELECT id,parents,origins FROM agent_insights WHERE scope='personal'"):
-            work=json.loads(row["origins"]).get("work",())
-            if roots.intersection(work):
-                hidden.add(row["id"])
-            for goal in work:
+            present.add(row["id"])
+            origins=json.loads(row["origins"])
+            for goal in origins.get("work",()):
                 producers[goal].add(row["id"])
             for parent in json.loads(row["parents"]):
                 reverse[parent].add(row["id"])
-        # The direct paid producer can also have seen a typed response or
-        # a passive reflection without explicitly citing it as a parent.
-        # Only inspect retained producers, using their recorded exact input.
-        typed={}
-        for goal,source in _paid_sources(db,list(producers)):
-            for ref in _receipt_dependencies(source,completed=True,withdrawn_goals=roots):
-                reverse[ref].update(producers[goal])
-                if _withdrawn_work_source(ref,roots):
-                    hidden.add(ref)
-                elif key:=agent_recall._work_observation_key(ref):
-                    typed[key]=ref
-        if typed:
-            # Explicit retirement removes a bound context, not the original
-            # checkpoint. An unbound/source-free answer or a genuine pure
-            # tool observation is not a retired response.
-            hidden.update(typed[tuple(row)] for row in db.execute("""
-                WITH wanted AS (SELECT json_extract(value,'$[0]') goal,
-                    json_extract(value,'$[1]') step FROM json_each(?))
-                SELECT DISTINCT w.goal,w.step FROM wanted w
-                JOIN checkpoints t ON t.goal=w.goal AND t.step=w.step AND t.phase IN ('decision','iterate')
-                JOIN checkpoints c ON c.goal=w.goal AND c.step<=w.step AND c.phase IN ('decision','iterate')
-                LEFT JOIN agent_iteration_context x ON x.goal=c.goal AND x.step=c.step
-                WHERE x.goal IS NULL AND json_valid(c.receipt)
-                AND json_extract(c.receipt,'$.memory_context') IS NOT NULL""", (encode(list(typed)),)))
+        if producers:
+            for goal, in db.execute("""SELECT DISTINCT x.goal FROM agent_iteration_context x
+                JOIN goals g ON g.id=x.goal JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
+                WHERE x.retired=1 AND (x.step=c.step OR c.phase='iterate' AND x.step<c.step)
+                AND x.goal IN (SELECT value FROM json_each(?))""", (encode(list(producers)),)):
+                hidden.update(producers[goal])
+        # Ordinary eviction keeps opaque parent reflection IDs. Only if an
+        # absent parent is referenced, recover retired original request IDs.
+        absent=reverse.keys()-present
+        if absent:
+            hidden.update(key for request, in db.execute("SELECT request FROM agent_iteration_context WHERE retired=1")
+                          if (key:=digest(["reflection",request])) in absent)
         frontier=list(hidden)
         for parent in frontier:
             for child in reverse.get(parent,()):
                 if child not in hidden:
-                    hidden.add(child)
-                    frontier.append(child)
+                    hidden.add(child);frontier.append(child)
     proofs[cache]=hidden
     return hidden
 
@@ -838,7 +820,7 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
             for r in _insights(db, scope, views)]
     # At most 128 lessons, already loaded locally for ranking.
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
-    hidden=_withdrawn_reflections(db)
+    hidden=_retired_reflections(db)
     for row, indexed in rows:
         if row["id"] in hidden:
             continue
@@ -955,7 +937,7 @@ def _reflection_record(db,row,views=None,memo=None):
     """Reopen the current private interpretation, not an unvalidated owner reply."""
     origins=json.loads(row["origins"])
     memo={} if memo is None else memo
-    if row["scope"]!="personal" or row["id"] in _withdrawn_reflections(db) or not _valid(db,origins,memo):
+    if row["scope"]!="personal" or row["id"] in _retired_reflections(db) or not _valid(db,origins,memo):
         return None
     body="\n".join(filter(None,(row["topic"],row["insight"])))
     if not body or not agent_recall._safe(row["id"],body):
@@ -1287,7 +1269,7 @@ class Context:
             if any(agent_recall.work_pin(db,item["id"],authored=True)!=self.recent_pins.get(item["id"])
                    for item in self.recent_observations if item["source"]=="work"):
                 return False
-        hidden=_withdrawn_reflections(db) if any(card.get("key") for card in self.cards) else ()
+        hidden=_retired_reflections(db) if any(card.get("key") for card in self.cards) else ()
         return all(_valid(db, card["origins"]) and (
             not card.get("key") or card["key"] not in hidden and db.execute(
                 "SELECT 1 FROM agent_insights WHERE id=? AND scope=?", (card["key"],card.get("scope",self.scope))).fetchone()
@@ -1887,7 +1869,7 @@ def context_current(db,data):
             or scope not in ("personal",owner(db))):
         return False
     cards=data.get("exposure",data.get("context_only",()))
-    hidden=_withdrawn_reflections(db) if any(card.get("key") for card in cards) else ()
+    hidden=_retired_reflections(db) if any(card.get("key") for card in cards) else ()
     return all(_valid(db,card["origins"]) and (not card.get("key") or
                card["key"] not in hidden and card.get("scope",scope) in (scope,"personal") and
                db.execute("SELECT 1 FROM agent_insights WHERE id=? AND scope=?",
@@ -1950,8 +1932,10 @@ def _context_stamp(goal,step,request,run,source):
 def _store_context(db,goal,step,request,source):
     db.execute("""CREATE TABLE IF NOT EXISTS agent_iteration_context(
         goal TEXT REFERENCES goals(id), step INTEGER, request TEXT NOT NULL,
-        sources TEXT NOT NULL, PRIMARY KEY(goal,step))""")
-    db.execute("INSERT INTO agent_iteration_context VALUES(?,?,?,?)",
+        sources TEXT NOT NULL, retired INTEGER NOT NULL DEFAULT 0 CHECK(retired IN (0,1)),
+        PRIMARY KEY(goal,step))""")
+    db.execute("CREATE INDEX IF NOT EXISTS agent_context_retired ON agent_iteration_context(goal,step) WHERE retired=1")
+    db.execute("INSERT INTO agent_iteration_context(goal,step,request,sources) VALUES(?,?,?,?)",
                (goal,step,request,encode(source)))
 
 
@@ -1986,19 +1970,19 @@ def _work_sources(row, raw):
         return source
 
 
-def work_context_links(db, row):
+def work_context_links(db, row, *, historical=True):
     """Recover the exact stored checkpoint inputs, even after their withdrawal."""
     if row["memory_context"] and db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
-        saved = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=? AND request=?",
+        saved = db.execute("SELECT sources,retired FROM agent_iteration_context WHERE goal=? AND step=? AND request=?",
                            (row["id"], row["step"], row["request_id"])).fetchone()
-        if saved:
+        if saved and (historical or not saved["retired"]):
             return _work_sources(row,saved[0])
 
 
 def work_context_current(db, row, memo=None):
     """Reopen only the original paid turn's private inputs, never the current window."""
-    if not (source := work_context_links(db,row)):
+    if not (source := work_context_links(db,row,historical=False)):
         return False
     if source["notes"] and not source["notes"].keys() <= set(json.loads(settings(db)["core"])):
         return False
@@ -2103,7 +2087,7 @@ def _recent_current(db, recent, memo):
         if key.startswith("reflection:"):
             row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",
                              (key.removeprefix("reflection:"),)).fetchone()
-            if (not row or key.removeprefix("reflection:") in _withdrawn_reflections(db)
+            if (not row or key.removeprefix("reflection:") in _retired_reflections(db)
                     or digest(json.loads(row[0])) != expected):
                 return False
         elif agent_recall.record_pin(db, key, memo=direct) != expected:
@@ -2114,7 +2098,7 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
     if not _recent_current(db, recent, memo):
         return None
     cards = []
-    hidden=_withdrawn_reflections(db) if parents else ()
+    hidden=_retired_reflections(db) if parents else ()
     for key,expected in parents.items():
         if key in hidden:
             return None
@@ -2153,9 +2137,9 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
         pins = {}
         sources = {k:{} for k in ("parents","notes","observations","local_records","recent","studio_reads")}
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
-            for n,request,raw in db.execute("""SELECT step,request,sources FROM agent_iteration_context
+            for n,request,raw,retired in db.execute("""SELECT step,request,sources,retired FROM agent_iteration_context
                          WHERE goal=? AND step<? ORDER BY step""", (goal,end)):
-                if not 0 <= n < end or request != agent_local.decision_key(identity,goal,n):
+                if not 0 <= n < end or request != agent_local.decision_key(identity,goal,n) or (retired and not _receipt_links):
                     return None
                 source=json.loads(raw)
                 if (not {"parents","notes"}<=set(source)<=sources.keys() or
@@ -2340,7 +2324,7 @@ def _remember(db, key, scope, draft, now):
     if scope!="personal":
         raise ValueError("A learned reflection belongs to the local actor.")
     allowed=(scope,scope)
-    hidden=_withdrawn_reflections(db)
+    hidden=_retired_reflections(db)
     for entry in draft.get("used", ()):
         if entry in hidden:
             continue

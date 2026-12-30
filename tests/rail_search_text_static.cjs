@@ -1,11 +1,12 @@
 // Passive native Chats search text only. No application or activation.
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict");
-const fs=require("node:fs"),path=require("node:path"),{chromium}=require("playwright-core");
+const fs=require("node:fs"),path=require("node:path"),{chromium,webkit}=require("playwright-core");
 const css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
 const markup=fs.readFileSync(path.resolve(__dirname,"../portal/index.html"),"utf8");
 const find=markup.slice(markup.indexOf('<div class="rail-find">'),markup.indexOf('<div class="rail-scroll"'));
 assert.ok(find.includes('id="rail-search"'));
-let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
+let browser;const nativeChromium=process.env.STUDIO_STATIC_WEBKIT!=="1";
+before(async()=>browser=await (nativeChromium?chromium:webkit).launch(nativeChromium?{executablePath:process.env.CHROME_PATH}:{}));after(()=>browser?.close());
 for(const width of [320,1180])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])
 test(`Rail search full native text line ${width} ${scale}× ${dir}`,async t=>{
  const p=await browser.newPage({viewport:{width,height:180},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
@@ -35,7 +36,7 @@ test(`Rail search full native text line ${width} ${scale}× ${dir}`,async t=>{
    await field.fill("");await p.keyboard.type(value);await field.press("End");await field.press("Space");await field.press("Backspace");assert.equal(await field.inputValue(),value);
    await field.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));const first=await geometry();assert.ok(first.focus&&first.focusVisible&&first.full&&first.hit,JSON.stringify(first));
    if(scale===1)assert.equal(first.h,width<860?44:40,"ordinary native field height unchanged");
-   const actual=await glyphs();await field.evaluate(e=>e.style.setProperty("height",Math.max(40,2.25*parseFloat(getComputedStyle(e).fontSize))+"px","important"));let tall;
+   const actual=await glyphs();await field.evaluate(e=>e.style.setProperty("height",(Math.max(40,2.25*parseFloat(getComputedStyle(e).fontSize))+16)+"px","important"));let tall;
    try{tall=await glyphs();}finally{await field.evaluate(e=>e.style.removeProperty("height"));}
    assert.ok(actual.g.full&&actual.g.hit&&tall.g.full&&tall.g.hit&&Math.abs(actual.g.w-tall.g.w)<.5,JSON.stringify({actual:actual.g,tall:tall.g}));
    assert.ok(actual.mask.sameSize&&tall.mask.sameSize&&actual.mask.peak>=100&&tall.mask.peak>=100&&actual.mask.count>0&&tall.mask.count>0,"positive native glyphs in both controls");
@@ -48,5 +49,30 @@ test(`Rail search full native text line ${width} ${scale}× ${dir}`,async t=>{
    assert.ok(actual.mask.minY>=1&&actual.mask.maxY<=actual.mask.h-2&&tall.mask.minY>=1&&tall.mask.maxY<=tall.mask.h-2,"both native ink masks must clear the vertical edges");
    assert.ok(Math.abs((await geometry()).h-actual.g.h)<.5);assert.equal(await field.inputValue(),value);
  }
+ assert.deepEqual(requests,[]);
+});
+
+const rail=markup.match(/<aside id="chat-rail"[\s\S]*?<\/aside>/)[0]
+ .replace('aria-label="Chats" hidden','aria-label="Chats"').replace(/(<img) src="[^"]+"/g,"$1");
+for(const [width,height] of [[320,180],[320,240],[1180,180]])for(const dir of ["ltr","rtl"])
+test(`Chats whole rail enlarged keyboard search ${width}x${height} ${dir}`,async t=>{
+ const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+ const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});
+ await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><dialog id="detail" class="'+(width<860?'rail-only':'with-rail')+'">'+rail+'<div class="chat-head"></div><section id="chat-body"></section></dialog>');
+ await p.evaluate(()=>{
+   const root=document.querySelector("#chat-rail"),nodes=[root,...root.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));document.querySelector("dialog").showModal();
+ });
+ const field=p.locator("#rail-search"),before=p.locator("#rail-close"),next=p.locator('[aria-controls="rail-room-list"]');
+ const step=reverse=>p.keyboard.press((process.platform==="darwin"&&!nativeChromium?"Alt+":"")+(reverse?"Shift+":"")+"Tab");
+ const reach=async el=>{
+   await el.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   return el.evaluate(e=>{const r=e.getBoundingClientRect(),root=e.closest("#chat-rail"),b=root.getBoundingClientRect();return {focus:e===document.activeElement&&e.matches(":focus-visible"),height:r.height,full:r.top>=Math.max(0,b.top+root.clientTop)-.5&&r.bottom<=Math.min(innerHeight,b.top+root.clientTop+root.clientHeight)+.5&&r.left>=b.left+root.clientLeft-.5&&r.right<=b.left+root.clientLeft+root.clientWidth+.5,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ };
+ await before.focus();await step(false);const search=await reach(field);
+ assert.ok(search.focus&&search.full&&search.hit,JSON.stringify(search));assert.ok(search.height>=90);
+ await p.keyboard.type("عَرَ");assert.equal(await field.inputValue(),"عَرَ");await step(false);
+ assert.ok(await next.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await step(true);const back=await reach(field);assert.ok(back.focus&&back.full&&back.hit,JSON.stringify(back));assert.equal(await field.inputValue(),"عَرَ");
  assert.deepEqual(requests,[]);
 });

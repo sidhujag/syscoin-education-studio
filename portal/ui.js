@@ -1184,10 +1184,13 @@ function fitMention(list,option,prefix,preview,height){
 // still avoid reading or normalizing any displayed member fields.
 export function memberMatcher(term){
   const query=term.trim();let words;
+  // Match the server's common sharp-s and final-sigma search folds without
+  // changing authored labels, mention identities or the Turkish dotless i.
+  const fold=value=>memberSearchText(value).replace(/[ßς]/g,c=>c==="ß"?"ss":"σ");
   return p=>{
     if(query===p.id||typeof term==="string"&&query==="")return true;
-    const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
-    return (words??=memberSearchText(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
+    const searchable=fold([p.name,p.role,departmentName(p.sector)].join(" "));
+    return (words??=fold(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
   };
 }
 export function matchesMember(p,term){return memberMatcher(term)(p);}

@@ -54690,7 +54690,15 @@ test("Task reader · retain the exact visible key of a matching task "+width+" "
      // The keyboard title follows a resize. Finish that layout before moving the reader to the key.
      await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
      await meta.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));assert.ok(await readableKey(),"Exact key still readable at the short enlarged aperture");
-     await heading.evaluate(e=>e.scrollIntoView({block:"start",behavior:"instant"}));
+     await heading.evaluate(async e=>{
+       const {elementPlacement}=await import("/ui.js");
+       e.scrollIntoView({block:"start",behavior:"instant"});
+       // Native font ascent can extend the first Range above the title box.
+       // Read that actual glyph, not merely the title's border alignment.
+       const q=new Range();q.setStart(e.firstChild,0);q.setEnd(e.firstChild,1);
+       const top=elementPlacement(e)?.clip.top,r=q.getBoundingClientRect();
+       if(r.top<top)e.closest("#team-task-work").scrollTop+=Math.floor(r.top-top);
+     });
      const titleVisible=await heading.evaluate(e=>{const n=e.firstChild,q=new Range();q.setStart(n,0);q.setEnd(n,1);const r=q.getBoundingClientRect();return r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
      assert.ok(titleVisible,"Existing short reader still exposes the actual title glyph");
      await p.setViewportSize({width:320,height:760});

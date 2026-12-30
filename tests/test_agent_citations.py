@@ -5,7 +5,7 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from studio import guide_sources, agent_history, org_coordination, org_guides, org_knowledge, org_library_view, org_store
+from studio import guide_sources, agent_history, org_guides, org_knowledge, org_library_view, org_store
 from studio.agent import Agent
 from tests import test_agent_mail_context as mail, test_org_agent_library as signed
 from tests.independent_fixtures import CARD
@@ -88,9 +88,7 @@ class Citations(TestCase):
         with self.p.db() as db:
             public = self.library.note(db, "Published")
             private = self.library.note(db, "Restricted", member_id=self.library.actor, shared=False)
-            project = self.library.note(db, "Work update")
-            job = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
-            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)", (project, job["project_id"]))
+            project = self.library.note(db, "Work update", member_id=self.library.actor, shared=False)
         for key in (private, project, 2**63):
             query = f"knowledge:{key} · Compiler"
             self.read(query)

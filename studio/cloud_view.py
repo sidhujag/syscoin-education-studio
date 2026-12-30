@@ -17,8 +17,6 @@ _SHARED_EVENT = """
         SELECT 1 FROM org_events r
         WHERE r.member_id=e.member_id AND r.id>e.id AND r.work_id=e.work_id
         AND (SELECT c.event_id FROM org_chat_log c WHERE c.event_id=r.id) IS NOT NULL))
-    AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
-    AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=e.work_id)
 """
 
 
@@ -83,10 +81,6 @@ def snapshot(swarm, now=None, *, owner=False):
         projects = [dict(r) for r in db.execute("""
             SELECT p.id,'Project #'||p.id AS title,p.status,p.lead_id,p.updated_at
             FROM org_projects p
-            WHERE NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
-              AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=p.work_id)
-              AND NOT EXISTS (SELECT 1 FROM org_project_updates u JOIN org_brief_links l
-                  ON l.family='update' AND l.ref=u.id WHERE u.project_id=p.id)
             ORDER BY p.updated_at DESC,p.id DESC LIMIT 30""")]
         cases = [dict(r) for r in db.execute("""
             SELECT c.id,'Case #'||c.id AS title,c.status,c.lead_id,c.updated_at

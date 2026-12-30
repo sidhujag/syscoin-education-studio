@@ -197,7 +197,6 @@ def _load(db,now,project_id,work_id,pin=None):
                  (SELECT id FROM org_work prev WHERE prev.root=w.root AND prev.version=w.version-1) AS prior
               FROM org_projects p JOIN org_work w ON w.id=p.work_id
               WHERE p.id=%s AND w.id=%s AND w.kind='storyboard'
-              AND NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
               AND NOT EXISTS (SELECT 1 FROM org_work next WHERE next.root=w.root AND next.version>w.version)
               AND NOT EXISTS (SELECT 1 FROM org_work v JOIN org_simulated_work s ON s.id=v.id
                               WHERE v.root=w.root)""",(project_id,work_id)).fetchone()

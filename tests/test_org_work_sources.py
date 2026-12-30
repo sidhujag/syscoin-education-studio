@@ -53,20 +53,17 @@ class WorkSources(TestCase):
             self.assertEqual(self.credited(db), {other})
             self.assertTrue(db.execute("SELECT 1 FROM org_milestones WHERE work_id=%s", (linked,)).fetchone())
 
-    def test_archived_or_unavailable_brief_hides_only_its_handoff(self):
+    def test_unavailable_review_hides_only_its_handoff(self):
         with store.database(self.path, write=True) as db:
-            project = historical_hosted_receipts.brief(db, NOW, dict(
-                track="joint", title="Outcomes", body="Review the results."))["project_id"]
             linked = self.handoff(db)
             other = self.handoff(db)
-            db.execute("INSERT INTO org_brief_links VALUES('work',%s,%s)", (linked, project))
+            _,source=historical_hosted_receipts.reviewed(db,NOW,"coordinator",work=[linked])
             self.assertEqual(self.credited(db), {linked, other})
             with db.transaction(force_rollback=True):
-                db.execute("""UPDATE org_briefs_workflow SET source_id='old',source_version='1'
-                              WHERE project_id=%s""", (project,))
+                historical_hosted_receipts.withdraw_review(db,NOW,source)
                 self.assertEqual(self.credited(db), {other})
             self.assertEqual(self.credited(db), {linked, other})
-            db.execute("UPDATE org_briefs_workflow SET phase='archived' WHERE project_id=%s", (project,))
+            historical_hosted_receipts.withdraw_review(db,NOW,source)
             self.assertEqual(self.credited(db), {other})
 
     def test_fresh_work_has_only_private_code_and_ordinary_document_fields(self):

@@ -77,18 +77,13 @@ class CloudView(TestCase):
         self.assertNotRegex(query_text, r"\b(?:p|c|e)\.title\b")
 
 
-    def test_private_briefs_and_local_cases_stay_off_the_board(self):
+    def test_private_project_fields_and_local_cases_stay_off_the_board(self):
         with org_store.database(self.path, write=True) as db:
             def project(title):
                 return org_projects.apply(db, org_store.member(db,"engineering"), NOW,
                     dict(action="create", id=0, title=title, body=PRIVATE, status="active", lead_id="protocol"))
             shared = project(PRIVATE)
-            brief = org_projects.apply(db, org_store.member(db,"coordinator"), NOW,
-                dict(action="create",id=0,title=PRIVATE,body=PRIVATE,status="proposed",lead_id=""))
-            db.execute("INSERT INTO org_briefs_workflow(project_id,track,phase) VALUES(%s,'joint','plan')",(brief,))
             child = project("Another " + PRIVATE)
-            db.execute("""INSERT INTO org_brief_links SELECT 'update',last_update,%s
-                          FROM org_projects WHERE id=%s""", (brief, child))
             case = org_cases.act(db, NOW, dict(action="case_create", approved=True, title=PRIVATE,
                 url="https://github.com/syscoin/syscoin/issues/123", lead_id="engineering",
                 criteria=PRIVATE, next_action=PRIVATE, call_budget=5, due_at=NOW+60))["case_id"]
@@ -96,10 +91,13 @@ class CloudView(TestCase):
                           call_budget,remaining_calls,status,created_at,updated_at)
                           VALUES(1,'engineering',%s,%s,%s,1,5,5,'unanswered',%s,%s)""", (PRIVATE,PRIVATE,PRIVATE,NOW,NOW))
             event = org_store.event(db, NOW, "engineering", "progress", PRIVATE, PRIVATE)
-            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)", (event,brief))
+            from tests import historical_hosted_receipts as archived
+            _,source=archived.reviewed(db,NOW,"engineering",events=[event])
+            archived.withdraw_review(db,NOW,source)
         data = self.read()
-        self.assertEqual(data["projects"], [dict(id=shared,title=f"Project #{shared}",status="active",
-                                                lead_id="protocol",updated_at=NOW)])
+        self.assertEqual({p["id"] for p in data["projects"]},{shared,child})
+        for p in data["projects"]:
+            self.assertEqual(p["title"],f'Project #{p["id"]}')
         self.assertEqual(data["cases"], [dict(id=case,title=f"Case #{case}",status="unanswered",
                                              lead_id="engineering",updated_at=NOW)])
         self.assertEqual(data["activity"], [])

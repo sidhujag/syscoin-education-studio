@@ -151,7 +151,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
             include_history=True, staff_direction=False):
     ctl = settings(db)
     manager = who["rank"] != "staff"
-    from studio import org_coordination, org_delivery, org_projects
+    from studio import org_delivery, org_projects
     # Select a private assignment before batching. Other mail and attachments
     # keep their place until this member returns to ordinary work.
     incoming, attachments, projects = historical_delivery.packet(
@@ -171,7 +171,7 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
              ORDER BY id DESC LIMIT 4""",(who["id"],))]
         # Directory replies are private to the owner and may have changed.
         # They must never be replayed as ambient progress in a staff or group turn.
-        context["last_moves"] = [m for m in org_coordination.recent(db,who["id"])
+        context["last_moves"] = [m for m in historical_delivery.recent(db,who["id"])
                                  if m["kind"] not in ("personal_account","private_note")]
     from studio import org_growth
     context["practice"] = [dict(m) for m in db.execute(f"""SELECT id,title,detail,work_id FROM org_milestones
@@ -212,28 +212,6 @@ def prepare(db, who, catalog, now, *, index=None, trace=None, media=None, browse
     context["projects"] = projects
     from studio import org_decisions
     org_decisions.attach(db,who,context,spec,now)
-    # Original brief revisions are still used by offline historical
-    # acknowledgements. Use the live source checks, not a hosted prompt.
-    if manager and org_coordination.integrated(db):
-        actor=who["id"]
-        head=roster.coordinator(db)
-        if actor==head or org_coordination._heads(db).get(who["sector"])==actor:
-            briefs=[]
-            for project in projects:
-                row=org_coordination.brief(db,project["id"])
-                if not row or (actor!=head and actor!=row["lead_id"]):
-                    continue
-                issue=org_coordination.evidence_issue(db,now,row)
-                if issue=="source":
-                    project.update(body="",last_update="Investigation unavailable. Recheck the source.",blocker="")
-                    for msg in context["messages"]:
-                        if msg.get("project_id")==row["project_id"]:
-                            msg["body"]="Source on hold. Do not use this handoff."
-                if (not issue and row["phase"] not in (*org_coordination.CLOSED,"owner")
-                        and not set(org_coordination.work_refs(row))<=org_coordination.attachment_ids(context)):
-                    issue="deferred"
-                briefs.append(dict(project_id=row["project_id"],revision=row["revision"],issue=issue))
-            context["studio"]=dict(briefs=briefs)
     from studio import org_cases
     org_cases.attach(db, who, now, context)
     text = {"type":"string"}

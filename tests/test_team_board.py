@@ -4,7 +4,7 @@ from collections import Counter
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import org_activity, org_cases, org_coordination, org_decisions, org_knowledge
+from studio import org_activity, org_cases, org_decisions, org_knowledge
 from studio import org_peer_access, org_peers, org_tool_review
 from studio import org_peer_tasks, org_projects, org_store as store, org_team_board, org_worklog
 from studio.peer_participation import unknown_progress
@@ -649,54 +649,6 @@ class Assignments(TestCase):
         self.assertEqual(detail["current"], dict(blocker="Sample unavailable.", reporter="protocol",
                                                  reported_at=reported))
         self.assertIn("protocol", detail["names"])
-
-    def test_returned_project_shows_owner_feedback_on_the_current_plan(self):
-        p = self.p
-        key = archive.brief(p.db, p.now, dict(track="joint", title="Revision", body="Test the brief."))["project_id"]
-        revision = org_coordination.brief(p.db, key)["revision"]
-        p.now += 1
-        org_coordination.owner_review(p.db, p.now, dict(project_id=key, revision=revision,
-                                                       decision="return", body="Check both versions."))
-        item, = lane(board(p.db, p.now), "ready")["items"]
-        self.assertEqual((item["state"], item["reporter"], item["reported_at"], item["update"]),
-                         ("plan", "owner", p.now, "Check both versions."))
-        detail = org_activity.detail(p.db, p.now, item["key"])
-        self.assertEqual(item["reporter"], detail["events"][0]["actor"])
-        self.assertEqual(item["assignees"], detail["card"]["assignees"])
-        current = org_worklog.View(p.db, p.now, "owner").read(dict(item=item["key"], before=1))["current"]
-        self.assertEqual((current["reporter"], current["update"]), ("owner", "Check both versions."))
-
-    def test_workflow_changes_pending_reviewer_without_duplicating_handoffs(self):
-        p = self.p
-        key = archive.brief(p.db, p.now, dict(track="joint", title="Rollout", body="Two stages."))["project_id"]
-
-        def advance(actor, lead="", status="", work=None):
-            p.now += 1
-            row = org_coordination.brief(p.db, key)
-            context = dict(studio=dict(briefs=[dict(project_id=key, revision=row["revision"])]),
-                           my_work=dict(also_attached=[dict(id=i) for i in org_coordination.work_refs(row)]))
-            org_projects.apply(p.db, p.person(actor), p.now, dict(action="update", id=key, title="",
-                body="Follow the approved scope.", lead_id=lead, status=status), work, context=context)
-
-        for sector in ("engineering", "marketing"):
-            advance("coordinator", sector, "active")
-            advance(sector, work=p.work(sector))
-            item, = lane(board(p.db, p.now), "review")["items"]
-            self.assertEqual((item["reviewer"], item["assignees"]), ("coordinator", [sector]))
-            reader = org_worklog.View(p.db, p.now, "owner")
-            self.assertEqual(reader.read(dict(item=item["key"]))["current"], dict(reviewer="coordinator"))
-        advance("coordinator", status="done")
-        item, = lane(board(p.db, p.now), "review")["items"]
-        self.assertEqual((item["reviewer"], item["closed"]), ("owner", False))
-        reader = org_worklog.View(p.db, p.now, "owner")
-        self.assertEqual(reader.read(dict(item=item["key"]))["current"], dict(reviewer="owner"))
-        row = org_coordination.brief(p.db, key)
-        p.now += 1
-        org_coordination.owner_review(p.db, p.now, dict(project_id=key, revision=row["revision"], decision="accept"))
-        item, = lane(board(p.db, p.now), "done")["items"]
-        self.assertEqual((item["updated"], item["state"]), (p.now, "accepted"))
-        p.work("engineering", previous=row["engineering_work"])
-        self.assertFalse(cards(board(p.db, p.now)))
 
     def test_case_owner_decision_and_suppressed_project_are_separate(self):
         p = self.p

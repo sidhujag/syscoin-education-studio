@@ -73,9 +73,7 @@ class ReferenceTitles(TestCase):
             self.note(db, "HTTPS", shared=False, text="Private note.")
             retired = self.note(db, "HTTPS", text="Withdrawn note.")
             org_knowledge.withdraw(db, retired, now=self.p.now)
-            project = self.note(db, "HTTPS", text="Source-linked note.")
-            job = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
-            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)", (project, job["project_id"]))
+            project = self.note(db, "HTTPS", shared=False, text="Source-linked note.")
         pairs = (("HTTPS", exact), ('"HTTP HTTPS"', spaced),
                  ("e\u0301"*65, unicode), ("SS"*40, folded))
         for query, expected in pairs:

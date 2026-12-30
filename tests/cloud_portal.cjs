@@ -55925,3 +55925,54 @@ test("Delayed Work discussion refusal preserves current focus · "+width+" "+mod
  assert.equal(posts.filter(r=>r.op==="group-message").length,1);
  assert.equal(posts.filter(r=>r.op==="group-message")[0].body.body,value);
 });
+
+for(const [width,mode] of [[1180,"retry before resize"],[1320,"retry before resize"],[1180,"retry after resize"],[1180,"escape resize"],[1180,"stationary"],[1180,"parked"],[1180,"pointer open"],[1180,"pointer back"]])
+test("Knowledge detail retry retains original card return · "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width);
+ const rows=Array.from({length:15},(_,i)=>({...item,key:"method:"+(100+i),title:"Reading reference "+i,task_key:""}));
+ const requests=[];
+ handlers.knowledge=(_m,_b,_j,q)=>{
+   if(!q.has("item"))return {items:rows,before:"",total:rows.length,disputed:0};
+   const id=q.get("item");requests.push(id);
+   return requests.length===1?{status:503,error:"Fictional unavailable record"}:{item:rows.find(r=>r.key===id)};
+ };
+ await p.fill("#draft","Keep this unrelated draft.");await p.click("#top-knowledge");
+ const card=p.locator('[data-item="method:107"]'),scroll=p.locator("#knowledge-results");await card.waitFor();
+ const geometry=()=>card.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),s=document.querySelector("#knowledge-results"),b=s.getBoundingClientRect(),
+     pl=elementPlacement(e),title=e.querySelector("strong"),tr=title.getBoundingClientRect();
+   return {focused:e===document.activeElement,full:pl?.full,clip:pl?.clip,
+     hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),titleFull:elementPlacement(title)?.full,
+     top:r.top,bottom:r.bottom,height:r.height,titleTop:tr.top,titleBottom:tr.bottom,scrollTop:s.scrollTop,
+     scrollHeight:s.clientHeight,scrollBounds:[b.top,b.bottom],viewport:innerHeight};
+ });
+ await card.evaluate(e=>{e.focus({preventScroll:true});const s=document.querySelector("#knowledge-results"),b=s.getBoundingClientRect(),r=e.getBoundingClientRect();s.scrollTop+=r.bottom-(b.top+s.clientHeight-10);});
+ if(mode==="parked"){
+   const before=await geometry(),b=await scroll.boundingBox();
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+   // WebKit may deliver multiple scroll offsets for one wheel gesture.
+   await p.waitForFunction(target=>Math.abs(document.querySelector("#knowledge-results").scrollTop-target)<=1,before.scrollTop-35);
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ }
+ const before=await geometry();
+ assert.ok(before.focused&&before.hit&&(mode==="parked"?!before.full:before.full),JSON.stringify(before));
+ if(mode==="pointer open")await card.click();else await p.keyboard.press("Enter");
+ const retry=p.locator("#knowledge-detail").getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+ const shrink=mode==="stationary"?0:mode==="parked"?20:Math.floor(before.height*.8);
+ if(shrink&&mode==="retry after resize")await p.setViewportSize({width,height:760-shrink});
+ await retry.press("Enter");await p.locator("#knowledge-detail h3").getByText(rows[7].title,{exact:true}).waitFor();
+ if(shrink&&mode!=="retry after resize")await p.setViewportSize({width,height:760-shrink});
+ const back=p.locator("#knowledge-back");
+ if(mode==="pointer back")await back.click();
+ else if(mode==="escape resize")await p.keyboard.press("Escape");else await back.press("Enter");
+ await card.waitFor();
+ const after=await geometry();console.log("KNOWLEDGE_DESKTOP_BACK",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focused,JSON.stringify(after));
+ if(mode.includes("resize"))assert.ok(after.full&&after.titleFull&&after.hit,JSON.stringify(after));
+ else{
+   assert.ok(Math.abs(after.scrollTop-before.scrollTop)<=1&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+   assert.equal(after.full,mode==="stationary");
+ }
+ assert.deepEqual(requests,["method:107","method:107"]);assert.deepEqual(posts,[]);await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+});
+

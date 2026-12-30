@@ -6,10 +6,16 @@ const portal=path.resolve(__dirname,"../portal"),read=name=>fs.readFileSync(path
 const source=read("team-board.js"),start=source.indexOf("    const who=id=>person(id)?contact(person(id),true):");
 const end=source.indexOf('    const b=action("",()=>task(item.key,b),"team-card");',start);
 assert.ok(start>=0&&end>start);
-const block=source.slice(start,end),tooltip=source.match(/^\s*sector.title=[\s\S]*?;$/m)[0];
+const block=source.slice(start,end),tooltipStart=source.indexOf("      if(total>owners.length)sector.title=location;",end);
+const tooltipEnd=source.indexOf("      meta.append(sector);",tooltipStart);
+assert.ok(tooltipStart>end&&tooltipEnd>tooltipStart);
+const tooltip=source.slice(tooltipStart,tooltipEnd);
+const app=read("app.js"),contactStart=app.indexOf("const rosterContact="),contactEnd=app.indexOf("const coordinatorId=",contactStart);
+assert.ok(contactStart>=0&&contactEnd>contactStart);
+const actualContact=app.slice(contactStart,contactEnd);
 const ui=import("data:text/javascript;base64,"+Buffer.from(read("ui.js")).toString("base64"));
 async function reader(){
- const {departmentName,identitySuffixes,line}=await ui;
+ const {departmentName,identitySuffixes,line,visibleName,memberDisambiguators,memberIdentity}=await ui;
  const helper=source.slice(source.indexOf("function departmentTitles("),source.indexOf("function copy("));
  const people=new Map([
   ["studio-a",{name:"Alex",sector:"studio"}],["studio-b",{name:"Blair",sector:"studio"}],
@@ -20,15 +26,26 @@ async function reader(){
   ["plain",{name:"Fictional H",sector:"AB"}],["filler",{name:"Fictional I",sector:"A\u115fB"}],
   ["literal-escape",{name:"Fictional J",sector:"A\\u{2800}B"}],
   ["lower",{name:"Eli",sector:"coordination"}],["engineering",{name:"Fran",sector:"engineering"}],
-  ["design",{name:"Gray",sector:"design"}],["missing",{name:"Hale"}],
+  ["design",{name:"Gray",sector:"design"}],
+  ["comma-a",{name:"Ada",sector:"Data, Research"}],["comma-b",{name:"Bert",sector:"Sales"}],
+  ["comma-c",{name:"Cleo",sector:"Data"}],["comma-d",{name:"Dora",sector:"Research, Sales"}],
+  ["same-a",{name:"Person 0",role:"Reader",sector:"A B"}],["same-b",{name:"Person 0",role:"Reader",sector:"A\u2800B"}],
+  ["same-c",{name:"Person 0",role:"Reader",sector:"Sales"}],["same-d",{name:"Person 0",role:"Reader",sector:"Sales"}],
+  ["visible-a",{name:"Same A B",role:"Writer",sector:"Data"}],["visible-b",{name:"Same A\u2800B",role:"Writer",sector:"Data"}],["missing",{name:"Hale"}],
   ["empty",{name:"Indigo",sector:""}],["null",{name:"Jordan",sector:null}]
  ]);
+ for(const [id,member] of people){member.id=id;member.role??="Reader";}
  const names={former:"Former label"};
- const projection=Function("person","contact","names","departmentName","identitySuffixes","line","item",
+ const projection=Function("person","contact","names","departmentName","identitySuffixes","line","visibleName","item",
   helper+"\n"+block+"\nconst sector={};if(location){"+tooltip+"}return {assigned,owners,total,departments,location,title:sector.title||''};");
- return item=>projection(id=>people.get(id),(member,compact)=>{
-  assert.equal(compact,true);return member.name;
- },names,departmentName,identitySuffixes,line,item);
+ const show=item=>{
+  const rosterLabels=memberDisambiguators(people.values());
+  const contact=Function("rosterLabels","memberIdentity",actualContact+"return rosterContact;")(rosterLabels,memberIdentity);
+  return projection(id=>people.get(id),(member,compact)=>{
+   assert.equal(compact,true);return contact(member,compact);
+  },names,departmentName,identitySuffixes,line,visibleName,item);
+ };
+ return Object.assign(show,{sector:(id,value)=>people.get(id).sector=value});
 }
 test("Distinct raw departments sharing a displayed alias retain their true count",async()=>{
  const show=await reader();
@@ -37,11 +54,11 @@ test("Distinct raw departments sharing a displayed alias retain their true count
   assert.deepEqual(result.assigned,assignees);assert.equal(result.total,2);
   assert.deepEqual(result.owners,assignees[0]==="studio-a"?["Alex","Casey"]:["Casey","Alex"]);
   assert.equal(result.departments,2);assert.equal(result.location,"2 departments");
-  assert.equal(result.title,assignees[0]==="studio-a"?"Coordination <studio>, Coordination":"Coordination, Coordination <studio>");
+  assert.equal(result.title,assignees[0]==="studio-a"?"Alex @ Coordination <studio>\nCasey @ Coordination":"Casey @ Coordination\nAlex @ Coordination <studio>");
  }
  const mixed=show({assignees:["studio-a","custom-a","lower","studio-b"]});
  assert.equal(mixed.departments,3);assert.equal(mixed.location,"3 departments");
- assert.equal(mixed.title,'Coordination <studio>, Coordination <"Coordination"> · Option 1, coordination <"coordination"> · Option 2');
+ assert.equal(mixed.title,'Alex @ Coordination <studio>\nCasey @ Coordination <"Coordination"> · Option 1\nEli @ coordination <"coordination"> · Option 2\nBlair @ Coordination <studio>');
 });
 test("Single labels, exact raw key casing and repeated owners keep existing semantics",async()=>{
  const show=await reader();
@@ -68,8 +85,8 @@ test("Single labels, exact raw key casing and repeated owners keep existing sema
  assert.equal(show({assignees:["unlisted"],creator:"studio-a"}).location,"");
  assert.equal(show({assignees:["unlisted"],creator:"studio-a"}).title,"");
  for(const assignees of [["studio-a"],["studio-a","studio-b"],["custom-a"],["custom-a","custom-b"]])assert.equal(show({assignees}).title,"Coordination");
- assert.equal(show({assignees:["custom-a","lower"]}).title,'Coordination <"Coordination"> · Option 1, coordination <"coordination"> · Option 2');
- assert.equal(show({assignees:["engineering","design"]}).title,"engineering, design");
+ assert.equal(show({assignees:["custom-a","lower"]}).title,'Casey @ Coordination <"Coordination"> · Option 1\nEli @ coordination <"coordination"> · Option 2');
+ assert.equal(show({assignees:["engineering","design"]}).title,"Fran @ engineering\nGray @ design");
 });
 test("A truncated owner list continues to use authoritative department_count",async()=>{
  const show=await reader();
@@ -92,25 +109,81 @@ test("A truncated owner list continues to use authoritative department_count",as
 test("Complete pairs keep a stable root identity and distinguish visible authored collisions",async()=>{
  const show=await reader(),{visibleName}=await ui;
  const keys=["studio-a","custom-a","joiner","selector","prefix","spoof","spoof-selector","space","braille","plain","filler","literal-escape","lower","engineering","design"];
- const surfaces=title=>title.split(", ").map(label=>visibleName(label).toLowerCase());
+ const surfaces=title=>title.split("\n").map(label=>visibleName(label).toLowerCase());
  for(const a of keys)for(const b of keys)if(a!==b){
   const result=show({assignees:[a,b]}),back=show({assignees:[b,a]});
   assert.equal(result.departments,2);assert.equal(result.total,2);assert.equal(result.location,"2 departments");
   const labels=surfaces(result.title);assert.equal(labels.length,2);assert.notEqual(labels[0],labels[1],JSON.stringify({a,b,result}));
-  assert.deepEqual(back.title.split(", "),result.title.split(", ").reverse(),JSON.stringify({a,b,result,back}));
-  if(a==="studio-a")assert.equal(result.title.split(", ")[0],"Coordination <studio>");
-  if(b==="studio-a")assert.equal(result.title.split(", ")[1],"Coordination <studio>");
+  assert.deepEqual(back.title.split("\n"),result.title.split("\n").reverse(),JSON.stringify({a,b,result,back}));
+  if(a==="studio-a")assert.equal(result.title.split("\n")[0],"Alex @ Coordination <studio>");
+  if(b==="studio-a")assert.equal(result.title.split("\n")[1],"Alex @ Coordination <studio>");
   const partial=show({assignees:[a,b],assignee_count:3,department_count:2});
   assert.equal(partial.title,"2 departments");
  }
  const changed=[["studio-a","custom-a"],["studio-a","prefix"],["custom-a","prefix"]].map(assignees=>surfaces(show({assignees}).title).sort().join(", "));
  assert.equal(new Set(changed).size,3);
- assert.equal(show({assignees:["studio-a","engineering"]}).title,"Coordination <studio>, engineering");
- assert.equal(show({assignees:["engineering","design"]}).title,"engineering, design");
- assert.equal(show({assignees:["space","braille"]}).title,'A B <"A B">, A\u2800B <"A\\u{2800}B">');
- assert.equal(show({assignees:["plain","filler"]}).title,'AB <"AB">, A\u115fB <"A\\u{115f}B">');
- assert.equal(show({assignees:["braille","literal-escape"]}).title,"A\u2800B, A\\u{2800}B");
- assert.equal(show({assignees:["studio-a","spoof"]}).title,"Coordination <studio>, Coordination · studio");
+ assert.equal(show({assignees:["studio-a","engineering"]}).title,"Alex @ Coordination <studio>\nFran @ engineering");
+ assert.equal(show({assignees:["engineering","design"]}).title,"Fran @ engineering\nGray @ design");
+ assert.equal(show({assignees:["space","braille"]}).title,'Fictional F @ A B\nFictional G @ A\u2800B <"A\\u{2800}B">');
+ assert.equal(show({assignees:["plain","filler"]}).title,'Fictional H @ AB\nFictional I @ A\u115fB <"A\\u{115f}B">');
+ assert.equal(show({assignees:["braille","literal-escape"]}).title,'Fictional G @ A\u2800B <"A\\u{2800}B">\nFictional J @ A\\u{2800}B');
+ assert.equal(show({assignees:["studio-a","spoof"]}).title,"Alex @ Coordination <studio>\nFictional D @ Coordination · studio");
  assert.equal(show({assignees:["studio-a"]}).title,"Coordination");
  for(const id of ["joiner","selector","prefix","spoof","spoof-selector"])assert.equal(show({assignees:[id]}).title,show({assignees:[id]}).location);
+});
+
+test("Complete owner rows preserve literal commas and visible assignment changes",async()=>{
+ const show=await reader(),{visibleName}=await ui;
+ const first=["comma-a","comma-b"],second=["comma-c","comma-d"];
+ assert.equal(show({assignees:first}).title,"Ada @ Data, Research\nBert @ Sales");
+ assert.equal(show({assignees:second}).title,"Cleo @ Data\nDora @ Research, Sales");
+ for(const ids of [first,second])assert.equal(show({assignees:ids.slice().reverse()}).title,show({assignees:ids}).title.split("\n").reverse().join("\n"));
+ const before=show({assignees:["space","comma-b"]}),after=show({assignees:["braille","comma-b"]});
+ assert.notEqual(visibleName(before.title),visibleName(after.title),"Different represented owners stay distinguishable even when departments look identical");
+ const swapped=["space","braille"],old=show({assignees:swapped});
+ show.sector("space","A\u2800B");show.sector("braille","A B");
+ const next=show({assignees:swapped});
+ assert.notEqual(visibleName(old.title),visibleName(next.title),"Retain exact R2 collision markers when the same owners switch simultaneously visible-equivalent sectors");
+ assert.equal(next.title,'Fictional F @ A\u2800B <"A\\u{2800}B">\nFictional G @ A B');
+ assert.equal(show({assignees:["comma-a","comma-b","former","comma-a"]}).title,"Ada @ Data, Research\nBert @ Sales");
+ assert.equal(show({assignees:["comma-a","former","comma-b"]}).title,"Ada @ Data, Research\nBert @ Sales");
+ assert.equal(show({assignees:["comma-a","comma-b"],assignee_count:3,department_count:2}).title,"2 departments");
+});
+
+test("Actual global roster contact keeps repeated readable names stable across owner swaps",async()=>{
+ const show=await reader(),{visibleName}=await ui;
+ const first=["same-a","same-c"],second=["same-b","same-d"];
+ const a=show({assignees:first}),b=show({assignees:second});
+ assert.deepEqual(a.owners,["Person 0 · same-a","Person 0 · same-c"]);
+ assert.deepEqual(b.owners,["Person 0 · same-b","Person 0 · same-d"]);
+ for(const ids of [first,second]){
+  const result=show({assignees:ids}),reverse=show({assignees:ids.slice().reverse()});
+  const rows=result.title.split("\n");
+  assert.deepEqual(rows.map(row=>row.split(" @ ")[0]),result.owners,"Every exact displayed owner label comes from the same roster projection already used on this card");
+  assert.deepEqual(reverse.title.split("\n"),rows.slice().reverse());
+  assert.equal(show({assignees:ids,assignee_count:3,department_count:2}).title,"2 departments");
+ }
+ assert.notEqual(visibleName(a.title),visibleName(b.title));
+ const legalA=show({assignees:["visible-a","comma-b"]}),legalB=show({assignees:["visible-b","comma-b"]});
+ assert.equal(legalA.owners[0],"Same A B · visible-a");assert.equal(legalB.owners[0],"Same A\u2800B · visible-b");
+ assert.notEqual(visibleName(legalA.title),visibleName(legalB.title));
+});
+
+test("An unchanged owner moving to a visibly normalized name has a stable exact marker",async()=>{
+ const show=await reader(),{visibleName}=await ui,assignees=["comma-a","comma-b"];
+ show.sector("comma-a","A B");
+ const a=show({assignees});assert.equal(a.title,"Ada @ A B\nBert @ Sales");
+ show.sector("comma-a","A\u2800B");
+ const b=show({assignees});assert.equal(b.title,'Ada @ A\u2800B <"A\\u{2800}B">\nBert @ Sales');
+ assert.deepEqual(a.owners,b.owners);assert.notEqual(visibleName(a.title),visibleName(b.title));
+ assert.equal(show({assignees,assignee_count:3,department_count:2}).title,"2 departments");
+ assert.equal(show({assignees:["comma-a"]}).title,"A\u2800B","Single-sector presentation remains unchanged");
+ show.sector("comma-a","AB");
+ const c=show({assignees});
+ show.sector("comma-a","A\u115fB");
+ const d=show({assignees});assert.notEqual(visibleName(c.title),visibleName(d.title));
+ show.sector("comma-a","Café");
+ assert.equal(show({assignees}).title,"Ada @ Café\nBert @ Sales");
+ show.sector("comma-a","Data, Research");
+ assert.equal(show({assignees}).title,"Ada @ Data, Research\nBert @ Sales");
 });

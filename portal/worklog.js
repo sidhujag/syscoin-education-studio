@@ -1,6 +1,6 @@
 import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
-import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
+import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton, refreshPostTime } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
 import { mediaViewer } from "./media.js";
 import { sizeChat } from "./chat-size.js";
@@ -1151,7 +1151,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     if(target===input||target===submit)revealForm();
   });
   // Keep the same reviewed revision pin with its known recipient labels.
-  let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="";
+  let group,root,page,cursor,request,reviewed,pending,readAt,progress,sending=false,notice="",displayFormat;
   // A linked reply belongs to a page in the current channel, not just to
   // its first network request. Only an explicit action renews reader intent.
   let requestedReply,restorePage,reload,restoreAnswers;
@@ -1424,12 +1424,14 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     apps()?.updateQuestion(next);
     const author=id=>Object.hasOwn(next.names||{},id)?next.names[id]:name(id);
     const shortTime=shortTimeFormatter();
-    const rows=displayPosts([next.root,...next.items]),entries=rows.map(item=>{
+    const rows=displayPosts([next.root,...next.items]),format=shortTime.key();
+    const entries=rows.map(item=>{
       const {discussion,app_card,tasks,...post}=item;
       const key=JSON.stringify([post,apps()?!!app_card:app_card?.summary,author(item.member_id),item.reply&&author(item.reply.member_id),
         !!next.root.held,!!next.group?.status?.restore_required]);
       if(previous.has(key)){
         const saved=previous.get(key);
+        if(format!==displayFormat)refreshPostTime(saved,item,next,shortTime);
         if(app_card)apps()?.updateCard(saved,app_card);
         return saved;
       }
@@ -1438,6 +1440,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(item.id===root)article.classList.add("discussion-root");
       return article;
     });
+    displayFormat=format;
     entries.splice(1,0,divider);
     for(const old of [...log.children])if(!entries.includes(old)){
       if(old.contains(document.activeElement))log.focus({preventScroll:true});

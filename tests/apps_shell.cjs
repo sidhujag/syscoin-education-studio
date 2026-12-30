@@ -6551,3 +6551,50 @@ test("Participant docked Apps close respects a newer draft focus",async t=>{
  assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Newer unsent reader draft.",1,8,"backward"]);
  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
 });
+
+// A native horizontal reader move still owns the viewport even when the
+// focused shortcut remains fully visible. Its retirement is not navigation.
+for(const [width,dir,mode] of [
+  ...[320,1320].flatMap(width=>["ltr","rtl"].map(dir=>[width,dir,"wheel"])),
+  [320,"ltr","stationary"],[1320,"rtl","refocus"],[320,"rtl","newer"],[1320,"ltr","newer"]
+])test("App pins · visible moved retirement "+width+" "+dir+" "+mode,async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ let items=Array.from({length:14},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ const directory=button(p,"Find & apps");
+ await directory.click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),previous=mast.locator('.apps-pin[data-app="pin-5"]'),outside=p.locator("#logout");
+ await previous.focus();await nextAction(p);
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),port=document.querySelector("#nav");
+   return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:port.scrollLeft,limit:port.scrollWidth-port.clientWidth};});
+ const start=await measure(pin);assert.ok(start.focus&&start.keyboard&&start.full&&start.hit&&Math.abs(start.scroll)>20,JSON.stringify(start));
+ if(mode!=="stationary"){
+   const delta=dir==="rtl"?-20:20,target=start.scroll+delta,bounds=await mast.boundingBox();
+   await p.evaluate(()=>{window.pinRetireWheel=[];window.pinRetireEnd=[];
+     const port=document.querySelector("#nav");
+     port.addEventListener("wheel",e=>pinRetireWheel.push([e.isTrusted,e.deltaX]),{once:true});
+     port.addEventListener("scrollend",e=>pinRetireEnd.push([e.isTrusted,port.scrollLeft]),{once:true});
+   });
+   await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(delta,0);
+   await p.waitForFunction(target=>Math.abs(document.querySelector("#nav").scrollLeft-target)<=1&&pinRetireEnd.some(([trust,at])=>trust&&Math.abs(at-target)<=1),target);
+   assert.deepEqual(await p.evaluate(()=>pinRetireWheel),[[true,delta]]);
+   const moved=await measure(pin);assert.ok(moved.focus&&moved.keyboard&&moved.full&&moved.hit,JSON.stringify(moved));assert.equal(moved.scroll,target);
+   if(mode==="refocus"){
+     await p.keyboard.press("Shift+Tab");assert.ok(await previous.evaluate(el=>el===document.activeElement));
+     await nextAction(p);
+   }
+ }
+ const chosen=await measure(pin);assert.ok(chosen.focus&&chosen.keyboard&&chosen.full&&chosen.hit&&chosen.limit-Math.abs(chosen.scroll)>200,JSON.stringify(chosen));
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+ const count=requests.length,response=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+ items=items.filter(x=>x.id!=="pin-6");channel.app_revision++;await p.clock.fastForward(6500);await response;
+ await pin.waitFor({state:"detached"});
+ const after=await measure(mode==="newer"?outside:directory);
+ console.log("APP_PIN_VISIBLE_RETIREMENT",JSON.stringify({width,dir,mode,start,chosen,after}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="wheel")assert.equal(after.scroll,chosen.scroll);
+ else if(mode==="stationary"||mode==="refocus")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.ok(requests.slice(count).some(r=>r.action==="catalog"));assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});

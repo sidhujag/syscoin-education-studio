@@ -3208,7 +3208,7 @@ $("meet-dismiss").onclick=()=>{
   $("meet-notice").hidden=true;chat.showDelivery();
   if(owned){
     if(owner()&&!retired)chat.focusComposer();
-    if(document.activeElement===document.body)$("close").focus({preventScroll:true});
+    if(document.activeElement===$("meet-dismiss")||document.activeElement===document.body)$("close").focus({preventScroll:true});
   }
 };
 function clearMeetActions(){

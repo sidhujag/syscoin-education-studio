@@ -14,7 +14,7 @@ from tests.native_pg_metrics import measure_reads,index_exists,trace_statements
 
 
 NOW = 1800000000
-SLOT = "sequencer"
+SLOT = "server-2222222222222222"
 IMAGE = "sha256:"+"e"*64
 HEALTH = dict(cores=4, load100=100, ram_available_mib=3000, disk_total_mib=20000, disk_free_mib=12000)
 PURPOSE = "Compare the public sample counts."

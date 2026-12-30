@@ -133,13 +133,13 @@ class Readiness(TestCase):
         self.assertNotIn("private-detail",str(sample))
         self.assertEqual(sample[0],SAMPLE)
         with store.database(self.path,write=True) as db:
-            self.assertTrue(cloud_servers._sample(db,"sequencer",1,info,NOW,sample))
-        inventory = dict(servers={"sequencer":dict(online=True,jobs=jobs,revision=1)},providers={})
+            self.assertTrue(cloud_servers._sample(db,"server-2222222222222222",1,info,NOW,sample))
+        inventory = dict(servers={"server-2222222222222222":dict(online=True,jobs=jobs,revision=1)},providers={})
         service = SimpleNamespace(swarm=SimpleNamespace(db_path=self.path))
         with patch.object(cloud_resources,"_inventory",return_value=inventory):
             page = cloud_resources._report(service,None,None)
         self.assertNotIn("private-detail",str(page))
-        server = page["servers"]["sequencer"]
+        server = page["servers"]["server-2222222222222222"]
         self.assertEqual(page["compute"]["hosts"],int(server["available"]))
         return server
 
@@ -200,9 +200,9 @@ class Readiness(TestCase):
         self.report(IMAGE)
         service=SimpleNamespace(swarm=SimpleNamespace(db_path=self.path))
         old={"label":"Previous","online":True,"revision":0}
-        with patch.object(cloud_resources,"_inventory",return_value=dict(servers={"sequencer":old},providers={})):
+        with patch.object(cloud_resources,"_inventory",return_value=dict(servers={"server-2222222222222222":old},providers={})):
             page=cloud_resources._report(service,None,None)
-        self.assertNotIn("available",page["servers"]["sequencer"])
+        self.assertNotIn("available",page["servers"]["server-2222222222222222"])
 
     def test_recovery_and_monitor_only_clear_the_reason(self):
         self.assertIn("cpu_reason",self.report(FileNotFoundError()))
@@ -228,7 +228,7 @@ class Reporter(TestCase):
         self.main = reporter.main
 
     def run_reporter(self,results,*args):
-        argv = ["reporter","--slot","sequencer",*args]
+        argv = ["reporter","--slot","server-2222222222222222",*args]
         with (patch.object(sys,"argv",argv), patch.object(subprocess,"check_output",side_effect=results) as inspect,
               redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out):
             status = self.main()
@@ -269,4 +269,4 @@ class Reporter(TestCase):
                 self.assertEqual(offers,[True,False,False,True])
                 self.assertEqual(error.count("Docker CLI not found"),1)
                 self.assertEqual(self.run_job.call_count,int(checked==IMAGE))
-                self.assertEqual(receipts,[dict(slot="sequencer",job=1,output=output,image=IMAGE)])
+                self.assertEqual(receipts,[dict(slot="server-2222222222222222",job=1,output=output,image=IMAGE)])

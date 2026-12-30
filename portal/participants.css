@@ -271,6 +271,10 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-notice:has(+ .ph-feed:empty){
   max-height:none;padding:4px 8px;line-height:1.2;margin-bottom:2px;
 }
+/* Recovery remains a readable action beside a populated feed at any
+   pointer size. Scroll the chat rather than cap the notice below a line. */
+#participant-home .ph-chat:has(>.ph-notice>button){overflow:auto}
+#participant-home .ph-chat>.ph-notice:has(>button){flex:none;max-height:none}
 #participant-home .ph-inline{padding:4px 6px;color:var(--mint);text-decoration:underline;text-underline-offset:3px}
 /* Let a long audience scroll separately from the decision. */
 #participant-home .ph-compose .ph-notice{
@@ -368,9 +372,8 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   /* Oversized channel details can scroll before they push the composer out. */
   #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}
   /* Keep the message and its recovery action together, even with a draft open. */
-  #participant-home .ph-chat:has(>.ph-notice>button){overflow:auto}
   #participant-home .ph-chat>.ph-notice:has(>button){
-    display:flex;align-items:center;gap:8px;flex:none;max-height:none;padding-block:4px;line-height:1.2;
+    display:flex;align-items:center;gap:8px;padding-block:4px;line-height:1.2;
   }
   #participant-home .ph-chat>.ph-notice>button{
     flex:none;min-width:44px;min-height:44px;max-width:50%;scroll-margin-block:1lh;

@@ -949,7 +949,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False, source_only=False,
-          verify_source=None, mail_turn=None, peer_reply=False, literal_text=False):
+          verify_source=None, mail_turn=None, peer_reply=False):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
@@ -981,8 +981,6 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
     request = [prompt, options, kind, check_id, output_limit]
-    if literal_text:
-        request.append("literal_text")
     if dialogue:
         if not goal or context != "private" or personal or plan_digest or check_id or tools or delegate:
             raise ValueError("Choose a private reply.")
@@ -1312,10 +1310,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if (not isinstance(answer, str) or (not answer.strip() and not native_mode) or _unsafe(answer) or any(k in answer for k in keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
-        # A literal result is data. Retain it once in the same paid receipt
-        # so retries score the same value without copying it into a proposal.
-        text = answer if literal_text else answer.strip()
-        state, reason = "completed", ""
+        # Blank narration carries no words. Preserve actual authored text
+        # exactly, including whitespace needed to score a literal result.
+        state, reason, text = "completed", "", answer if answer.strip() else ""
     except model.StepError as exc:
         counts = exc.usage
         if accounts and exc.wait:

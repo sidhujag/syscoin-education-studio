@@ -468,7 +468,7 @@ class Study:
         prompt = self.spec["objective"]+"\n"+self.spec["cases"][index]["input"]
         with agent_store.database(self.agent.path,detached=True) as store:
             receipt = agent_inference.infer(store,self.agent.actor,prompt,objective=self.goal,
-                request_id=request,now=self.now,allow_external=False,before_send=self.current,literal_text=True)
+                request_id=request,now=self.now,allow_external=False,before_send=self.current)
         if receipt["state"]=="unknown":
             return "unknown"
         if receipt["state"]!="completed":

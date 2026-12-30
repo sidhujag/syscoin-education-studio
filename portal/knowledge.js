@@ -892,6 +892,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(!filterFocus||current?.layout===filterFocus.layout)filterFocus=current;
   },{passive:true});
   function editSearch(event){
+    // A resize can clip an already focused field. Follow an actual edit,
+    // leaving a parked reader alone during resize or a delayed response.
+    if(event?.isTrusted)revealSearch();
     reset();
     if(composing||event?.isComposing)return;
     const problem=searchProblem();

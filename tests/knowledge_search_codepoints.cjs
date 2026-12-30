@@ -20,6 +20,36 @@ async function setup(t,width){
   reader.find();
  },{x,y});await p.locator('#knowledge-list .kb-card').first().waitFor();return p;
 }
+for(const [width,height,scale] of [[568,118,3],[320,180,2]])for(const dir of ['ltr','rtl'])
+test('Knowledge edit after resize keeps the focused search visible '+width+' '+dir,async t=>{
+ const p=await setup(t,width),field=p.locator('#knowledge-search');
+ await field.focus();
+ await p.evaluate(({dir,scale})=>{
+  document.documentElement.dir=dir;
+  const box=document.querySelector('#knowledge'),nodes=[box,...box.querySelectorAll('*')].filter(e=>e instanceof HTMLElement);
+  const sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  nodes.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+'px');
+ },{dir,scale});
+ await p.setViewportSize({width,height});
+ const visible=()=>field.evaluate(async e=>{
+  const {elementPlacement}=await import('/ui.js'),r=e.getBoundingClientRect();
+  return e===document.activeElement&&elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ });
+ // No refocus or locator action that scrolls the field on the user's behalf.
+ const count=await p.evaluate(()=>calls.length);
+ await p.keyboard.insertText('a'.repeat(241));
+ assert.equal(await field.getAttribute('aria-invalid'),'true');
+ assert.ok(await visible());
+ assert.equal(await p.evaluate(()=>calls.length),count);
+ await field.evaluate(e=>e.setSelectionRange(0,e.value.length));
+ await p.keyboard.insertText(x);
+ await p.waitForFunction(q=>calls.at(-1)?.search===q,x);
+ await p.locator('#knowledge-list .kb-card').first().waitFor();
+ assert.ok(await visible());
+ assert.equal(await field.inputValue(),x);
+ assert.equal(await field.getAttribute('aria-invalid'),null);
+ assert.deepEqual(await p.evaluate(()=>writes),[]);
+});
 for(const width of [320,1180])test('Knowledge native Unicode exact title search '+width,async t=>{
  const p=await setup(t,width),field=p.locator('#knowledge-search');await field.focus();await p.keyboard.insertText(x);
  const actual=await field.inputValue();await p.waitForFunction(()=>calls.some(q=>q.search));await p.locator('#knowledge-list .kb-card').first().waitFor();

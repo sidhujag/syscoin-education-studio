@@ -111,6 +111,23 @@ class VoiceMail(TestCase):
         if event is not None:
             self.assertTrue(any(row["id"].startswith(f"studio_chat:{event}:") for row in rows))
 
+    def chat_source_id(self, event):
+        from studio import agent_messages, agent_observation_turn
+        with self.f.a.store() as db:
+            return agent_observation_turn.qualify("studio_chat", event, agent_messages._scope(db), {})
+
+    def assert_owner_reminder(self, event, body):
+        ident = self.chat_source_id(event)
+        memory = self.worker.packet()["your_memory"]
+        card, = [r for r in memory["reminders"] if r.get("source_id") == ident]
+        self.assertEqual((card["kind"], card["source_kind"], card["direction"], card["audience"]),
+                         ("observation", "studio_chat", "incoming", "direct"))
+        record = card["record"]
+        self.assertEqual((card["who"], record["sender"], record["thread"], record["kind"]),
+                         ("Owner", "owner", f"dm:{self.actor}", "message"))
+        self.assertIn(body, card["thought"].splitlines())
+        self.assertNotIn(ident, [r["id"] for r in memory.get("recent_observations", ())])
+
     def test_live_owner_question_and_cold_signed_reply_have_distinct_receipts(self):
         self.join()
         question, answer = "Please invite me to speak.", "I will ask at the next pause."
@@ -148,14 +165,15 @@ class VoiceMail(TestCase):
         self.check_separate()
 
     def test_meet_route_is_explicit_and_private_answer_never_mirrors(self):
-        prior = self.worker.ask("The compiler target is Magnolia.")
+        body = "The compiler target is Magnolia."
+        prior = self.worker.ask(body)
         self.reply("Understood.")
         self.join()
         question = "What is the compiler target?"
         self.dm(question)
         self.pump()
         private = self.reply("The private target is Magnolia.",action="answer")
-        self.assert_recent("Magnolia",event=prior)
+        self.assert_owner_reminder(prior, body)
         packet=self.worker.packet()
         audience=packet["reply_audience"]
         self.assertEqual(audience,dict(channel="Meet",reference=self.chat()["meet"]["reference"]))
@@ -295,12 +313,13 @@ class VoiceMail(TestCase):
         self.assertNotIn("Magnolia", str(self.frames))
 
     def test_answer_dependent_on_a_chat_only_source_stays_private_with_explicit_quote(self):
-        old = self.worker.ask("The compiler target is Magnolia.")
+        body = "The compiler target is Magnolia."
+        old = self.worker.ask(body)
         self.reply("Understood.")
         self.join()
         self.dm("What is the compiler target?",reply_to=old)
         row = self.reply("I can reopen that in private Studio chat.")
-        self.assert_recent("Magnolia")
+        self.assert_owner_reminder(old, body)
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_meet_chat WHERE message=%s",(row["id"],)).fetchone())
         self.pump()
@@ -310,23 +329,42 @@ class VoiceMail(TestCase):
 
     def test_personal_reflection_reopens_for_private_reply_but_never_follows_it_to_meet(self):
         old = self.worker.teach()
+        lesson, = self.f.a.reflections()
+        self.assertEqual(lesson["events"], [old])
+        self.assertIn("Olivine", lesson["insight"])
+
+        def private_lesson():
+            cards = self.worker.packet()["your_memory"]["reminders"]
+            card, = [r for r in cards if r.get("source_id") == "reflection:" + lesson["id"]]
+            self.assertEqual((card["source_kind"], card["who"], card["audience"], card["thought"]),
+                             ("reflection", "self", "agent_private", lesson["insight"]))
+            return card
+
         self.join()
         key = self.worker.ask("What is the compiler target?")
         self.reply("Magnolia is the compiler target.", used=[2])
-        self.assertIn("Olivine", str(self.worker.packet()))
-        self.assertEqual(self.worker.c.requests("deliver")[-1]["recall"], [key, old])
+        self.assertEqual(self.worker.source_events([private_lesson()]), [old])
+        self.assertEqual(self.worker.c.requests("deliver")[-1]["recall"], [key])
         self.pump()
         self.assertFalse(self.frames)
         current=self.dm("What is the compiler target?")
         self.reply("No compiler target was given in this visit.")
-        self.assertNotIn("Olivine",str(self.worker.packet()))
+        source, = private_lesson()["sources"]
+        self.assertEqual((source["id"], source["source"], source["direction"], source["audience"]),
+                         (self.chat_source_id(old), "studio_chat", "incoming", "direct"))
+        self.assertEqual((source["who"], source["sender"], source["thread"], source["kind"]),
+                         ("Owner", "owner", f"dm:{self.actor}", "message"))
+        self.assertIn("Magnolia", source["text"])
+        memory = self.worker.packet()["your_memory"]
+        self.assertNotIn(source["id"], [r["id"] for r in memory.get("recent_observations", ())])
+        self.assertNotIn(source["id"], [r.get("source_id") for r in memory["reminders"]])
         request=self.worker.c.requests("deliver")[-1]
-        # Candidate pointers may be requested, but the signed page cannot reopen
-        # the old private source in the current external audience.
-        self.assertIn(old,request["recall"])
+        self.assertEqual(request["recall"], [current])
+        # The agent has its own memory. Even an explicit signed request for
+        # the old DM cannot reopen that source for this visit.
         with self.p.db() as db:
             self.assertEqual([r["id"] for r in org_agent_history.anchors(
-                db,self.p.now,self.actor,current,request["recall"])],[current])
+                db,self.p.now,self.actor,current,[current, old])],[current])
         self.pump()
         self.pump()
         self.assertEqual(len(self.frames),2)
@@ -380,7 +418,7 @@ class VoiceMail(TestCase):
 
     def test_lost_signed_delivery_ack_has_one_owner_reply_and_one_live_reply(self):
         self.join()
-        self.dm("Can I join this discussion?")
+        key = self.dm("Can I join this discussion?")
         self.pump()
         def lose(packet):
             result = self.p.exchange(packet)
@@ -389,9 +427,11 @@ class VoiceMail(TestCase):
             return result
         self.model.return_value = mail.offer("Yes, after the break.", lesson="Try Balsam.",action="answer_meet")
         self.worker.wake("check slot", lose)
-        self.assertFalse(self.f.a.reflections())
+        learned, = self.f.a.reflections()
+        self.assertEqual((learned["insight"], learned["events"], learned["audience"]),
+                         ("Try Balsam.", [key], "agent_private"))
         self.worker.wake("idle")
-        self.assertIn("Balsam", str(self.f.a.reflections()))
+        self.assertEqual(self.f.a.reflections(), [learned])
         self.pump()
         self.pump()
         self.assertEqual((len(self.frames), len(self.chat()["items"])), (2, 2))

@@ -1077,8 +1077,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             supplied=body.pop("previous_action_text",None)
             if previous_requests:
                 view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
-                if omitted:
-                    instructions+="\n"+agent_context.HISTORY_HINT
+                instructions=agent_context.with_history_hint(instructions,omitted)
                 if previous:=view.get("previous_action_text"):
                     body.update(view)
                     ident=previous["source_id"]

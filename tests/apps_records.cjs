@@ -105,6 +105,8 @@ test("Nested records and raw data stay inert, even in the sharing preview",async
 test("Large replies have a bounded preview and retain the complete data",async t=>{
   const data={points:Array.from({length:400},(_,i)=>[i,false])};
   const p=await mount(t,390,{summary:"Samples",data});
+  assert.deepEqual(await p.locator(".ap-result>.ap-values>dt").allTextContents(),["Points"]);
+  assert.deepEqual(await p.locator(".ap-result>.ap-values>dd").allTextContents(),["See JSON for details"]);
   assert.ok(await p.locator(".ap-result *").count()<50);
   await p.locator(".ap-json summary").click();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);

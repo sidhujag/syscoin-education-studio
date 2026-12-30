@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -1832,13 +1832,17 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       if(!links.size&&!row.tasks?.length)continue;
       const active=document.activeElement;
       let next=null;
-      for(const ref of (row.tasks||[]).slice().reverse()){
+      const refs=(row.tasks||[]).map(ref=>({...ref,id:ref.key}));
+      const marks=identitySuffixes(refs,ref=>ref.title,ref=>ref.key);
+      for(const ref of refs.reverse()){
         const key=row.id+":"+ref.key;
-        const chip=links.get(key)||button(ref.title,()=>postTask(chip,ref.key),"linked-task");
+        const mark=marks.get(ref.key),label=line(authoredDisplayName(ref.title),mark);
+        const chip=links.get(key)||button(label,()=>postTask(chip,ref.key),"linked-task");
         links.delete(key);
         chip.dataset.workTrigger=key;
-        if(chip.textContent!==ref.title)chip.textContent=ref.title;
-        chip.title="Open task · "+ref.title;
+        if(chip.textContent!==label)chip.textContent=label;
+        chip.classList.toggle("linked-task-identity",!!mark);
+        chip.title="Open task · "+label;
         if(!chip.parentNode||chip.nextSibling!==next)article.insertBefore(chip,next);
         next=chip;
       }

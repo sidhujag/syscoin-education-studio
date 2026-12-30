@@ -1,5 +1,5 @@
 """Read and settle exact historical voice-referral receipts, never create new ones."""
-from . import org_lineage, org_peer_access, org_store as store
+from . import org_peer_access, org_store as store
 
 
 SUBJECT = "Voice follow-up"
@@ -50,5 +50,4 @@ def hidden(db, now, ids):
         SELECT s.id,f.note,n.withdrawn_at,n.superseded_by FROM sources s
         JOIN org_voice_followups f ON f.message=s.message JOIN org_notes n ON n.id=f.note""",
         (list(ids),)))
-    held = org_lineage.Inputs().filter(db, now, "note", [r[1] for r in refs]) if refs else set()
-    return {key for key, note, removed, changed in refs if note in held or removed is not None or changed is not None}
+    return {key for key, note, removed, changed in refs if removed is not None or changed is not None}

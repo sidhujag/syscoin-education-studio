@@ -805,6 +805,44 @@ class Reflections(TestCase):
         self.assertFalse(self.worker.reflections())
         self.assertEqual(Agent(self.worker.path).run(goal=first)["text"],ANSWER)
 
+    def test_withdrawn_result_hides_direct_and_evicted_learned_descendants(self):
+        from studio.agent_connector import Binding
+        for evicted in (False, True):
+            with self.subTest(evicted=evicted):
+                self.at(0)
+                worker=self.slot(f"Withdrawal {evicted}")
+                independent=self.turn("Oriole maintenance",lesson("Oriole maintenance","Refresh the independent plan.",importance="high"),person=worker)
+                topic="Rare Juniper calibration provenance"
+                marker="Fictional Cedar-771081"
+                seed=self.turn(topic,lesson(topic,"Original "+marker,importance="low"),person=worker)
+                parent=next(r for r in worker.reflections() if seed in r["work"] and r["insight"].startswith("Original"))
+                child=self.turn(topic,lesson(topic,"Derived "+marker,importance="high"),person=worker)
+                derived=next(r for r in worker.reflections() if r["insight"].startswith("Derived"))
+                if evicted:
+                    self.at(30*agent_memory.DAY)
+                    with worker.store(write=True) as db:
+                        agent_memory.compact(db,NOW+30*agent_memory.DAY)
+                        self.assertIsNone(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(parent["id"],)).fetchone())
+                with worker.store() as db:
+                    self.assertTrue(agent_memory.open_reflection(db,"reflection:"+derived["id"]))
+                self.assertIn(derived["id"],{r["id"] for r in worker.reflections()})
+                worker._binding=Binding("fictional-offline-workspace",worker.actor,worker.identity,1)
+                operation=worker.share("result",seed)
+                cold=Agent(worker.path)
+                with cold.store() as db:
+                    self.assertEqual(db.execute("SELECT state FROM selected WHERE operation=?",(operation,)).fetchone()[0],"queued")
+                self.assertFalse(cold.withdraw(operation))  # Explicit durable cancellation, no transport.
+                with cold.store() as db:
+                    self.assertEqual(db.execute("SELECT state FROM selected WHERE operation=?",(operation,)).fetchone()[0],"withdrawing")
+                    self.assertIsNone(agent_memory.open_reflection(db,"reflection:"+derived["id"]))
+                    self.assertIsNotNone(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone())
+                rows=cold.reflections()
+                self.assertNotIn(derived["id"],{r["id"] for r in rows})
+                self.assertTrue(any(independent in r["work"] for r in rows))
+                self.assertEqual(cold.run(goal=child)["text"],ANSWER)  # Named local audit stays immutable.
+                self.turn(topic,person=worker)
+                self.assertNotIn(marker,json.dumps(self.projection))
+
     def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
         self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))
         for i in range(128):

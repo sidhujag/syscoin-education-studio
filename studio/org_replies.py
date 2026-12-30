@@ -278,8 +278,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
             return []
     for member in assigned:
         _save(db,event,member,group["id"],question)
-        from . import org_lineage
-        org_lineage.remember_wake(db,member,now)
         db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s",(now,member))
     return assigned
 
@@ -439,9 +437,8 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
     held=org_chat._held(db,now,ids)
     from . import org_chat_sources
     amended=org_chat_sources.replaced(db,ids)
-    from . import org_lineage, org_people_chat
-    hidden=org_lineage.Inputs().filter(db,now,"note",[r["voice"] for r in rows if r["voice"]])
-    rows=[r for r in rows if r["voice"] not in hidden and not held.intersection(directions[r["event"]] | {r["answer"]})
+    from . import org_people_chat
+    rows=[r for r in rows if not held.intersection(directions[r["event"]] | {r["answer"]})
           and not amended.intersection(directions[r["event"]])]
     current=org_people_chat.current_many(db,{(r["event"],r["sender"]) for r in rows
                                               if r["sender"].startswith("human-")})

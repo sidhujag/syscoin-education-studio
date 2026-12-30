@@ -124,7 +124,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
  #work-tools>details[data-work-tool]:not([open]){padding-block:0}
@@ -1305,16 +1305,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}
 .review-body>p,.review-body>small{display:block;margin:8px 0}
-#research-scopes .initiative p{margin:0}
-#research-scopes .initiative button{min-height:44px}
-.research-rule{display:grid;gap:8px;border-block:1px solid var(--hair);padding-block:14px}
-.research-options{display:grid;gap:10px}
-.research-options>div{display:grid;align-content:end;gap:5px}
-@media(min-width:520px){
-  .research-options.measured{grid-template-columns:1.2fr 1fr}
-}
-.research-editor .research-evidence,#research-scopes .research-evidence,.initiative .research-evidence{color:var(--fg)}
-.research-hold{color:#ffccac}
 /* Keep at most two compact fields per row; enlarged numeric limits need
    room for their whole value rather than an invisible decimal suffix. */
 .learn-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.5em,calc((100% - 12px)/2))),1fr));gap:12px}

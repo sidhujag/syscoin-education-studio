@@ -1586,7 +1586,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
 }
 
 function standingReport(data,name,assigned,openTask){
-  const box=document.createDocumentFragment(),{work,assessment,reputation,advances,reassessment}=data;
+  const box=document.createDocumentFragment(),{work,reputation}=data;
   const line=(...items)=>{
     const row=node("div"),detail=node("small");
     detail.append(...items);row.append(detail);box.append(row);
@@ -1611,12 +1611,6 @@ function standingReport(data,name,assigned,openTask){
       if(work.contested)line(work.contested+" contested");
     }
   }
-  if(assessment){
-    const decision={advance:"Advancement",continue:"Continue",support:"Support",escalate:"Escalated",waiting:"Waiting"};
-    line("Last manager review · "+decision[assessment.outcome]+" · "+memberDisplayName(name(assessment.manager))+" · ",time(assessment.at,data.as_of));
-  }
-  if(advances)line(count(advances,"verified advancement"));
-  if(reassessment)line(reassessment+" awaiting reassessment");
   if(reputation)line(count(reputation,"guide adopter"));
   if(!box.childElementCount)line("No current reviews or verified reuse.");
   return box;

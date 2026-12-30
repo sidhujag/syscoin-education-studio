@@ -24,8 +24,7 @@ def _current(db,swarm,row,plan,now,response=None):
         # reservation is not a signed independent service authorization.
         return False
     if (authority.shutdown(swarm) or not org_grants.current(db,now,row["claim"])
-            or not requests.question_current(db,row["actor"],now,row["question"])
-            or not requests.source_current(db,row["id"])):
+            or not requests.question_current(db,row["actor"],now,row["question"])):
         return False
     who=store.member(db,row["actor"],active=False)
     if not who["active"] or org_readers.reading(who) or requests.role(who)!=row["role"]:

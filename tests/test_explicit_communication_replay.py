@@ -265,16 +265,19 @@ class Communication:
         later=f.ada.chat.post(f.ada.chat.get(room),"Review the token.",operation="after-return")["event_id"]
         self.assertIn(later,[x["id"] for x in self.replay(f.bob)])
 
-    def test_proven_authorship_never_reopens_held_simulated_private_or_inferred_sources(self):
+    def test_proven_authorship_never_reopens_removed_simulated_private_or_inferred_sources(self):
         f=self.f
         room=f.create();f.join(room,f.ada,f.bob)
         def post(operation):
             return f.ada.chat.post(f.ada.chat.get(room),"Review the token.",operation=operation)["event_id"]
-        held=post("held");simulated=post("simulated");inferred=post("inferred");preview=post("preview")
+        removed_room=f.ada.chat.create("Prior shared room",operation="removed-room")["group_id"]
+        f.join(removed_room,f.ada,f.bob,"removed-join")
+        removed=f.ada.chat.post(f.ada.chat.get(removed_room),"Review the token.",operation="removed-post")["event_id"]
+        f.ada.chat.remove(f.ada.chat.get(removed_room),f.ids["Bob"],operation="removed-stay")
+        simulated=post("simulated");inferred=post("inferred");preview=post("preview")
         attached=self.owner("message","media",member_id=f.ids["Bob"],body="Review the token.")["event_id"]
         isolated=self.owner("message","isolate",member_id=f.ids["Bob"],body="Review the token.")["event_id"]
         with f.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,f.team.now+300))
             db.execute("INSERT INTO org_simulated_events VALUES(%s)",(simulated,))
             db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(inferred,))
             org_channel_media.share(db,preview)
@@ -282,7 +285,7 @@ class Communication:
             org_personal.isolate(db,isolated,{})
             unproven=store.event(db,f.team.now,"owner","message","Historical report","Review the token.",
                                 peer=f.ids["Bob"])
-        self.assertFalse({held,simulated,inferred,preview,attached,isolated,unproven}.intersection(
+        self.assertFalse({removed,simulated,inferred,preview,attached,isolated,unproven}.intersection(
                          x["id"] for x in self.replay(f.bob)))
         # Actual input validation, not a guessed confidentiality word.
         self.assertRaises(ValueError,f.ada.chat.post,f.ada.chat.get(room),

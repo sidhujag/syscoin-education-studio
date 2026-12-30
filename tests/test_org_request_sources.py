@@ -1,9 +1,6 @@
-"""Current signed service receipts respect withdrawn prior evidence references."""
-from tests import historical_session_fixture as historical_sessions
+"""Current signed service receipts are independent of unrelated note revisions."""
 from unittest import TestCase
-from unittest.mock import patch
-
-from studio import cloud_services, org_knowledge, org_reference_sources, org_requests, org_sessions, org_store as store
+from studio import org_knowledge, org_store as store
 from tests import test_peer_services as signed
 
 
@@ -14,19 +11,12 @@ class ServiceSources(TestCase):
         t.setUp()
         t.prepare()
         self.item=t.call(t.request)
-        # Synthetic prior completed evidence only. Never construct a
-        # hosted dispatch opportunity or infer a dependency from a prompt.
+        # An ordinary note is not the signed service request's authority.
         with t.w.db(write=True) as db:
             now=t.w.now-2
-            self.job,self.source=historical_sessions.seed_completed(db,now,t.actor,
-                "Red v12 returned a block hash.",title="Compatibility finding")
-            historical_sessions.reference_proofs(db)
-
-
-    def bind(self):
-        with self.t.w.db(write=True) as db:
-            org_reference_sources.bind(db,"service",self.item["id"],1,[("arg0",self.job,self.source)])
-            self.assertTrue(org_requests.source_current(db,self.item["id"]))
+            self.source=org_knowledge.remember(db,sector=store.member(db,t.actor)["sector"],
+                kind="note",title="Compatibility finding",body="Red v12 returned a block hash.",
+                source="Checked example",now=now,shared=True)
 
     def correct(self):
         t=self.t
@@ -43,51 +33,11 @@ class ServiceSources(TestCase):
         self.assertEqual(result["state"],state)
         return result
 
-    def test_correction_after_enqueue_holds_exact_linked_request(self):
-        self.bind()
-        self.correct()
-        self.assertEqual(self.run_once("held",0)["spent_micros"],0)
-
-    def test_correction_during_dispatch_keeps_receipt_but_withholds_response(self):
-        self.bind()
-        def transport(*a,**k):
-            self.correct()
-            return 200,b'{"state":"worker-only","cost":25}'
-        self.t.transport.side_effect=transport
-        result=self.run_once("withheld",1)
-        self.assertEqual(result["spent_micros"],25)
-        self.assertNotIn("response",result)
-
-    def test_correction_at_final_authorization_releases_unspent_claim(self):
-        self.bind()
-        original=cloud_services.dispatcher
-        def dispatcher(*a,**k):
-            send,verify=original(*a,**k)
-            def pending(plan,*,authorized):
-                self.assertTrue(authorized())
-                self.correct()
-                self.assertFalse(authorized())
-                return send(plan,authorized=authorized)
-            return pending,verify
-        with patch.object(cloud_services,"dispatcher",side_effect=dispatcher):
-            self.assertEqual(self.run_once("held",0)["spent_micros"],0)
-
-    def test_explicitly_unrelated_request_still_runs(self):
+    def test_explicitly_unrelated_note_revision_does_not_change_request(self):
         self.correct()
         self.assertEqual(self.run_once("succeeded",1)["response"],{"state":"worker-only"})
 
-    def test_receipt_after_later_correction_retains_cost_without_response(self):
-        self.bind()
-        self.assertIn("response",self.run_once("succeeded",1))
-        self.correct()
-        result=self.t.call(self.t.lookup)
-        self.assertEqual(result["spent_micros"],25)
-        self.assertNotIn("response",result)
-        self.assertFalse(self.t.tick())
-        self.t.transport.assert_called_once()
-
-    def test_unknown_request_is_not_replayed_after_source_correction(self):
-        self.bind()
+    def test_unknown_request_is_not_replayed_after_unrelated_note_revision(self):
         def lost(*a,**k):
             self.correct()
             raise TimeoutError()

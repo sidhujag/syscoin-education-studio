@@ -1,4 +1,4 @@
-"""A fixed, public CPU comparison. Only the existing numeric worker runs this program."""
+"""A standalone deterministic CPU lookup comparison."""
 from statistics import median
 
 

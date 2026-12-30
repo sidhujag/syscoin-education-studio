@@ -2,7 +2,7 @@
 import re
 
 from .client_dialogue import JUDGMENT
-from . import org_inboxes, org_lineage, org_projects, org_readers, org_roster, org_store as store
+from . import org_inboxes, org_projects, org_readers, org_roster, org_store as store
 
 
 GUIDANCE = """
@@ -147,11 +147,10 @@ def work(db,who,now,query="",*,recent=False):
     refs=org_delivery.REFERENCE.findall(query)
     def keys(kind):
         return [int(key) for name,key in refs if name.casefold()==kind][:4]
-    inputs=org_lineage.Inputs()
     result={}
     wanted=keys("project")
     if recent or wanted:
-        projects=inputs.projects(db,now,org_projects.context(db,who,wanted))
+        projects=org_projects.context(db,who,wanted)
         result["assigned_projects"]=[dict(id=p["id"],title=p["title"],status=p["status"],
             responsibility="lead" if actor==p["lead_id"] else "manager")
             for p in projects if actor in (p["lead_id"],p["manager_id"])
@@ -163,22 +162,17 @@ def work(db,who,now,query="",*,recent=False):
         requested=[r[0] for r in db.execute("SELECT id FROM org_work WHERE member_id=%s ORDER BY id DESC LIMIT 3",
                                              (actor,))]
     if requested:
-        hidden=inputs.filter(db,now,"work",requested)
         result["my_work"]=[dict(r) for r in db.execute("""SELECT id,title,kind,version FROM org_work
             WHERE member_id=%s AND id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
-            (actor,store.compact(requested))) if r["id"] not in hidden]
+            (actor,store.compact(requested)))]
     return result
 
 
 def private(db, who, now, query=""):
     """First-party facts for the member and the owner. Never included in Meet or a shared task."""
     actor=who["id"]
-    from . import org_sessions
-    inputs=org_lineage.Inputs()
     waiting=list(db.execute("""SELECT id,title FROM org_events WHERE peer_id=%s AND unread=1
         AND kind IN ('handoff','coach') ORDER BY id LIMIT 5""",(actor,)))
-    held=inputs.filter(db,now,"event",[r["id"] for r in waiting])
-    pending=[r["title"] for r in waiting if r["id"] not in held and org_readers.visible(who,r["title"])]
+    pending=[r["title"] for r in waiting if org_readers.visible(who,r["title"])]
     return dict(email=email(db,actor),org_chart=chart(db,query),pending_handoffs=pending,
-                recent_tasks=org_sessions.for_call(db,who,now),
                 team_enabled=bool(store.settings(db)["enabled"]),**work(db,who,now,query,recent=True))

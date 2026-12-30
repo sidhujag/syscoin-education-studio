@@ -438,6 +438,12 @@ class IterativeMemory(TestCase):
         self.assertEqual(stored,[(0,4)]*7)
 
     def test_original_selected_and_passive_reflections_survive_response_window_hops(self):
+        self._response_window_withdrawal(withdraw=False)
+
+    def test_withdrawn_result_retires_selected_and_passive_response_hops(self):
+        self._response_window_withdrawal(withdraw=True)
+
+    def _response_window_withdrawal(self, *, withdraw):
         from dataclasses import replace
         from studio import agent_reflection
         self.f.grant(loops.A,calls=80)
@@ -445,6 +451,16 @@ class IterativeMemory(TestCase):
             with self.subTest(passive=passive):
                 topic=f"Rare Juniper original {'passive' if passive else 'selected'} source"
                 marker=f"{topic}: fictional Quartz note 771025."
+                independent=None
+                if withdraw:
+                    before=self.a.goal("Independent blank worksheet",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+                    self.provider.side_effect=None
+                    self.provider.return_value=self.choice("clarify","Independent fictional work Sparrow-3815.")
+                    self.assertEqual(self.a.run(goal=before)["state"],"help")
+                    independent=f"work:{before}:0"
+                    with self.a.store() as db:
+                        independent_pin=agent_recall.work_pin(db,independent,self.a,authored=True)
+                        self.assertTrue(independent_pin)
                 seed=self.a.goal(topic,loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
                 self.provider.side_effect=None
                 self.provider.return_value=self.choice("answer","Independent earlier answer.",memories.lesson(topic,marker))
@@ -512,10 +528,47 @@ class IterativeMemory(TestCase):
                     self.assertEqual(self.a.run(goal=later,steps=1)["state"],"ready")
                     self.assertEqual(self.a.run(goal=later,steps=1)["state"],"completed")
                 derived,=[r for r in self.a.reflections() if r["insight"]=="Derived lesson."]
-                self.assertEqual(self.a.forget_reflection(parent["id"]),2)
+                selector=dict(query="",cursor="",open=[previous])
+                with self.a.store() as db:
+                    page,pin=agent_recall.capture_page(db,self.a,selector)
+                    self.assertIn(marker,str(page))
+                if withdraw:
+                    from studio.agent_connector import Binding
+                    from unittest.mock import Mock
+                    self.a._binding=Binding("fictional-offline-workspace",self.a.actor,self.a.identity,1)
+                    operation=self.a.share("result",seed)
+                    cold=Agent(self.f.path)
+                    cold._binding=self.a._binding
+                    studio=Mock()
+                    with patch.object(agent_memory,"withdraw_result",wraps=agent_memory.withdraw_result) as retirement:
+                        if passive:
+                            # Studio has already recorded the exact cancellation;
+                            # the local sync acknowledges it once, without a send.
+                            cold._studio=studio
+                            studio.withdrawn.return_value=True
+                        else:
+                            self.assertFalse(cold.withdraw(operation))
+                            cold._studio=studio
+                            studio.withdraw.return_value=True
+                        self.assertEqual(cold.sync(only=operation),[dict(operation=operation,state="withdrawn")])
+                        self.assertEqual(cold.sync(only=operation),[])
+                        self.assertEqual(retirement.call_count,1)
+                        self.assertTrue(cold.withdraw(operation))
+                        self.assertEqual(retirement.call_count,1)
+                    studio.send.assert_not_called()
+                    self.assertEqual(studio.withdrawn.call_count,int(passive))
+                    self.assertEqual(studio.withdraw.call_count,int(not passive))
+                    self.assertNotIn(derived["id"],{r["id"] for r in self.a.reflections()})
+                else:
+                    self.assertEqual(self.a.forget_reflection(parent["id"]),2)
                 with self.a.store() as db:
                     self.assertTrue(all(agent_recall.work_pin(db,k,self.a,authored=True) is None for k in ids))
-                    self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone())
+                    self.assertEqual(bool(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone()),withdraw)
+                    self.assertIsNone(agent_recall.exact_record(db,previous,self.a))
+                    with self.assertRaisesRegex(ValueError,"selected local memory changed"):
+                        agent_recall.restore_page(db,self.a,selector,pin)
+                    if independent:
+                        self.assertEqual(agent_recall.work_pin(db,independent,self.a,authored=True),independent_pin)
                 self.assertNotIn(marker,str(self.a.history(topic)))
                 self.assertEqual(Agent(self.f.path).run(goal=later)["text"],"Derived answer.")
 

@@ -91,7 +91,7 @@ def adjustment(db, study):
     for charge,old,split in db.execute("""SELECT e.charge_ref,e.cost_micros,count(e.allocation_micros)
             FROM org_study_expenses e JOIN org_cost_usage u ON u.usage_ref='study:'||e.study::text
                 AND u.state='native' AND u.charge_ref=u.usage_ref WHERE e.study=%s
-            AND (e.charge_ref LIKE 'session:%%' OR e.charge_ref LIKE 'operation:%%')
+            AND e.charge_ref LIKE 'operation:%%'
             GROUP BY e.charge_ref,e.cost_micros""",(study,)):
         live=org_cost_sources.cumulative(db,charge)
         if live is None:

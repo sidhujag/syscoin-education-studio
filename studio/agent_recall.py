@@ -134,13 +134,16 @@ def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
             qualified=isinstance(memo,_ContextMemo)
             mode=(memo.direct,memo.unqualified is not None) if qualified else ()
             cache_key=(key,mode)
-            if cache_key not in db.proofs:
+            if cache_key in db.proofs:
+                cached=db.proofs[cache_key]
+            else:
                 db.proofs[cache_key]=None
                 proof=_ContextMemo(direct=memo.direct,reminders=memo.unqualified is not None) if qualified else {}
                 pin=_iteration_receipt(db,goal,proof,learned=learned,experience=experience)
-                if pin and (not qualified or not proof.over_limit()):
-                    db.proofs[cache_key]=(pin,proof)
-            if cached:=db.proofs[cache_key]:
+                cached=(pin,proof) if pin and (not qualified or not proof.over_limit()) else None
+                if cache_key in db.proofs:
+                    db.proofs[cache_key]=cached
+            if cached:
                 pin,proof=cached
                 if qualified:
                     memo.absorb(proof)
@@ -856,7 +859,7 @@ class _RecallRead:
             self.rows.clear()
             self.proofs.clear()
             return self.db.execute(sql,args)
-        key=(sql,tuple(args))
+        key=(sql,tuple((type(value),value) for value in args))
         if key not in self.rows:
             self.rows[key]=tuple(self.db.execute(sql,args))
         return _ReadRows(self.rows[key])

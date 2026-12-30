@@ -82,7 +82,6 @@ class Scale(TestCase):
             f.cam.work.conversations(thread=pair)
 
     def test_current_room_lookup_reuses_invariant_title_and_closed_checks(self):
-        from tests import historical_session_fixture
         f = self.f
         a,b = (f.ids[n] for n in ("Ada","Bob"))
         def create(start, count):
@@ -124,24 +123,6 @@ class Scale(TestCase):
         self.assertEqual(f.lead.work.conversations(query="not present phrase"),empty)
         self.assertLessEqual(work,175)
         self.assertLessEqual(miss,980)
-        # Historic title-source tables, if installed, still resolve live
-        # exact title and held-source state for each selected room.
-        with f.team.db() as db:
-            if not db.table_exists("org_sessions"):
-                historical_session_fixture.install(db,include_workflow=False)
-            db.execute("""CREATE TABLE IF NOT EXISTS org_review_events(
-                event BIGINT REFERENCES org_events(id),job BIGINT REFERENCES org_sessions(id),
-                source BIGINT NOT NULL REFERENCES org_notes(id),PRIMARY KEY(event,job))""")
-            db.execute("""CREATE TABLE IF NOT EXISTS org_group_titles(
-                room BIGINT REFERENCES org_chat_groups(id),event BIGINT NOT NULL,job BIGINT NOT NULL,
-                PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job))""")
-        after,work = self.read()
-        absent,miss = self.read(query="not present phrase")
-        self.assertEqual(after,current)
-        self.assertEqual(absent,empty)
-        self.assertLessEqual(work,210)
-        self.assertLessEqual(miss,1140)
-
     def test_short_index_seeks_exact_eligible_heads(self):
         f = self.f
         a,b,c,d = (f.ids[n] for n in ("Ada","Bob","Cam","Dan"))
@@ -231,16 +212,14 @@ class Scale(TestCase):
         with self.assertRaises(ValueError):
             f.bob.work.conversations()
 
-        # A held current head has to fall back within the same thread without
-        # widening the audience or reviving a hidden prior branch.
+        # A simulated current head has to fall back within the same thread
+        # without widening the audience or reviving a hidden prior branch.
         with f.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(visible,f.team.now+60))
-        held,_ = self.read()
-        self.assertEqual({i["thread"] for i in held["items"]},{pair,quiet,ref})
-        self.assertNotIn(visible,[i["id"] for i in held["items"]])
-        self.assertNotIn(hidden,[i["id"] for i in held["items"]])
-        with f.team.db() as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=%s",(visible,))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(visible,))
+        remaining,_ = self.read()
+        self.assertEqual({i["thread"] for i in remaining["items"]},{pair,quiet,ref})
+        self.assertNotIn(visible,[i["id"] for i in remaining["items"]])
+        self.assertNotIn(hidden,[i["id"] for i in remaining["items"]])
         f.lead.chat.leave(f.lead.chat.get(room),operation="leave")
         self.assertEqual([i["id"] for i in self.read()[0]["items"]],[latest,quiet_id])
         f.join(room,f.ada,f.lead,"lead-rejoin")
@@ -303,7 +282,7 @@ class Scale(TestCase):
             self.assertLess(work,220)
             self.assertEqual(f.lead.work.conversations(**q),result)
         with f.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(visible,f.team.now+60))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(visible,))
         for q in options:
             self.assertEqual(self.read(**q)[0]["items"],[])
         f.lead.chat.leave(f.lead.chat.get(room),operation="native-leave")

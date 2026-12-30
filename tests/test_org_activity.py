@@ -2,14 +2,14 @@
 import json
 import os
 from hashlib import sha256
-from tests import historical_hosted_receipts as archived
+from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_activity as activity, org_cases, org_chat
 from studio import org_knowledge, org_projects, org_store as store
-from tests import test_org_cases as cases, test_org_project_sources as sources
-from tests import test_org_projects as projects, org_quality_fixture as quality
+from tests import test_org_cases as cases
+from tests import test_org_projects as projects
 
 
 class Activity(TestCase):
@@ -158,81 +158,8 @@ class Activity(TestCase):
         self.hidden("project:1")
         self.hidden("work:1")
 
-    def test_project_history_does_not_replay_a_withdrawn_intermediate_update(self):
-        f = self.fixture(sources.ProjectSources)
-        f.project(sources.create())
-        f.review(sources.update(sources.QUOTE))
-        f.project(sources.update(sources.LAYOUT))
-        with store.database(f.f.path) as db:
-            self.assertIn(sources.FACT, str(activity.detail(db, f.f.now, "project:1")))
-        f.t.withdraw(f.source)
-        with store.database(f.f.path) as db:
-            item = activity.detail(db, f.f.now, "project:1")
-            self.assertNotIn(sources.FACT, str(item))
-            self.assertIn(sources.LAYOUT, str(item))
-            self.assertEqual(len(item["events"]), 2)
 
-    def test_archived_review_card_remains_exact_and_hides_with_withdrawal(self):
-        from tests.archived_review_fixture import ArchivedReview
-        f=self.fixture(ArchivedReview)
-        job,source=f.result()
-        now=f.f.now+4
-        key=f"session:{job}"
-        with store.database(f.f.path) as db:
-            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
-            task,=activity.cards(db,now,f.boss)
-            detail=activity.detail(db,now,key)
-            self.assertEqual(task["key"],key)
-            self.assertEqual(task["supervisor"],f.boss)
-            self.assertEqual(task["updated"],f.f.now)
-            self.assertEqual([r["kind"] for r in detail["events"]],["review","completed","requested"])
-            self.assertEqual(detail["events"][0]["body"],"met")
-            self.assertEqual(detail["events"][1]["body"],quality.REPORT)
-            for private in ("cents","effort","spent","cost_micros","historical-fixture","archived-reviewed-"):
-                self.assertNotIn(private,json.dumps(detail))
-        f.withdraw(source)
-        f.f.restart()
-        with store.database(f.f.path) as db:
-            self.assertFalse(activity.cards(db,now))
-            with self.assertRaises(store.Conflict):
-                activity.detail(db,now,key)
 
-    def test_withdrawing_a_brief_input_hides_retained_queued_task_before_result(self):
-        from tests.archived_review_fixture import ArchivedReview
-        from tests import historical_session_fixture as receipts
-        f=self.fixture(ArchivedReview)
-        now=f.f.now+4
-        with store.database(f.f.path,write=True) as db:
-            receipts.install(db,include_workflow=False)
-            actor=quality.AUTHOR
-            who=store.member(db,actor)
-            source=store.remember(db,f.f.now,"owner","personal",who,
-                                  "note","Old scope","Reference for a review.","Owner")
-            turn=db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status)
-                VALUES(%s,0,%s,%s,'historical-fixture','completed') RETURNING id""",
-                (actor,f.f.now,f.f.now)).fetchone()[0]
-            event=store.event(db,f.f.now,actor,"session","Archived assignment","Recorded prior request.")
-            job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,
-                title,kind,brief,helpers,cents,created,updated,state,event_id)
-                VALUES(%s,%s,%s,'historical-fixture',%s,0,1,'Earlier check','check',
-                'Read the selected reference.',0,0,%s,%s,'queued',%s) RETURNING id""",
-                (turn,actor,who["sector"],f"queued-archive-{turn}",f.f.now,f.f.now,event)).fetchone()[0]
-            db.execute("INSERT INTO org_session_lookups VALUES(%s,%s,%s,%s)",
-                       (job,"recorded-lookup",sha256(b"recorded-lookup").hexdigest(),store.compact([source])))
-        key=f"session:{job}"
-        with store.database(f.f.path) as db:
-            detail=activity.detail(db,now,key)
-            self.assertEqual(detail["card"]["state"],"queued")
-            self.assertNotIn("Reference for a review.",str(detail))
-            with patch.object(activity,"card",wraps=activity.card) as load:
-                self.assertFalse(activity.cards(db,now,"marketing"))
-                load.assert_not_called()
-        f.withdraw(source)
-        f.f.restart()
-        with store.database(f.f.path) as db:
-            self.assertFalse(activity.cards(db,now))
-            with self.assertRaises(store.Conflict):
-                activity.detail(db,now,key)
 
     def test_support_case_shows_only_recorded_outcomes(self):
         org_cases.act(self.db, self.p.now, dict(cases.BRIEF, action="case_create", url=cases.ISSUE))

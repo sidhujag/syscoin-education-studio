@@ -1671,7 +1671,7 @@ export function createApps(host){
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}return;
       }
-      pendingSubmit=!local&&!append&&!park&&(v.pages||1)===1?{number,key:submitKey()}:null;
+      pendingSubmit=!local&&!append&&(v.pages||1)===1?{number,key:submitKey()}:null;
       more.disabled=true;
       const paneLayout=()=>[innerWidth,innerHeight,body.clientWidth,body.clientHeight].join(":");
       const paneLimit=()=>Math.max(0,body.scrollHeight-body.clientHeight);

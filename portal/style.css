@@ -1965,7 +1965,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open] #manage-group{padding-inline:4px;font-size:12px}
 }
 @media(any-pointer:coarse){
- #detail:not(.view-only) .chat-head button,#detail #side-close,#detail #profile-work,#pages button{min-width:44px;min-height:44px}
+ #detail:not(.view-only) .chat-head button,#detail.view-only .chat-head #close,#detail #side-close,#detail #profile-work,#pages button{min-width:44px;min-height:44px}
  #detail .chat-head #top-knowledge,#detail .chat-head #call{min-width:44px;min-height:44px}
  /* Size the profile target around both lines, including enlarged status text. */
  #detail:not(.view-only) .chat-head .identity{min-height:44px;display:grid;grid-template-columns:fit-content(100%);grid-template-rows:auto max-content}

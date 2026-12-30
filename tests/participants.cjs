@@ -6415,3 +6415,35 @@ for(const width of [320,1280])for(const refocus of [false,true])test("Preview re
  assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
  assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);
 });
+
+for(const width of [320,1180])for(const mode of ["edge marker","length limit","raw control","uncertain receipt"])test("Participant message · plain text "+mode+" at "+width,async t=>{
+  const p=await mount(t,width,"UTC"),draft=typed(p,"Message #Release planning"),send=button(p,"Send message");
+  const calls=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
+  const raw=mode==="edge marker"?"\ufeffHello\ufeff":mode==="length limit"?"\u0085"+"a".repeat(1200)+"\u0085":
+    mode==="raw control"?"\u000bHello":"\ufeffCheck this draft\ufeff";
+  await draft.focus();await p.keyboard.insertText(raw);
+  assert.equal(await draft.inputValue(),raw);
+  await p.evaluate(()=>home.refresh());
+  assert.equal(await draft.inputValue(),raw);
+  if(mode==="raw control"){
+    assert.equal(await send.isEnabled(),false);
+    await p.keyboard.press(width===320?"Control+Enter":"Enter");
+    assert.deepEqual(await calls(),[]);assert.equal(await draft.inputValue(),raw);
+    return;
+  }
+  assert.equal(await send.isEnabled(),true);
+  if(mode==="uncertain receipt")await p.evaluate(()=>fixture.lost=true);
+  await send.click();
+  await p.waitForFunction(()=>fixture.calls.some(c=>c.op==="channel-post"));
+  const expected=mode==="length limit"?"a".repeat(1200):raw;
+  assert.equal((await calls())[0].body,expected);
+  if(mode==="uncertain receipt"){
+    const retry=button(p,"Retry same message");await retry.waitFor();
+    await retry.click();
+    await p.waitForFunction(()=>fixture.calls.filter(c=>c.op==="channel-post").length===2);
+    const sent=await calls();assert.deepEqual(sent[0],sent[1]);
+    assert.equal(await p.evaluate(()=>fixture.saved.size),1);
+  }
+  await p.waitForFunction(()=>document.querySelector(".ph-main textarea").value==="");
+});
+

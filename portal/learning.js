@@ -1001,7 +1001,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(reportKeys.has(row))return active;
     return null;
   }
-  function show(data,saved=null,scrollOwner=null,nestedReveal=false){
+  function show(data,saved=null,scrollOwner=null,nestedReveal=false,partialStudyVisit=null){
     if(!valid(data))throw Error();
     // A file picker cannot be restored from text. Keep the existing editor
     // only while the server still offers exactly that independent attempt.
@@ -1090,7 +1090,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
-        }else if(savedPassage&&studySummary&&document.activeElement===target){
+        }else if(!studySummary&&partialStudyVisit===focused&&document.activeElement===target)revealControl(target);
+        else if(savedPassage&&studySummary&&document.activeElement===target){
           const anchor=studyPassages(studySummary.parentElement)[savedPassage.index];
           if(anchor?.tagName===savedPassage.tag&&anchor.textContent===savedPassage.text&&anchor.getClientRects().length)
             scrollBy({top:anchor.getBoundingClientRect().top-savedPassage.top,behavior:"instant"});
@@ -1166,13 +1167,30 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       const active=document.activeElement,row=studyDisclosure(active);
       return here()&&seq===serial&&(active===box.querySelector(":scope > summary")||row&&active.parentElement===row)?active:null;
     },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}):null;
-    let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
+    let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null,studyTab=null,partialStudy=null;
+    const clearPartialStudy=()=>{partialStudy?.reader.close();partialStudy=null;};
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
     const rememberMotion=()=>{
       if(readerMotion&&reportControl()===readerMotion.control&&scrollY!==readerMotion.y)
         scrollOwner=readerMotion.control;
     };
     if(box.id==="experiments"){
+      // A genuine Tab into an oversized study is an owned keyboard visit,
+      // not a reader who subsequently chose to clip the old disclosure.
+      document.addEventListener("keydown",event=>{
+        studyTab=event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?event:null;
+      },options);
+      document.addEventListener("keyup",event=>{
+        const active=document.activeElement,start=studyTab;studyTab=null;
+        if(!event.isTrusted||event.key!=="Tab"||!start||start.defaultPrevented||start.target===active||
+           active.parentElement!==studyDisclosure(active)||!active.matches(":focus-visible"))return;
+        clearPartialStudy();
+        const place=elementPlacement(active);
+        if(place?.visible&&!place.full)
+          partialStudy={control:active,reader:watchFocusedReader(active,{current:()=>here()&&seq===serial})};
+      },options);
+      document.addEventListener("focusout",clearPartialStudy,options);
+      window.addEventListener("scroll",()=>{if(partialStudy&&!partialStudy.reader.reveal())clearPartialStudy();},options);
       // A tap on nonfocusable report text can leave the temporary loading
       // status focused. Relinquish only that parked focus to the reader.
       if(movingPage)body.addEventListener("pointerdown",event=>{
@@ -1274,7 +1292,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
-      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal());
+      const partial=partialStudy?.reader.reveal()&&elementPlacement(partialStudy.control)?.visible?partialStudy.control:null;
+      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal(),partial);
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1287,7 +1306,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();
+      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();clearPartialStudy();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();

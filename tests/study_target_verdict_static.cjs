@@ -6,7 +6,7 @@ const {chromium}=require("playwright-core");
 const portal=path.join(__dirname,"../portal");
 const data=text=>"data:text/javascript;base64,"+Buffer.from(text,"utf8").toString("base64");
 const read=name=>fs.readFileSync(path.join(portal,name+".js"),"utf8");
-const ui=data(read("ui")),learning=data(read("learning").replace('from "./ui.js"','from "'+ui+'"')+"\nexport {study};");
+const ui=data(read("ui")),learning=data(read("learning").replace('from "./ui.js"','from "'+ui+'"')+"\nexport {study,quantityFormatter};");
 let browser;
 before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
@@ -37,11 +37,12 @@ for(const width of [320,1180])test("Passive Study distinguishes unassessed targe
       ...(status==="stopped"?{decision:"stop"}:{})},expected
   }));
   const actual=await page.evaluate(async({learning,rows,now})=>{
-    const {study}=await import(learning),host=document.getElementById("report");
+    const {study,quantityFormatter}=await import(learning),host=document.getElementById("report");
     const never=()=>{throw Error("A static Study control must not be activated.");};
+    const quantity=quantityFormatter();
     return rows.map(({item})=>{
       const before=JSON.stringify(item);
-      host.replaceChildren(study(item,new Map(),never,never,()=>now));
+      host.replaceChildren(study(item,new Map(),never,never,()=>now,quantity));
       const facts=Object.fromEntries([...host.querySelectorAll("dt")].map(n=>[n.textContent,n.nextElementSibling.textContent]));
       return {change:Object.hasOwn(facts,"Change")?facts.Change:null,baseline:facts.Baseline,
         unchanged:before===JSON.stringify(item)};

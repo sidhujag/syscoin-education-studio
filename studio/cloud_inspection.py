@@ -5,7 +5,7 @@ must not create schemas, grant access, run a tool, wake a worker or dispatch a c
 """
 import re
 
-from . import cloud_learning, org_decisions, org_dispatch, org_grants
+from . import cloud_learning, org_decisions, org_grants
 from . import org_outcome_costs, org_pods
 from . import org_peer_methods, org_store
 
@@ -141,9 +141,6 @@ def _usage(db, actor, now):
 
 
 def _attention(db, actor, now, view):
-    for item in org_dispatch.held(db, now):
-        if item["member_id"] == actor:
-            yield f"Turn #{item['turn_id']} is unconfirmed. Check the original provider receipt before repeating."
     if org_grants.installed(db):
         for state, count in db.execute("""SELECT outcome,count(*) FROM org_grant_claims
                 WHERE actor=%s AND outcome IN ('pending','unknown') GROUP BY outcome""", (actor,)):

@@ -228,7 +228,9 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 #team-board .team-card:hover{background:#1a3029;border-color:#669880}
 .team-objective,.team-update,.team-owner,.team-meta{grid-column:1/-1}
 .team-meta{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 6px}
-.team-meta time{margin-inline-start:auto;max-width:100%}
+.team-stamp{display:flex;flex-wrap:wrap;justify-content:flex-end;align-items:baseline;gap:2px 6px;margin-inline-start:auto;max-width:100%;min-width:0}
+.team-stamp time,.team-task-identity{max-width:100%;overflow-wrap:anywhere}
+.team-task-identity{color:var(--muted)}
 .team-reported{display:block;margin-top:4px}
 .team-objective{font-size:15px;letter-spacing:-.018em;line-height:1.4;font-weight:600}
 .team-progress{display:block;color:#c1d1ca;font-size:13px;line-height:1.4}
@@ -297,7 +299,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
   @container task-card (min-width:17em){
     .team-objective{grid-area:1/1/2/3}
     .team-meta{display:contents}
-    .team-meta .team-updated{grid-area:1/3;max-width:40cqi}
+    .team-meta .team-stamp{grid-area:1/3;max-width:40cqi}
     .team-update{grid-area:2/1/3/4}
     .team-owner{grid-area:3/1}
     .team-place{grid-area:3/2/4/4;justify-self:end;max-width:min(40cqi,15em)}
@@ -311,7 +313,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
     .team-objective{flex:1 1 9em}
     .team-owner{max-width:100%;min-width:0;margin-inline-end:auto}
     .team-place{max-width:100%}
-    .team-meta .team-updated{max-width:100%;margin-inline-start:auto}
+    .team-meta .team-stamp{max-width:100%;margin-inline-start:auto}
   }
   #board-lanes .team-lane:has(.empty-lane){flex-direction:row;justify-content:space-between;align-items:center;gap:8px}
   #board-lanes .team-lane:has(.empty-lane) .lane-heading{padding-bottom:0}
@@ -444,7 +446,7 @@ html:has(#team-board:focus-within){overflow-anchor:none}
     .team-update{display:contents}
     .team-progress{width:100%;-webkit-line-clamp:2}
     .team-reported{order:1;margin:0}
-    .team-meta .team-updated{order:1}
+    .team-meta .team-stamp{order:1}
   }
   #team-board .decision-review{grid-area:1/3;display:flex;align-items:center;gap:2px;padding:0;color:var(--mint);background:none}
   #team-board .decision-review svg{display:block}

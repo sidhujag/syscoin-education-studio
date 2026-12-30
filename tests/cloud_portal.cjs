@@ -58197,3 +58197,47 @@ for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw 
    assert.equal(posts.length,1);assert.equal(posts[0].body.usage_ref,validRef);assert.ok(question.includes(validRef));
  }
 });
+
+for(const [width,height,scale,dir] of [[1180,241,3,"ltr"],[1180,241,3,"rtl"],[1180,760,1,"ltr"],[1180,760,1,"rtl"],[320,640,1,"ltr"],[320,180,2,"rtl"]])
+test("Team directory · native search aperture "+[width,height,scale,dir].join(" "),async t=>{
+  const {p,ready,posts}=await boardDesk(t,width,{wheel:true});
+  await ready();await p.locator("#team-people").press("Enter");
+  const field=p.locator("#find"),directory=p.locator("#directory");await field.waitFor();
+  await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const box=document.querySelector("#workspace"),nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+  await p.setViewportSize({width,height});
+  await directory.evaluate(async d=>{const {elementPlacement}=await import("/ui.js");window.teamApertureSample=null;d.addEventListener("input",e=>{
+    if(!e.isTrusted||e.target.id!=="find")return;const a=e.target,r=a.getBoundingClientRect(),g=elementPlacement(a);
+    teamApertureSample={focus:a===document.activeElement,full:g?.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:a.value};
+  });});
+  const geometry=()=>field.evaluate(async field=>{
+    const {elementPlacement}=await import("/ui.js"),row=field.closest("#roster-query"),filters=row.querySelector("#filters"),r=field.getBoundingClientRect(),b=filters.getBoundingClientRect(),q=row.getBoundingClientRect(),style=getComputedStyle(field),ctx=document.createElement("canvas").getContext("2d");
+    ctx.font=style.font;
+    const controls=[...filters.querySelectorAll("button,select")].map(e=>{const z=e.getBoundingClientRect();return {name:e.textContent||e.getAttribute("aria-label"),within:z.left>=b.left-.5&&z.right<=b.right+.5,width:z.width,height:z.height};});
+    return {focus:field===document.activeElement,full:elementPlacement(field)?.full,hit:field.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:field.value,
+      rect:r.toJSON(),filter:b.toJSON(),row:q.toJSON(),sameLine:r.top<b.bottom&&r.bottom>b.top,
+      overlap:Math.max(0,Math.min(r.right,b.right)-Math.max(r.left,b.left))*Math.max(0,Math.min(r.bottom,b.bottom)-Math.max(r.top,b.top)),
+      content:field.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),glyph:ctx.measureText(field.value).width,font:parseFloat(style.fontSize),
+      scroll:row.scrollWidth-row.clientWidth,filterScroll:filters.scrollWidth-filters.clientWidth,select:!!filters.querySelector("select"),controls};
+  });
+  // Actual keyboard traversal and the first editable glyph, not a programmatic value set.
+  await field.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");await p.keyboard.type("N");
+  const sample=await p.evaluate(()=>teamApertureSample),after=await geometry();
+  console.log("TEAM_SEARCH_APERTURE",JSON.stringify({width,height,scale,dir,sample,after}));
+  assert.deepEqual(sample,{focus:true,full:true,hit:true,value:"N"});
+  assert.ok(after.focus&&after.full&&after.hit&&after.content>=after.glyph+after.font,JSON.stringify(after));
+  assert.ok(after.overlap<=1&&after.scroll<=1&&after.filterScroll<=1,JSON.stringify(after));
+  assert.ok(after.controls.length>0&&after.controls.every(c=>c.name&&c.within&&c.width>0&&c.height>0));
+  assert.equal(after.select,width<560);
+  if(width===1180&&scale===1)assert.ok(after.sameLine,"Existing ordinary desktop layout fits on one line");
+  if(width===1180&&scale===3)assert.ok(!after.sameLine,"Magnified departments wrap rather than erase Search");
+  await p.locator("#directory-clear").press("Enter");
+  const immediate=await geometry();await p.waitForTimeout(200);
+  const cleared=await geometry();
+  // Clear owns its value and focus; native focus scrolling may settle
+  // separately. The layout must retain a usable, nonoverlapping aperture.
+  console.log("TEAM_SEARCH_CLEAR",JSON.stringify({width,height,scale,dir,immediate,cleared}));
+  assert.ok(cleared.focus&&cleared.value===""&&cleared.content>=cleared.font&&cleared.overlap<=1,JSON.stringify(cleared));
+  assert.equal(await p.locator("#team-people").getAttribute("aria-pressed"),"true");
+  // boardDesk performs an initial synthetic catalog read, not a write.
+  assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
+});

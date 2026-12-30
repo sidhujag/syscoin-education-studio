@@ -518,7 +518,46 @@ const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="set
 function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
-function notice(value=""){text("workspace-notice",value);updateNotices();}
+function notice(value=""){
+  // A new connection warning can move an already-focused sticky Dismiss
+  // before the deferred observer runs. Keep immediate keyboard focus visible,
+  // but carry a newer deliberate reader gesture through that later observer.
+  const focused=document.activeElement,sticky=focused?.matches("#alert:not(.delivery-flow) .dismiss-notice");
+  const panel=$("alert");
+  let row,offset,noticeReaderParked=false;
+  if(sticky){
+    const page=noticePageMotion.snapshot(),local=noticePanelMotion.snapshot();
+    noticeReaderParked=!!(page||local);
+    if(local){
+      const bounds=panel.getBoundingClientRect();
+      // Keep a visible surviving delivery at the reader's chosen offset.
+      // In particular, WebKit need not anchor a nested sticky scrollport.
+      row=focused.closest(".delivery-notice");
+      const clip=elementPlacement(row)?.clip;
+      const exposed=item=>{
+        const box=item.getBoundingClientRect();
+        return clip&&box.right>clip.left&&box.left<clip.right?
+          Math.max(0,Math.min(box.bottom,clip.bottom)-Math.max(box.top,clip.top)):0;
+      };
+      let height=exposed(row);
+      // A tiny sliver of the focused delivery is not a useful reading
+      // anchor if another surviving delivery fills more of the scrollport.
+      if(clip&&height<Math.min(focused.getBoundingClientRect().height,clip.bottom-clip.top)){
+        for(const item of panel.querySelectorAll(".delivery-notice")){
+          const shown=exposed(item);
+          if(shown>height){row=item;height=shown;}
+        }
+      }
+      if(height)offset=row.getBoundingClientRect().top-bounds.top;
+      else row=null;
+    }
+  }
+  text("workspace-notice",value);updateNotices();
+  if(row&&document.activeElement===focused&&panel.contains(row)){
+    const shift=row.getBoundingClientRect().top-panel.getBoundingClientRect().top-offset;
+    if(Math.abs(shift)>1)panel.scrollTop+=shift;
+  }else if(sticky&&!noticeReaderParked&&document.activeElement===focused)revealNoticeFocus();
+}
 function clearOfflineNotice(){
   const panel=$("alert");
   if(!panel.dataset.offline)return;
@@ -534,6 +573,14 @@ function clearOfflineNotice(){
 let signOutReader;
 function revealNoticeFocus(){
   const button=document.activeElement,panel=$("alert"),retry=$("logout");
+  const dismiss=panel.querySelector(".dismiss-notice");
+  // The capped panel can keep its size during text-only enlargement.
+  // Observe just its current control, releasing any detached predecessor.
+  if(dismiss!==observedNotice){
+    if(observedNotice)noticeSize.unobserve(observedNotice);
+    observedNotice=dismiss;
+    if(dismiss)noticeSize.observe(dismiss);
+  }
   if(panel.contains(retry)&&(panel.contains(button)||retry.hidden&&button===document.body)){
     // A reader may have scrolled back to the start of a tall warning.
     if(signOutReader?.focused())return;
@@ -542,7 +589,25 @@ function revealNoticeFocus(){
     target.scrollIntoView({block:"nearest",behavior:"instant"});
     return;
   }
-  if(!button||!panel.querySelector(".delivery-notice"))return;
+  // A capped sticky reader cannot expose an enlarged control taller than
+  // its whole scrollport. Use ordinary document flow only in that case.
+  const flow=!!dismiss&&dismiss.getBoundingClientRect().height>innerHeight*.45;
+  const changed=flow!==panel.classList.contains("delivery-flow");
+  // A deferred observer can run after a newer gesture even if nothing
+  // changed modes. Both readers already track the current focus lifetime.
+  const page=changed?noticePageMotion.snapshot():noticePageMotion.focused();
+  const local=changed?noticePanelMotion.snapshot():noticePanelMotion.focused();
+  const motion=page||local;
+  const parked=!flow&&motion;
+  panel.classList.toggle("delivery-flow",flow);
+  if(flow||parked){
+    if(flow&&!motion&&panel.contains(button)){
+      const box=button.getBoundingClientRect();
+      if(box.top<6||box.bottom>innerHeight-6)button.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
+    return;
+  }
+  if(!button||!dismiss)return;
   if(!panel.contains(button)){
     // A sticky stack can cover the next keyboard target. Keep its outline
     // clear of the stack even when rotating between portrait and landscape.
@@ -563,7 +628,20 @@ function revealNoticeFocus(){
 }
 // A connection warning or its Retry button can move the focused message
 // inside an already full panel without changing the panel's height.
-const noticeSize=new ResizeObserver(revealNoticeFocus);
+let observedNotice=null;
+const noticeFocus=()=>document.activeElement?.matches("#alert .dismiss-notice")?document.activeElement:null;
+const noticePageMotion=watchReaderScroll({events:document,scrollEvents:window,focused:noticeFocus,
+  position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+const noticePanelMotion=watchReaderScroll({events:$("alert"),focused:noticeFocus,
+  position:()=>$("alert").scrollTop,limit:()=>Math.max(0,$("alert").scrollHeight-$("alert").clientHeight)});
+// Defer layout writes until outside ResizeObserver delivery. Coalesce
+// multiple updated boxes; read the current focus and reader motion then.
+let noticeFrame=null;
+const noticeSize=new ResizeObserver(()=>{
+  if(noticeFrame===null)noticeFrame=requestAnimationFrame(()=>{
+    noticeFrame=null;revealNoticeFocus();
+  });
+});
 noticeSize.observe($("workspace-notice"));
 noticeSize.observe($("alert"),{box:"border-box"});
 $("alert").addEventListener("focusin",revealNoticeFocus);
@@ -4031,7 +4109,10 @@ $("send").onsubmit=e=>{
     // Bind only once. Retrying an unconfirmed save must replay the exact
     // request, even if Meet has started, ended or rejoined in the meantime.
     if(op==="message"&&draft.visit&&draft.visit===liveVisit())fields.meet_reference=draft.visit;
-    pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()}};
+    // A late channel outcome may arrive after the owner switches chats.
+    // Keep the original readable title and exact channel key locally.
+    pendingPost={signature,payload:{...fields,version:state.version,request_id:crypto.randomUUID()},
+      channelLabel:thread?channelTitle(audience.title,audience.id,"#","Channel #"+audience.id):null};
   }
   const request=pendingPost;
   request.draft=draft;
@@ -4090,7 +4171,7 @@ $("send").onsubmit=e=>{
       const refused=!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408;
       if(!valid()){
         if(retired)return;
-        const name=memberDisplayName(roster.get(member)?.name||"the previous conversation");
+        const name=request.channelLabel||memberDisplayName(roster.get(member)?.name||"the previous conversation");
         const warning=refused?"The message to "+name+" was not sent.":
           "Could not confirm the message to "+name+". Check that conversation before retrying.";
         deliveryNotice(warning);

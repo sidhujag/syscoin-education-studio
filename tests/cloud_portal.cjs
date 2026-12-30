@@ -57544,3 +57544,38 @@ for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"sta
  if(["wheel","wheel return","raw","raw return"].includes(mode))assert.ok(!after.hit&&after.bottom<0,JSON.stringify({mode,prior,after}));
  assert.equal(reads.filter(n=>n==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const surface of ["DM","channel"])for(const mode of ["lost before","lost after","generic conflict"])test("Owner uncertain message changed workspace version · "+surface+" · "+mode+" at "+width,async t=>{
+ const fixture=surface==="DM"?await meetChat(t,{width,meet:{state:"ready"}}):await channelFixture(t,width);
+ const {p,posts,config,handlers}=fixture,op=surface==="DM"?"message":"group-message";
+ if(surface==="channel")await fixture.enter();
+ const original=handlers[op],body="Keep this exact draft.";
+ let first=null,receipt=null;
+ handlers[op]=data=>{
+   if(!first){first=structuredClone(data);if(mode==="lost after")receipt=original(data);return "drop";}
+   if(mode==="lost after"){assert.deepEqual(data,first);return receipt;}
+   if(data.version!==config.version)return {status:409,error:"The workspace changed. Refresh before trying again.",...(mode==="lost before"?{code:"owner_message_version_changed"}:{})};
+   return original(data);
+ };
+ await p.fill("#draft",body);await p.click("#post");await p.waitForSelector("#receipt:has-text('No confirmation')");
+ const initial=posts.filter(x=>x.op===op);assert.equal(initial.length,1);
+ assert.equal(initial[0].body.version,7);
+ config.version=8;await p.clock.fastForward(5500);
+ await p.waitForSelector("#post:enabled");
+ await p.click("#post");
+ if(mode==="lost after"){
+   await p.waitForFunction(()=>!document.querySelector("#draft").value,{}, {timeout:2500});
+   const sent=posts.filter(x=>x.op===op);assert.equal(sent.length,2);assert.deepEqual(sent[0],sent[1]);return;
+ }
+ await p.waitForSelector("#receipt:has-text('The workspace changed')");
+ assert.equal(await p.inputValue("#draft"),body);
+ await p.clock.fastForward(5500);await p.waitForSelector("#post:enabled");await p.click("#post");
+ if(mode==="generic conflict"){
+   await p.waitForSelector("#receipt:has-text('The workspace changed')");
+   const sent=posts.filter(x=>x.op===op);assert.equal(sent.length,3);assert.deepEqual(sent[0],sent[1]);assert.deepEqual(sent[1],sent[2]);assert.equal(await p.inputValue("#draft"),body);return;
+ }
+ await p.waitForFunction(()=>!document.querySelector("#draft").value,{}, {timeout:2500});
+ const sent=posts.filter(x=>x.op===op);assert.equal(sent.length,3);assert.deepEqual(sent[0],sent[1]);
+ assert.equal(sent[2].body.body,body);assert.equal(sent[2].body.version,8);
+ assert.notEqual(sent[2].body.request_id,sent[0].body.request_id);
+});

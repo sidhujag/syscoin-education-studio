@@ -53677,3 +53677,98 @@ for(const width of [320,390])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(results.every(s=>s.body<=s.view&&s.visible.every(b=>b.full&&b.hit&&b.glyphs.length===1)),JSON.stringify(results));
  assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale] of [[320,240,2],[320,180,2],[1180,240,2]])test("Independent profile manager · neutral focus after current reporting line changes "+[width,height,scale].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width});
+ p.setDefaultTimeout(10000);const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Fictional note",created_at:now}]});
+ const subject=snapshot.members.find(m=>m.id==="dev-1"),manager=snapshot.members.find(m=>m.id==="eng"),next=snapshot.members.find(m=>m.id==="coordinator");
+ manager.name="Sam";next.name="Fictional long current manager name with several words";
+ await open();await p.click("#team-people");await p.locator('#people [data-member="dev-1"]').press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Fictional unsent note");await p.locator("#profile-toggle").press("Enter");
+ const description=p.locator("#description"),old=description.locator("[data-manager]"),close=p.locator("#side-close");
+ await old.waitFor();await p.locator("#person-more,#person-more *").evaluateAll((nodes,s)=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>{if(n instanceof HTMLElement)n.style.setProperty("font-size",sizes[i]*s+"px","important")});},scale);await p.setViewportSize({width,height});
+ await close.focus();for(let i=0;i<8&&!await old.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect,c=at.clip,top=Math.max(r.top,c.top),bottom=Math.min(r.bottom,c.bottom),left=Math.max(r.left,c.left),right=Math.min(r.right,c.right);return {active:e===document.activeElement,visible:e.matches(":focus-visible"),full:at.full,rect:{top:r.top,bottom:r.bottom,height:r.height},clip:{top:c.top,bottom:c.bottom},hit:top<bottom&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:document.querySelector("#person-more").scrollTop};});
+ const before=await geo(old);assert.ok(before.active&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ const oldNode=await old.elementHandle();subject.manager_id="coordinator";await p.clock.fastForward(5200);
+ const replacement=description.locator('[data-manager="coordinator"]');await replacement.waitFor();
+ const after=await geo(description);console.log("PASS26_MANAGER",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(!await oldNode.evaluate(e=>e.isConnected));assert.ok(after.active&&after.visible&&after.hit,JSON.stringify(after));
+ if(after.rect.height<=after.clip.bottom-after.clip.top)assert.ok(after.full,JSON.stringify(after));
+ await p.keyboard.press("Enter");assert.equal(await p.locator("#person").innerText(),subject.name);assert.equal(await p.inputValue("#draft"),"Fictional unsent note");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,240,2],[320,180,2],[1180,240,2]])test("Independent profile manager · removed reporting line neutral focus "+[width,height,scale].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width});
+ p.setDefaultTimeout(10000);const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Fictional note",created_at:now}]});
+ const subject=snapshot.members.find(m=>m.id==="dev-1"),manager=snapshot.members.find(m=>m.id==="eng"),next=snapshot.members.find(m=>m.id==="coordinator");
+ manager.name="Sam";subject.role="Reviewer";subject.independent=true;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="dev-1"]').press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Fictional unsent note");await p.locator("#profile-toggle").press("Enter");
+ const description=p.locator("#description"),old=description.locator("[data-manager]"),close=p.locator("#side-close");
+ await old.waitFor();await p.locator("#person-more,#person-more *").evaluateAll((nodes,s)=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>{if(n instanceof HTMLElement)n.style.setProperty("font-size",sizes[i]*s+"px","important")});},scale);await p.setViewportSize({width,height});
+ await close.focus();for(let i=0;i<8&&!await old.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect,c=at.clip,top=Math.max(r.top,c.top),bottom=Math.min(r.bottom,c.bottom),left=Math.max(r.left,c.left),right=Math.min(r.right,c.right);return {active:e===document.activeElement,visible:e.matches(":focus-visible"),full:at.full,rect:{top:r.top,bottom:r.bottom,height:r.height},clip:{top:c.top,bottom:c.bottom},hit:top<bottom&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:document.querySelector("#person-more").scrollTop};});
+ const before=await geo(old);assert.ok(before.active&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ const oldNode=await old.elementHandle();subject.manager_id=null;await p.clock.fastForward(5200);
+ await old.waitFor({state:"detached"});
+ const after=await geo(description);console.log("PASS26_MANAGER",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(!await oldNode.evaluate(e=>e.isConnected));assert.ok(after.active&&after.visible&&after.hit,JSON.stringify(after));
+ if(after.rect.height<=after.clip.bottom-after.clip.top)assert.ok(after.full,JSON.stringify(after));
+ await p.keyboard.press("Enter");assert.equal(await p.locator("#person").innerText(),subject.name);assert.equal(await p.inputValue("#draft"),"Fictional unsent note");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,240,2],[320,180,2],[1180,240,2]])test("Independent profile manager · shortened removed reporting line neutral focus "+[width,height,scale].join(" "),async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width});
+ p.setDefaultTimeout(10000);const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Fictional note",created_at:now}]});
+ const subject=snapshot.members.find(m=>m.id==="dev-1"),manager=snapshot.members.find(m=>m.id==="eng"),next=snapshot.members.find(m=>m.id==="coordinator");
+ manager.name="Sam";subject.role="Review and coordination specialist for fictional long-running cross-team planning and documented follow-up";subject.independent=true;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="dev-1"]').press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Fictional unsent note");await p.locator("#profile-toggle").press("Enter");
+ const description=p.locator("#description"),old=description.locator("[data-manager]"),close=p.locator("#side-close");
+ await old.waitFor();await p.locator("#person-more,#person-more *").evaluateAll((nodes,s)=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>{if(n instanceof HTMLElement)n.style.setProperty("font-size",sizes[i]*s+"px","important")});},scale);await p.setViewportSize({width,height});
+ await close.focus();for(let i=0;i<8&&!await old.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect,c=at.clip,top=Math.max(r.top,c.top),bottom=Math.min(r.bottom,c.bottom),left=Math.max(r.left,c.left),right=Math.min(r.right,c.right);return {active:e===document.activeElement,visible:e.matches(":focus-visible"),full:at.full,rect:{top:r.top,bottom:r.bottom,height:r.height},clip:{top:c.top,bottom:c.bottom},hit:top<bottom&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:document.querySelector("#person-more").scrollTop};});
+ const before=await geo(old);assert.ok(before.active&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ const oldNode=await old.elementHandle();subject.manager_id=null;subject.role="Reviewer";await p.clock.fastForward(5200);
+ await old.waitFor({state:"detached"});
+ const after=await geo(description);console.log("PASS26_MANAGER",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(!await oldNode.evaluate(e=>e.isConnected));assert.ok(after.active&&after.visible&&after.hit,JSON.stringify(after));
+ if(after.rect.height<=after.clip.bottom-after.clip.top)assert.ok(after.full,JSON.stringify(after));
+ await p.keyboard.press("Enter");assert.equal(await p.locator("#person").innerText(),subject.name);assert.equal(await p.inputValue("#draft"),"Fictional unsent note");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,240,2],[1180,240,2]])for(const mode of ["wheel","newer focus"])test("Independent profile manager · retirement respects "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await portal(t,{width,wheel:true});
+ p.setDefaultTimeout(10000);const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Fictional note",created_at:now}]});
+ const subject=snapshot.members.find(m=>m.id==="dev-1"),manager=snapshot.members.find(m=>m.id==="eng"),next=snapshot.members.find(m=>m.id==="coordinator");
+ manager.name="Sam";subject.role="Review and coordination specialist for fictional long-running cross-team planning and documented follow-up";subject.independent=true;
+ await open();await p.click("#team-people");await p.locator('#people [data-member="dev-1"]').press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Fictional unsent note");await p.locator("#profile-toggle").press("Enter");
+ const description=p.locator("#description"),old=description.locator("[data-manager]"),close=p.locator("#side-close");
+ await old.waitFor();await p.locator("#person-more,#person-more *").evaluateAll((nodes,s)=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>{if(n instanceof HTMLElement)n.style.setProperty("font-size",sizes[i]*s+"px","important")});},scale);await p.setViewportSize({width,height});
+ await close.focus();for(let i=0;i<8&&!await old.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect,c=at.clip,top=Math.max(r.top,c.top),bottom=Math.min(r.bottom,c.bottom),left=Math.max(r.left,c.left),right=Math.min(r.right,c.right);return {active:e===document.activeElement,visible:e.matches(":focus-visible"),full:at.full,rect:{top:r.top,bottom:r.bottom,height:r.height},clip:{top:c.top,bottom:c.bottom},hit:top<bottom&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:document.querySelector("#person-more").scrollTop};});
+ const before=await geo(old);assert.ok(before.active&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ const oldNode=await old.elementHandle();
+ const pane=p.locator("#person-more");let chosen;
+ if(mode==="wheel"){
+   await pane.evaluate(e=>{window.pass26Wheel=false;window.pass26End=false;const y=e.scrollTop;e.addEventListener("wheel",ev=>{if(ev.isTrusted)pass26Wheel=true;},{once:true,capture:true,passive:true});e.addEventListener("scrollend",ev=>{if(ev.isTrusted&&pass26Wheel&&e.scrollTop>y+60)pass26End=true;});});
+   const point=await old.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+   await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,180);await p.waitForFunction(()=>pass26End);
+   chosen=await geo(old);assert.ok(chosen.active&&!chosen.hit&&chosen.scroll>before.scroll+60,JSON.stringify(chosen));
+ }else{await close.focus();chosen=await geo(close);assert.ok(chosen.active);}
+ subject.manager_id=null;subject.role="Reviewer";await p.clock.fastForward(5200);
+ await old.waitFor({state:"detached"});
+ const after=await geo(mode==="wheel"?description:close);console.log("PASS26_MANAGER_INTENT",JSON.stringify({width,mode,before,chosen,after}));
+ assert.ok(!await oldNode.evaluate(e=>e.isConnected));assert.ok(after.active);
+ if(mode==="wheel"){
+   const max=await pane.evaluate(e=>e.scrollHeight-e.clientHeight);assert.ok(after.scroll>0&&after.scroll<=max&&!after.hit,JSON.stringify({chosen,after,max}));
+   await p.keyboard.press("Enter");
+ }
+ assert.equal(await p.locator("#person").innerText(),subject.name);assert.equal(await p.inputValue("#draft"),"Fictional unsent note");assert.deepEqual(posts,[]);
+});

@@ -809,7 +809,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const readerPlacement=focusedReader&&elementPlacement(previousContent);
     const revealReader=readerPlacement?.visible&&readerPlacement.full;
     const focusedRow=previousContent?.contains(activeBefore)&&activeBefore.dataset.anchor;
-    const focusedPager=el.querySelector(":scope > .ph-pages")?.contains(activeBefore)&&activeBefore.matches("button");
+    const pager=el.querySelector(":scope > .ph-pages");
+    const focusedPager=pager?.contains(activeBefore)&&activeBefore.matches("button");
     const focusedHeading=el.querySelector(".ph-heading h2")===activeBefore;
     const focusedHeadControl=el.querySelector(".ph-head > button")===activeBefore;
     const revealRow=focusedRow&&fullyVisible(activeBefore,previousContent);
@@ -838,7 +839,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       });
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
-      const pager=el.querySelector(":scope > .ph-pages");
       if(paged){
         const next=taskPager();
         if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
@@ -861,8 +861,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
+    // Each detail owns its panel. Keep the browser's selection and scroll
+    // position in unchanged text when only the header needs replacing.
+    const nextPager=paged?taskPager():null;
+    if(previousContent&&!hasInfoActions(previousContent)&&(nextPager?nextPager.isEqualNode(pager):!pager)&&
+       previousContent.childNodes.length===content.childNodes.length&&
+       [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
+      el.firstElementChild.replaceWith(head);
+      if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
+      restoreHeading();watchInfoReaders();
+      return;
+    }
     el.replaceChildren(head,content);
-    if(paged)el.append(taskPager());
+    if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
       // A passive update may replace the exact reader with a shorter

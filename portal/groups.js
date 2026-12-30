@@ -248,7 +248,8 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     count();
   }
   function setMode(value){
-    if(saving)return;
+    // Reopening initializes the draft; choosing the already active mode does not.
+    if(saving||dialog.open&&mode===value&&!editing())return;
     if(editing()){
       switchPanel(false);clearPeople();
       if(mode===value){search.focus();return;}

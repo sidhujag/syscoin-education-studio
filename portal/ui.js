@@ -327,8 +327,38 @@ export function followFocus(prior,wheel=false){
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
 export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,horizontal=false}){
-  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null;
+  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null,parking=null,parkedRestore=null;
+  function stopParkRestore(){
+    if(!parkedRestore)return;
+    const previous=parkedRestore;parkedRestore=null;
+    previous.events.abort();cancelAnimationFrame(previous.frame);
+  }
+  function restoreParked(){
+    if(!parkedRestore)return;
+    if(focused()!==parkedRestore.target)return stopParkRestore();
+    parkedRestore.restore();
+  }
+  function settleParked(target,restore){
+    // A native focus scroll can arrive after its first paint. Carry only
+    // this replacement's requested reading position through that settle.
+    const eventsGuard=new AbortController(),transfer={target,restore,events:eventsGuard};
+    parkedRestore=transfer;
+    events.addEventListener("pointerdown",e=>{if(e.isTrusted)stopParkRestore();},{capture:true,passive:true,signal:eventsGuard.signal});
+    restoreParked();
+    transfer.frame=requestAnimationFrame(()=>{
+      if(parkedRestore!==transfer)return;
+      restoreParked();
+      transfer.frame=requestAnimationFrame(()=>{
+        if(parkedRestore!==transfer)return;
+        restoreParked();stopParkRestore();
+      });
+    });
+  }
   const confirm=event=>{
+    // A compositor scroll can precede its real wheel event. Let the
+    // scheduled frame settle that movement instead of overriding a new
+    // reader gesture in the scroll event itself.
+    if(event?.type!=="scroll")restoreParked();
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
@@ -351,8 +381,9 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     intent={row,dir,y:from,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
   };
   const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
-  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
+  const wheel=e=>{if(e.isTrusted)stopParkRestore();if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
   const key=e=>{
+    if(e.isTrusted)stopParkRestore();
     // Home/End may be modified by Ctrl or Meta on the native platform.
     // Only actual scroll motion grants ownership; other shortcuts do not.
     const edge=e.key==="Home"||e.key==="End";
@@ -365,6 +396,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const coordinate=e=>horizontal?e.touches[0].clientX:e.touches[0].clientY;
   const startTouch=e=>{
+    if(e.isTrusted)stopParkRestore();
     const row=focused();
     touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:coordinate(e),scroll:viewport}:null;
   };
@@ -374,8 +406,8 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const endTouch=()=>{touch=null;};
   const active=()=>motion||intent?.row||touch?.row;
-  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();lastScroll=null;};
-  const left=e=>{if(e.target===active())intent=motion=touch=null;};
+  const moved=e=>{if(e.target!==active())intent=motion=touch=null;if(e.target===parking)motion=e.target;viewport=position();lastScroll=null;};
+  const left=e=>{if(e.target===active())intent=motion=touch=null;if(e.target===parkedRestore?.target)stopParkRestore();};
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
     ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
@@ -386,6 +418,19 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   // then discard its transient intent without erasing the focus lifetime.
   const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
   return {focused:currentMotion,snapshot,
+    // Transfer a parked reading visit synchronously to its exact replacement.
+    // The existing capture focusin marks it before any reveal listener; a
+    // genuine later blur ends this visit just like actual scroll motion.
+    park(target,setup,restore){
+      stopParkRestore();parking=target;
+      try{
+        setup();
+        if(focused()===target){
+          motion=target;
+          if(restore)settleParked(target,restore);
+        }
+      }finally{parking=null;}
+    },
     // Only for a focused result at the end of a pane. A reader who returns
     // to the bottom can follow its replacement. Sample before it grows.
     readingAboveEnd(){
@@ -394,7 +439,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
       motion=null;
       return false;
     },
-    reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
+    reset(){stopParkRestore();intent=motion=touch=lastScroll=null;viewport=position();},close(){stopParkRestore();guard.abort();}};
 }
 
 // A current native text selection belongs to consecutive direct children.

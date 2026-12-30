@@ -556,7 +556,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(document.activeElement!==target)return;
       // When a reader has scrolled away and back, retiring Retry should
       // preserve the visible row below instead of revealing the Work tab.
-      if(follow||place?.full&&focus!=="retry"&&focusMarker(target)!==focus){
+      // A passive decision retirement also respects genuine reader motion,
+      // even when the exact old decision still fitted before the update.
+      if(follow||place?.full&&focus!=="retry"&&focusMarker(target)!==focus&&!(retiredDecision&&moved)){
         if(!move&&focusMarker(target)===focus)align(target,place.rect.top);
         if((move||place.full)&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
         return;

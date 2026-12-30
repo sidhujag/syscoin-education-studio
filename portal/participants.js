@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText,trimUnicodeWhitespace} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -500,6 +500,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     compact.removeEventListener("change",layout);
     detailOnly.removeEventListener("change",handoffDetailFocus);
     root.removeEventListener("focusin",trackBox);
+    root.removeEventListener("scroll",taskAnchorMotion,true);
+    root.removeEventListener("focusout",taskAnchorMotion,true);
     window.removeEventListener("scroll",trackBox);
     document.removeEventListener("scrollend",scrollEnded);
     window.removeEventListener("wheel",trackWheel);
@@ -804,6 +806,54 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const markers=identitySuffixes(discussions,d=>d.name,d=>"Message #"+d.id);
     return discussions.map(({id,room,name})=>({id,room,label:line(name,markers.get(id))}));
   }
+  // Keep only the fractional rounding remainder of the same parked
+  // reading visit. Both the retained task list and rebuilt member detail
+  // use this measurement; the pane itself owns the remainder.
+  const taskAnchorFractions=new WeakMap();
+  const taskAperture=pane=>{const r=pane.getBoundingClientRect();return [innerWidth,innerHeight,pane.clientWidth,pane.clientHeight,r.top,r.bottom].join("/");};
+  function taskAnchorMotion(event){
+    const pane=event.type==="scroll"?event.target:event.target.closest?.(".ph-content");
+    const prior=taskAnchorFractions.get(pane);
+    if(prior&&(event.type==="scroll"?pane.scrollTop!==prior.scroll:event.target===prior.active))
+      taskAnchorFractions.delete(pane);
+  }
+  function captureTaskAnchor(pane,active,rows,offset,reveal){
+    if(!pane)return;
+    const prior=taskAnchorFractions.get(pane);taskAnchorFractions.delete(pane);
+    if(!active||reveal||offset<=0)return;
+    const unique=rows=>{
+      const byKey=new Map();
+      for(const row of rows)if(row.dataset.anchor){
+        const key=row.dataset.anchor;byKey.set(key,byKey.has(key)?null:row);
+      }
+      return byKey;
+    };
+    const previous=unique(pane.children),next=unique(rows),target=next.get(active.dataset.anchor);
+    if(previous.get(active.dataset.anchor)!==active||!target?.isEqualNode(active))return;
+    const anchors=new Map(),bounds=visibleBounds(pane),aperture=taskAperture(pane);
+    for(const old of pane.children){
+      const rect=old.getBoundingClientRect(),row=next.get(old.dataset.anchor);
+      if(rect.top>=bounds.bottom)break;
+      if(rect.bottom>bounds.top&&previous.get(old.dataset.anchor)===old&&row?.isEqualNode(old))anchors.set(row,rect.top);
+    }
+    if(!anchors.size)return;
+    const residual=prior?.active===active&&prior.scroll===offset&&prior.aperture===aperture?prior.residual:0;
+    return {anchors,target,active,aperture,residual};
+  }
+  function restoreTaskAnchor(pane,captured){
+    if(!captured||![captured.active,document.body].includes(document.activeElement))return;
+    const {anchors,target,aperture,residual}=captured,after=taskAperture(pane);
+    const moves=[...anchors].map(([row,top])=>row.getBoundingClientRect().top-top).sort((a,b)=>a-b);
+    // The temporary offset restore may clamp as rows disappear, but the
+    // measured movement is relative to that actual offset. Only the FINAL
+    // desired position can invalidate a rounding remainder.
+    const ideal=pane.scrollTop+moves[Math.floor(moves.length/2)]+(aperture===after?residual:0);
+    const max=Math.max(0,pane.scrollHeight-pane.clientHeight),bounded=Math.max(0,Math.min(max,ideal));
+    pane.scrollTop=bounded;
+    const actual=pane.scrollTop,remaining=ideal-actual;
+    if(ideal===bounded&&actual>0&&actual<max&&Math.abs(remaining)<=1)
+      taskAnchorFractions.set(pane,{active:target,scroll:actual,aperture:after,residual:remaining});
+  }
   function renderInfo(){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
@@ -902,6 +952,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const old=previous.get(row.dataset.anchor);
         return row.dataset.anchor&&old?.isEqualNode(row)?old:row;
       });
+      // A surviving exact parked task keeps its current reading passage,
+      // not the previously focused row that the reader scrolled away from.
+      const anchors=captureTaskAnchor(current,owned?active:null,rows,offset,visibleFocus);
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
       if(paged){
@@ -909,6 +962,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
       }else pager?.remove();
       current.scrollTop=offset||0;
+      restoreTaskAnchor(current,anchors);
       if(owned&&[active,document.body].includes(document.activeElement)){
         const target=rows.find(row=>row.dataset.anchor===active.dataset.anchor)||el.querySelector("#ph-current");
         if(!target.matches("button"))target.tabIndex=-1;
@@ -952,9 +1006,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
+    const anchors=captureTaskAnchor(previousContent,type==="task"&&focusedRow&&activeBefore.matches(".ph-member")?activeBefore:null,
+      [...content.children],offset,revealRow);
     el.replaceChildren(head,content);
     if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
+    restoreTaskAnchor(content,anchors);
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
       // A passive update may replace the exact reader with a shorter
       // record or new actions. Preserve its focus, not a neighboring action.
@@ -1706,7 +1763,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const item=drafts.get(key),group=panel.room,body=item?.body||"";
       if(item)item.checked=group.revision;
       if(prior!==key||draft.value!==body){dismiss();reader.reset();draft.value=body;mentions.restore(item?.mentions||[]);}
-      const size=[...body.trim()].length;
+      // Match the server's raw plain-text check before Unicode trimming.
+      // Never send an altered message or discard the reader's raw draft.
+      const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(body);
+      const size=[...trimUnicodeWhitespace(body)].length;
+      const error=invalid?"Use plain text for your message.":size>1200?"Shorten your message to 1,200 characters.":"";
+      draft.setCustomValidity(error);
       const pending=item?.request,changed=item&&(item.revision!==group.revision||item.review);
       const stale=item?.staleAudience&&item.revision===group.revision;
       const label=panel.thread?"Reply in thread":"Message "+channelLabel(group.title);
@@ -1801,7 +1863,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           forget(key);
           main.sync();
         }));
-      }else if(size>1200)note.textContent="Shorten your message to 1,200 characters.";
+      }else if(error)note.textContent=error;
       else note.textContent=item?.error||"";
       // Move focus before disabling the editor. Otherwise a later keystroke
       // in the message list can still edit the re-enabled field.
@@ -1809,7 +1871,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       draft.disabled=!!pending;
       checkJump(el);
       mention.hidden=!agents().length;mention.disabled=!!pending;
-      send.disabled=!size||size>1200||!!pending||!!changed||!!item?.standalone;
+      send.disabled=!size||!!error||!!pending||!!changed||!!item?.standalone;
       resize();
     }
     async function submit(retry){
@@ -1822,7 +1884,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const selected=retry?[]:mentions.selected(msg=>{item.error=msg;sync();draft.focus();});
       if(selected===null)return;
       const request=retry??{group_id:panel.id,revision:item.revision,request_id:crypto.randomUUID(),
-        body:item.body.trim(),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
+        body:trimUnicodeWhitespace(item.body),...(selected.length?{mentions:selected}:{}),...(panel.thread?{reply_to:panel.root}:{})};
       // The submitting control is disabled or replaced while delivery is
       // pending. Keep the keyboard in this composer until the user leaves.
       const keyboard=el.contains(document.activeElement)&&document.activeElement.matches(":focus-visible");
@@ -1870,6 +1932,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       compact.addEventListener("change",layout);
       detailOnly.addEventListener("change",handoffDetailFocus);
       root.addEventListener("focusin",trackBox);
+      root.addEventListener("scroll",taskAnchorMotion,{capture:true,passive:true});
+      root.addEventListener("focusout",taskAnchorMotion,true);
       window.addEventListener("scroll",trackBox);
       document.addEventListener("scrollend",scrollEnded);
       window.addEventListener("wheel",trackWheel,{passive:true});

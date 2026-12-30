@@ -338,7 +338,7 @@ export function sizeChat({resize}){
     if(getComputedStyle(modal).overflowY!=="auto"||(!side.hidden&&!main.querySelector(":scope > .row:not([hidden])")))return;
     const top=modal.getBoundingClientRect().top+modal.clientTop,box=target.getBoundingClientRect();
     if(box.top<top||box.bottom>top+modal.clientHeight)
-      target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+      target.scrollIntoView({block:box.height>modal.clientHeight?"start":"center",inline:"nearest",behavior:"instant"});
   }
   modal.addEventListener("focusin",revealFocus);
   modal.addEventListener("input",e=>{
@@ -545,5 +545,10 @@ export function sizeChat({resize}){
     if(retires(grip)&&!event.relatedTarget&&!grip.getClientRects().length)
       queueMicrotask(()=>{if(document.activeElement===document.body)retiredGrip(grip);});
   });
-  return {syncSize,restoreDock};
+  return {syncSize,restoreDock,readerMotion:motion.focused,
+    parkReaderFocus:(target,endGap)=>motion.park(target,()=>target.focus({preventScroll:true}),
+      endGap==null?undefined:()=>{
+        const y=Math.max(0,modal.scrollHeight-modal.clientHeight-endGap);
+        if(Math.abs(modal.scrollTop-y)>.5)modal.scrollTop=y;
+      })};
 }

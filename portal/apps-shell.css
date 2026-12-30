@@ -16,7 +16,7 @@
 /* The directory label may wrap at enlarged text sizes. Let the existing
    sidebar reader expose a full launcher before capping the shortcuts. */
 #participant-home .apps-nav{flex:none;max-height:max(28%,calc(3em + 24px));overflow:auto;margin:0 13px;scrollbar-width:thin}
-#participant-home .apps-nav .apps-directory{white-space:normal;overflow-wrap:anywhere}
+:is(#rail-scroll,#participant-home) .apps-nav .apps-directory{white-space:normal;overflow-wrap:anywhere}
 #participant-home .ph-box .apps-add,#detail .apps-add{
  display:inline-grid;grid-template:100% / 100%;place-items:center;overflow:clip;flex:none;width:44px;height:44px;margin-block:-2px;
  border:0;background:transparent;padding:0;color:#a2b4ac}

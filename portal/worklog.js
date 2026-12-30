@@ -127,6 +127,18 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   let searchVersion=0;
   const clearSearchStatus=()=>{searchVersion++;searchStatus.textContent="";};
   taskQuery.addEventListener("input",()=>{clearSearchStatus();checkSearch();});
+  if(embedded){
+    // Native Tab can deliver the first edit before scrolling the document.
+    // Follow a new text-field visit or actual edit, not a passive receipt,
+    // reader motion or the release of a previously held Tab.
+    const revealSearch=({type,isTrusted,isComposing,relatedTarget})=>{
+      if(isTrusted&&!isComposing&&current()&&document.activeElement===taskQuery&&
+         (type!=="focus"||relatedTarget?.getClientRects().length&&relatedTarget!==parkedStatus))
+        revealControl(taskQuery);
+    };
+    taskQuery.addEventListener("focus",revealSearch);
+    taskQuery.addEventListener("input",revealSearch);
+  }
   searchBar.addEventListener("focusout",clearSearchStatus);
   searchBar.append(taskQuery,searchSubmit,searchStatus);
   searchBar.onsubmit=e=>{
@@ -1271,7 +1283,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // The read-only draft keeps Retry one Tab away if delivery is uncertain.
     if(sending&&keyboardReply&&document.activeElement===submit)input.focus({preventScroll:true});
     const size=messageSize(input.value);
-    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||!input.value.trim());
+    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||size.invalid||size.empty);
     const label=checking?"Retry":review?"Review":"Reply";
     if(submit.textContent!==label)submit.replaceChildren(label==="Reply"?reply:label);
     submit.title=label==="Reply"?"Reply in thread":label;
@@ -1291,7 +1303,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }
     const message=checking?"Delivery unconfirmed. Retry checks the original reply.":
       !page?notice||(failed?"":"Loading thread…"):waiting?"Updating channel members…":
-      closed?"Replies are unavailable.":archived()?"Checking channel status…":size.over?size.hint:
+      closed?"Replies are unavailable.":archived()?"Checking channel status…":(size.over||size.invalid)?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint||
       checkedChannel||"";
     if(!message&&status.firstChild===mentions.warning)return;
@@ -1569,6 +1581,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
         }
         return;
       }
+      const size=messageSize(input.value);
+      if(size.over||size.invalid||size.empty){controls();input.focus();return;}
       if(!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
       const selected=mentions.selected(msg=>{notice=msg;controls();input.focus();});
       if(selected===null)return;
@@ -1724,7 +1738,20 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
     const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
-    standing.replaceChildren(next);
+    // A current passive text row may still be selected when a neighboring
+    // receipt changes. Retain only an exact unique row, never an old action
+    // or a changed passage. Keep the actual native selection attached.
+    const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+      [targets.profile,document.body,modal].includes(document.activeElement)?selection.getRangeAt(0):null;
+    const previous=[...standing.children],fresh=[...next.children];
+    const selected=range&&previous.find(row=>row.matches("div")&&row.children.length===1&&
+      row.firstElementChild.matches("small")&&row.contains(range.startContainer)&&row.contains(range.endContainer));
+    const same=selected&&fresh.filter(row=>row.isEqualNode(selected));
+    if(same?.length===1&&previous.filter(row=>row.isEqualNode(selected)).length===1){
+      const index=fresh.indexOf(same[0]);
+      for(const row of previous)if(row!==selected)row.remove();
+      for(const [i,row] of fresh.entries())if(i!==index)standing.insertBefore(row,i<index?selected:null);
+    }else standing.replaceChildren(next);
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
@@ -1762,7 +1789,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
-  const {syncSize,restoreDock}=sizeChat({resize});
+  const {syncSize,restoreDock,readerMotion,parkReaderFocus}=sizeChat({resize});
   // WebKit can focus the dialog between a press and its click. Start each
   // profile at the active pane and only switch when a pane takes focus.
   const body=$("chat-body"),main=$("chat-main");
@@ -1997,6 +2024,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
+    readerMotion,parkReaderFocus,
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},

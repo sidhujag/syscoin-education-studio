@@ -1,5 +1,5 @@
 """Optional personal model policy over the same study operations and receipts."""
-from . import agent_inference as ai, agent_store
+from . import agent_inference as ai, agent_store, agent_wasm
 from .agent_decisions import Choices, native_calls, native_function
 from .agent_store import digest, encode
 
@@ -39,7 +39,10 @@ class _Options(Choices):
         call,reflection=native_calls(turn)
         if call:
             if call["name"]=="submit_study_answer" and "answer" in self.methods:
-                return call["arguments"]["value"],dict(action="answer"),reflection
+                value=agent_wasm.encode(call["arguments"]["value"],"string",output=True)
+                if ai._unsafe(value):
+                    raise ValueError("Use the same permitted text as a study case.")
+                return turn.text,dict(action="answer",value=value),reflection
             if call["name"]!="study_operation":
                 raise ValueError("Choose an offered study operation.")
             action=call["arguments"]["choice"]
@@ -223,7 +226,9 @@ def step(study):
     p.pop("waiting_for",None)
     p["offset"]=p.get("offset",0)+12 if action=="more" else 0
     if action=="answer":
-        answer=receipt["text"]
+        # An explicit value can be empty. Narration alongside the call
+        # is still the agent's own text and never replaces that value.
+        answer=receipt["proposal"].get("value",receipt["text"])
         a["ok"]=answer==spec["cases"][index]["output"]
         if a["ok"]:
             p["answers"][str(index)]=answer

@@ -50,8 +50,8 @@ def _local_goals(db, *, exact=False, within=None):
     return prefix + " EXCEPT ".join(operand(*source) for source in sources)
 
 
-def _iteration(db, goal):
-    """Original private text/pure-work loop, not a release or a reserved turn."""
+def _iteration(db, goal, *, evidence=False):
+    """Private reasoning, with the stricter ordinary-outcome boundary if requested."""
     from . import agent_iterative, agent_outcomes
     saved = agent_iterative.policy(db, goal)
     if not saved:
@@ -63,17 +63,21 @@ def _iteration(db, goal):
         return
     config = json.loads(saved["config"])
     if (config["identity"] != row["identity"] or config.get("assignment") or config.get("local_attention")
-            or config.get("owned_actions") or config.get("public_actions") or config.get("studio_actions")
             or agent_outcomes.installed(db) and db.execute(
                 "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone()):
         return
-    # This is a whole-goal boundary. A temporarily unavailable paid or
-    # releasable capability must not allow private reminders into a note
-    # that a later turn can use as its operation argument.
-    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_public_scopes'").fetchone()
-            and db.execute("SELECT 1 FROM agent_public_scopes WHERE goal=?", (goal,)).fetchone()
-            or db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND json_valid(value)
-                AND json_extract(value,'$.tool_plan.owned') IS NOT NULL""", (goal,)).fetchone()):
+    # Configured capabilities are choices, not sources or disclosure. Only
+    # the actual isolated release excludes private reasoning. A selected
+    # external capability still does not qualify as ordinary private work
+    # evidence; its existing typed operation/result boundary is unchanged.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_public_scopes'").fetchone():
+        public = "" if evidence else " AND end IS NULL"
+        if db.execute("SELECT 1 FROM agent_public_scopes WHERE goal=?"+public, (goal,)).fetchone():
+            return
+    # _commit reduces external selections to an opaque plan pin; local pure
+    # tools retain their ordinary typed tool plan instead.
+    if evidence and db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND json_valid(value)
+        AND json_extract(value,'$.tool_plan.pin') IS NOT NULL""", (goal,)).fetchone():
         return
     return row, saved, config
 
@@ -84,30 +88,34 @@ def iteration_current(db, goal):
     return bool(item and item[0]["phase"] == "iterate")
 
 
-def iteration_receipt(db, goal, memo=None, *, learned=False):
-    """Pin only the exact own completed terminal answer, never an intermediate."""
+def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
+    """Pin the recorded private answer; ordinary outcome eligibility is separate."""
     from . import agent_history
     memo = {} if memo is None else memo
-    key = ("learned-iteration", goal) if learned else goal
+    key = (("experience-iteration",goal,learned) if experience else
+           ("learned-iteration",goal) if learned else goal)
     if key not in memo:
         # Current and historical checks can share an underlying goal. Other
         # cache entries describe its records, not additional paid decisions.
         if len(memo) >= agent_history.MAX_REFERENCES:
             goals = {k if isinstance(k, str) else k[1] for k in memo
-                     if isinstance(k, str) or isinstance(k, tuple) and k[0] == "learned-iteration"}
+                     if isinstance(k, str) or isinstance(k, tuple) and k[0] in ("learned-iteration","experience-iteration")}
             if goal not in goals and len(goals) >= agent_history.MAX_REFERENCES:
                 return None
         memo[key] = None  # Reject cycles and share validation of repeated sources.
-        memo[key] = _iteration_receipt(db,goal,memo,learned=learned)
+        memo[key] = _iteration_receipt(db,goal,memo,learned=learned,experience=experience)
     return memo[key]
 
 
-def _iteration_receipt(db, goal, memo, *, learned=False):
+def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
     from . import agent_local, agent_memory, agent_outcomes, client_expenses
     try:
         if not agent_outcomes.installed(db):
             return
-        item = _iteration(db, goal)
+        # An external operation's effect receipt is not a condition on what
+        # the agent has already observed or written in its private work.
+        # The same recorded private inference supports its internal learning.
+        item = _iteration(db, goal, evidence=not experience)
         if not item:
             return
         row, saved, config = item
@@ -340,7 +348,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             AND c.phase IN ('answer','decision','summarize','iterate')""",
             () if native is None else (agent_store.encode(native),)):
         if (phase == "summarize" and not practices(plans=True)[1].get(key)
-                or phase == "iterate" and not iteration_receipt(db,key,memo)):
+                or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue

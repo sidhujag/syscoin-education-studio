@@ -31,7 +31,8 @@ class AgentContextTests(TestCase):
         pins.bodies=(excerpt,full)
         for gap in (False,True):
             pins.omitted=gap
-            cached="".join(part for part,_,_ in pins.native_parts(""))
+            pins.header=agent_call_memory._observation_header(pins.bodies,gap)
+            cached=pins.header+encode(pins.bodies)
             self.assertEqual(cached.count(agent_context.HISTORY_HINT),1)
             kept,_,_,_=pins.renderer_view(cached,exclude={full["id"]})
             self.assertEqual(kept.count(agent_context.HISTORY_HINT),1)
@@ -40,6 +41,19 @@ class AgentContextTests(TestCase):
             self.assertNotIn(excerpt["id"],final)
             self.assertEqual(final.count(agent_context.HISTORY_HINT),int(gap))
             self.assertEqual(pins.renderer_view(cached,current=lambda row:False)[0],"")
+
+    def test_native_excerpt_hint_belongs_to_the_first_excerpt_frame_group(self):
+        rows=[observation(i,excerpt=i>1)["body"] for i in (1,2,3)]
+        pins=agent_call_memory.ContextPins({row["id"]:str(i) for i,row in enumerate(rows)})
+        pins.bodies=tuple(rows)
+        for gap in (False,True):
+            pins.omitted=gap
+            pins.header=agent_call_memory._observation_header((),gap)
+            parts=list(pins.native_parts(""))
+            by_row=["".join(text for text,_,keys in parts if row["id"] in keys) for row in rows]
+            self.assertEqual([text.count(agent_context.HISTORY_HINT) for text in by_row],
+                             [1,0,0] if gap else [0,1,0])
+            self.assertTrue(all("history_hint" not in row for row in rows))
 
     def test_limit_counts_admitted_rows_and_preserves_source_text(self):
         stop=dict(text="Pickup cancelled.")

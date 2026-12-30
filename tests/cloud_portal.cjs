@@ -57023,3 +57023,55 @@ test("Community active project · passive disclosure focus "+[width,role,mode].j
  }
  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["summary","newer"])
+test("Community active project · sole closed choice survives answers "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const question={id:100,ticket:1,kind:"question",body:"Ordinary feedback question.",source:"",state:"open",created:now-50};
+ const person={id:9,revision:1,state:"active",posts:[question]};
+ const project={id:"single-active",label:"Active feedback project",brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,members:[person],evidence:[]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="single-active"] > summary');
+ const field=panel.locator('[data-key="post-9"] [name="body"]'),outside=p.locator("#logout");
+ assert.ok(await summary.evaluate(el=>el.parentElement.open),"A new lone project still opens");
+ await field.fill("Keep this private draft");await field.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+ await summary.press("Enter");assert.ok(await summary.evaluate(el=>!el.parentElement.open&&el===document.activeElement));
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+ const count=reads.filter(op=>op==="community").length;
+ const observed=[];
+ for(const reply of ["First ordinary answer.","Updated ordinary answer."]){
+   question.reply=reply;question.state="replied";
+   await p.clock.fastForward(23000);await panel.getByText(reply,{exact:true}).waitFor({state:"attached"});
+   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+   const state=await summary.evaluate(async el=>{
+     const {elementPlacement}=await import("/ui.js"),r=elementPlacement(el),b=r.rect;
+     return {open:el.parentElement.open,focus:el===document.activeElement,full:r.full,
+       hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
+   });
+   observed.push({...state,outside:await outside.evaluate(el=>el===document.activeElement)});
+   assert.equal(await field.inputValue(),"Keep this private draft");
+   if(mode==="summary")assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,8,"backward"]);
+ }
+ console.log("COMMUNITY_SOLE_ACTIVE_DISCLOSURE",JSON.stringify({width,mode,observed}));
+ assert.ok(observed.every(state=>!state.open&&(mode==="summary"?state.focus&&state.full&&state.hit:state.outside&&!state.focus)),JSON.stringify(observed));
+ await summary.press("Enter");assert.ok(await summary.evaluate(el=>el.parentElement.open&&el===document.activeElement));
+ assert.ok(await panel.getByText("Updated ordinary answer.",{exact:true}).isVisible());
+ assert.equal(await field.inputValue(),"Keep this private draft");
+ assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Community active project · newly appearing sole project opens "+width,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const project=(id)=>({id,label:"Active feedback "+id,brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,
+   members:[{id:id==="first"?9:10,revision:1,state:"active",posts:[]}],evidence:[]});
+ let current=project("first");handlers.community=()=>({owner:false,can_invite:false,now,projects:[current]});
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const first=p.locator('#community-panel > [data-project="first"] > summary');
+ assert.ok(await first.evaluate(el=>el.parentElement.open));await first.press("Enter");assert.ok(await first.evaluate(el=>!el.parentElement.open));
+ const outside=p.locator("#logout");await outside.focus();
+ const count=reads.filter(op=>op==="community").length;current=project("second");
+ await p.clock.fastForward(23000);const second=p.locator('#community-panel > [data-project="second"] > summary');await second.waitFor();
+ assert.equal(await first.count(),0);assert.ok(await second.evaluate(el=>el.parentElement.open),"A genuinely new sole project has its initial open default");
+ assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});

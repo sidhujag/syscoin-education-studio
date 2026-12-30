@@ -134,7 +134,10 @@ def resume(agent,msg,request,*,history=None,local=None,app=None,resource=None):
     from . import agent_messages,agent_recall
     with agent.store(write=True) as db:
         saved=memory.pending(db,request)
-        if not saved or not current(db,request) or not (origins:=saved.get("source")):
+        if not saved or not (origins:=saved.get("source")):
+            return
+        valid,progress=_checked_context(db,saved)
+        if not valid:
             return
         origins=dict(origins)
         if history is not None:
@@ -152,7 +155,7 @@ def resume(agent,msg,request,*,history=None,local=None,app=None,resource=None):
         plan=memory.owner_plan(db,msg,agent_local.now(),observations=origins.get("observations"))
         if not plan or plan.scope!=saved["scope"] or plan.revision!=saved["revision"]:
             raise ValueError("Review the changed personal context.")
-        return replace(plan,source=encode(origins),check=saved["check"],
+        return replace(plan,source=encode(origins),check=saved["check"],local_progress=progress,
                        source_terms=tuple(sorted(memory._terms(msg["body"])|memory._labels(msg["body"],writing=True))[:36]))
 
 
@@ -186,23 +189,32 @@ def answering(agent, transport, msg, request, prompt):
 
 
 def current(db, request, *, private_text=True):
-    saved = memory.pending(db, request)
+    valid,_ = _checked_context(db,memory.pending(db,request),private_text=private_text)
+    return valid
+
+
+def _checked_context(db, saved, *, private_text=True):
+    """Return validity and only the private progress pinned by the original turn."""
     if not saved:
-        return True
+        return True,None
     if "context_only" in saved:
-        return memory.context_current(db,saved)
+        return memory.context_current(db,saved),None
     if "exposure" in saved and not memory.context_current(db,saved):
-        return False
+        return False,None
     cfg = memory.settings(db)
     draft = saved["draft"]
-    if "progress_check" in saved and (not private_text or
-            digest(memory.progress(db, saved["scope"])) != saved["progress_check"]):
-        return False
+    progress = None
+    if "progress_check" in saved:
+        if not private_text:
+            return False,None
+        progress = memory.progress(db, saved["scope"])
+        if digest(progress) != saved["progress_check"]:
+            return False,None
     return bool(cfg and cfg["revision"] == saved["revision"] and memory.owner(db) == saved["scope"]
                 and memory.perspectives_current(db, saved["scope"], saved.get("perspectives"))
                 and memory._valid(db,dict(local_records=saved.get("local_records",{})))
                 and memory._valid(db,saved.get("source",{}))
-                and memory._valid(db, draft.get("origins", {})))
+                and memory._valid(db, draft.get("origins", {}))),progress
 
 
 def recheck(agent,transport,msg,request,*,snapshot=None,reply=None,related=()):

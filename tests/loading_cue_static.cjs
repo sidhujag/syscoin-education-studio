@@ -39,7 +39,17 @@ for(const [forcedColors,colorScheme,reducedMotion] of [
   assert.ok(diff.sameSize&&diff.outsideMaxRGB<=2,JSON.stringify(diff));
   if(target)assert.ok(diff.changed>info.ringWidth&&diff.insideMaxRGB>=64,JSON.stringify(diff));
   if(target){
-    const canvasText=colorScheme==="dark"?"rgb(255, 255, 255)":"rgb(0, 0, 0)";
+    // The document's color scheme and the system palette can differ from
+    // the emulated preference. Sample the same system colors independently.
+    const [canvasText,canvas]=await p.evaluate(()=>{
+      const sample=document.createElement("span");
+      sample.style.cssText="position:fixed;visibility:hidden;forced-color-adjust:none;color:CanvasText;background:Canvas";
+      document.body.append(sample);
+      const {color,backgroundColor}=getComputedStyle(sample);
+      sample.remove();
+      return [color,backgroundColor];
+    });
+    assert.notEqual(canvasText,canvas);
     assert.deepEqual(info.colors,[canvasText,canvasText,"rgba(0, 0, 0, 0)","rgba(0, 0, 0, 0)"]);
   }
   if(reducedMotion==="reduce")assert.ok(diff.changed<=3&&diff.maxRGB<=2,JSON.stringify(diff));

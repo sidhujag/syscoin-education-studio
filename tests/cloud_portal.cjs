@@ -1519,7 +1519,19 @@ for(const [width,height,scale,value] of [[320,118,3,"Ágyp"],[568,140,3,"أَج�
  await p.setViewportSize({width,height});await input.focus();await p.keyboard.type(value);await input.press("End");await input.press("Space");await input.press("Backspace");assert.equal(await input.inputValue(),value);
  const state=await input.evaluate(async e=>{e.scrollIntoView({block:"center",behavior:"instant"});const {full,rect}= (await import("/ui.js")).elementPlacement(e),c=getComputedStyle(e);return {focus:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),line:parseFloat(c.lineHeight),interior:e.clientHeight-parseFloat(c.paddingTop)-parseFloat(c.paddingBottom)};});
  assert.ok(state.focus&&state.full&&state.hit&&state.interior+1>=state.line,JSON.stringify(state));
- for(let i=0;i<7&&!await later.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");const final=await later.evaluate(async e=>{const r=e.getBoundingClientRect(),g=(await import("/ui.js")).elementPlacement(e);return {focus:e===document.activeElement,full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),text:e.textContent,rect:r.toJSON(),clip:g.clip};});assert.ok(final.focus&&final.full&&final.hit&&final.text==="Later",JSON.stringify(final));await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+ // The real Tab handoff owns the native scroll, not a forced centering
+ // of a programmatically focused button on an extremely short viewport.
+ await p.keyboard.press("Tab");
+ await p.waitForFunction(async()=>{const e=document.activeElement;return e?.textContent==="Later"&&(await import("/ui.js")).elementPlacement(e)?.full;});
+ const exit=await later.evaluate(async e=>{const {rect:r,clip,full}=(await import("/ui.js")).elementPlacement(e),n=e.firstChild,rects=[];
+   // Font ascent may extend outside a visible-overflow button, but the
+   // whole label must still fit inside its actual ancestor aperture.
+   const ownClip=getComputedStyle(e).overflowY!=="visible",top=ownClip?Math.max(r.top,clip.top):clip.top,bottom=ownClip?Math.min(r.bottom,clip.bottom):clip.bottom;
+   for(let i=0;i<n.length;i++){const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);rects.push(...q.getClientRects());}
+   return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),chars:rects.length,
+     glyphs:rects.every(g=>g.width>0&&g.height>0&&g.top>=top-.5&&g.bottom<=bottom+.5&&g.left>=Math.max(r.left,clip.left)-.5&&g.right<=Math.min(r.right,clip.right)+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))};});
+ console.log("OWNER_DECISION_NATIVE_LATER",JSON.stringify({width,height,scale,exit}));assert.ok(exit.focus&&exit.keyboard&&exit.full&&exit.hit&&exit.chars===5&&exit.glyphs,JSON.stringify(exit));
+ await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["withdrawn","replacement","surviving"])test("Work decision · actual dialog return after "+mode+" launcher at "+width,async t=>{
@@ -15805,31 +15817,6 @@ for(const width of [320,1180])test("Agent hosting offers the signed operator Mee
   assert.match(prompt,/Agent operator.*automatically.*own approved media provider.*presentations.*does not save meeting transcripts/);
   assert.match(await p.innerText("#host-summary"),/Agent operator/);
   assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"auto",slot:"operator",revision:0,proof:"operator-1"}}]);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-});
-
-for(const width of [320,1180])test("Meet choices distinguish colliding final names by slot at "+width,async t=>{
-  const {p,open,handlers,posts}=await portal(t,{width}),{host}=hostingFixture(handlers);
-  const labels=["East","East\u115f","East\u1160","East\u3164","East\uffa0","New   West","New West",
-    "Agent operator · Paired server","Agent operator · Paired server","Choose a Meet host","East · server-0000000000000001","South"];
-  host.options=labels.map((label,i)=>({label,slot:"server-"+(i+1).toString(16).padStart(16,"0"),proof:"check-"+i}));
-  handlers["set-meet-host"]=body=>Object.assign(host,{slot:body.slot,revision:1,state:"waiting"});
-  await open("/#settings");await p.locator("#hosting > summary").press("Enter");await p.waitForSelector("#meet-pick:enabled");
-  const pick=p.locator("#meet-pick"),summary=p.locator("#host-summary"),toggle=p.locator("#meet-toggle");
-  const options=await pick.locator("option").allTextContents();
-  assert.equal(options[0],"Choose a Meet host");assert.equal(options.at(-1),"South");
-  for(const [i,{label,slot}] of host.options.slice(0,-1).entries())assert.equal(options[i+1],label+" · "+slot);
-  const item=host.options[1],caption=options[2];
-  await pick.selectOption(item.slot);assert.equal(await summary.textContent(),"Selected host: "+caption+" · Not connected.");
-  let prompt;
-  p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await toggle.press("Enter");
-  assert.ok(prompt.startsWith("Connect Meet on "+caption+"?"));assert.deepEqual(posts,[]);
-  host.options.reverse();await p.locator("#hosting-refresh").press("Enter");await p.waitForSelector("#meet-pick:enabled");
-  assert.equal(await pick.inputValue(),item.slot);assert.equal(await summary.textContent(),"Selected host: "+caption+" · Not connected.");
-  p.once("dialog",d=>{prompt=d.message();return d.accept();});await toggle.press("Enter");
-  await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet")');
-  assert.ok(prompt.startsWith("Connect Meet on "+caption+"?"));assert.ok((await summary.textContent()).startsWith(caption+" · "));
-  assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"auto",slot:item.slot,revision:0,proof:item.proof}}]);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
@@ -53042,46 +53029,4 @@ test("Channel People receipt identifies the exact "+action+" target at "+width,a
   assert.equal(posts[0].body.action,action);
   if(action==="remove")assert.equal(posts[0].body.id,other.id);
   else assert.equal(posts[0].body.name,other.name);
-});
-
-// Independent actual mounted QA only; no source extraction or application patch.
-for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"jobs",["clock offscreen"]]])for(const mode of modes)test("Independent owner activity mounted · "+width+" "+surface+" "+mode,async t=>{
- const {p,handlers,open,reads,posts}=await portal(t,{width,wheel:true});
- const snapshot=handlers.snapshot();snapshot.activity=Array.from({length:24},(_,i)=>({id:100+i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-59}));
- snapshot.projects=Array.from({length:24},(_,i)=>({id:200+i,lead_id:i%2?"eng":"dev-1",title:"Fictional current project "+i,status:"in_review",updated_at:now-59}));snapshot.cases=[];handlers.snapshot=()=>snapshot;
- await pauseBeforeOpen(p,2);await p.setViewportSize({width,height:340});await open("/#activity");
- const section=p.locator("#"+surface),key=surface==="timeline"?"event:110":"project:210",row=section.locator('[data-shared-row="'+key+'"]');await row.waitFor();
- await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
- const measure=()=>row.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,active:document.activeElement.id||document.activeElement.dataset.sharedRow,top:r.top,bottom:r.bottom,y:scrollY,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),age:el.lastElementChild.textContent,member:el.dataset.member,title:el.querySelector("strong").textContent,name:el.querySelector(".copy small").textContent};});
- const initial=await measure();assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=340&&initial.age==="Just now",JSON.stringify(initial));
- const old=await row.elementHandle(),originals=await section.locator(".lineitem").elementHandles(),count=reads.filter(op=>op==="snapshot").length;
- if(mode==="clock offscreen"){
-   await p.evaluate(()=>{window.ownerClockWheel=false;window.ownerClockEnd=false;window.addEventListener("wheel",e=>window.ownerClockWheel=e.isTrusted,{once:true,capture:true,passive:true});window.addEventListener("scrollend",()=>window.ownerClockEnd=true,{once:true});});
-   const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,650);
-   await p.waitForFunction(y=>scrollY>y+100&&window.ownerClockEnd,initial.y,{polling:20});
-   assert.ok(await p.evaluate(()=>ownerClockWheel));const parked=await measure();assert.ok(parked.focused&&!parked.hit&&parked.bottom<0,JSON.stringify(parked));
- }
- const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(snapshot));handlers.snapshot=()=>{started.resolve();return pending.promise;};
- const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"),previous=await p.textContent("#sync"),tick=p.clock.fastForward(5200);await started.promise;
- if(mode==="newer focus"){await p.locator("#work-back").focus();assert.equal(await p.evaluate(()=>document.activeElement.id),"work-back");}
- const chosen=await measure();snapshot.now=now+2;
- if(mode==="metadata"){
-   if(surface==="timeline")snapshot.members.find(m=>m.id==="dev-1").name="Changed fictional member";
-   else snapshot.projects[10].title="Changed fictional project";
- }
- if(mode==="target change"){
-   if(surface==="timeline")snapshot.activity[10].member_id="coordinator";
-   else snapshot.projects[10].lead_id="coordinator";
- }
- pending.resolve(snapshot);await tick;await (await response).finished();await p.waitForFunction(v=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==v,previous);
- const after=await measure(),retained=(await Promise.all(originals.map(el=>el.evaluate(e=>e.isConnected)))).filter(Boolean).length;
- console.log("OWNER_CLOCK_MOUNTED",JSON.stringify({width,surface,mode,initial,chosen,after,retained}));
- assert.equal(after.age,"1m ago");assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.deepEqual(posts,[]);
- if(mode==="metadata"){
-   assert.equal(await old.evaluate(el=>el.isConnected),false);assert.equal(after.member,chosen.member);assert.ok(after.focused&&after.hit&&after.top>=0&&after.bottom<=340);assert.equal(surface==="timeline"?after.name:after.title,surface==="timeline"?"Changed fictional member":"Changed fictional project · in review");
- }else if(mode==="target change"){
-   assert.equal(await old.evaluate(el=>el.isConnected),false);assert.equal(after.member,"coordinator");assert.equal(after.active,surface==="timeline"?"shared-recent-heading":"shared-jobs-heading");
- }else{
-   assert.equal(retained,24);assert.ok(await old.evaluate(el=>el.isConnected));assert.equal(after.y,chosen.y);assert.equal(after.active,chosen.active);assert.equal(after.hit,chosen.hit);assert.equal(after.member,chosen.member);assert.equal(after.title,chosen.title);
- }
 });

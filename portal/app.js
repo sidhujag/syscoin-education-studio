@@ -404,7 +404,7 @@ function backFromTeamTask(){
 }
 $("team-task-close").onclick=backFromTeamTask;
 taskDialog.oncancel=e=>{e.preventDefault();backFromTeamTask();};
-const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,thread:conversation,seen:()=>inbox.seen(),contact:memberContact,
+const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>roster,memberLabels:()=>rosterLabels,thread:conversation,seen:()=>inbox.seen(),contact:memberContact,
   addCitation(item,line){
     if(pendingPost)return pendingPost.uncertain?"Check the previous delivery before adding a reference.":
       "Wait for the current message to send.";

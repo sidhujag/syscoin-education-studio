@@ -53632,3 +53632,27 @@ for(const width of [320,1180])for(const mode of ["long","short","removed","failu
  }else{await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));}
  assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
 });
+
+for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180,1,"rtl"]])test("Shared Files text reader · authored line direction "+[width,scale,dir].join(" "),async t=>{
+ const {p,state,handlers,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:340});
+ const lines=["مرحبا 12.5!","English 78.9?","שלום 10.2!"],body=lines.join("\n");
+ handlers.briefing=()=>({message_id:81,work:{...state.rows[0].work,body}});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary");
+ await summary.focus();await p.keyboard.press("Enter");const text=row.locator(".shelf-document>span");await text.waitFor();
+ if(scale===2)await text.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));
+ const stateOf=await text.evaluate(el=>{
+   const n=el.firstChild,r=document.createRange(),rect=el.getBoundingClientRect(),selection=getSelection();
+   selection.setBaseAndExtent(n,n.length,n,0);let start=0;
+   const measured=n.data.split("\n").map(line=>{
+     const chars=[];for(let i=0;i<line.length;i++){if(/\S/.test(line[i])){r.setStart(n,start+i);r.setEnd(n,start+i+1);const b=r.getBoundingClientRect();chars.push({left:b.left,right:b.right,top:b.top,width:b.width,height:b.height});}}
+     start+=line.length+1;const end=chars.at(-1),words=chars.slice(0,-1);
+     return {positive:chars.every(c=>c.width>0&&c.height>0),singleLine:chars.every(c=>Math.abs(c.top-end.top)<1),contained:chars.every(c=>c.left>=rect.left-.5&&c.right<=rect.right+.5),left:end.right<=Math.min(...words.map(c=>c.left))+1,right:end.left>=Math.max(...words.map(c=>c.right))-1};
+   });
+   const result={body:n.data,selection:selection.toString(),backward:selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0,measured};selection.removeAllRanges();return result;
+ });
+ assert.equal(stateOf.body,body);assert.equal(stateOf.selection,body);assert.ok(stateOf.backward);
+ assert.ok(stateOf.measured.every(r=>r.positive&&r.singleLine&&r.contained),JSON.stringify(stateOf));
+ assert.deepEqual(stateOf.measured.map((r,i)=>i===1?r.right:r.left),[true,true,true],JSON.stringify({width,scale,dir,...stateOf}));
+ assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(posts,[]);
+});

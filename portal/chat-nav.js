@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, memberMatcher, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
@@ -326,8 +326,8 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
   function draw(expander,firstNewRow){
     if(!visible())return;
     const people=roster(),order=new Set([...(page?.recent||[]),...people.keys()]);
-    const term=query.value.trim();
-    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
+    const term=query.value.trim(),matches=memberMatcher(term);
+    const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matches(p));
     const list=contacts.slice(0,limit);
     const labels=memberLabels(),detail=p=>labels.get(p.id)||"";
     const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);

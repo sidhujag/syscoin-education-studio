@@ -1170,20 +1170,25 @@ function fitMention(list,option,prefix,preview,height){
   }
   return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
 }
-export function matchesMember(p,term){
-  const query=term.trim();
-  if(query===p.id||typeof term==="string"&&query==="")return true;
-  const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
-  return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
+// Prepare one query per list traversal; exact IDs and blank searches
+// still avoid reading or normalizing any displayed member fields.
+export function memberMatcher(term){
+  const query=term.trim();let words;
+  return p=>{
+    if(query===p.id||typeof term==="string"&&query==="")return true;
+    const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
+    return (words??=memberSearchText(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
+  };
 }
+export function matchesMember(p,term){return memberMatcher(term)(p);}
 
 // Keep the first eight display matches without sorting or materializing the
 // roster. Exact IDs retain priority, even if they appear late in the list.
 function memberOptions(people,term){
-  const exact=[],ordinary=[],lower=term.toLowerCase();
+  const exact=[],ordinary=[],lower=term.toLowerCase();let match;
   for(const person of people){
     if(person.id===term){exact.push(person);if(exact.length===8)break;}
-    else if(ordinary.length<8&&(person.id.toLowerCase().includes(lower)||matchesMember(person,term)))ordinary.push(person);
+    else if(ordinary.length<8&&(person.id.toLowerCase().includes(lower)||(match??=memberMatcher(term))(person)))ordinary.push(person);
   }
   return [...exact,...ordinary].slice(0,8);
 }

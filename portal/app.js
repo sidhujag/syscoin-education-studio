@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, memberMatcher, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
@@ -1096,7 +1096,7 @@ function directory(){
   const purpose=plannedDepartments().find(d=>d.name===filter)?.purpose;
   $("department-purpose").hidden=!purpose;
   text("department-purpose",purpose||"");
-  const people=team.filter(p=>(!onlyWorking||workingNow(p))&&matchesMember(p,term));
+  const matches=memberMatcher(term),people=team.filter(p=>(!onlyWorking||workingNow(p))&&matches(p));
   const filtered=!!(term||filter||onlyWorking);
   // Keep the exact department visible even when a native picker clips its label.
   const scope=teamEnabled&&filter?$("filters").querySelector('option:checked,button[aria-pressed="true"]')?.textContent:"";

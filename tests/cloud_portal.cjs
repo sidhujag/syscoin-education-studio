@@ -12644,10 +12644,61 @@ test("Learning · observation window and reference checked before confirmation",
   await p.fill("#experiments [name=source_ref]","https://example.invalid");
   assert.ok(await p.isDisabled(send));
   await p.fill("#experiments [name=source_ref]","cohort-5");
-  await p.clock.fastForward(10000);
+  // Move the wall clock without running timers. Submission must still check the deadline.
+  await p.clock.setSystemTime(new Date(await p.evaluate(()=>Date.now()+10000)));
   await click(send);await p.getByText(/Outside the observation window/).waitFor();
-  assert.equal(posts.length,0);
+  assert.ok(await p.isDisabled(send));assert.equal(posts.length,0);
 });
+
+for(const width of [320,1180]){
+  test("Learning allocation · missing and inconsistent invoice fields recover at "+width,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"activity");
+    await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice or allocation");
+    const form=p.locator("#experiments form:has([name=numerator])"),field=name=>form.locator("[name="+name+"]");
+    const submit=form.getByRole("button",{name:"Record observation",exact:true});
+    const invoice=field("expense_ref"),share=field("allocation"),cost=field("cost");
+    async function feedback(input,reason){
+      const hint=p.locator("#"+await input.getAttribute("aria-describedby"));
+      assert.equal(await hint.count(),1);
+      const actual=await input.evaluate(el=>[el.validity.valid,el.validationMessage,el.getAttribute("aria-invalid")]);
+      if(reason){
+        assert.ok(await hint.isVisible()&&await submit.isDisabled());
+        assert.match(actual[1],reason);
+        assert.deepEqual(actual,[false,await hint.innerText(),"true"]);
+      }else{
+        assert.deepEqual(actual,[true,"",null]);
+        assert.ok(await hint.isHidden());
+      }
+    }
+    await field("numerator").fill("1");await field("denominator").fill("3");await field("source_ref").fill("report-29");
+    await invoice.fill("  ");await share.fill("0");
+    await feedback(invoice,/invoice reference/i);await feedback(share,/full invoice cost/i);
+    await cost.fill("1");await feedback(share);await feedback(invoice,/invoice reference/i);
+    await invoice.fill("x");await feedback(invoice,/2–100/);
+    await invoice.fill("inv-21");await feedback(invoice);assert.ok(await submit.isEnabled());
+    await share.fill("1.000001");await feedback(share,/exceed/);
+    await share.fill("0.0000001");await feedback(share,/decimal/);
+    await share.fill("0.5");await feedback(share);assert.ok(await submit.isEnabled());
+    await cost.fill("");await feedback(share,/full invoice cost/i);
+    await invoice.fill("");await feedback(invoice,/invoice reference/i);
+    await share.fill("");await feedback(invoice);await feedback(share);
+    assert.ok(await submit.isEnabled());assert.deepEqual(posts,[]);
+  });
+  for(const owns of [true,false])test("Learning allocation · observation expiry respects focus at "+width+" owned="+owns,async t=>{
+    const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{board.studies[0].end=now+30;});
+    await inspect("Faster first transfer");await inspect("Add observation");
+    const form=p.locator("#experiments form:has([name=numerator])");
+    await form.locator("[name=numerator]").fill("1");await form.locator("[name=denominator]").fill("4");
+    const report=form.locator("[name=source_ref]");await report.fill("study-A");
+    const submit=form.getByRole("button",{name:"Record observation",exact:true});
+    assert.ok(await submit.isEnabled());await (owns?submit:report).focus();
+    await p.clock.fastForward(35000);
+    const status=form.getByText(/Outside the observation window/);
+    assert.ok(await status.isVisible()&&await submit.isDisabled());
+    assert.ok(await (owns?status:report).evaluate(el=>el===document.activeElement));
+    assert.equal(await report.inputValue(),"study-A");assert.deepEqual(posts,[]);
+  });
+}
 
 // Exact report/invoice IDs are Unicode code points on the owner API; HTML's
 // maxlength counts UTF-16 units and must not turn a valid ID into a different one.
@@ -12872,62 +12923,18 @@ test("Owner surface · saved methods and provider outcomes stay separate from si
   assert.equal(posts.length,0);
 });
 
-async function mailPage(t,width,setup=()=>{}){
-  return learningPage(t,width,"settings",board=>{
-    board.mail={contacts:[],items:[],inquiries:[]};
+test("Learning permissions · retired central correspondence has no actions",async t=>{
+  const {p,posts}=await learningPage(t,320,"settings",board=>{
     board.targets=[];
-    setup(board);
+    board.mail={inquiries:[],contacts:[{id:9,status:"active",name:"Former contact",actor:"eng",
+      address:"former@example.invalid",purpose:"Prior consent",source:4,confirmed_at:now-60,expires_at:now+60,withdrawn:null}],
+      items:[{id:1,status:"queued",action:"email_reply",actor:"eng",created:now-60,finished:null,
+        max_micros:1000,receipt:"",issue:""}]};
   });
-}
-function mailResult(board,b,id,status){
-  return {...board,request_id:b.request_id,result:{id,status}};
-}
-
-test("Correspondence · only queued or checking work can be cancelled, even on replay",async t=>{
-  const states=["queued","checking","sending","accepted","unknown","failed","cancelled"];
-  const {p,data,inspect,posts,handlers,click}=await mailPage(t,320,board=>{
-    board.targets=[];
-    board.mail.items=states.map((status,i)=>({id:i+1,actor:"dev-1",action:i===1?"meeting":"email_reply",
-      created:now-60,finished:i>2?now-1:null,receipt:i===3?"sample-receipt":"",max_micros:1000,issue:"",status}));
-  });
-  await inspect("Historical email contacts");
-  for(let i=1;i<=states.length;i++)await inspect("Email #"+i);
-  const cancel='#correspondence button:text-is("Cancel unsent email")';
-  assert.equal(await p.locator(cancel).count(),2);
-  assert.match(await p.innerText("#correspondence"),/Calendar reply/);
-  assert.match(await p.innerText("#correspondence"),/delivery unconfirmed/);
-  handlers.learning_action=b=>{
-    data.mail.items[0].status="cancelled";
-    return mailResult(data,b,posts.length===1?2:1,"cancelled");
-  };
-  p.on("dialog",d=>d.accept());await click(cancel);await p.getByText(/No confirmation/).waitFor();
-  assert.ok(await p.locator(cancel).last().isDisabled());
-  await click('#permissions button:text-is("Retry same request")');
-  await p.getByText(/Email #1 cancelled before sending/).waitFor();
-  assert.deepEqual(posts,[posts[0],posts[0]]);
-  assert.deepEqual(posts[0].body,{action:"mail_cancel",id:1,request_id:posts[0].body.request_id});
-});
-
-test("Correspondence · historical consent withdrawal recovers only the exact original receipt",async t=>{
-  const {p,data,inspect,posts,handlers,click}=await mailPage(t,320,board=>{
-    board.mail.contacts=[{id:9,actor:"eng",name:"Former contact",address:"former@example.invalid",
-      purpose:"Prior consent",source:4,confirmed_at:now-60,expires_at:now+60,withdrawn:null,status:"unavailable"}];
-  });
-  await inspect("Historical email contacts");await inspect("Former contact");
-  const withdraw='#correspondence button:text-is("Withdraw consent")';
-  assert.equal(await p.locator(withdraw).count(),1);
-  assert.equal(await p.locator("#correspondence form").count(),0);
-  handlers.learning_action=b=>{
-    data.mail.contacts[0].status="withdrawn";data.mail.contacts[0].withdrawn=now;
-    return mailResult(data,b,posts.length===1?99:9,"withdrawn");
-  };
-  p.on("dialog",d=>d.accept());await click(withdraw);await p.getByText(/No confirmation/).waitFor();
-  assert.ok(await p.locator(withdraw).isDisabled());
-  await click('#permissions button:text-is("Retry same request")');
-  await p.getByText(/Consent withdrawn for contact #9/).waitFor();
-  assert.deepEqual(posts,[posts[0],posts[0]]);
-  assert.deepEqual(posts[0].body,{action:"mail_withdraw",id:9,request_id:posts[0].body.request_id});
-  assert.equal(await p.locator(withdraw).count(),0);
+  assert.equal(await p.locator("#correspondence").count(),0);
+  assert.equal(await p.getByRole("button",{name:"Cancel unsent email",exact:true}).count(),0);
+  assert.equal(await p.getByRole("button",{name:"Withdraw consent",exact:true}).count(),0);
+  assert.deepEqual(posts,[]);
 });
 
 function memberChoices(member,revision=0,voice="",recall=6){
@@ -24013,6 +24020,68 @@ test("Knowledge · First results returns keyboard reader from a retained history
     const recovered=await geometry(card(0));assert.ok(recovered.focus&&recovered.hit,JSON.stringify(recovered));
     assert.deepEqual(queries.at(-1),["release","writing","",""]);
     assert.equal(queries.length,11);
+  }
+  await box.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const [width,mode] of [[320,"stationary reader"],[320,"newer search"],[1180,"stationary reader"],[1180,"newer search"],
+  [1180,"rotation stationary"],[1180,"rotation newer search"],...([320,1180].flatMap(width=>[[width,"retry stationary"],[width,"retry newer search"]]))])
+test("Knowledge · retained detail Refresh respects "+mode+" at "+width,async t=>{
+  const move=mode.includes("newer"),rotate=mode.startsWith("rotation"),retrying=mode.startsWith("retry");
+  const {p,posts,handlers,item}=await libraryDesk(t,width,false,rotate?{nativeClock:true}:undefined),queries=[];
+  let record={...item,key:"knowledge:30",kind:"note",title:"Release note",body:"Original evidence",task_key:"",status:"reference",evidence:[]};
+  const held=Promise.withResolvers(),started=Promise.withResolvers();let pending=false,failNext=false;
+  t.after(()=>held.resolve({items:[record],before:"",total:1,disputed:0}));
+  handlers.knowledge=(_member,before,_job,q)=>{
+    queries.push([q.get("search")||"",q.get("kind")||"",before||"",q.get("item")||""]);
+    if(q.has("item"))return {item:record};
+    if(pending){started.resolve();return held.promise;}
+    if(failNext){failNext=false;return {status:503,error:"Synthetic read unavailable"};}
+    return {items:[record],before:"",total:1,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");await p.setViewportSize({width,height:rotate?456:340});await p.locator("#top-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),detail=box.locator("#knowledge-detail"),
+    filter=box.locator('#knowledge-filters button[data-kind="writing"]'),card=box.locator('[data-item="knowledge:30"]'),refresh=box.locator("#knowledge-refresh");
+  await card.waitFor();await filter.press("Enter");await card.waitFor();
+  if(!rotate)await pauseAfterSetup(p);await search.fill("release");if(!rotate)await p.clock.fastForward(200);await card.waitFor();
+  await card.press("Enter");await detail.getByText("Original evidence",{exact:true}).waitFor();
+  pending=true;record={...record,revision:2,body:"Refreshed ordinary evidence"};
+  await refresh.press("Enter");await started.promise;
+  if(move){await search.focus();await search.evaluate(el=>el.setSelectionRange(2,5));}
+  const owner=move?search:refresh;assert.ok(await owner.evaluate(e=>e===document.activeElement));
+  let transfers=[];
+  if(rotate){
+    await p.locator("#side-knowledge #knowledge").waitFor();
+    await p.evaluate(()=>{window.knowledgeRefreshTransfers=[];document.addEventListener("focusin",e=>knowledgeRefreshTransfers.push(e.target.id||e.target.tagName));});
+    await p.setViewportSize({width:320,height:340});await p.locator("#knowledge:modal").waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    transfers=await p.evaluate(()=>knowledgeRefreshTransfers);assert.ok(await owner.evaluate(e=>e===document.activeElement));
+  }
+  pending=false;failNext=retrying;held.resolve(retrying?{status:503,error:"Synthetic read unavailable"}:{items:[record],before:"",total:1,disputed:0});
+  if(retrying){
+    const retry=box.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();assert.ok(await owner.evaluate(e=>e===document.activeElement));
+    // Two deliberate retries, including a repeat failure, must not resurrect
+    // an abandoned detail or drop a still-owned one through the Retry handoff.
+    const previous=await retry.elementHandle();await retry.press("Enter");await p.waitForFunction(el=>!el.isConnected,previous,{polling:25});
+    await retry.waitFor();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+    await retry.press("Enter");
+  }
+  await card.waitFor({state:"attached"});
+  await p.waitForFunction(()=>!document.querySelector("#knowledge-status").textContent.includes("Searching"),null,{polling:25});
+  const observed=await search.evaluate(e=>({focused:e===document.activeElement,selection:[e.selectionStart,e.selectionEnd],
+    active:document.activeElement.id||document.activeElement.dataset.item||document.activeElement.tagName,
+    visible:!!e.getClientRects().length,selected:document.querySelector("#knowledge").classList.contains("kb-selected")}));
+  console.log("KNOWLEDGE_RETAINED_REFRESH",JSON.stringify({width,mode,observed,transfers,queries}));
+  assert.equal(await search.inputValue(),"release");assert.equal(await filter.getAttribute("aria-pressed"),"true");assert.deepEqual(posts,[]);
+  const expected=[["","","",""],["","writing","",""],["release","writing","",""],["","","",record.key],["release","writing","",""]];
+  if(retrying)expected.push(["release","writing","",""],["release","writing","",""]);
+  if(move){
+    assert.ok(observed.visible&&!observed.selected,JSON.stringify(observed));
+    if(retrying)assert.equal(observed.active,record.key);else{assert.ok(observed.focused,JSON.stringify(observed));assert.deepEqual(observed.selection,[2,5]);}
+    assert.deepEqual(queries,expected);
+  }else{
+    assert.equal(observed.active,"knowledge-detail");assert.ok(observed.selected);await detail.getByText("Refreshed ordinary evidence",{exact:true}).waitFor();
+    assert.deepEqual(queries,[...expected,["","","",record.key]]);
   }
   await box.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
@@ -52737,4 +52806,46 @@ test("Learning pagination · later visible report anchor survives first report "
   const after=await position();console.log("AGENT2_REPORT_SURVIVOR",JSON.stringify({width,direction,mode,before,after,requests}));
   assert.equal(after.priorConnected,false);assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
   assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
+});
+
+// Native local membership modes: no membership mutation or live service.
+for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[390,390,640,1],[320,568,300,1],[320,568,300,2],[1180,1180,760,1]])test("Channel settings · membership mode touch targets "+width+"x"+height+" text="+scale,async t=>{
+ const {p,enter,posts}=await channelFixture(t,initial);
+ await enter();
+ if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").click();
+ const dialog=p.locator("#group-picker"),close=p.locator("#group-close");
+ await dialog.waitFor();
+ await p.setViewportSize({width,height});
+ if(scale===2)await dialog.evaluate(d=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const coarse=await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches);
+ assert.equal(coarse,initial<500);
+ const ids=["group-add","group-remove","group-humans"];
+ const inspect=async panel=>{
+  await close.focus();
+  for(const id of ids){
+   const mode=p.locator("#"+id);
+   await p.keyboard.press("Tab");assert.ok(await mode.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+   const geometry=await mode.evaluate(e=>{
+    const r=e.getBoundingClientRect(),s=getComputedStyle(e),d=e.closest("dialog"),form=e.closest("form"),q=d.getBoundingClientRect(),f=form.getBoundingClientRect(),scroll=getComputedStyle(form).overflowY;
+    const left=Math.max(0,q.left),right=Math.min(innerWidth,q.right),top=Math.max(0,q.top,scroll==="auto"?f.top:0),bottom=Math.min(innerHeight,q.bottom,scroll==="auto"?f.bottom:innerHeight);
+    return {id:e.id,width:r.width,height:r.height,minHeight:s.minHeight,minWidth:s.minWidth,full:r.left>=left-.5&&r.right<=right+.5&&r.top>=top-.5&&r.bottom<=bottom+.5,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),overflow:Math.max(d.scrollWidth-d.clientWidth,form.scrollWidth-form.clientWidth)};
+   });
+   console.log("GROUP_TOUCH",JSON.stringify({width,height,scale,coarse,panel,geometry}));
+   assert.ok(geometry.full&&geometry.hit&&geometry.overflow<=1,JSON.stringify(geometry));
+   if(coarse)assert.ok(geometry.width>=43.9&&geometry.height>=43.9,"Actual coarse-pointer mode should be 44px: "+JSON.stringify(geometry));
+   else assert.ok(["auto","0px"].includes(geometry.minHeight)&&["auto","0px"].includes(geometry.minWidth),"Fine pointer retains natural dimensions: "+JSON.stringify(geometry));
+  }
+ };
+ await inspect("agents");
+ const humans=p.locator("#group-humans");
+ if(coarse)await humans.tap();else await humans.press("Enter");
+ await p.locator("#people-form").waitFor();
+ assert.equal(await humans.getAttribute("aria-pressed"),"true");
+ await inspect("people");
+ const add=p.locator("#group-add");
+ if(coarse)await add.tap();else await add.press("Enter");
+ await p.waitForSelector("#people-form",{state:"hidden"});
+ assert.equal(await add.getAttribute("aria-pressed"),"true");
+ assert.deepEqual(posts,[]);
 });

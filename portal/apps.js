@@ -1586,7 +1586,7 @@ export function createApps(host){
           releasePark(park);
           if(live(token)&&number===seq&&!park.moved&&[notice,document.body].includes(document.activeElement)){
             const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
-            const target=notice.querySelector("button")||first?.querySelector("button")||first||input;
+            const target=notice.querySelector("button")||first?.querySelector("button")||first||(more.hidden?input:more);
             target.focus({preventScroll:true});
             if(park.reveal){
               target.scrollIntoView({block:"nearest",behavior:"instant"});

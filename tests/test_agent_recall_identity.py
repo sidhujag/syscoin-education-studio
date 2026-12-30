@@ -187,13 +187,17 @@ class ConversationIdentity(TestCase):
                 selector=dict(query=query,cursor="",open=[])
                 page,pin=recall.capture_page(db,self.agent,selector)
                 old=dict(page,items=[{k:v for k,v in row.items() if k not in IDENTITY} for row in page["items"]])
-                old_pin=dict(pin,labels=["direction"],view=store.digest([recall._record_stamp(r) for r in old["items"]]))
+                # Capture the earlier actual visible projection, rather than
+                # altering an already saved presentation's field mask.
+                with patch.object(recall,"model_page",return_value=old):
+                    _,old_pin=recall.capture_page(db,self.agent,selector)
                 limit=len(store.encode(old).encode())
                 self.assertGreater(len(store.encode(page).encode()),limit)
                 with patch.object(recall,"_BUDGET",limit):
                     self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
                     del old_pin["labels"]
-                    self.assertEqual(recall.restore_page(db,self.agent,selector,old_pin),old)
+                    with self.assertRaises(ValueError):
+                        recall.restore_page(db,self.agent,selector,old_pin)
                     with self.assertRaises(ValueError):
                         recall.restore_page(db,self.agent,selector,pin)
                     rows=[]
@@ -228,9 +232,85 @@ class ConversationIdentity(TestCase):
                 ranked=next(row for row in page["items"] if row["id"]==ident)
                 self.assertEqual((ranked["thread"],ranked.get("supersedes")),(thread,prior))
                 self.assertEqual(recall.restore_page(db,self.agent,selector,pin),page)
-                self.assertIn("supersedes",pin["labels"])
+                self.assertIn("supersedes",dict(zip((row[0] for row in pin["rows"]),pin["labels"]))[ident])
                 self.assertEqual(next(stamp for key,stamp in pin["rows"] if key==ident),
                                  recall.record_pin(db,ident,self.agent))
+
+    def test_saved_mixed_page_never_adds_another_rows_predecessor(self):
+        direct=dict(self.events[0],id=5,at=1800000005,text="Check the first inventory.")
+        group=dict(self.events[-1],id=6,at=1800000006,text="Inspect the amended sapphire crate.",supersedes=4)
+        plain=dict(self.events[0],id=7,at=1800000007,text="Inspect the amended emerald crate.")
+        self.replay([direct,group,plain])
+        with self.agent.store() as db:
+            items=attention.observations(db,self.agent,["studio_chat"],limit=20)
+            keys={item["source_id"]:item["id"] for item in items}
+            selectors=[dict(query="amended",cursor="",open=[]),
+                       dict(query="",cursor="",open=[keys[6],keys[7]])]
+            selections=[recall.capture_page(db,self.agent,selector) for selector in selectors]
+            for page,pin in selections:
+                rows={row["id"]:row for row in page["items"]}
+                self.assertEqual(set(rows),{keys[6],keys[7]})
+                self.assertEqual(rows[keys[6]]["supersedes"],keys[4])
+                self.assertNotIn("supersedes",rows[keys[7]])
+        # A genuine verified historical reread can add metadata absent from
+        # the earlier observation. It must not change another row's saved view.
+        def reread(item):
+            def exchange(request):
+                wire._verify(self.device,b"request",request)
+                self.assertEqual(request["action"],"events")
+                cursor=agent_messages.issue_event_cursor(self.signer,self.reference,"reader",
+                    request["data"]["after"],item["id"],[item])
+                return wire._signed(self.signer,b"reply",dict(request=store.digest(request),id=1,state="placed",
+                    member="reader",result=dict(events=[item],cursor=cursor,more=False)))
+            exchange.studio_origin=self.origin
+            verified=agent_messages.events(self.agent,exchange,after=item["id"]-1)["events"]
+            with self.agent.store(write=True) as db:
+                agent_messages.capture_history(self.agent,db,verified)
+            self.agent=Agent(self.agent.path)
+        reread(dict(plain,supersedes=5))
+        fresh_selections=[]
+        for selector,(old,pin) in zip(selectors,selections):
+            with self.subTest(selector=selector),self.agent.store() as db:
+                fresh,new_pin=recall.capture_page(db,self.agent,selector)
+                fresh_selections.append((fresh,new_pin))
+                self.assertEqual(next(row for row in fresh["items"] if row["id"]==keys[7])["supersedes"],keys[5])
+                self.assertEqual(recall.restore_page(db,self.agent,selector,pin),old)
+                self.assertEqual(recall.restore_page(db,self.agent,selector,new_pin),fresh)
+        # An already displayed derived value cannot change silently either,
+        # even when the underlying source pin intentionally excludes it.
+        reread(dict(plain,supersedes=1))
+        for selector,(fresh,new_pin) in zip(selectors,fresh_selections):
+            with self.subTest(selector=selector),self.agent.store() as db:
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,self.agent,selector,new_pin)
+                updated=recall.model_page(db,self.agent,selector)
+                self.assertEqual(next(row for row in updated["items"] if row["id"]==keys[7])["supersedes"],keys[1])
+
+    def test_saved_page_only_allows_pending_to_become_considered(self):
+        ident=next(iter(self.exact))
+        selector=dict(query="",cursor="",open=[ident])
+        with self.agent.store() as db:
+            old,pin=recall.capture_page(db,self.agent,selector)
+            self.assertTrue(old["items"][0]["pending"])
+            self.assertEqual(recall.restore_page(db,self.agent,selector,pin),old)
+        self.agent.consume_observations([ident],retain=True)
+        self.agent=Agent(self.agent.path)
+        with self.agent.store() as db:
+            current,new_pin=recall.capture_page(db,self.agent,selector)
+            self.assertFalse(current["items"][0]["pending"])
+            restored=recall.restore_page(db,self.agent,selector,pin)
+            self.assertEqual(restored,current)
+            self.assertEqual(recall.selected_page(restored,pin),old)
+            for invalid in ([],[ident,ident],["unknown"]):
+                with self.assertRaises(ValueError):
+                    recall.restore_page(db,self.agent,selector,dict(pin,pending=invalid))
+        # Directly synthesize an impossible reverse state to verify that the
+        # page pin does not treat any pending difference as equivalent.
+        with self.agent.store(write=True) as db:
+            db.execute("UPDATE arrival_observations SET pending=1 WHERE event=1")
+        with self.agent.store() as db:
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selector,new_pin)
 
     def test_signed_correction_predecessor_reaches_ordinary_model_reminder(self):
         cases=self.corrected_sources()

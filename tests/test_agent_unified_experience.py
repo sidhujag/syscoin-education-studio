@@ -168,9 +168,8 @@ class UnifiedExperience(TestCase):
             selector=dict(query="Spruce",cursor="",open=[])
             found,pin=agent_recall.capture_page(db,self.agent,selector)
             self.assertEqual(found["items"][0]["claimed_sender"],mail.CONTACT)
-            # Existing source and view receipts did not include the derived label.
-            old_view=[{k:v for k,v in r.items() if k!="claimed_sender"} for r in found["items"]]
-            self.assertEqual(pin["view"],agent_store.digest([agent_recall._record_stamp(r) for r in old_view]))
+            # Source identity is stable, but the selected view binds its actual label.
+            self.assertEqual(pin["view"],agent_store.digest(found))
             self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin),found)
         preview,=[row for row in self.agent.observations()["items"] if row["id"]==first["id"]]
         self.assertEqual(preview,dict(first["body"],text=EMAIL))
@@ -231,7 +230,6 @@ class UnifiedExperience(TestCase):
             db.execute("UPDATE memories SET text=? WHERE id=?",("A"*target,key))
         with self.agent.store() as db,patch.object(recall,"exact_record",old_exact):
             old,pin=recall.capture_page(db,self.agent,selected)
-            pin.pop("labels")
         self.assertEqual(len(old["items"]),2)
         self.assertEqual(len(agent_store.encode(old).encode()),recall._BUDGET-5)
         with self.agent.store() as db:
@@ -260,6 +258,10 @@ class UnifiedExperience(TestCase):
                 restored=recall.restore_page(db,self.agent,selected,pin)
             self.assertEqual(restored,old)
             self.assertEqual(agent_store.digest(restored),agent_store.digest(old))
+            malformed=dict(pin)
+            malformed.pop("labels")
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selected,malformed)
         # A real source change, unlike derived presentation, invalidates both.
         with self.agent.store(write=True) as db:
             db.execute("UPDATE memories SET text=? WHERE id=?",("B"*target,key))
@@ -288,11 +290,7 @@ class UnifiedExperience(TestCase):
                 yield key,source,at,order,fields,{k:v for k,v in meta.items() if k!=derived}
         with self.agent.store() as db,patch.object(recall,"_sources",old_sources):
             old,pin=recall.capture_page(db,self.agent,selector)
-            # Make the pre-presentation cursor exact, not a new ranked cursor.
-            if old.get("cursor"):
-                old["cursor"]="mem2_"+old["cursor"][5:]
-                pin["cursor"]=old["cursor"]
-            pin.pop("labels")
+            # The recorded current page retains its original presentation.
         reference,=[r for r in old["items"] if r["source"]=="personal_mail"]
         self.assertEqual(reference["text"],SUBJECT)
         self.assertNotIn(EMAIL,str(old))
@@ -304,6 +302,8 @@ class UnifiedExperience(TestCase):
             restored=recall.restore_page(db,self.agent,selector,pin)
             self.assertEqual(restored,old)
             self.assertEqual(agent_store.digest(restored),agent_store.digest(old))
+            with self.assertRaises(ValueError):
+                recall.restore_page(db,self.agent,selector,dict(pin,cursor="mem2_"+pin["cursor"][5:]))
             with self.assertRaises(ValueError):
                 recall.restore_page(db,self.agent,selector,dict(fresh_pin,labels=["unapproved"]))
         ident=next(r["id"] for r in old["items"] if r["source"]=="personal_mail")
@@ -320,23 +320,17 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db:
             item,=attention.observations(db,self.agent,["personal_mail"])
         selector=dict(query="",cursor="",open=[item["id"]])
-        capture=recall.capture_page
         item_projection=attention._item
         def old_projection(*args,**kwargs):
             item=item_projection(*args,**kwargs)
             item["body"].pop("claimed_sender",None)
             return item
-        def old_capture(*args,**kwargs):
-            page,pin=capture(*args,**kwargs)
-            pin.pop("labels")
-            return page,pin
         from itertools import product
         ranked=dict(query="Spruce",cursor="",open=[])
         for prior,lookup in product((True,False),(selector,ranked)):
             with self.subTest(prior=prior,selector=lookup),ExitStack() as stack:
                 if prior:
                     stack.enter_context(patch.object(attention,"_item",side_effect=old_projection))
-                    stack.enter_context(patch.object(recall,"capture_page",side_effect=old_capture))
                 model=stack.enter_context(patch.object(agent_models,"complete"))
                 goal=self.agent.goal("Recall the selected local mail source.",
                     loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
@@ -350,7 +344,7 @@ class UnifiedExperience(TestCase):
                     receipt=agent_inference.receipt(db,self.agent.actor,request)
                     offer=json.loads(agent_iterative.policy(db,goal)["offer"])
                 self.assertEqual(receipt["state"],"completed")
-                self.assertEqual("labels" in offer["history_page"],not prior)
+                self.assertEqual(any("claimed_sender" in fields for fields in offer["history_page"]["labels"]),not prior)
                 self.assertEqual(model.call_count,2)
             with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model call.")) as model:
                 cold=Agent(self.slot)
@@ -411,9 +405,9 @@ class UnifiedExperience(TestCase):
                 self.assertEqual(agent_store.digest(recall.restore_page(db,self.agent,selector,old_pin)),
                                  agent_store.digest(old))
                 self.assertEqual(old_pin["rows"],new_pin["rows"])
-                self.assertEqual(old_pin["view"],new_pin["view"])
-                self.assertNotIn("recalled_provenance",old_pin["labels"])
-                self.assertIn("recalled_provenance",new_pin["labels"])
+                self.assertNotEqual(old_pin["view"],new_pin["view"])
+                self.assertFalse(any("recalled_provenance" in fields for fields in old_pin["labels"]))
+                self.assertTrue(any("recalled_provenance" in fields for fields in new_pin["labels"]))
                 stored=db.execute("SELECT origins,parents FROM agent_insights WHERE id=?",(ident.removeprefix("reflection:"),)).fetchone()
                 origins=json.loads(stored["origins"])
                 self.assertEqual(origins,dict(local_records={k:v for k,v in ids.items()
@@ -459,7 +453,7 @@ class UnifiedExperience(TestCase):
                     receipt=agent_inference.receipt(db,self.agent.actor,request)
                     offer=json.loads(agent_iterative.policy(db,goal)["offer"])
                 self.assertEqual(receipt["state"],"completed")
-                self.assertEqual("recalled_provenance" in offer["history_page"]["labels"],not prior)
+                self.assertEqual(any("recalled_provenance" in fields for fields in offer["history_page"]["labels"]),not prior)
                 self.assertEqual(model.call_count,2)
             with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model call.")) as model:
                 cold=Agent(self.slot)
@@ -968,10 +962,9 @@ class UnifiedExperience(TestCase):
                 self.assertEqual(pin["rows"],[[item["id"],old_stamp]])
                 self.assertEqual(agent_recall.restore_page(db,self.agent,selector,pin)["items"][0]["direction"],direction)
                 if text==CORRECTION:
-                    self.assertIn("supersedes",pin["labels"])
-                    previous=dict(pin,labels=["direction"])
-                    restored=agent_recall.restore_page(db,self.agent,selector,previous)["items"][0]
-                    self.assertEqual(restored,{k:v for k,v in record.items() if k!="supersedes"})
+                    self.assertIn("supersedes",pin["labels"][0])
+                    with self.assertRaises(ValueError):
+                        agent_recall.restore_page(db,self.agent,selector,dict(pin,labels=[["direction"]]))
                 if text in (own_voice,own_meet,unknown):
                     self.assertEqual((body["role"],body["speech"]),("draft","playback_unconfirmed"))
         for text,(direction,audience) in expected.items():

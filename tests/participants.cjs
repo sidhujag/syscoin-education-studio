@@ -3168,6 +3168,8 @@ for(const [width,height] of [[320,240],[568,220]])test("Public member detail · 
  const pane=p.locator(".ph-side"),body=pane.locator(".ph-content"),back=pane.getByRole("button",{name:"Back",exact:true});
  await body.getByText("No public tasks for "+name+".",{exact:true}).waitFor();
  await pane.evaluate(box=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",2*sizes[i]+"px","important"));});
+ // The resize observer installs the keyboard stop after the text reflows.
+ await pane.locator('.ph-content[role="region"][tabindex="0"]').waitFor();
  const measured=await body.evaluate(e=>({client:e.clientHeight,scroll:e.scrollHeight,role:e.getAttribute("role"),tab:e.getAttribute("tabindex"),focusable:e.querySelectorAll("button,a,input,select,textarea").length}));
  console.log("PUBLIC_EMPTY_READER",JSON.stringify({width,height,measured}));
  assert.ok(measured.scroll>measured.client&&measured.focusable===0,JSON.stringify(measured));
@@ -3218,6 +3220,67 @@ for(const dir of ["ltr","rtl"])for(const moved of [false,true])test("Public memb
    assert.ok(last.top>=0&&last.bottom<=240&&last.hit,JSON.stringify(last));
  }
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});
+
+for(const width of [320,1180])for(const input of ["Space","pointer"])test("Public member detail · held "+input+" cannot follow a changed page at "+width,async t=>{
+ const p=await mount(t,width,undefined,{mouse:true});
+ await p.evaluate(async()=>{
+   fixture.pages={first:{tasks:[],before:"10"},"10":{tasks:[],before:""},
+     "20":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}};
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const pane=p.locator(".ph-side"),older=pane.getByRole("button",{name:"Older tasks",exact:true});
+ await older.focus();
+ const original=await older.elementHandle();
+ await p.evaluate(async()=>{fixture.info.members.find(m=>m.id==="ana").role="Writer";await home.refresh();});
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ if(input==="Space")await p.keyboard.down("Space");
+ else{
+   const {x,y,width:w,height:h}=await older.boundingBox();
+   await p.mouse.move(x+w/2,y+h/2);await p.mouse.down();
+ }
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.pages.first.before="20";await home.refresh();});
+ if(input==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ const reads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-list"&&c.query).map(c=>c.query));
+ assert.deepEqual(await reads(),[]);
+ assert.ok(await original.evaluate(el=>!el.isConnected));
+ await older.press("Enter");await pane.getByText("Earlier public note",{exact:true}).waitFor();
+ assert.deepEqual(await reads(),["&before=20"]);
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&!c.body)));
+});
+
+for(const dir of ["ltr","rtl"])test("Public member detail · selection survives only unchanged reading text "+dir,async t=>{
+ const p=await mount(t,320);await p.setViewportSize({width:320,height:240});
+ await p.evaluate(async dir=>{
+   document.documentElement.dir=dir;
+   const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/participants.css"));
+   sheet.insertRule("#participant-home .ph-side .ph-content .ph-empty{font-size:32px!important}",sheet.cssRules.length);
+   Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name:"Blanca María Rivera Fernández de la Torre",role:"Writer"});
+   fixture.info.tasks=[];await home.refresh();
+ },dir);
+ await menu(p,320);await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const pane=p.locator(".ph-side"),body=pane.locator(".ph-content"),back=pane.getByRole("button",{name:"Back",exact:true});
+ await pane.locator('.ph-content[role="region"][tabindex="0"]').waitFor();
+ await back.focus();await p.keyboard.press("Tab");
+ const selected=await body.evaluateHandle(el=>{
+   const text=el.querySelector(".ph-empty").firstChild;
+   getSelection().setBaseAndExtent(text,15,text,3);
+   return text;
+ });
+ const read=()=>body.evaluate((el,text)=>{
+   const s=getSelection();
+   return {focused:document.activeElement===el,selected:s.toString(),same:s.anchorNode===text&&s.focusNode===text,range:[s.anchorOffset,s.focusOffset]};
+ },selected);
+ const before=await read();
+ assert.deepEqual(before,{focused:true,selected:"public tasks",same:true,range:[15,3]});
+ const change=patch=>p.evaluate(async patch=>{Object.assign(fixture.info.members.find(m=>m.id==="ana"),patch);await home.refresh();},patch);
+ await change({role:"Independent documentation and evidence reviewer"});
+ assert.match(await pane.locator(".ph-heading small").textContent(),/Independent documentation/);
+ assert.deepEqual(await read(),before);
+ await change({name:"Blanca Rivera"});
+ assert.equal(await body.locator(".ph-empty").textContent(),"No public tasks for Blanca Rivera.");
+ assert.equal((await read()).selected,"");assert.ok(await selected.evaluate(text=>!text.isConnected));
 });
 
 test("Public member detail · text growth updates a fixed-size empty reader",async t=>{
@@ -5259,6 +5322,40 @@ for(const width of [320,1180])for(const state of ["refused","unknown-conflict","
       assert.equal(result.posts[2].body,message);
     }
   });
+
+for(const width of [320,1180])for(const mode of ["same","reordered","removed"])test("Public Tasks Back restores the exact invoking row · "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480,passiveDirectory:true});
+ await p.evaluate(async()=>{
+   fixture.info.tasks=Array.from({length:20},(_,i)=>({key:"peer:"+(100+i),title:"Review public lesson "+(100+i),state:"open",workers:[],links:[]}));
+   await home.refresh();fixture.calls.length=0;
+ });
+ const main=p.locator(".ph-main"),detail=p.locator(".ph-side"),row=main.locator('[data-anchor="task:peer:110"]');
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await taskGeometry(p,'.ph-main [data-anchor="task:peer:110"]');
+ assert.ok(before.focused&&before.scroll>0&&before.top>=before.paneTop&&before.bottom<=Math.min(before.paneBottom,before.height),JSON.stringify(before));
+ await p.keyboard.press("Enter");await detail.getByText("Review public lesson 110",{exact:true}).waitFor();
+ const back=detail.getByRole("button",{name:"Back",exact:true});assert.ok(await back.evaluate(el=>el===document.activeElement));
+ if(mode!=="same")await p.evaluate(async mode=>{
+   const at=fixture.info.tasks.findIndex(item=>item.key==="peer:110"),[item]=fixture.info.tasks.splice(at,1);
+   if(mode==="reordered")fixture.info.tasks.splice(14,0,item);
+   await home.refresh();
+ },mode);
+ await back.press("Enter");await detail.waitFor({state:"hidden"});
+ const active=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor||"",id:document.activeElement.id}));
+ if(mode==="removed"){
+   assert.equal(active.id,"ph-current",JSON.stringify(active));
+   assert.ok(await main.locator("#ph-current").evaluate(el=>{const r=el.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;}));
+ }else{
+   assert.equal(active.anchor,"task:peer:110",JSON.stringify(active));
+   const after=await taskGeometry(p,'.ph-main [data-anchor="task:peer:110"]');
+   assert.ok(after.focused&&after.top>=after.paneTop&&after.bottom<=Math.min(after.paneBottom,after.height),JSON.stringify({before,after}));
+   assert.ok(await row.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+   await p.keyboard.press("Tab");
+   const next=mode==="same"?"111":"115";
+   assert.ok(await main.locator('[data-anchor="task:peer:'+next+'"]:focus').count());
+ }
+ assert.ok(await p.evaluate(()=>fixture.calls.every(call=>call.op==="channel-list"&&call.body==null)));
+});
 
 // The desktop directory can own keyboard focus when the compact drawer
 // takes over. Keep the exact working filter, choice and reader intent.

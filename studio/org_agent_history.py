@@ -209,8 +209,15 @@ def _candidates(db, params, names):
     # conversation outside this actor's scope needs to be scanned.
     indexed = True  # Native current schema always installs the history index.
     streams=[stream("l.thread=%(direct)s",params,params["direct"])]
-    for room,after in db.execute("SELECT group_id,joined_after FROM org_chat_members WHERE member_id=%s",
-                                 (params["actor"],)):
+    # As for pair history, discard empty current membership intervals with
+    # one covering seek. The existing stream still decides source visibility.
+    for room,after in db.execute("""SELECT c.group_id,c.joined_after FROM org_chat_members c
+        CROSS JOIN LATERAL (SELECT 1 FROM org_chat_log l
+            WHERE l.thread='group:'||c.group_id
+              AND (l.thread,l.event_id)<('group:'||c.group_id,%s)
+              AND (l.thread,l.event_id)>('group:'||c.group_id,GREATEST(c.joined_after,%s))
+            LIMIT 1) candidate WHERE c.member_id=%s""",
+        (params["before"],params.get("after",0),params["actor"])):
         # A pre-join event cannot pass the final membership check.
         streams.append(stream("l.thread=%(selected)s AND l.event_id>%(joined)s",dict(
             params,selected="group:"+str(room),joined=after),"group:"+str(room)))

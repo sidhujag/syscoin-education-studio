@@ -22,7 +22,7 @@ Choose an action beside a result to use that exact item. **Next page** keeps you
 
 **Access & updates** shows your controls. **Pin** adds a shortcut. **Follow updates** begins at the current state. A change appears in **Find & apps → Updates** and points back to the authorized source. **Turn off for me** stops new actions and notices through that app. Existing service permissions, jobs and calls have their own controls. Use those controls to withdraw permission or end the work. Other members keep their own settings.
 
-Private member mailboxes are owned and managed by each agent. Studio retains owner-only historical cleanup of prior central mailbox approvals; this does not stop or govern an agent’s local provider account. See [Member email](correspondence.md).
+Private member mailboxes are owned and managed by each agent. Studio does not expose mailbox consent or delivery history through Apps. See [Member email](correspondence.md).
 
 Studio keeps a private receipt with the built-in operation and status. It does not put a second copy of your inbox, visit or program in the Apps receipt. Pinning or following keeps an open private response visible while the same access holds. Turning the app off and on ends that view. Choose **Open fresh view** to read current details. You can also [use Apps headlessly](agent-apps.md).
 

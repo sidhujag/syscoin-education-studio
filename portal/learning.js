@@ -104,33 +104,51 @@ function editor(title,save,commit,build){
 // Aggregate references are exact report/invoice identities. The backend
 // counts Unicode code points; native maxlength counts UTF-16 units and
 // can silently truncate a valid reference into a different one.
-function aggregateField(area,name,title){
-  const input=field(area,name,title);
-  input.removeAttribute("maxlength");
-  return input;
-}
 const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
+let referenceHintId=0;
+function aggregateField(area,name,title,required=true){
+  const input=field(area,name,title),hint=note("");
+  input.required=required;input.removeAttribute("maxlength");
+  hint.id="learning-reference-hint-"+(++referenceHintId);hint.hidden=true;
+  hint.setAttribute("role","status");input.setAttribute("aria-describedby",hint.id);area.append(hint);
+  let previous,parsed;
+  function value(){
+    const raw=input.value;
+    if(raw===previous)return parsed;
+    previous=raw;
+    const value=raw.trim(),valid=validReference(value);
+    // Preserve the exact draft and existing validation. An empty optional
+    // reference stays quiet; an invalid nonempty one explains the remedy.
+    const error=valid||(!value&&(!required||!raw))?"":value.includes("://")?
+      "Use an aggregate reference, not a link.":!/^.{2,100}$/u.test(value)?"Use 2–100 characters.":
+      "Start with a letter, number or underscore. Use letters, numbers, spaces or _ . : / # -.";
+    input.setCustomValidity(error);
+    if(error)input.setAttribute("aria-invalid","true");else input.removeAttribute("aria-invalid");
+    hint.hidden=!error;if(hint.textContent!==error)hint.textContent=error;
+    return parsed=valid?value:value?null:"";
+  }
+  // A form can be blocked for another reason (such as a closed observation
+  // window). Keep field feedback current even if collection stops early.
+  input.addEventListener("input",value);input.addEventListener("change",value);value();
+  return {input,value};
+}
 function referenceField(area,name="source_ref"){
   const ref=aggregateField(area,name,"Report reference");
-  ref.placeholder="e.g. study-report-07";
-  return ()=>{
-    const value=ref.value.trim();
-    return validReference(value)?value:null;
-  };
+  ref.input.placeholder="e.g. study-report-07";
+  return ref.value;
 }
 function expenseFields(area){
   const shared=detail("Shared invoice or allocation");
-  const ref=aggregateField(shared,"expense_ref","Invoice reference (optional)");
-  ref.required=false;
+  const ref=aggregateField(shared,"expense_ref","Invoice reference (optional)",false);
   const share=field(shared,"allocation","This study’s share in USD (optional)","usd");share.required=false;
   shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
     "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
     "If Studio already recorded the charge, enter usage: followed by the usage reference, e.g. usage:turn:12."));
   area.append(shared);
   return amount=>{
-    const expense_ref=ref.value.trim(),allocation_micros=micros(share);
-    if(!expense_ref&&allocation_micros==null)return {};
-    if(!validReference(expense_ref)||
+    const expense_ref=ref.value(),allocation_micros=micros(share);
+    if(expense_ref===""&&allocation_micros==null)return {};
+    if(!expense_ref||
        (allocation_micros!=null&&(!Number.isSafeInteger(allocation_micros)||amount==null||allocation_micros>amount)))return;
     return allocation_micros==null?{expense_ref}:{expense_ref,allocation_micros};
   };

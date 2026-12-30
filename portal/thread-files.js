@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader,visibleName} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -419,7 +419,9 @@ export function threadFiles({root,api,name,jump}){
     // author, timestamp and URL coincide, show the existing exact message
     // reference. Keep that distinction for retained rows during this visit.
     const links=[...rows.values()].filter(row=>row.shelfTime?.link!==undefined),linkCounts=new Map();
-    const linkKey=row=>JSON.stringify([row.shelfTime.link,row.shelfTime.when]);
+    // Use the visible text equivalence only for collision detection.
+    // Raw URL, actual href and authored source caption remain unchanged.
+    const linkKey=row=>JSON.stringify([visibleName(row.shelfTime.link),visibleName(row.shelfTime.when)]);
     for(const row of links){const key=linkKey(row);linkCounts.set(key,(linkCounts.get(key)||0)+1);}
     const linkMarkers=links.filter(row=>!row.shelfTime.marked&&linkCounts.get(linkKey(row))>1);
     const linkCaption=(metadata,event)=>metadata.when+(metadata.marked?" · Message #"+event:"");

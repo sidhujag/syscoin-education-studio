@@ -144,3 +144,30 @@ test("Cost report reuse invalidates changed inputs and keeps connected reader th
   assert.equal(await cost.count(),0);assert.equal(await p.evaluate(()=>oldReport.isConnected),false);
   await update(()=>board.costs=savedCosts);await cost.waitFor();assert.notEqual(await cost.evaluate(row=>row===oldReport),true);
 });
+
+for(const width of [320,1180])test("Learning reuses cost rows while neighboring study evidence changes at "+width,async t=>{
+  const {p,scope,cost,update}=await fixture(t,20,width);
+  const initial=await cost.evaluate(row=>{
+    window.oldReport=row;
+    const category=row.querySelector("details"),member=category.querySelector("details");
+    row.open=category.open=member.open=true;
+    window.memberFocus=member.querySelector("summary");
+    memberFocus.focus({preventScroll:true});
+    getSelection().selectAllChildren(member.querySelector("dt"));
+    return {created:detailCreates,size:row.querySelectorAll("details").length,text:getSelection().toString()};
+  });
+  assert.ok(initial.text.length);
+  await update(()=>board.studies=[{id:55,status:"stopped",title:"First comparison",subject:"Team",
+    simulated:true,source:"owner",lead_id:"fiction-0",start:1,end:2,decision:"stop"}]);
+  await scope.getByText("#55 · First comparison",{exact:true}).waitFor();
+  await update(()=>board.studies[0].title="Revised comparison");
+  await scope.getByText("#55 · Revised comparison",{exact:true}).waitFor();
+  assert.equal(await scope.getByText("#55 · First comparison",{exact:true}).count(),0);
+  const state=await cost.evaluate(row=>({same:row===oldReport&&row.isConnected,focus:document.activeElement===memberFocus,
+    selected:getSelection().toString(),created:detailCreates}));
+  assert.ok(state.same&&state.focus&&state.selected===initial.text,JSON.stringify(state));
+  assert.ok(state.created-initial.created<initial.size,"Study updates must not rebuild the entire cost report");
+  await update(()=>board.costs.tasks.members[0].reported_micros=223456);
+  assert.equal(await p.evaluate(()=>oldReport.isConnected),false);
+  assert.match(await cost.textContent(),/\$0\.223456/);
+});

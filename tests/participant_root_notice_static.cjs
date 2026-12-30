@@ -2,6 +2,7 @@
 // No participant application, reads, account data, operations or activation.
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
+const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
 const portal=path.resolve(__dirname,"../portal");
 const css=["style","participants"].map(file=>fs.readFileSync(path.join(portal,file+".css"),"utf8")).join("\n");
 const source=fs.readFileSync(path.join(portal,"participants.js"),"utf8");
@@ -29,6 +30,21 @@ test("Participant root notice · "+width+"x"+height+" text="+scale+" "+dir+" "+f
   assert.equal(await notice.getAttribute("role"),"status");
   assert.equal(await notice.getAttribute("tabindex"),null);
   await notice.evaluate((el,scale)=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*scale+"px","important"),scale);
+  // Range geometry and hit testing also pass on transparent text. Check
+  // actual foreground ink in representative ordinary-color layouts. Native
+  // forced colors can override transparent fill; keep its geometry checks.
+  if(forcedColors==="none"&&(height===180&&scale===3||width===1180&&scale===1)){
+    const shot=()=>notice.screenshot({animations:"disabled",scale:"css"});
+    const original=await notice.evaluate(e=>e.style.cssText),painted=await shot();
+    let blank;
+    try{
+      await notice.evaluate(e=>e.style.setProperty("-webkit-text-fill-color","transparent","important"));
+      blank=await shot();
+    }finally{await notice.evaluate((e,s)=>e.style.cssText=s,original);}
+    const ink=await rasterChange(page,painted,blank);
+    assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.changed>20&&ink.maxRGB>32,"Visible notice foreground: "+JSON.stringify(ink));
+    restoredRaster(await rasterChange(page,painted,await shot()));
+  }
   const result=await notice.evaluate(el=>{
     window.scrollTo({top:0,behavior:"instant"});
     const text=el.firstChild,range=document.createRange();

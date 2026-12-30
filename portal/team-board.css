@@ -238,6 +238,10 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 .team-owner,.team-faces{display:flex;align-items:center;flex-wrap:nowrap}
 .team-owner{gap:6px;align-self:end;font-size:13px}
 .team-owner b{min-width:0;font-weight:550}
+/* Preserve one whole name glyph's reading space beside enlarged fallback
+   marks. Only wrap the owner label below them when the remaining row is too narrow. */
+[data-lane]:not([data-lane=attention]) .team-owner{flex-wrap:wrap}
+[data-lane]:not([data-lane=attention]) .team-owner b{flex:1 1 min(1.5em,100%);max-width:max-content}
 [data-lane=attention] .team-owner bdi:only-child{-webkit-line-clamp:none}
 /* Limit each name independently so a long first name can't hide a co-owner. */
 .team-owner bdi{display:-webkit-inline-box;max-width:100%;vertical-align:top}
@@ -400,6 +404,12 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 }
 @media(max-width:369px) and (max-height:700px){
   .team-operating #workspace-goal p{font-size:19px}
+  /* Keep the task reference next to its clock without displacing the owners.
+     Give wrapping text the same compact inset on the decision and tasks. */
+  #team-board .board-decision{--inset:8px}
+  #team-board .team-card{padding-inline:8px}
+  #team-board .team-objective{font-size:14px}
+  #team-board .team-stamp :is(time,.team-task-identity){font-size:12px}
   @media(any-pointer:coarse){
     .team-overview main.shell:has(#team:not([hidden])),#team-board{padding-top:4px}
     .team-operating #team-working{padding-block:0}

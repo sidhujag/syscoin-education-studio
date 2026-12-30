@@ -161,9 +161,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   border-radius:8px;border-bottom-color:var(--hair);
 }
 #participant-home .ph-task strong{font-size:16px;letter-spacing:-.02em;font-weight:550}
-#participant-home :is(.ph-task>strong,.ph-title){unicode-bidi:plaintext}
-#participant-home .ph-title:dir(ltr){text-align:left}
-#participant-home .ph-title:dir(rtl){text-align:right}
+#participant-home :is(.ph-task>strong,.ph-title){unicode-bidi:plaintext;text-align:start}
 #participant-home .ph-task .ph-label{color:var(--mint)}
 #participant-home .ph-link{color:var(--mint);margin-top:16px;border-color:#3f624f}
 #participant-home .ph-empty{padding:32px 12px;text-align:center;font-size:14px}

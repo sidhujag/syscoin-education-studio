@@ -194,14 +194,14 @@ function follow(box,{mediaOnly=false,navigation=false}={}){
 function compactTools(modal){
   const more=$("chat-tools"),tools=$("chat-actions");
   const open=()=>more.getAttribute("aria-expanded")==="true";
+  const header=more.closest(".chat-head");
+  const fixed=()=>[...header.querySelectorAll(":scope > button,.chat-options > button")];
   let last,lift=0;
   const currentTool=()=>tools.contains(document.activeElement)&&document.activeElement.parentElement===tools&&
     document.activeElement.matches("button")?document.activeElement:null;
   const limit=()=>Math.max(0,tools.scrollWidth-tools.clientWidth);
   const motion=watchReaderScroll({events:tools,focused:currentTool,horizontal:true,limit,
     position:()=>tools.scrollLeft+(getComputedStyle(tools).direction==="rtl"?limit():0)});
-  let pointerReader=null;
-  tools.addEventListener("pointerdown",()=>{pointerReader=currentTool();},{capture:true,passive:true});
   function revealTool(target){
     if(!open()||!target||target!==currentTool()||!limit())return;
     const r=target.getBoundingClientRect(),box=tools.getBoundingClientRect();
@@ -220,18 +220,43 @@ function compactTools(modal){
   // just far enough to fit, without scrolling the conversation underneath.
   function fitTools(){
     if(!open()||!more.clientWidth||!tools.clientHeight)return;
-    const r=tools.getBoundingClientRect(),box=modal.getBoundingClientRect();
-    const top=Math.max(0,box.top+modal.clientTop),
-      bottom=Math.min(innerHeight,box.top+modal.clientTop+modal.clientHeight);
-    const needed=Math.max(0,Math.ceil(r.bottom+lift-bottom)),
-      room=Math.max(0,Math.floor(r.top+lift-top));
-    setLift(Math.min(needed,room));
+    const scroll=tools.scrollLeft;
+    const measure=()=>{
+      const r=tools.getBoundingClientRect(),box=modal.getBoundingClientRect();
+      const top=Math.max(0,box.top+modal.clientTop),
+        bottom=Math.min(innerHeight,box.top+modal.clientTop+modal.clientHeight);
+      const needed=Math.max(0,Math.ceil(r.bottom+lift-bottom)),
+        room=Math.max(0,Math.floor(r.top+lift-top));
+      const next=Math.min(needed,room),edge=r.top+lift-next;
+      return {next,overlap:fixed().some(el=>el.clientWidth&&el.getBoundingClientRect().bottom>edge)};
+    };
+    // A lifted popup shares the header's vertical space. Align its fixed
+    // controls at the top once, and compact the row only if that still
+    // cannot fit. Recheck a compact row's preferred stacked size after
+    // reflow, but do not toggle an already fitted top-aligned header.
+    if(header.dataset.toolsFit==="row")header.dataset.toolsFit="top";
+    let fit=measure();
+    if(fit.next||fit.overlap){
+      if(header.dataset.toolsFit!=="top"){
+        header.dataset.toolsFit="top";
+        fit=measure();
+      }
+      if(fit.overlap){
+        header.dataset.toolsFit="row";
+        fit=measure();
+      }
+    }else if(header.hasAttribute("data-tools-fit")){
+      header.removeAttribute("data-tools-fit");
+      fit=measure();
+    }
+    setLift(fit.next);
+    if(tools.scrollLeft!==scroll)tools.scrollLeft=scroll;
   }
   const close=restore=>{
     if(!open())return;
     if(restore)more.focus({preventScroll:true});
     more.setAttribute("aria-expanded","false");
-    setLift(0);
+    setLift(0);header.removeAttribute("data-tools-fit");
   };
   more.onclick=()=>{
     if(open())close(true);
@@ -250,7 +275,6 @@ function compactTools(modal){
   modal.addEventListener("focusin",event=>{
     if(tools.contains(event.target)){
       last=event.target;
-      pointerReader=null;
       // Native Tab can leave a partially clipped tool focused. Reveal only
       // this new keyboard target inside the popup, not the outer chat.
       if(last.matches("button:focus-visible"))revealTool(last);
@@ -275,7 +299,7 @@ function compactTools(modal){
   for(const el of [more,...tools.children])el.addEventListener("blur",event=>{
     if(!event.relatedTarget&&!el.getClientRects().length)queueMicrotask(()=>transfer(el));
   });
-  modal.addEventListener("close",()=>{last=pointerReader=null;motion.reset();close(false);});
+  modal.addEventListener("close",()=>{last=null;motion.reset();close(false);});
   const size=new ResizeObserver(()=>{
     if(!more.clientWidth)close(false);
     else fitTools();
@@ -284,7 +308,7 @@ function compactTools(modal){
     // Reflow can clip the same focused tool without another focus event.
     // Follow it locally unless the reader has deliberately moved away.
     const target=currentTool();
-    if(target&&target!==pointerReader&&!motion.focused())revealTool(target);
+    if(target&&!motion.focused())revealTool(target);
   });
   for(const el of [more,more.closest(".chat-head"),tools,modal])size.observe(el);
 }

@@ -692,7 +692,7 @@ export function createApps(host){
   const tabs=div("tabs"),bar=div("bar");
   const focusedContact=()=>{
     const row=document.activeElement;
-    return frame.contains(row)&&row.matches("button[data-contact]")?row:null;
+    return frame.contains(row)&&row.matches(".ap-person-result>.ap-row,button[data-contact]")?row:null;
   };
   const contactPane=()=>focusedContact()?.closest(".ap-scroll,.ap-bar");
   const contactScroll=watchReaderScroll({events:frame,focused:focusedContact,
@@ -1519,7 +1519,7 @@ export function createApps(host){
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
-        const navigation=directoryView(v)&&tabs.querySelector(".ap-segments");
+        const navigation=directoryView(v)?tabs.querySelector(".ap-segments"):null;
         // A saved top position includes the tabs, even if they changed parent.
         body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll>0?directoryTabHeight()-(v.directoryTabHeight||0):0));
         if(followRefusal&&!elementPlacement(refusal)?.full)
@@ -1581,7 +1581,8 @@ export function createApps(host){
       search.append(filter);filters(filter,input);
     }
     more.hidden=true;main.append(search,out,notice,more);
-    let seq=0,next,loaded=0,composing=false;
+    let seq=0,next,loaded=0,composing=false,pendingSubmit=null;
+    const submitKey=()=>JSON.stringify([v.kind,v.author||"",(v.query||"").trim(),v.filter||"all",v.pages||1]);
     const reset=()=>{v.pages=1;load();};
     input.oninput=e=>{
       clearTimeout(timer);v.query=input.value;composing=e.isComposing;
@@ -1605,7 +1606,14 @@ export function createApps(host){
         if(first){e.preventDefault();(first.querySelector("button")||first).focus();}
       }
     };
-    search.onsubmit=e=>{e.preventDefault();if(!local&&!composing)reset();};
+    search.onsubmit=e=>{
+      e.preventDefault();
+      if(local||composing)return;
+      // An explicit Enter can follow the debounce while its first page is
+      // still in flight. Do not invalidate that very same current search.
+      if(pendingSubmit?.number===seq&&pendingSubmit.key===submitKey())return;
+      reset();
+    };
     const filterText=()=>(v.query||"").trim().toLocaleLowerCase();
     function filterRows(complete=false){
       const term=filterText();
@@ -1663,6 +1671,7 @@ export function createApps(host){
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}return;
       }
+      pendingSubmit=!local&&!append&&(v.pages||1)===1?{number,key:submitKey()}:null;
       more.disabled=true;
       const paneLayout=()=>[innerWidth,innerHeight,body.clientWidth,body.clientHeight].join(":");
       const paneLimit=()=>Math.max(0,body.scrollHeight-body.clientHeight);
@@ -1761,6 +1770,7 @@ export function createApps(host){
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
         restore();
       }finally{
+        if(pendingSubmit?.number===number)pendingSubmit=null;
         if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
         if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}
         if(number===seq)more.disabled=false;
@@ -1865,7 +1875,9 @@ export function createApps(host){
   }
   function directory(v,token){
     if(v.author){
-      main.append(button("Find everything",()=>push({kind:"directory",title:"Find in Studio",searchOnOpen:true}),"ap-link"));
+      const everything=button("Find everything",()=>push({kind:"directory",title:"Find in Studio",searchOnOpen:true}),"ap-link");
+      everything.dataset.returnKey="find-everything";
+      main.append(everything);
       return browse(v,token);
     }
     const nav=div("segments");
@@ -2148,10 +2160,15 @@ export function createApps(host){
     if(hit.description&&(kind!=="operation"||hit.description!==hit.name))
       main.append(node("p","ap-reading",hit.description));
     if(kind==="person"&&host.owner&&host.openPerson){
-      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>
-        row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
-          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}))));
-      main.append(button("Published references",()=>push(findView(id)),"ap-link"));
+      if(Array.isArray(hit.evidence)&&hit.evidence.length)main.append(heading("Verified shared work"),...hit.evidence.map(item=>{
+        const entry=row(item.title,line(evidenceLabels[item.status],operatorGroupEvidence(item.checks,item.uses)),
+          ()=>push({kind:"match",title:"Evidence",ref:{kind:item.reference.split(":")[0],id:item.reference,version:item.version}}));
+        entry.dataset.returnKey=JSON.stringify(["evidence",item.reference,item.version]);
+        return entry;
+      }));
+      const references=button("Published references",()=>push(findView(id)),"ap-link");
+      references.dataset.returnKey="published-references";
+      main.append(references);
       const contact=contactAction(id,token,{ref,profile:true,cls:"ap-primary",labelNode:label});
       if(contact.length)bar.append(...contact);
       else main.append(hint("This published contributor is not currently in the Team."));
@@ -3426,11 +3443,21 @@ export function createApps(host){
       box.append(hint(c.destination?.thread.startsWith("owner:")?c.audience:line(c.author,c.audience)));
     }
     const notice=status(),options=[],time=node("small","",when(c.updated));
-    if(livePoll&&c.choices?.length){
+    const pollChoices=(livePoll&&c.choices||[]).map((label,id)=>({id,label}));
+    // Keep the exact voting index; only distinguish labels a reader cannot tell apart.
+    const pollMarks=identitySuffixes(pollChoices,a=>a.label,a=>"Option "+(a.id+1));
+    const pollLabel=index=>line(authoredDisplayName(c.choices[index]),pollMarks.get(index));
+    if(pollChoices.length){
       const opts=div("choices");
       c.choices.forEach((title,index)=>{
-        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice");
-        b.append(node("span","",title),node("strong"));
+        const b=button("",()=>vote(c.choice===index?null:index),"ap-choice"),choice=node("span");
+        const mark=pollMarks.get(index);
+        if(mark){
+          const name=authoredDisplayName(title);
+          if(name)choice.append(node("bdi","",name)," · ");
+          const marker=node("bdi","",mark);marker.dir="ltr";choice.append(marker);
+        }else choice.textContent=title;
+        b.append(choice,node("strong"));
         b.dataset.returnKey="vote:"+c.event+":"+index;
         options.push(b);opts.append(b);
       });
@@ -3472,12 +3499,12 @@ export function createApps(host){
         setButtonDestination(b,JSON.stringify([c.stamp,selected,disabled]));
         b.lastChild.textContent=c.counts[index];
         b.ariaPressed=String(selected);
-        b.ariaLabel=line(c.choices[index],String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
+        b.ariaLabel=line(pollLabel(index),String(c.counts[index])+" votes",selected?"Withdraw vote":"Vote",source);
         b.ariaDisabled=String(disabled);
       }
       notice.textContent="";
       if(job?.pending)notice.textContent="Saving vote…";
-      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+c.choices[c.choice]+".");
+      else if(changed)notice.textContent="Poll changed. "+(c.choice==null?"No vote is selected.":"Your current choice is "+pollLabel(c.choice)+".");
       else if(job){
         const retry=button("Retry same vote",()=>vote(job.body.choice,job),"ap-link");
         retry.ariaDescription=source;
@@ -3806,14 +3833,16 @@ export function createApps(host){
       }
     },
     watchContacts(){
-      const focused=document.activeElement;
-      if(!frame.contains(focused)||!focused.matches(".ap-person-result>.ap-row,button[data-contact]")||!elementPlacement(focused)?.full)return;
-      const port=focused.closest(".ap-scroll,.ap-bar");
+      const focused=focusedContact();
+      if(!focused||!elementPlacement(focused)?.full)return;
+      const port=contactPane();
       if(port)return watchFocusedReader(focused,{port,current:()=>focused.isConnected&&!!current()});
     },
     refreshMembers(reader){
-      const focused=document.activeElement,contact=frame.contains(focused)&&focused.matches(".ap-person-result>.ap-row,button[data-contact]");
-      const placement=contact&&elementPlacement(focused),reveal=reader?.reveal()&&placement?.full;
+      const focused=focusedContact(),placement=focused&&elementPlacement(focused);
+      // A deliberate scroll survives subsequent polls until focus changes.
+      const parked=contactScroll.snapshot();
+      const reveal=!parked&&reader?.reveal()&&placement?.full;
       // The reader may have deliberately scrolled past a focused contact.
       // A newly disambiguated name can add lines above their current result.
       // Anchor a retained non-person result, rather than reveal the old action.

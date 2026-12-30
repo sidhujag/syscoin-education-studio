@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -35,10 +35,11 @@ function responsibleMembers(card){
   return card.work_assignees.filter(id=>participants.has(id));
 }
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
-function relativeTime(at,now){
+const taskDateOptions={month:"short",day:"numeric",year:"numeric"};
+function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
-    s<604800?Math.floor(s/86400)+"d ago":date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+    s<604800?Math.floor(s/86400)+"d ago":day&&Number.isFinite(date.getTime())?day(date):date.toLocaleDateString(undefined,taskDateOptions);
 }
 function time(at,now){
   const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
@@ -129,6 +130,12 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const resultFocus=searchResultFocus(taskQuery,
     ()=>!busy&&currentSearch()&&root.querySelector(".task-card:enabled"),
     ()=>busy&&currentSearch()&&request);
+  // A newer reader gesture supersedes a pending Down even when it does not
+  // blur the search field. Embedded Work scrolls in the document itself.
+  for(const type of ["wheel","touchstart","pointerdown"])
+    (embedded?document:dialog||root).addEventListener(type,e=>{
+      if(e.isTrusted)resultFocus.cancel();
+    },{capture:true,passive:true});
   // Keep the one list search field mounted through page reads. An older
   // read or passive refresh must not replace a newer draft or its caret.
   function render(...children){
@@ -144,15 +151,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
-  function readingBounds(){
-    const r=root.getBoundingClientRect(),top=embedded?0:r.top+root.clientTop,left=embedded?0:r.left+root.clientLeft;
-    return {top:Math.max(0,top),bottom:Math.min(innerHeight,embedded?innerHeight:top+root.clientHeight),
-      left:Math.max(0,left),right:Math.min(innerWidth,embedded?innerWidth:left+root.clientWidth)};
-  }
-  function fullyVisible(el){
-    const r=el.getBoundingClientRect(),b=readingBounds();
-    return r.width>0&&r.height>0&&r.left>=b.left&&r.right<=b.right&&r.top>=b.top&&r.bottom<=b.bottom;
-  }
+  function readingBounds(){return readerBounds(embedded?null:root);}
+  function fullyVisible(el){return fullyInReader(el,embedded?null:root);}
   function readingFocus(el){
     const r=el.getBoundingClientRect(),b=readingBounds();
     return {fullyVisible:fullyVisible(el),offscreen:r.bottom<=b.top||r.top>=b.bottom,scroll:scroller.scrollTop};
@@ -710,13 +710,13 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const headingText=node(team?"h2":"h4","task-title",card.title);
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
     if(team){
-      const meta=title(card,now);
+      const meta=title(card,now,true);
       const refresh=nav.querySelector(".task-refresh");
       refresh.title=refresh.ariaLabel="Refresh task";
       refresh.replaceChildren(pathIcon("M20 11a8 8 0 1 0-2 6M20 5v6h-6"));
       nav.classList.add("task-context");
       meta.append(status(card));refresh.before(meta);box.append(headingText);
-    }else box.append(title(card,now),headingText,status(card));
+    }else box.append(title(card,now,true),headingText,status(card));
     currentProgress(box,data);
     box.append(...memberFacts(card,names,contacts));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));
@@ -922,8 +922,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       lastRead=Date.now();
       if(mark===signature&&previous===page){
         // A clock-only read has new labels, not a new page or focus target.
+        let format;
+        const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
         if(Number.isFinite(observed))for(const t of root.querySelectorAll("time[data-task-time]")){
-          const label=relativeTime(Number(t.dataset.taskTime),observed);
+          const label=relativeTime(Number(t.dataset.taskTime),observed,day);
           if(t.textContent!==label)t.textContent=label;
         }
         return;

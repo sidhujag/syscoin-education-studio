@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -166,6 +166,27 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // The changing command name identifies the available action.
     issues.replaceChildren(icon("question"),kind==="contested"?"Show all":disputes+" disputed");
   }
+  const cardLabels=new WeakMap();
+  function distinguishCards(){
+    const cards=[...list.querySelectorAll(".kb-card[data-item]")].map(card=>({id:card.dataset.item,card,parts:cardLabels.get(card)}));
+    const marks=identitySuffixes(cards,row=>row.parts.join(" "),row=>row.id,{
+      labels:(row,mark)=>[[...row.parts.slice(0,-1),line(row.parts.at(-1),mark)].join(" ")]
+    });
+    for(const {id,card,parts} of cards){
+      const mark=marks.get(id),meta=card.querySelector(":scope > .kb-meta"),old=meta.querySelector(":scope > .kb-identity");
+      if(mark){
+        const label=(parts.at(-1)?" · ":"")+mark;
+        if(old){if(old.textContent!==label)old.textContent=label;}
+        else meta.append(node("bdi","kb-identity",label));
+      }else old?.remove();
+      for(const action of card.parentElement.querySelectorAll(":scope > .kb-row button")){
+        const label=mark?line(action.textContent,mark):null;
+        if(action.getAttribute("aria-label")!==label){
+          if(label)action.setAttribute("aria-label",label);else action.removeAttribute("aria-label");
+        }
+      }
+    }
+  }
   function present(b,item){
     if(!b)return;
     const previous=b.dataset.status;
@@ -173,13 +194,20 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const delta=Number(item?.status==="contested")-Number(previous==="contested");
       summary(total+(kind==="contested"?delta:item?0:-1),disputes+delta);
     }
-    if(!item){b.closest(".kb-entry")?.remove();return;}
+    if(!item){b.closest(".kb-entry")?.remove();distinguishCards();return;}
     b.dataset.status=item.status;
     const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
-    // A fresh detail read can leave the displayed card exactly unchanged.
-    // Keep those text nodes attached so a reader's selection survives.
-    if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i])))
+    // A summary is clamped to three lines, so hidden authored tails
+    // cannot reliably distinguish otherwise matching reference labels.
+    cardLabels.set(b,content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent));
+    // Keep the previous marker in the equality comparison. A fresh read
+    // with unchanged content must not replace a selected card's text.
+    const old=b.querySelector(":scope > .kb-meta > .kb-identity");
+    if(old)content.at(-1).append(old.cloneNode(true));
+    if(content.length!==b.childNodes.length||content.some((el,i)=>!el.isEqualNode(b.childNodes[i]))){
       b.replaceChildren(...content);
+      if(list.contains(b))distinguishCards();
+    }
   }
   function resolved(b,item){
     // Keep an open dispute filter honest when the underlying review changes
@@ -654,7 +682,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const revealStatus=firstRetry&&!pagingFocus&&document.activeElement===status&&
         elementPlacement(status)?.full&&!retained;
       first.hidden=!cursors[0];
-      list.append(...rows);
+      list.append(...rows);distinguishCards();
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);

@@ -8,12 +8,13 @@ const css=source("style.css"),markup=source("index.html");
 const head=markup.slice(markup.indexOf('<div class="chat-head">'),markup.indexOf('<div id="chat-body">'));
 const ids=["top-knowledge","open-work","open-shared","manage-group","expand-chat"];
 const labels=["Knowledge","Tasks","Shared","Members","Maximize"];
-const nativeChromium=process.env.STUDIO_STATIC_WEBKIT!=="1";
+const nativeChromium=process.env.STUDIO_STATIC_WEBKIT!=="1",nativeScrollbar=process.env.STUDIO_STATIC_SCROLLBAR==="1";
 let browser;
-before(async()=>browser=await (nativeChromium?chromium:webkit).launch(nativeChromium?{executablePath:process.env.CHROME_PATH}:{}));
+before(async()=>browser=await (nativeChromium?chromium:webkit).launch(nativeChromium?{executablePath:process.env.CHROME_PATH,
+  ...(nativeScrollbar?{ignoreDefaultArgs:["--hide-scrollbars"],args:["--disable-features=OverlayScrollbar"]}:{})}:{}));
 after(()=>browser?.close());
-const layouts=[...([320,568,960].flatMap(width=>[1,2,3].map(scale=>[width,180,scale]))),
-  ...[320,568,960].map(width=>[width,118,3]),[960,118,1],[960,118,2],...[119,120,121].map(height=>[960,height,3])];
+const layouts=nativeScrollbar?[[960,120,3]]:[...([320,568,960].flatMap(width=>[1,2,3].map(scale=>[width,180,scale]))),
+  ...[320,568,960].map(width=>[width,118,3]),[960,118,1],[960,118,2],[960,140,3],...[119,120,121].map(height=>[960,height,3])];
 for(const [width,height,scale] of layouts)for(const dir of ["ltr","rtl"])
 test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
   const page=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
@@ -80,6 +81,20 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
   },id);
   const active=await page.evaluate(ids=>ids.filter(id=>document.getElementById(id).getClientRects().length),ids);
   assert.deepEqual(active,width===320?ids.slice(0,4):ids,"Original phone Maximize visibility and native order");
+  if(width===960&&height===140&&scale===3){
+    // The actual enlarged title can leave insufficient space above the
+    // lifted popup at heights other than the original 118px repro.
+    await page.evaluate(()=>{const p=document.querySelector("#person");p.style.fontSize=parseFloat(getComputedStyle(p).fontSize)*3+"px";});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const hits=await page.evaluate(()=>["chat-tools","rail-toggle","close"].map(id=>{
+      const el=document.getElementById(id),r=el.getBoundingClientRect(),points=[];
+      for(const y of [r.top+8,r.top+r.height/2,r.bottom-8,r.bottom-3])for(const x of [r.left+8,r.left+r.width/2,r.right-8])
+        points.push({x,y,own:el.contains(document.elementFromPoint(x,y))});
+      return {id,points};
+    }));
+    assert.equal(hits.flatMap(b=>b.points).filter(p=>p.own).length,36,JSON.stringify(hits));
+    assert.deepEqual((await launcher()).outer,opened.outer);
+  }
   const initial=await measure(active[0]);
   const repeat=async id=>{
     // Native scrolling and layout can settle after focus; no test-driven reveal.
@@ -189,6 +204,16 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     await settleViewport(180);
     const before=await measure(id);
     assert.ok(before.full&&before.hit&&before.focus,JSON.stringify(before));
+    if(height===120&&!nativeScrollbar){
+      // Native secondary press changes neither focus nor reader position;
+      // it must not disable ownership of the still-focused command.
+      await page.evaluate(()=>{window.records=[];document.querySelector("#chat-actions").addEventListener("pointerdown",
+        e=>window.records.push([e.isTrusted,e.button,e.target.id]),{once:true});});
+      await page.mouse.click(before.rect.x+before.rect.width/2,before.rect.y+before.rect.height/2,{button:"right"});
+      const parked=await measure(id);
+      assert.ok(parked.focus&&parked.scroll===before.scroll);
+      assert.deepEqual(await page.evaluate(()=>window.records),[[true,2,id]]);
+    }
     await settleViewport(118);
     const after=await measure(id);
     assert.ok(after.full&&after.hit&&after.focus,JSON.stringify({before,after}));
@@ -197,6 +222,34 @@ test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
     await repeat(id);
   }
   const last=await measure(active.at(-1));
+  if(nativeScrollbar){
+    // A real native scrollbar, not wheel or JS. Headless Chromium's usual
+    // default hides the scrollbar, so this separate run explicitly shows it.
+    const bar=await page.evaluate(()=>{
+      const p=document.querySelector("#chat-actions"),r=p.getBoundingClientRect(),style=getComputedStyle(p);
+      const height=p.offsetHeight-p.clientHeight-parseFloat(style.borderTopWidth)-parseFloat(style.borderBottomWidth);
+      window.dragEvents=[];
+      for(const type of ["pointerdown","pointerup","scroll"])p.addEventListener(type,e=>window.dragEvents.push({type,trusted:e.isTrusted,button:e.button,target:e.target.id}));
+      return {r:r.toJSON(),height,width:p.clientWidth,scrollWidth:p.scrollWidth};
+    });
+    assert.ok(bar.height>0&&last.overflow>4,JSON.stringify(bar));
+    const y=bar.r.bottom-bar.height/2-1,thumb=bar.width*bar.width/bar.scrollWidth;
+    const start=dir==="ltr"?bar.r.right-thumb/2-1:bar.r.left+thumb/2+1;
+    await page.mouse.move(start,y);await page.mouse.down();
+    await page.mouse.move(start+(dir==="ltr"?-bar.width/10:bar.width/10),y,{steps:8});await page.mouse.up();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    const moved=await measure(active.at(-1)),owner=await page.evaluate(()=>document.activeElement.id);
+    const events=await page.evaluate(()=>window.dragEvents);
+    assert.ok(events.some(e=>e.trusted&&e.type==="pointerdown"&&e.button===0&&e.target==="chat-actions")&&
+      events.some(e=>e.trusted&&e.type==="scroll"&&e.target==="chat-actions")&&Math.abs(moved.scroll-last.scroll)>4,
+      JSON.stringify({last,moved,events}));
+    await settleViewport(180);const grown=await measure(active.at(-1));
+    await settleViewport(118);const shrunk=await measure(active.at(-1));
+    assert.ok(Math.abs(shrunk.scroll-grown.scroll)<=1,JSON.stringify({moved,grown,shrunk}));
+    assert.equal(await page.evaluate(()=>document.activeElement.id),owner);
+    assert.deepEqual(shrunk.outer,initial.outer);assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
+    return;
+  }
   if(last.overflow>1){
     // A deliberate horizontal reader move while the last tool owns focus
     // must remain; only a new keyboard visit should reveal its new target.

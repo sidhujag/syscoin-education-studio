@@ -14,7 +14,6 @@ from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests.test_agent_mail_context import decision
 from tests import test_meet_queue as queue, meet_fixtures as attendance
-from tests.meet_legacy_fixture import seed, seed_private
 
 
 @skipUnless(find_spec("agents"), "Voice setup needs the hosted SDK.")
@@ -376,28 +375,22 @@ class VoiceMail(TestCase):
         voice.reserve(self.service, self.actor, ticket)
         voice.preflight(self.service, ticket, admitted=True)
         voice.mark_live(self.service, ticket, "live_private")
-        self.p.now += 1
-        self.assertEqual(seed_private(self.service,ticket,[calls.line("The compiler target is Magnolia.")],now=self.p.now),1)
-        voice.end(self.service,ticket)
+        heard = self.received_speech("The compiler target is Magnolia.", private=True, ended=True)
+        voice.end(self.service, ticket)
         self.join()
         self.worker.ask("What is the compiler target?")
-        own=self.reply("Magnolia is the compiler target.")
-        self.assertIn("Magnolia", str(self.worker.packet()))
-        self.assertIn("Studio call", str(self.worker.packet()))
+        own = self.reply("Magnolia is the compiler target.")
+        self.assert_observed(heard)
         self.pump()
         self.assertFalse(self.frames)
         self.dm("What is the compiler target?")
         self.reply("No compiler target was given in this visit.")
-        row,=[r for r in self.worker.packet()["your_memory"]["recent_observations"] if "Magnolia" in r.get("text","")]
-        self.assertEqual((row["text"],row["source"],row["direction"],row["audience"]),
-                         ("Magnolia is the compiler target.","studio_chat","outgoing","direct"))
-        self.assertTrue(row["id"].startswith(f"studio_chat:{own['id']}:"))
-        self.assertNotIn("The compiler target is Magnolia.",str(self.worker.packet()))
-        self.assertNotIn("Studio call",str(self.worker.packet()))
+        self.assert_observed(heard)
+        self.assert_observed_reply(own)
         self.pump()
         self.pump()
-        self.assertEqual(len(self.frames),2)
-        self.assertNotIn("Magnolia",str(self.frames))
+        self.assertEqual(len(self.frames), 2)
+        self.assertNotIn("Magnolia", str(self.frames))
 
     def test_explicit_task_lookup_keeps_both_the_evidence_and_answer_off_live(self):
         key = self.worker.c.task()
@@ -463,123 +456,197 @@ class VoiceMail(TestCase):
         self.pump()
         self.assertEqual(self.frames, [])
 
-    def legacy_spoken(self, line):
-        # Pre-cutover retained notes exercise authorized historical reads,
-        # not a new call's private transcript path.
+    def received_speech(self, text, *, private=False, ended=False):
+        """Supply only the local call receipt. The worker captures and reopens the speech."""
+        from studio import agent_call_memory, agent_live, agent_messages, agent_observation_turn, client_live
+        from studio.agent_store import digest
         self.p.now += 1
-        self.assertEqual(seed(self.service,self.visit.ticket,[calls.line(line)],now=self.p.now),1)
-        with self.p.db() as db:
-            return db.execute("""SELECT s.note FROM org_spoken s JOIN org_calls c ON c.id=s.call
-                WHERE c.ticket=%s""",(self.visit.ticket,)).fetchone()[0]
+        ticket = calls.PRIVATE if private else self.visit.ticket
+        channel, source, audience = (("Studio call", "studio_calls", "private_call") if private
+                                     else ("Meet", "meet_calls", "meeting"))
+        session = "local-" + ticket
+        line = dict(type="session.input_transcript.delta", event_id="part", start_ms=1, end_ms=10, delta=text)
+        with self.f.a.store(write=True) as db:
+            seat = agent_live._seat(db, self.f.a)
+            record = dict(seat, channel=channel, ticket=ticket)
+            agent_live._install(db)
+            db.execute("""INSERT INTO agent_live_calls(ticket,request,binding,seat,approval,channel,model,expires,state,session)
+                VALUES(?,?,?,?,?,?,?,?,?,?)""", (ticket, session, digest(record), digest(seat), "approval",
+                channel, client_live.MODEL, self.p.now + 100, "open", digest(session)))
+            agent_call_memory.begin_direct(db, record, session)
+            agent_call_memory.remember(db, record, session, [line], now=self.p.now, keys=())
+            if ended:
+                db.execute("UPDATE agent_live_calls SET state='ended' WHERE ticket=?", (ticket,))
+                agent_call_memory.end_direct(db, record, session, closed=True)
+            row, = db.execute("SELECT rowid FROM agent_private_captions WHERE ticket=?", (ticket,))
+            ident = agent_observation_turn.qualify(source, row[0], agent_messages._scope(db),
+                                                   dict(ticket=ticket, event=line["event_id"]))
+        item, = self.f.a.open_observations([ident])["items"]
+        self.assertEqual((item["source"], item["channel"], item["audience"], item["role"], item["direction"],
+                          item["speech"], item["text"]), (source, channel, audience, "user", "incoming", "fragment", text))
+        return item
 
-    def legacy_discussion(self):
+    def assert_observed(self, item):
+        # A complete source occurs once, either selected for relevance or still recent.
+        memory = self.worker.packet()["your_memory"]
+        selected = [r for r in memory["reminders"] if r.get("source_id") == item["id"]]
+        recent = [r for r in memory.get("recent_observations", ()) if r["id"] == item["id"]]
+        self.assertEqual(len(selected) + len(recent), 1, memory)
+        if selected:
+            card, = selected
+            self.assertEqual((card["kind"], card["source_kind"]), ("observation", item["source"]))
+            self.assertIn(item["text"], card["thought"].splitlines())
+            if "role" in item:
+                self.assertEqual(card["who"], item["role"])
+            else:
+                self.assertEqual((card["who"], card["record"]["sender"]), ("self", self.actor))
+        else:
+            card, = recent
+            self.assertEqual((card["source"], card["text"]), (item["source"], item["text"]))
+            for key in ("role", "sender", "thread", "channel"):
+                if key in item:
+                    self.assertEqual(card[key], item[key])
+        for key in ("direction", "audience", "speech"):
+            if key in item:
+                self.assertEqual(card[key], item[key])
+
+    def assert_observed_reply(self, own):
+        ident = self.chat_source_id(own["id"])
+        item, = self.f.a.open_observations([ident])["items"]
+        self.assertEqual((item["text"], item["source"], item["direction"], item["audience"], item["sender"]),
+                         (own["body"], "studio_chat", "outgoing", "direct", self.actor))
+        self.assert_observed(item)
+
+    def discussion(self):
         self.join()
-        note = self.legacy_spoken("The Cypress speaker is Emma.")
-        self.dm("Who is the Cypress speaker?")
+        heard = self.received_speech("The Cypress speaker is Emma.")
+        question = self.dm("Who is the Cypress speaker?")
         self.pump()
-        answer = "Emma is on Cypress."
-        self.reply(answer, lesson="Balsam keeps an index of talks.")
+        answer = self.reply("Emma is on Cypress.", lesson="Balsam keeps an index of talks.")
+        self.assert_observed(heard)
         self.assertIn("Balsam", str(self.f.a.reflections()))
-        return note, answer
+        request = self.worker.c.requests("deliver")[-1]
+        self.assertEqual(request["recall"], [question])
+        self.assertEqual(request["delivery"], dict(channel="Meet", reference=self.chat()["meet"]["reference"]))
+        self.assertNotIn(heard["id"], str(self.p.sent))
+        self.assertNotIn(heard["text"], str(self.p.sent))
+        return heard, answer
 
-    def test_legacy_only_current_meet_speech_returns_once_without_promoting_to_shared_history(self):
-        self.operator()
-        note, answer = self.legacy_discussion()
-        reminders = self.worker.packet()["your_memory"]["reminders"]
-        line, = next(r["sources"] for r in reminders if r["kind"]=="speech")
-        self.assertEqual((line["ref"], line["sender"]), (f"meet:{note}", "participant"))
-        with patch.object(org_agent_history,"anchors",wraps=org_agent_history.anchors) as reopen:
-            self.pump()
-            self.assertEqual(reopen.call_count, 1)
-            self.pump()
-            self.assertEqual(reopen.call_count, 1)
+    def test_current_meet_answer_returns_once_without_promoting_speech_to_shared_history(self):
+        heard, answer = self.discussion()
+        self.pump()
+        self.pump()
         first, last = self.frames
-        self.assertTrue(last["content"].endswith(answer))
+        self.assertTrue(last["content"].endswith(answer["body"]))
         self.check_separate()
-        self.assertNotIn("speaker is Emma", str(last))
+        self.assertNotIn(heard["text"], str(self.frames))
         self.assertEqual(self.model.call_count, 1)
         with self.p.db() as db:
-            key = db.execute("SELECT report FROM org_meet_speech_replies").fetchone()[0]
-            self.assertFalse(org_agent_history.anchors(db,self.p.now,self.actor,key,[key]))
+            self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_meet_speech_replies").fetchone())
+            anchors = org_agent_history.anchors(db, self.p.now, self.actor, answer["id"], [answer["id"]])
+            self.assertNotIn(heard["text"], str(anchors))
 
-    def test_legacy_withdrawn_speech_after_claim_cannot_authorize_an_append(self):
-        note, answer = self.legacy_discussion()
+    def test_withdrawn_voice_after_claim_cannot_authorize_an_append(self):
+        heard, answer = self.discussion()
         original = self.guide._claim
+        claimed = []
         def withdraw():
             item = original()
-            with self.p.db() as db:
-                org_knowledge.withdraw(db,note,now=self.p.now)
+            claimed.append((item, self.voice(False)["enabled"]))
             return item
         with patch.object(self.guide, "_claim", withdraw):
             self.pump()
+        (claim, enabled), = claimed
+        self.assertFalse(enabled)
+        self.assertEqual(claim[0], answer["id"])
         self.assertEqual(len(self.frames), 1)
-        self.assertNotIn(answer, str(self.frames))
+        self.assertNotIn(answer["body"], str(self.frames))
+        self.assertEqual(self.f.a.open_observations([heard["id"]])["items"], [heard])
 
-    def test_legacy_replacing_sharing_after_answer_stops_speech_replay(self):
-        self.legacy_discussion()
-        self.p.share(False)
-        self.p.share(True)
+    def test_discarded_speech_stops_a_deferred_meet_answer_before_delivery(self):
+        self.join()
+        heard = self.received_speech("The Cypress speaker is Emma.")
+        self.dm("Who is the Cypress speaker?")
+        self.pump()
+        def defer(packet):
+            if packet["action"] == "deliver":
+                raise TimeoutError
+            return self.p.exchange(packet)
+        self.model.return_value = mail.offer("Emma is on Cypress.", action="answer_meet")
+        self.worker.wake("check slot", defer)
+        self.assert_observed(heard)
+        self.f.a.consume_observations([heard["id"]], retain=False)
+        self.assertFalse(self.f.a.open_observations([heard["id"]])["items"])
+        self.worker.wake("held")
+        self.pump()
+        self.assertFalse(self.worker.c.requests("deliver"))
+        self.assertEqual((self.model.call_count, len(self.frames)), (1, 1))
+        self.assertNotIn("Emma", str(self.frames))
+
+    def test_replacing_voice_grant_after_answer_stops_replay(self):
+        heard, answer = self.discussion()
+        self.assertFalse(self.voice(False)["enabled"])
+        self.assertTrue(self.voice(True)["enabled"])
         self.pump()
         self.assertEqual(len(self.frames), 1)
+        self.assertNotIn(answer["body"], str(self.frames))
+        self.assertEqual(self.f.a.open_observations([heard["id"]])["items"], [heard])
 
-    def test_legacy_older_meet_is_a_different_visit_even_on_the_same_link(self):
+    def test_older_meet_is_a_different_visit_even_on_the_same_link(self):
         ticket = self.join()
-        self.legacy_spoken("The Cypress speaker is Harper.")
-        voice.end(self.service,ticket,departed=True)
+        heard = self.received_speech("The Cypress speaker is Harper.", ended=True)
+        voice.end(self.service, ticket, departed=True)
         self.p.now += 960
-        self.assertNotEqual(self.join(),ticket)
+        self.assertNotEqual(self.join(), ticket)
         self.worker.ask("Who is the Cypress speaker?")
-        own=self.reply("Harper spoke on Cypress.")
-        self.assertIn("Harper",str(self.worker.packet()))
+        own = self.reply("Harper spoke on Cypress.")
+        self.assert_observed(heard)
         self.pump()
         self.assertFalse(self.frames)
         self.dm("Who is the Cypress speaker?")
         self.reply("No speaker was named in this visit.")
-        row,=[r for r in self.worker.packet()["your_memory"]["recent_observations"] if "Harper" in r.get("text","")]
-        self.assertEqual((row["text"],row["source"],row["direction"],row["audience"]),
-                         ("Harper spoke on Cypress.","studio_chat","outgoing","direct"))
-        self.assertTrue(row["id"].startswith(f"studio_chat:{own['id']}:"))
-        self.assertNotIn("The Cypress speaker is Harper.",str(self.worker.packet()))
+        self.assert_observed(heard)
+        self.assert_observed_reply(own)
         self.pump()
         self.pump()
-        self.assertEqual(len(self.frames),2)
+        self.assertEqual(len(self.frames), 2)
         self.assertNotIn("Harper", str(self.frames))
 
-    def test_legacy_mixed_visits_cannot_export_a_reply_even_if_both_are_meet_speech(self):
+    def test_mixed_visit_speech_is_distinct_and_only_the_chosen_answer_crosses(self):
         ticket = self.join()
-        old = self.legacy_spoken("The Cypress speaker is Harper.")
-        voice.end(self.service,ticket,departed=True)
+        old = self.received_speech("The Cypress speaker is Harper.", ended=True)
+        voice.end(self.service, ticket, departed=True)
         self.p.now += 960
-        current, answer = self.legacy_discussion()
-        reminders = self.worker.packet()["your_memory"]["reminders"]
-        refs = next(r["sources"] for r in reminders if r["kind"]=="speech")
-        self.assertEqual([r["ref"] for r in refs],[f"meet:{current}"])
-        self.assertNotIn(f"meet:{old}",str(refs))
+        current, answer = self.discussion()
+        self.assertNotEqual(old["id"], current["id"])
+        self.assert_observed(old)
         self.pump()
-        self.assertEqual(len(self.frames),2)
-        self.assertIn(answer,str(self.frames[-1]))
+        self.assertEqual(len(self.frames), 2)
+        self.assertTrue(self.frames[-1]["content"].endswith(answer["body"]))
         self.assertNotIn("Harper", str(self.frames))
+        self.assertNotIn(current["text"], str(self.frames))
 
-    def test_legacy_old_operator_route_cannot_take_a_meet_answer_after_host_replacement(self):
+    def test_old_operator_route_cannot_take_a_meet_answer_after_host_replacement(self):
         route = self.operator()
-        self.legacy_discussion()
+        self.discussion()
         route.return_value = "b"*64
         self.pump()
         self.assertEqual(len(self.frames), 1)
 
-    def test_legacy_same_visit_speech_cannot_unseal_a_chat_only_topic(self):
-        old=self.worker.ask("The Cypress speaker is Emma.")
+    def test_same_visit_speech_cannot_unseal_a_chat_only_topic(self):
+        body = "The Cypress speaker is Emma."
+        old = self.worker.ask(body)
         self.reply("Understood.")
         self.join()
-        self.legacy_spoken("The Cypress report arrived.")
-        self.dm("Who is the Cypress speaker?",reply_to=old)
+        heard = self.received_speech("The Cypress report arrived.")
+        self.dm("Who is the Cypress speaker?", reply_to=old)
         self.pump()
         self.reply("The Cypress report arrived; the speaker needs confirmation.")
-        memory = self.worker.packet()["your_memory"]
-        self.assert_recent("Emma",event=old)
-        self.assertIn("Cypress report", str(memory["reminders"]))
+        self.assert_owner_reminder(old, body)
+        self.assert_observed(heard)
         self.pump()
-        self.assertEqual(len(self.frames),1)
+        self.assertEqual(len(self.frames), 1)
         self.assertNotIn("Emma", str(self.frames))
 
     def mark_private_media(self, *events):
@@ -623,27 +690,48 @@ class VoiceMail(TestCase):
         self.pump()
         self.assertFalse(self.frames)
         question = "What is the compiler label?"
-        self.worker.ask(question)
-        recalled = self.reply("I read Turquoise.",used=[2])
-        self.assertIn(lesson,str(self.worker.packet()))
-        self.assertNotIn("previews",self.model.call_args.kwargs)
+        key = self.worker.ask(question)
+        recalled = self.reply("I read Turquoise.", used=[2])
+        self.assertIn(lesson, str(self.worker.packet()))
+        self.assertNotIn("previews", self.model.call_args.kwargs)
+        self.assertEqual(self.worker.c.requests("deliver")[-1]["recall"], [key])
         self.pump()
         self.assertFalse(self.frames)
+
+        # Recalling a local lesson does not fetch the file or attach it to a new reply.
         with self.p.db() as db:
-            self.assertTrue(org_arrival_media.attached(db,recalled["id"]))
-        self.dm(question)
-        self.reply("The label was not shared in this visit.")
-        self.assertNotIn(lesson,str(self.worker.packet()))
+            self.assertFalse(org_arrival_media.attached(db, recalled["id"]))
+        current = self.dm(question)
+        response = "The label was not shared in this visit."
+        self.reply(response)
+        cards = self.worker.packet()["your_memory"]["reminders"]
+        reminder, = [r for r in cards if r.get("thought") == lesson]
+        self.assertEqual((reminder["source_kind"], reminder["audience"]), ("reflection", "agent_private"))
+        self.assertEqual(self.worker.source_events([reminder]), [event])
+        self.assertNotIn("previews", self.model.call_args.kwargs)
+        self.assertEqual(self.worker.c.requests("deliver")[-1]["recall"], [current])
         self.pump()
         self.pump()
-        self.assertEqual(len(self.frames),2)
-        self.assertTrue(self.frames[0]["content"].endswith(question))
+        self.assertEqual(len(self.frames), 2)
         files.remove(event)
-        self.dm("Tell me the label again.",reply_to=recalled["id"])
+        followup = "Tell me the label again."
+        self.dm(followup, reply_to=recalled["id"])
         self.pump()
-        self.assertEqual(len(self.frames),2)
-        self.assertNotIn("Turquoise",str(self.frames))
-        self.assertNotIn("meet_delivery",self.chat()["items"][-1])
+        self.assertEqual(self.chat()["items"][-1]["meet_delivery"], "received")
+        owner = "[Private Studio DM from owner (meeting organizer) 1/1]"
+        agent = "[Your private Studio reply to the owner, already sent 1/1]"
+        self.assertEqual([f["content"] for f in self.frames],
+                         [owner + "\n" + question, agent + "\n" + response, owner + "\n" + followup])
+        self.assertNotIn("Turquoise", str(self.frames))
+        self.assertNotIn("Magnolia", str(self.frames))
+        # The attachment and the actual preview answer remain private even after removal.
+        for target in (event, answer["id"]):
+            with self.p.db() as db:
+                self.assertTrue(org_arrival_media.attached(db, target))
+            self.dm(followup, reply_to=target)
+            self.assertNotIn("meet_delivery", self.chat()["items"][-1])
+            self.pump()
+            self.assertEqual(len(self.frames), 3)
 
     def test_attachment_and_answer_quotes_stay_private_but_a_fresh_dm_still_crosses(self):
         caption = self.worker.ask("The compiler target is Magnolia.")

@@ -44,7 +44,7 @@ def record(db, row, data, dedup, ref, price):
             raise ValueError("A simulation cannot issue expense receipts.")
         return price
     if not _pinned(db,row["id"]):
-        raise store.Conflict("The original study expense identity is unavailable.")
+        raise store.Conflict("The original experiment expense identity is unavailable.")
     if share is not None and (not expense or price is None or share > price):
         raise ValueError("Provide a separate invoice reference, total and an allocation within that total.")
     if expense and expense.casefold().startswith("usage:"):
@@ -142,8 +142,8 @@ def confirm(db, now, data):
     """Enter one previously unpriced owner invoice using its original report identity."""
     from . import org_expenses, org_learning
     if set(data)!={"action","id","source_ref","cost_micros"} or not org_learning.installed(db):
-        raise ValueError("Choose one study and the original aggregate report.")
-    ident=store.integer(data["id"],1,org_expenses.MAX,"study")
+        raise ValueError("Choose one experiment and the original aggregate report.")
+    ident=store.integer(data["id"],1,org_expenses.MAX,"experiment")
     price=store.integer(data["cost_micros"],0,org_expenses.MAX,"confirmed USD micros")
     ref=org_learning._ref(data["source_ref"])
     entry=db.execute("SELECT scope,metric FROM org_studies WHERE id=%s AND source='owner'",(ident,)).fetchone()
@@ -158,4 +158,4 @@ def confirm(db, now, data):
         if found:
             org_expenses._price(db,now,found[0],price)
             return dict(id=ident,cost_micros=price)
-    raise store.Conflict("Check the study and original report. Only an unpriced invoice can be confirmed.")
+    raise store.Conflict("Check the experiment and original report. Only an unpriced invoice can be confirmed.")

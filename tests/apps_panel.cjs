@@ -1771,7 +1771,7 @@ test("Pending reader · overlapping checks "+width+" "+mode,async t=>{
  }
 });
 
-for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[320,240,3,"ltr"],[568,180,3,"rtl"],[320,180,2,"ltr"],[1180,760,1,"ltr"]])test("Apps directory tabs short reader aperture "+[width,height,scale,dir].join(" "),async t=>{
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,180,3,"rtl"],[320,240,3,"ltr"],[320,261,3,"ltr"],[320,261,3,"rtl"],[320,320,3,"ltr"],[320,320,3,"rtl"],[568,180,3,"rtl"],[320,180,2,"ltr"],[1180,760,1,"ltr"]])test("Apps directory tabs short reader aperture "+[width,height,scale,dir].join(" "),async t=>{
  const p=await mount(t,width,height);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.locator(".ap-segments").waitFor();await host.getByText("Build status",{exact:true}).waitFor();
  await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
  const search=host.locator(".ap-search input");assert.equal(await search.count(),1);
@@ -1799,7 +1799,7 @@ for(const mode of ["search","tab","offscreen reader"])test("Apps directory short
  const narrow=await geometry();assert.ok(await original.evaluate(el=>el.isConnected));console.log("APPS_RESIZE_READER",JSON.stringify({mode,before,narrow}));
  assert.ok(narrow.focus&&(mode==="offscreen reader"?!narrow.full:narrow.full),JSON.stringify(narrow));if(mode==="search")assert.equal(narrow.caret,before.caret);
  await p.setViewportSize({width:320,height:600});await host.locator(".ap-panel>.ap-tabs").waitFor({state:"attached"});
- const wide=await geometry();assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(wide.focus&&(mode==="offscreen reader"?!wide.full:wide.full),JSON.stringify(wide));assert.equal((await calls(p,"call")).length,0);
+ const wide=await geometry();assert.ok(await original.evaluate(el=>el.isConnected));assert.ok(wide.focus&&(mode==="offscreen reader"?!wide.full:wide.full),JSON.stringify(wide));if(mode==="offscreen reader")assert.ok(Math.abs(wide.scroll-before.scroll)<=1,JSON.stringify({before,narrow,wide}));assert.equal((await calls(p,"call")).length,0);
 });
 
 for(const dir of ["ltr","rtl"])test("Apps directory already-short tabs width-only resize "+dir,async t=>{
@@ -1830,4 +1830,13 @@ for(const dir of ["ltr","rtl"])test("Apps directory first tab switch retains sel
  await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');await host.getByText("No shared updates yet.",{exact:true}).waitFor();
  const after=await tab.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),nav=e.parentElement,r=e.getBoundingClientRect();return {full:g?.full,selected:e.getAttribute("aria-pressed"),scroll:nav.scrollLeft,previous:nav.scrollWidth-nav.clientWidth,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
  console.log("APPS_FIRST_TAB",JSON.stringify({dir,prior,after}));assert.equal(after.selected,"true");assert.ok(after.full&&after.hit&&Math.abs(after.scroll-prior)<=1,JSON.stringify(after));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])test("Apps directory tab round trip keeps selected marker visible "+dir,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const updates=host.getByRole("button",{name:"Updates",exact:true}),browse=host.getByRole("button",{name:"Browse",exact:true});await updates.focus();await updates.press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');
+ await browse.focus();await browse.press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Browse")');await host.getByText("Build status",{exact:true}).waitFor();
+ const result=await browse.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {full:g?.full,selected:e.getAttribute("aria-pressed"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:e.parentElement.scrollLeft};});
+ console.log("APPS_ROUND_TRIP",JSON.stringify({dir,result}));assert.ok(result.full&&result.hit&&result.selected==="true",JSON.stringify(result));assert.deepEqual(await calls(p,"call"),[]);
 });

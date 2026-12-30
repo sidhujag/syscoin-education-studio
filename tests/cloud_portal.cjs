@@ -1677,6 +1677,21 @@ async function decisionFixture(t,width){
   return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
 }
 
+
+for(const width of [320,1180])for(const mode of ["withdrawn","replacement","surviving"])test("Work decision · actual dialog return after "+mode+" launcher at "+width,async t=>{
+ const {p,open,dialog,items,posts}=await decisionFixture(t,width);await p.setViewportSize({width,height:300});await open("/#activity");
+ const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true});const prior=await origin.elementHandle();await origin.press("Enter");
+ await dialog.getByRole("textbox").fill("Fictional local draft only");
+ if(mode==="withdrawn"){items.pop();await p.clock.fastForward(16000);await dialog.getByText(/no longer current/).waitFor();}
+ else if(mode==="replacement"){items.push({category:"Project",id:77,revision:1,lead_id:"eng",status:"active",title:"Fictional adjacent update",updated_at:now});await p.clock.fastForward(16000);await p.getByText("Fictional adjacent update",{exact:true}).waitFor({state:"attached"});}
+ assert.equal(await prior.evaluate(e=>e.isConnected),mode==="surviving");
+ const later=dialog.getByRole("button",{name:"Later"});await later.focus();assert.ok(await later.evaluate(async el=>el===document.activeElement&&(await import("/ui.js")).elementPlacement(el)?.full));
+ await later.press("Enter");await dialog.waitFor({state:"detached"});
+ const target=mode==="withdrawn"?p.locator("#initiatives-title"):origin;
+ const after=await target.evaluate(async e=>{const p=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect();return{focus:e===document.activeElement,id:e.id,text:e.innerText,full:p?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.tagName};});
+ console.log("WORK_DECISION_RETURN",JSON.stringify({width,mode,after}));assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.deepEqual(posts,[]);
+});
+
 // WebKit rounds adjacent glyph ranges out to whole pixels. Compare their
 // physical order, requiring each midpoint to clear the other glyph's box.
 function periodFollowsNumber({number,period},rtl){

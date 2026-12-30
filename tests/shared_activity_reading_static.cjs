@@ -46,21 +46,21 @@ test('Shared reading row '+width+'px '+scale+'× '+dir,async t=>{
     assert.ok(row.readings[0].lines<=8,JSON.stringify(row));
   }
   assert.ok(result.doc<=result.viewport+1,JSON.stringify(result));
-  for(const [i,age] of (await page.locator('.lineitem>small').all()).entries()){
-    await age.scrollIntoViewIfNeeded();
-    const shot=()=>age.screenshot({animations:'disabled',scale:'css'});
+  for(const [i,label] of (await page.locator('.lineitem .copy strong,.lineitem .copy small,.lineitem>small').all()).entries()){
+    await label.scrollIntoViewIfNeeded();
+    const shot=()=>label.screenshot({animations:'disabled',scale:'css'});
     const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>3&&c.maxRGB>32;
     const ink=async()=>{
-      const before=await shot(),prior=await age.evaluate(e=>{const old=e.style.cssText;e.style.setProperty('opacity','0','important');return old;});
+      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty('opacity','0','important');return old;});
       try{return await rasterChange(page,before,await shot());}
-      finally{await age.evaluate((e,old)=>e.style.cssText=old,prior);}
+      finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
     };
     const before=await shot(),change=await ink();assert.ok(painted(change),JSON.stringify({i,change}));
     restoredRaster(await rasterChange(page,before,await shot()));
-    if(width===390&&scale===1&&dir==='ltr'&&i===0){
-      await age.evaluate(e=>e.style.setProperty('opacity','0','important'));
-      const absent=await ink();assert.ok(!painted(absent),'Invisible age must fail paint oracle');restoredRaster(absent);
-      await age.evaluate(e=>e.style.removeProperty('opacity'));restoredRaster(await rasterChange(page,before,await shot()));
+    if(width===390&&scale===1&&dir==='ltr'){
+      await label.evaluate(e=>e.style.setProperty('opacity','0','important'));
+      const absent=await ink();assert.ok(!painted(absent),'Invisible label must fail paint oracle');restoredRaster(absent);
+      await label.evaluate(e=>e.style.removeProperty('opacity'));restoredRaster(await rasterChange(page,before,await shot()));
     }
   }
   assert.deepEqual(requests,[]);

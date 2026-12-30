@@ -1046,6 +1046,8 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     literal = db.execute("PRAGMA user_version").fetchone()[0] >= 1
     rows = [(r, json.loads(r["terms"]) if literal else _literal_tags(db,r,json.loads(r["terms"])))
             for r in _insights(db, scope, views)]
+    if not rows:
+        return
     # At most 128 lessons, already loaded locally for ranking.
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
     hidden=_retired_reflections(db)

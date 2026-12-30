@@ -39,7 +39,7 @@ function choice(item){
 function permission(p){
   return line("#"+p.id+" · "+names[p.action],state[p.status],p.team?"Team":"Individual",
     p.managed&&"Managed tasks",p.calls_left+" left in 24h window",
-    p.max_micros?dollars(p.remaining_micros)+" left, up to "+dollars(p.max_micros)+" per call":null,
+    p.max_micros!=null?dollars(p.remaining_micros)+" left, up to "+dollars(p.max_micros)+" per call":null,
     "Expires "+stamp(p.expires_at));
 }
 function usageCost(r){

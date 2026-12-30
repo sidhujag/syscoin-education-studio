@@ -187,13 +187,13 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(Math.abs(delta)>1)list.scrollTop+=delta;
     // A changing unread-count notice moves the nested list's visible window.
     // Old screen coordinates can then leave an unchanged reading row wholly
-    // clipped. Keep the relative window instead when its central exact marker is lost.
+    // clipped. Keep the relative window only when no exact marker survives.
     const clip=readingClip(),shift=clip.top-anchor.clipTop;
-    const middle=retained[Math.floor(retained.length/2)].row,r=middle.getBoundingClientRect(),
-      top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
-      left=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
-    if(Math.abs(shift)>1&&(top>=bottom||left>=right||
-       !middle.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2))))list.scrollTop-=shift;
+    if(Math.abs(shift)>1&&!retained.some(({row})=>{
+      const r=row.getBoundingClientRect(),top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
+        left=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
+      return top<bottom&&left<right&&row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));
+    }))list.scrollTop-=shift;
   }
   function updateCounts(total){
     // All decision rows are returned, even when there are more than 64

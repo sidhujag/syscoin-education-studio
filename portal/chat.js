@@ -195,23 +195,30 @@ export function draftReader(input){
   let layout,reading,top,tabEntry;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
-  let pageKey,following;
+  let pageKey,following,navigation;
   function stopFollowing(){
-    pageKey=null;following?.close();following=null;
+    navigation=pageKey=null;following?.close();following=null;
   }
   input.addEventListener("keydown",e=>{
-    if(e.isTrusted&&["PageUp","PageDown","Home","End"].includes(e.key)){
+    if(!e.isTrusted||e.isComposing)return;
+    if(["PageUp","PageDown","Home","End"].includes(e.key)){
       stopFollowing();
       if(input.scrollHeight>input.clientHeight)pageKey=e;
     }
-  });
-  // Browsers reveal the caret, which can still leave parts of a tall
-  // character outside the field. Reveal the complete line after navigation.
-  input.addEventListener("keyup",e=>{
-    if(!e.isTrusted||e.isComposing||document.activeElement!==input)return;
+    // A native caret can be visible while its line is clipped. Fit that
+    // line after the move. A newer scroll takes precedence, even if the
+    // reader is still holding the key.
     if(!["Home","End","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key))return;
-    if(input.scrollHeight>input.clientHeight){reading=null;fit();}
+    navigation=e;
+    requestAnimationFrame(()=>{
+      if(navigation!==e)return;
+      navigation=null;
+      if(!e.defaultPrevented&&document.activeElement===input&&input.scrollHeight>input.clientHeight){
+        reading=null;fit();
+      }
+    });
   });
+  input.addEventListener("wheel",stopFollowing,{passive:true});
   input.addEventListener("blur",stopFollowing);
   input.addEventListener("pointerdown",stopFollowing);
   input.addEventListener("scrollend",()=>{

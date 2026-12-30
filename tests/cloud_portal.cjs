@@ -27793,7 +27793,33 @@ async function editDesk(t,width,{wheel=false}={}){
   return {...setup,items,link,row};
 }
 
-for(const width of [568,1180])test("Edit message · return to a multiline first line at triple size "+width,async t=>{
+for(const id of ["edit-body","draft"])test("Edit message · later wheel takes precedence over a held navigation key in "+id,async t=>{
+  const {p,requests}=await editDesk(t,568,{wheel:true});
+  if(id==="edit-body")await chooseMessageAction(p,9,"Edit message");
+  const field=p.locator("#"+id),text=Array.from({length:24},(_,i)=>"Line "+i).join("\n");
+  await field.fill(text);await p.setViewportSize({width:568,height:440});
+  await field.press("Control+Home");
+  await p.waitForFunction(id=>{
+    const e=document.getElementById(id);
+    return !e.selectionStart&&!e.scrollTop&&e.scrollHeight-e.clientHeight>200;
+  },id);
+  await p.keyboard.down("ArrowRight");
+  await p.waitForFunction(id=>document.getElementById(id).selectionStart===1,id);
+  const rect=await field.boundingBox();
+  await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
+  await p.mouse.wheel(0,200);
+  await p.waitForFunction(id=>document.getElementById(id).scrollTop>100,id);
+  const chosen=await field.evaluate(e=>e.scrollTop);
+  await p.keyboard.up("ArrowRight");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.ok(await field.evaluate((e,top)=>e===document.activeElement&&e.scrollTop>=top-1,chosen));
+  await p.keyboard.press("x");
+  await p.waitForFunction(id=>!document.getElementById(id).scrollTop,id);
+  assert.equal(await field.inputValue(),text.slice(0,1)+"x"+text.slice(1));
+  assert.equal(requests("message").length,0);
+});
+
+for(const [width,height] of [[568,118],[568,180],[1180,118],[1180,180]])test("Edit message · return to a multiline first line at triple size "+width+"×"+height,async t=>{
   const {p,requests}=await editDesk(t,width);
   await p.fill("#draft","Separate channel draft");
   await chooseMessageAction(p,9,"Edit message");
@@ -27803,13 +27829,13 @@ for(const width of [568,1180])test("Edit message · return to a multiline first 
     e.style.fontSize=3*parseFloat(getComputedStyle(e).fontSize)+"px";
   });
   await p.keyboard.press("Control+a");await p.keyboard.insertText(value);
-  await p.setViewportSize({width,height:180});
+  await p.setViewportSize({width,height});
   await p.keyboard.press("Control+End");
   await p.waitForFunction(()=>document.querySelector("#edit-body").scrollTop>0);
   await p.keyboard.press("Control+Home");
-  const first=()=>p.waitForFunction(()=>{
-    const e=document.querySelector("#edit-body");
-    return e===document.activeElement&&!e.selectionEnd&&!e.scrollTop;
+  const first=()=>p.waitForFunction(async()=>{
+    const e=document.querySelector("#edit-body"),{elementPlacement}=await import("/ui.js");
+    return e===document.activeElement&&!e.selectionEnd&&!e.scrollTop&&elementPlacement(e)?.full;
   });
   await first();
   await p.keyboard.press("Space");await p.keyboard.press("Backspace");

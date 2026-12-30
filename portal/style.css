@@ -654,6 +654,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #versions-close{flex:none;font-size:24px}
 @media(max-height:390px){
  dialog.message-dialog{padding:12px 16px}
+ #message-edit{max-height:100dvh}
  #edit-form{gap:7px}
  #edit-body{height:26dvh}
 }

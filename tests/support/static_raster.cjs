@@ -4,9 +4,18 @@ const assert=require("node:assert/strict");
 async function rasterChange(page,first,second,region=null){
   return page.evaluate(async ([a,b,region])=>{
     const decode=async bytes=>{
-      const image=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
-      const c=new OffscreenCanvas(image.width,image.height),ctx=c.getContext("2d");
-      ctx.drawImage(image,0,0);image.close();
+      let image,c;
+      try{
+        image=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
+        c=new OffscreenCanvas(image.width,image.height);
+      }catch{
+        image?.close?.();
+        // Native WebKit can reject screenshot PNG Blobs in createImageBitmap.
+        // Decode the same bytes via its ordinary image path, not a byte-level comparison.
+        image=new Image();image.src="data:image/png;base64,"+btoa(bytes.map(b=>String.fromCharCode(b)).join(""));
+        await image.decode();c=document.createElement("canvas");c.width=image.naturalWidth;c.height=image.naturalHeight;
+      }
+      const ctx=c.getContext("2d");ctx.drawImage(image,0,0);image.close?.();
       return {width:c.width,height:c.height,data:ctx.getImageData(0,0,c.width,c.height).data};
     };
     const old=await decode(a),next=await decode(b);

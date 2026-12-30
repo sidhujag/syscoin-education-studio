@@ -1,4 +1,4 @@
-import { $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
+import { $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -139,15 +139,21 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     }
     // A sibling can finish decoding while Remove has focus. Keep each
     // surviving thumbnail and avoid collapsing the strip between paints.
-    const keep=new Set();
-    for(const entry of entries){
-      if(entry.failed)continue;
+    const keep=new Set(),visible=entries.filter(entry=>!entry.failed);
+    const authored=entry=>authoredDisplayName(entry.file.name),ordinal=entry=>"Attachment "+entry.order;
+    const display=(entry,mark)=>line(authored(entry),mark),labelOf=(entry,mark)=>"Remove "+display(entry,mark);
+    // Blank authored names still need a visible reference. Compare exactly
+    // the complete rendered label, including any marker-like authored text.
+    const initial=new Map(visible.filter(entry=>!authored(entry)).map(entry=>[entry.id,ordinal(entry)]));
+    const marks=identitySuffixes(visible,authored,ordinal,{initial,labels:(entry,mark)=>[labelOf(entry,mark)]});
+    for(const entry of visible){
+      const mark=marks.get(entry.id),name=display(entry,mark),label=labelOf(entry,mark);
       if(!entry.frame){
         const frame=node("span","thumb"),image=node("img"),remove=node("button","remove");
         remove.append(cross.cloneNode(true));
         entry.frame=frame;entry.remove=remove;
         image.alt="Preparing…";
-        remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
+        remove.type="button";
         remove.onclick=()=>{
           if(!canRemoveFile(entry.id))return;
           // A tap can focus the chat dialog instead of the button.
@@ -158,8 +164,16 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
         frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
         if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
       }
+      // A second file may share the first one's name. Keep the exact local
+      // ordinal through sibling changes and update only its presentation.
+      if(entry.remove.ariaLabel!==label)entry.remove.ariaLabel=label;
+      const title=mark?label:"";
+      if(entry.remove.title!==title)entry.remove.title=title;
       const image=entry.frame.querySelector("img");
-      if(image&&entry.poster&&!image.src){image.alt=entry.file.name;image.src=entry.poster;}
+      if(image&&entry.poster){
+        if(image.alt!==name)image.alt=name;
+        if(!image.src)image.src=entry.poster;
+      }
       if(!entry.frame.parentNode)previews.append(entry.frame);
       keep.add(entry.frame);
     }
@@ -250,7 +264,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     strip.classList.remove("keep-space");
     rejection=null;feedback();
     for(const file of files){
-      const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
+      const order=Math.max(0,...entries.map(entry=>entry.order))+1;
+      const f={id:crypto.randomUUID(),order,file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
       if(f.mime.startsWith("audio/")){f.prepared=Promise.resolve("");continue;}
       f.prepared=sample(f).then(async blob=>{
@@ -378,7 +393,7 @@ export function validMedia(file){
     Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
 }
 
-export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed}={}){
+export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
@@ -425,15 +440,21 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     function revoke(url){
       URL.revokeObjectURL(url);local.delete(url);urls.delete(url);
     }
-    frame.release=()=>{
+    frame.release=(retiring=false)=>{
       if(released)return;
       released=true;opening?.abort();
-      if(root&&frame.contains(document.activeElement)){
+      const dialog=$("photo-view"),photo=local.has($("photo-full").src);
+      const ownedPhoto=photo&&dialog.open&&dialog.contains(document.activeElement);
+      // The modal returns focus to its source only when it closes. Sample
+      // that return before the caller retires the exact attachment frame.
+      if(photo)close();
+      const active=document.activeElement;
+      const retiringFocus=frame.contains(active)||ownedPhoto&&(active===document.body||dialog.contains(active));
+      if(root&&retiringFocus){
         if(!root.hasAttribute("tabindex"))root.tabIndex=-1;
         root.focus({preventScroll:true});
-      }
+      }else if(retiring&&ownedPhoto&&retiringFocus)retirePhoto?.(button);
       observer.unobserve(button);
-      if(local.has($("photo-full").src))close();
       for(const url of local)revoke(url);
       const player=frame.querySelector("video,audio");
       if(player){player.pause();player.removeAttribute("src");player.load();}

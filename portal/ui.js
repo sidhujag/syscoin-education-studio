@@ -648,6 +648,14 @@ export function memberDisambiguators(people,context=[],reserved=[]){
   }});
   return new Map(members.map(p=>[p.id,detail(p,marks.get(p.id))]).filter(([,label])=>label));
 }
+// The roster's live status is independent of its exact display labels.
+// Keep one ordered snapshot of only the fields the label projection reads.
+export function projectMemberLabels(people,previous){
+  const members=[...people],fields=members.map(({id,name,role,sector})=>[id,name,role,sector]);
+  if(previous&&fields.length===previous.fields.length&&fields.every((row,i)=>
+    row.every((value,j)=>Object.is(value,previous.fields[i][j]))))return previous;
+  return {fields,labels:memberDisambiguators(members)};
+}
 export function memberIdentity(person,detail){
   const role=memberRole(person);
   return detail&&detail!==role?role?detail.slice(role.length+3):detail:"";
@@ -1151,7 +1159,8 @@ function fitMention(list,option,prefix,preview,height){
   return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
 }
 export function matchesMember(p,term){
-  if(term.trim()===p.id)return true;
+  const query=term.trim();
+  if(query===p.id||typeof term==="string"&&query==="")return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }

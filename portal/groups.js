@@ -52,8 +52,9 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const status=$("people-status"),active=document.activeElement;
     const visible=el=>{
       const r=el.getBoundingClientRect(),pane=panel.contains(el)?panel:dialog,b=pane.getBoundingClientRect();
-      const top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight);
-      const left=Math.max(0,r.left,b.left+pane.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth);
+      const d=dialog.getBoundingClientRect();
+      const top=Math.max(0,b.top+pane.clientTop,d.top+dialog.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight,d.top+dialog.clientTop+dialog.clientHeight);
+      const left=Math.max(0,r.left,b.left+pane.clientLeft,d.left+dialog.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth,d.left+dialog.clientLeft+dialog.clientWidth);
       if(!r.height||bottom<=top||right<=left)return false;
       // Enlarged type can make a field taller than the entire scrollport.
       // Filling that scrollport is visible focus, unlike a deliberately
@@ -69,7 +70,8 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         if(panel.contains(el)){
           const r=el.getBoundingClientRect(),b=panel.getBoundingClientRect();
           panel.scrollBy({top:(r.top+r.bottom)/2-(b.top+panel.clientTop+panel.clientHeight/2),behavior:"instant"});
-        }else el.scrollIntoView({block:"center",behavior:"instant"});
+        }
+        if(!visible(el))el.scrollIntoView({block:"center",behavior:"instant"});
       }
     };
     const moved=()=>{owned=false;};
@@ -79,11 +81,13 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       owned=document.activeElement===status;
       if(owned)status.addEventListener("blur",moved,{once:true});
     }
-    let scroll=panel.scrollTop;
+    const offsets=()=>[dialog.scrollTop,panel.scrollTop];
+    let scroll=offsets();
     return {
+      // Both the short dialog and its People reader can now be scrolled.
       // Compare before changing the result; a rebuilt roster may clamp scroll.
-      check(){reveal=reveal&&Math.abs(panel.scrollTop-scroll)<1;},
-      drawn(){if(owned&&document.activeElement===status)focus(status);scroll=panel.scrollTop;},
+      check(){reveal=reveal&&offsets().every((value,i)=>Math.abs(value-scroll[i])<1);},
+      drawn(){if(owned&&document.activeElement===status)focus(status);scroll=offsets();},
       finish(target){
         status.removeEventListener("blur",moved);
         if(owned&&document.activeElement===status&&target&&!target.disabled&&!target.hidden)focus(target);
@@ -148,6 +152,64 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     updated();
   }
   if(panel){
+    // Native keyboard navigation can complete its scrolling after focus.
+    // Recheck the actual editing control, but cancel on any newer gesture.
+    let fieldFrame=0,tabFrom=null;
+    const cancelFieldReveal=()=>{if(fieldFrame)cancelAnimationFrame(fieldFrame);fieldFrame=0;};
+    // Resolve each nested scrollport explicitly. Native scrollIntoView
+    // can leave the inner field aligned with padding that the outer dialog
+    // still clips, particularly in an enlarged short viewport.
+    function placeField(el){
+      const placement=elementPlacement(el);
+      if(!placement)return;
+      const adjust=(port,top,bottom)=>{
+        const r=el.getBoundingClientRect();
+        const delta=r.height>bottom-top?Math.floor((r.top+r.bottom-top-bottom)/2):
+          r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+        if(delta)port.scrollBy({top:delta,behavior:"instant"});
+      };
+      if(placement.full)return;
+      const inner=panel.getBoundingClientRect(),inTop=inner.top+panel.clientTop;
+      adjust(panel,inTop,inTop+panel.clientHeight);
+      const outer=dialog.getBoundingClientRect(),outTop=outer.top+dialog.clientTop,vp=window.visualViewport;
+      adjust(dialog,Math.max(outTop,vp?.offsetTop||0),Math.min(outTop+dialog.clientHeight,vp?vp.offsetTop+vp.height:innerHeight));
+      // At a clamped outer boundary the visible overlap, rather than the
+      // entire inner form, is what a stationary field must fit.
+      const after=elementPlacement(el);
+      if(after&&!after.full&&after.rect.height<=after.clip.bottom-after.clip.top)
+        adjust(panel,after.clip.top,after.clip.bottom);
+    }
+    const revealField=e=>{
+      const el=e.target;
+      if(!e.isTrusted||(el!==person&&el!==email)||el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
+      cancelFieldReveal();
+      placeField(el);
+      fieldFrame=requestAnimationFrame(()=>{
+        fieldFrame=0;
+        if(el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
+        placeField(el);
+      });
+    };
+    // A Tab release belongs to its original keyboard turn. Wheel/pointer
+    // motion during a held Tab retires that turn, even before a frame exists.
+    const cancelTabReveal=()=>{tabFrom=null;cancelFieldReveal();};
+    for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelTabReveal,{capture:true,passive:true});
+    dialog.addEventListener("keydown",e=>{
+      cancelFieldReveal();
+      if(!e.isTrusted||e.key!=="Tab"||e.altKey||e.ctrlKey||e.metaKey)tabFrom=null;
+      else if(!e.repeat||tabFrom)tabFrom=e.target;
+    },{capture:true,passive:true});
+    dialog.addEventListener("focusout",e=>{
+      cancelFieldReveal();
+      // Native Tab first blurs its origin; any later departure retires it.
+      if(tabFrom&&e.target!==tabFrom)tabFrom=null;
+    },{capture:true,passive:true});
+    dialog.addEventListener("keyup",e=>{
+      if(e.key!=="Tab")return;
+      const from=tabFrom;tabFrom=null;
+      if(from&&e.target!==from&&!e.altKey&&!e.ctrlKey&&!e.metaKey)revealField(e);
+    });
+    panel.addEventListener("input",e=>{if(!e.isComposing)revealField(e);});
     humans.onclick=openPeople;
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{

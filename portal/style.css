@@ -1768,6 +1768,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
    let the conversation name use the full row. Wrap the mark and badge
    again only when their intrinsic widths need more space. */
 @container chat-list (width < 6lh){
+ /* A name must still fit when reading the channel clears its count. */
+ #chat-rail .rail-link>.rail-name{white-space:normal;overflow-wrap:anywhere;text-align:start}
  #chat-rail .rail-link:has(>.count){flex-wrap:wrap;gap:2px;padding:2px 4px}
  #chat-rail .rail-link:has(>.count)>:is(.rail-name,.rail-contact-name){
   order:-1;flex:0 0 100%;min-width:100%;white-space:normal;overflow-wrap:anywhere;text-align:start

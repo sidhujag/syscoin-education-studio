@@ -4,6 +4,7 @@ const {before,after,test}=require('node:test'),{chromium,webkit}=require('playwr
 const read=name=>fs.readFileSync(path.join(__dirname,'../portal',name),'utf8');
 const src=read('apps.js'),ui=read('ui.js'),css=['style.css','apps-shell.css','apps.css'].map(read).join('\n');
 const slice=(a,b)=>{const i=src.indexOf(a),j=src.indexOf(b,i);assert.ok(i>=0&&j>i,[a,b]);return src.slice(i,j);};
+const uiURL='data:text/javascript;base64,'+Buffer.from(ui).toString('base64');
 const node=ui.match(/export function node\(tag, cls, value\) \{[\s\S]*?\n}/)?.[0].replace(/^export /,'');
 const exact=src.match(/^const exact=.*;$/m)?.[0],display=src.match(/^const display=.*;$/m)?.[0];
 assert.ok(node&&exact&&display);
@@ -33,7 +34,11 @@ async function setup(t,width,height,dir){
  await p.route('**/*',r=>{requests.push(r.request().url());return r.abort();});
  t.after(async()=>{await p.close();assert.deepEqual(requests,[]);});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main style="height:100dvh"><div class="ap-panel"><header class="ap-top">Fictional form</header><div></div><div class="ap-scroll"><div class="ap-content"><div class="ap-form" id="fields"></div></div></div></div></main></html>');
- await p.addScriptTag({content:code});return p;
+ await p.evaluate(async ({uiURL,code})=>{
+  const ui=await import(uiURL);
+  const names=['line','visibleName','identitySuffixes','memberDisplayName'];
+  Function(...names,code)(...names.map(name=>ui[name]));
+ },{uiURL,code});return p;
 }
 async function settle(p){await p.evaluate(()=>document.fonts.ready.then(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)))));}
 async function context(p,expected){
@@ -47,6 +52,28 @@ async function context(p,expected){
  assert.ok(geo.count>0&&!geo.miss.length&&geo.port<=1&&geo.own<=1&&geo.doc<=1,JSON.stringify(geo));
 }
 const labels=['Monthly reporting bundle · Northern region','Monthly reporting bundle · Southern region'];
+for(const dir of ['ltr','rtl'])test('Native choices with the same visible label keep distinct values and drafts · '+dir,async t=>{
+ const p=await setup(t,320,640,dir),sel=p.locator('select');
+ for(const named of [false,true]){
+  const titles=['East Bay','East  Bay','East\u200b Bay','East Bay · Option 1','Choose…','West'];
+  const values=named?titles.map((_,i)=>'region-'+i):titles;
+  const schema=named?{oneOf:titles.map((title,i)=>({title,const:values[i]}))}:{type:'string',enum:values};
+  await p.evaluate(spec=>draw(spec),{schema,native:named});
+  const options=await sel.evaluate(e=>Array.from(e.options,o=>o.label.replace(/\u200b/g,'').replace(/\s+/g,' ').trim()));
+  assert.equal(new Set(options).size,titles.length+1);
+  assert.equal(options.at(-1),'West');
+  const seen=new Set();
+  for(let i=0;i<values.length;i++){
+   await sel.selectOption(String(i));await p.evaluate(()=>reopen());
+   const s=await p.evaluate(()=>state());
+   assert.equal(s.value,values[i]);assert.equal(s.index,String(i));
+   const visible=await p.locator('.ap-exact-choice').innerText();
+   assert.ok(visible.includes(options[i+1])||visible.includes(s.label));
+   seen.add(visible.replace(/\u200b/g,'').replace(/\s+/g,' '));
+  }
+  assert.equal(seen.size,values.length);
+ }
+});
 const geometry=[...[320,1180].flatMap(w=>[1,2,3].flatMap(s=>['ltr','rtl'].map(d=>[w,640,s,d]))),[320,240,3,'ltr'],[320,240,3,'rtl']];
 for(const [width,height,scale,dir] of geometry)test('Native string choice remains fully readable '+[width,height,scale,dir].join(' '),async t=>{
  const p=await setup(t,width,height,dir),sel=p.locator('select');

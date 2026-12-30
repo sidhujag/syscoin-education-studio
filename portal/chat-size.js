@@ -214,7 +214,18 @@ function compactTools(modal){
     if(!more.contains(event.target))close(tools.contains(event.target));
   },true);
   modal.addEventListener("focusin",event=>{
-    if(tools.contains(event.target))last=event.target;
+    if(tools.contains(event.target)){
+      last=event.target;
+      // Native Tab can leave a partially clipped tool focused. Reveal only
+      // this new keyboard target inside the popup, not the outer chat.
+      if(open()&&last.parentElement===tools&&last.matches("button:focus-visible")&&
+         tools.scrollWidth>tools.clientWidth){
+        const r=last.getBoundingClientRect(),box=tools.getBoundingClientRect();
+        const left=box.left+tools.clientLeft,right=left+tools.clientWidth;
+        const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
+        if(delta)tools.scrollBy({left:delta,behavior:"instant"});
+      }
+    }
     // WebKit focuses the dialog between a tap and its eventual click.
     else if(event.target!==more&&event.target!==modal)close(false);
   });

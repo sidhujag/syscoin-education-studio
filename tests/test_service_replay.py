@@ -1,7 +1,8 @@
 """The exact signed service receipt is private; ordinary conversation is separate."""
 from unittest import TestCase
 
-from studio import agent_messages, cloud_learning, cloud_voice, org_chat, org_coordination
+from tests import historical_delivery_fixture
+from studio import agent_messages, cloud_learning, cloud_voice, org_chat
 from studio import org_dialogue, org_spoken, org_store as store
 from tests import test_peer_services
 
@@ -36,8 +37,8 @@ class ServiceReplay(TestCase):
             items={m["id"]:m for m in page["items"]}
             self.assertEqual(items[self.normal]["reply"]["body"],"Blue orchid.")
             owner=cloud_learning.view(db,f.w.now,deployment=f.deployment)
-            for value in (page,owner,org_coordination.recent(db,self.actor),
-                          org_coordination.recent(db,self.actor,standup=True),
+            for value in (page,owner,historical_delivery_fixture.recent(db,self.actor),
+                          historical_delivery_fixture.recent(db,self.actor,standup=True),
                           org_dialogue.rows(db,self.actor,f.w.now,direct=True)):
                 self.assertNotIn("worker-only",str(value))
                 self.assertNotIn("private-input",str(value))

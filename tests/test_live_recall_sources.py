@@ -164,6 +164,14 @@ class RecallSources(TestCase):
         self.assertEqual([event["type"] for event in room],["session.closed"])
         self.assertEqual(settled,[({"seconds":1},True)])
 
+    def assert_owner_only(self,live,key,other):
+        projected,_,admit=live.private_input_context("",set())
+        for text in (projected,admit()[0]):
+            self.assertNotIn("Original private group source.",text)
+            self.assertNotIn(key,text)
+            self.assertEqual(text.count("Independent current private owner source."),1)
+            self.assertEqual(text.count(other),1)
+
     def test_renderer_cache_rechecks_group_at_each_actual_provider_turn(self):
         room,event,key,other=self.shared()
         self.grant.media=True
@@ -174,7 +182,7 @@ class RecallSources(TestCase):
         self.assertIn("Original private group source.",live.private_input_context("",set())[0])
         self.assertEqual([p["action"] for p in self.signed],["events"])
         self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
-        self.assertEqual(live.private_input_context("",set())[0],"")
+        self.assert_owner_only(live,key,other)
         asyncio.run(relay.refresh_context())
         self.assertIn("Independent current private owner source.",live.private_input_context("",set())[0])
         self.assertNotIn("Original private group source.",live.private_input_context("",set())[0])
@@ -190,7 +198,7 @@ class RecallSources(TestCase):
             self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
             return True
         self.grant.observer_current=observer
-        self.assertEqual(live.private_input_context("",set())[0],"")
+        self.assert_owner_only(live,key,other)
         self.grant.observer_current=lambda:True
         asyncio.run(relay.refresh_context())
         self.assertIn("Independent current private owner source.",live.private_input_context("",set())[0])

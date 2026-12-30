@@ -44,7 +44,7 @@ class WorkEffectContext(TestCase):
                     page=agent_recall.page(db,words,agent=cold,current_work=True)
                     self.assertIn(ident,[r["id"] for r in page["items"]])
             recent,omitted=agent_context.recent(db,cold,agent_context.PRIVATE)
-            self.assertEqual(omitted,bool(long))
+            self.assertFalse(omitted)
             self.assertEqual(agent_context.recent(db,cold,agent_context.PRIVATE,exclude={ident}),([],False))
             row,=[agent_context.payload(r) for r in recent if r["id"]==ident]
             self.assertEqual(row["text"],"" if long=="effect" else effect)

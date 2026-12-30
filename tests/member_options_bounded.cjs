@@ -4,8 +4,7 @@ const {test}=require("node:test");
 const ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8");
 const source=ui.match(/^export const departmentName=.*$/m)[0].replace("export ","")+"\n"+
   ui.match(/^export const memberSearchText=.*$/m)[0].replace("export ","")+"\n"+
-  ui.match(/export function memberMatcher\(term\)\{[\s\S]*?\n\}/)[0].replace("export ","")+"\n"+
-  ui.match(/^export function matchesMember\(p,term\)\{.*\}$/m)[0].replace("export ","");
+  ui.slice(ui.indexOf("// Prepare one query per list traversal"),ui.indexOf("// Keep the first eight display matches")).replaceAll("export function","function");
 const {match,prepare}=Function(source+"\nreturn {match:matchesMember,prepare:memberMatcher};")();
 const picker=ui.match(/function memberOptions\(people,term\)\{[\s\S]*?\n\}/)[0];
 const select=Function("memberMatcher",picker+"\nreturn memberOptions;")(prepare);

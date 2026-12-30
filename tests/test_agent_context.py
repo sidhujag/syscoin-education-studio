@@ -25,6 +25,59 @@ class AgentContextTests(TestCase):
         self.sources=["studio_chat","meet_calls","studio_callbacks"]
         self.rows=self.enterContext(patch.object(attention,"observations"))
 
+    def test_call_hint_tracks_retained_excerpts_and_independent_window_gaps(self):
+        excerpt,full=observation(1,excerpt=True)["body"],observation(2)["body"]
+        pins=agent_call_memory.ContextPins({excerpt["id"]:"one",full["id"]:"two"})
+        pins.bodies=(excerpt,full)
+        for gap in (False,True):
+            pins.omitted=gap
+            pins.header=agent_call_memory._observation_header(pins.bodies,gap)
+            cached=pins.header+encode(pins.bodies)
+            self.assertEqual(cached.count(agent_context.HISTORY_HINT),1)
+            kept,_,_,_=pins.renderer_view(cached,exclude={full["id"]})
+            self.assertEqual(kept.count(agent_context.HISTORY_HINT),1)
+            final,_,_,_=pins.renderer_view(cached,current=lambda row:row is full)
+            self.assertIn(full["id"],final)
+            self.assertNotIn(excerpt["id"],final)
+            self.assertEqual(final.count(agent_context.HISTORY_HINT),int(gap))
+            self.assertEqual(pins.renderer_view(cached,current=lambda row:False)[0],"")
+
+    def test_native_excerpt_hint_belongs_to_the_first_excerpt_frame_group(self):
+        rows=[observation(i,excerpt=i>1)["body"] for i in (1,2,3)]
+        pins=agent_call_memory.ContextPins({row["id"]:str(i) for i,row in enumerate(rows)})
+        pins.bodies=tuple(rows)
+        for gap in (False,True):
+            pins.omitted=gap
+            pins.header=agent_call_memory._observation_header((),gap)
+            parts=list(pins.native_parts(""))
+            by_row=["".join(text for text,_,keys in parts if row["id"] in keys) for row in rows]
+            self.assertEqual([text.count(agent_context.HISTORY_HINT) for text in by_row],
+                             [1,0,0] if gap else [0,1,0])
+            self.assertTrue(all("history_hint" not in row for row in rows))
+
+    def test_final_excerpt_hint_counts_only_selected_projected_rows(self):
+        from studio import agent_inference
+        excerpt=dict(id="earlier",text="Short … end",excerpt=True)
+        short=dict(id="neighbor",text="Complete result.")
+        frame=SimpleNamespace(recent_observations=(excerpt,short))
+        hint=agent_context.HISTORY_HINT
+        guide="Current authorized task."
+        for records,want in (([excerpt,short],1),([short],0),([],0),
+                             ([dict(excerpt,id="not-selected"),short],0),
+                             ([dict(short,excerpt=True)],0),
+                             ([dict(excerpt,excerpt=False),short],0)):
+            for parent in ("top","nested"):
+                packet=dict(recent_observations=records) if parent=="top" else dict(your_memory=dict(recent_observations=records))
+                prompt=encode(packet)
+                self.assertEqual(agent_inference._presented_history(prompt,guide,frame).count(hint),want)
+                self.assertEqual(agent_inference._presented_history(prompt,guide+"\n"+hint,frame).count(hint),1)
+                self.assertEqual(agent_inference._presented_history(prompt,guide,None),guide)
+                self.assertEqual(agent_inference._bound(prompt,guide,None,frame=frame)-
+                                 agent_inference._bound(prompt,guide,None),want*(len(hint.encode())+2))
+        for raw in ("ordinary raw prose", "[]", "null", '{"your_memory":null}',
+                    '{"recent_observations":"unexpected"}','{"recent_observations":[null,{"id":[]}]}'):
+            self.assertEqual(agent_inference._presented_history(raw,guide,frame),guide)
+
     def test_limit_counts_admitted_rows_and_preserves_source_text(self):
         stop=dict(text="Pickup cancelled.")
         unbroken=[(i,dict(text="é"*2000)) for i in range(8)]

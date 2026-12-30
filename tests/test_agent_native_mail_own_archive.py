@@ -727,6 +727,52 @@ class OwnArchive(TestCase):
                     receipts=[tuple(r) for r in db.execute("SELECT state,inputs,outputs,cost,dispatches FROM agent_model_runs ORDER BY rowid")]
                     self.assertEqual(receipts,[("completed",30,10,0,1)]*3)
 
+    def test_recent_excerpt_hint_follows_direct_discard_on_final_report(self):
+        from studio import agent_context
+        f=self.fixture(); f.hide_anchor=True
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        source=attention.qualify("studio_chat",f.msg["id"],f.scope,{})
+        long="SEEDLING-19203: The private calibration plan continues. "*60
+        # Keep one genuine short independent source; no count/byte-gap pressure.
+        f.agent.consume_observations([attention.qualify(agent_messages.event_source(row),row["id"],f.scope,row)
+                                     for row in f.rows if row["id"] not in (2,25)],retain=False)
+        short="TULIP-28291: I selected the resource."
+        attempts=[]; sent=[]
+        def model(route,prompt,**kw):
+            attempts.append((prompt,kw["instructions"]))
+            if len(attempts)==3:
+                f.agent.consume_observations([source],retain=False)
+            kw["before_post"]()
+            sent.append(prompt)
+            if len(sent)==1:
+                return agent_models.NativeTurn(long,dict(id="list",name="list_resources",arguments={})),(30,10)
+            if len(sent)==2:
+                return agent_models.NativeTurn(short,dict(id="resource",name="use_resource",
+                    arguments=dict(choice=entry["key"],purpose="Calibration check",arguments_json="{}"))),(30,10)
+            return agent_models.NativeTurn("Done."),(30,10)
+        f.model.side_effect=model
+        with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"use",
+                return_value=dict(state="succeeded",data=dict(body=RAW))) as use:
+            for expect in ("ready","ready","completed"):
+                self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,resources=True),expect)
+            self.assertEqual(len({c.args[5] for c in use.call_args_list}),1)
+        self.assertEqual((len(attempts),len(sent)),(4,3))
+        pre,pre_guide=attempts[2]; post,post_guide=attempts[3]
+        prior,=[r for r in json.loads(pre).get("your_memory",{}).get("recent_observations",())
+                if "SEEDLING-19203" in r.get("text","")]
+        self.assertIs(prior.get("excerpt"),True)
+        self.assertEqual(pre_guide.count(agent_context.HISTORY_HINT),1)
+        self.assertEqual(post_guide.count(agent_context.HISTORY_HINT),0)
+        self.assertNotIn("SEEDLING-19203",post)
+        self.assertNotIn("TULIP-28291",post)
+        self.assertNotIn(prior["id"],post)
+        self.assertIn("Juniper warehouse batches are 17.",post)
+        self.assertIn(RAW,post)
+        self.assertEqual(len(f.delivered),1)
+        with f.agent.store() as db:
+            receipts=[tuple(r) for r in db.execute("SELECT state,inputs,outputs,cost,dispatches FROM agent_model_runs ORDER BY rowid")]
+            self.assertEqual(receipts,[("completed",30,10,0,1)]*3)
+
     def test_forgotten_live_input_before_resource_does_not_relearn_or_cancel(self):
         for configured in (False,True):
             with self.subTest(configured=configured):

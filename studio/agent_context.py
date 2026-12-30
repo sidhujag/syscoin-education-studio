@@ -18,11 +18,19 @@ PRIVATE=("work","reflection")
 SHARED=("studio_chat","studio_callbacks")
 
 
-def with_history_hint(instructions, incomplete):
-    """A short excerpt and a clipped background window share one lookup hint."""
-    if incomplete and HISTORY_HINT not in instructions:
-        return instructions+"\n"+HISTORY_HINT
-    return instructions
+def excerpted(rows):
+    """An admitted source view is already shorter than its exact local record."""
+    return any(isinstance(row,dict) and row.get("excerpt") is True for row in rows)
+
+
+def with_history_hint(instructions, incomplete, *, context=""):
+    """Share one instruction across bounded views, preserving their evidence."""
+    # Nested guidance starts on a new line. Newlines in JSON evidence are
+    # escaped, so a quotation of the same words cannot suppress the hint.
+    line="\n"+HISTORY_HINT
+    if incomplete and HISTORY_HINT not in instructions and line not in context:
+        instructions+=line
+    return instructions+context
 
 
 class LocalPin(NamedTuple):
@@ -370,9 +378,6 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
             omitted = True
             continue
         selected.append(item)
-        # A source adapter can already have excerpted a valid selected row.
-        # The later byte pack need not trim it again for this view to be incomplete.
-        omitted |= item["body"].get("excerpt") is True
         used.update(needed)
     # A missing preview indicates a gap only if this turn could have read
     # the original. It never consumes a prompt slot or a receipt.

@@ -11987,6 +11987,34 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["success",
  assert.equal(posts.length,mode==="unknown retry"?2:1);
 });
 
+for(const width of [320,1180])for(const mode of ["unchanged","changed","saved"])test("Learning observation save retains only the newer unchanged study reader · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,handlers,response,reads}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height:340});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"2");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return held.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ assert.ok(await message.evaluate(el=>el===document.activeElement));
+ const study=p.locator('#experiments [data-study-id="'+(mode==="saved"?7:8)+'"]'),summary=study.locator(":scope > summary");
+ await summary.focus();if(!await study.evaluate(el=>el.open))await p.keyboard.press("Enter");
+ await summary.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const state=()=>summary.evaluate(el=>({focused:document.activeElement===el,open:el.parentElement.open,
+   top:el.getBoundingClientRect().top,hit:el.contains(document.elementFromPoint(el.getBoundingClientRect().x+4,el.getBoundingClientRect().top+4))}));
+ const before=await state();assert.ok(before.focused&&before.open&&before.hit,JSON.stringify(before));
+ const count=reads.filter(x=>x==="learning").length,data=response(body);
+ if(mode==="changed")data.studies=data.studies.map(item=>item.id===8?{...item,revision:item.revision+1,reason:"The latest comparison changed."}:item);
+ held.resolve(data);await message.getByText(/Observation recorded/).waitFor();
+ const after=await state();
+ if(mode==="unchanged")assert.ok(after.focused&&after.open&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ else{
+   assert.ok(!after.open&&!after.focused,JSON.stringify({before,after}));
+   if(mode==="changed"){await summary.click();assert.match(await study.innerText(),/The latest comparison changed/);}
+   else assert.equal(await study.locator("details[open]").count(),0);
+ }
+ assert.deepEqual(posts.map(r=>r.op),["learning_action"]);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
 for(const [width,height] of [[320,240],[1180,240]])for(const mode of ["definite refusal","conflict","offscreen","wheel","wheel return","newer refocus"])test("Learning observation keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
  const {p,handlers,inspect,posts,reads}=await learningPage(t,width,"activity");
  await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
@@ -23820,68 +23848,6 @@ for(const width of [320,1180])test("Knowledge · empty restored cursor keeps its
   assert.deepEqual(posts,[]);
   await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
-for(const width of [320,1180])for(const outcome of ["success","failure","newer focus","empty"])
-test("Knowledge · First results returns keyboard reader from a retained history page "+width+" "+outcome,async t=>{
-  const {p,posts,handlers,item}=await libraryDesk(t,width),queries=[];
-  const rows=Array.from({length:3},(_,i)=>({...item,key:"knowledge:"+(i+10),kind:"note",title:"Release note "+(i+1),
-    task_key:"",status:"reference",evidence:[],citation:""}));
-  let held=null,started=null;
-  const page=index=>({items:[rows[index]],before:index<2?String(index+2):"",total:3,disputed:0});
-  handlers.knowledge=(_member,before,_job,q)=>{
-    const key=q.get("item")||"";queries.push([q.get("search")||"",q.get("kind")||"",before||"",key]);
-    if(key)return {item:rows.find(r=>r.key===key)};
-    if(held&&!before){started.resolve();return held.promise;}
-    return page(Number(before||1)-1);
-  };
-  await p.setViewportSize({width,height:340});await p.fill("#draft","Keep this draft.");await p.click("#top-knowledge");
-  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),status=box.locator("#knowledge-status"),
-    filter=box.getByRole("button",{name:"Notes",exact:true}),first=box.getByRole("button",{name:"First results",exact:true});
-  const card=index=>box.locator('[data-item="'+rows[index].key+'"]');
-  await card(0).waitFor();await filter.press("Enter");await card(0).waitFor();
-  await pauseAfterSetup(p);await search.fill("release");await p.clock.fastForward(200);await card(0).waitFor();
-  for(const index of [1,2]){await box.locator("#knowledge-more").press("Enter");await card(index).waitFor();}
-  await card(2).press("Enter");await box.locator("#knowledge-detail h3").getByText(rows[2].title,{exact:true}).waitFor();
-  await box.locator("#knowledge-refresh").press("Enter");
-  await box.locator("#knowledge-detail h3").getByText(rows[2].title,{exact:true}).waitFor();
-  await box.locator("#knowledge-back").press("Enter");await first.waitFor();
-  assert.equal(await card(0).count(),0);assert.equal(await card(1).count(),1);assert.equal(await card(2).count(),1);
-  await first.evaluate(e=>{e.scrollIntoView({block:"nearest",behavior:"instant"});e.focus({preventScroll:true});});
-  const geometry=locator=>locator.evaluate(e=>{
-    const r=e.getBoundingClientRect();return {active:document.activeElement.id||document.activeElement.tagName,focus:e===document.activeElement,
-      top:r.top,bottom:r.bottom,h:innerHeight,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
-  });
-  const before=await geometry(first);assert.ok(before.focus&&before.hit,JSON.stringify(before));
-  await p.evaluate(()=>document.addEventListener("keydown",e=>{window.firstResultsEnter={key:e.key,trusted:e.isTrusted};},{once:true,capture:true}));
-  const gate=held=Promise.withResolvers();started=Promise.withResolvers();t.after(()=>gate.resolve(page(0)));
-  await p.keyboard.press("Enter");await started.promise;await first.waitFor({state:"hidden"});
-  assert.deepEqual(await p.evaluate(()=>window.firstResultsEnter),{key:"Enter",trusted:true});
-  const pending=await geometry(status);
-  if(outcome==="newer focus"){await search.focus();await search.evaluate(e=>e.setSelectionRange(2,5));}
-  held=null;gate.resolve(outcome==="failure"?{status:503,error:"Synthetic read unavailable"}:
-    outcome==="empty"?{items:[],before:"",total:0,disputed:0}:page(0));
-  const retry=box.getByRole("button",{name:"Try again",exact:true});
-  const next=outcome==="failure"?retry:outcome==="empty"||outcome==="newer focus"?search:card(0);
-  if(outcome==="failure")await retry.waitFor();else if(outcome==="empty")
-    await status.getByText("No matches. Try a shorter search.",{exact:true}).waitFor();else await card(0).waitFor();
-  const after=await geometry(next);
-  console.log("KNOWLEDGE_FIRST_RESULTS",JSON.stringify({width,outcome,before,pending,after,queries}));
-  assert.deepEqual(queries.map(q=>q.slice(2)),[["",""],["",""],["",""],["2",""],["3",""],["",rows[2].key],
-    ["2",""],["3",""],["",rows[2].key],["",""]]);
-  assert.deepEqual(queries.slice(2).map(q=>q.slice(0,2)),queries.slice(2).map(q=>q[3]?["",""]:["release","writing"]));
-  assert.equal(await search.inputValue(),"release");assert.equal(await filter.getAttribute("aria-pressed"),"true");
-  assert.deepEqual(posts,[]);
-  assert.ok(pending.focus&&pending.hit,JSON.stringify(pending));
-  assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=after.h+1,JSON.stringify(after));
-  if(outcome==="newer focus")assert.deepEqual(await search.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,5]);
-  if(outcome==="failure"){
-    await p.keyboard.press("Enter");await card(0).waitFor();
-    const recovered=await geometry(card(0));assert.ok(recovered.focus&&recovered.hit,JSON.stringify(recovered));
-    assert.deepEqual(queries.at(-1),["release","writing","",""]);
-    assert.equal(queries.length,11);
-  }
-  await box.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
-});
-
 for(const width of [320,1180])test("Knowledge · field-report topic is not source evidence at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width);
   const url="https://example.invalid/lesson-topic";

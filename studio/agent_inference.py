@@ -956,7 +956,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
           tools=(), delegate=False, modality="text", allow_external=True, check_id="", kind="ordinary",
           output_limit=1024, before_send=None, plan_digest=None, select_line=False, personal=None,
           goal="", replan=False, memory=None, previews=(), public_visuals=(), owner_control=False, dialogue=False, bind_context=False,
-          verify_source=None, mail_turn=None, peer_reply=False, input_origins=None):
+          verify_source=None, mail_turn=None, peer_reply=False, input_origins=None, previous_requests=()):
     """Reserve once. Repeating a request, including after a crash, only returns its receipt.
 
     A signed personal source verifier must confirm current evidence after
@@ -988,6 +988,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     elif select_line:
         raise ValueError("Choose a local tool before selecting its input.")
     request = [prompt, options, kind, check_id, output_limit]
+    if previous_requests:
+        # Existing earlier receipt identities, not a saved or projected prompt.
+        # A replay keeps the same request even if local memory has since changed.
+        if not isinstance(previous_requests,(tuple,list)) or personal is None or context!="private":
+            raise ValueError("Choose the original private continuation.")
+        previous_requests=tuple(_id(key) for key in previous_requests)
+        request.append(["previous-requests",previous_requests])
     if dialogue:
         if not goal or context != "private" or personal or plan_digest or check_id or tools or delegate:
             raise ValueError("Choose a private reply.")
@@ -1060,18 +1067,23 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # The agent, never the provider, owns continuity. Old receipts return
         # before consulting today's profile or memory. Only attach a lesson
         # to an ordinary allowed decision, never to a benchmark or tool input.
-        from . import agent_memory, agent_reflection, agent_recall
+        from . import agent_context, agent_memory, agent_reflection, agent_recall
         direct=(input_origins or {}).get("direct_observations")
         prior=None
-        if input_origins is not None:
+        if input_origins is not None or previous_requests:
             body=json.loads(prompt)
-            previous=body.pop("previous_action_text",None)
-            if previous:
-                if key:=agent_recall.model_observation_key(previous["source_id"]):
-                    body.update(agent_recall.previous_words(db,agent_recall._actor(db),key))
-                if previous:=body.get("previous_action_text"):
+            # A previous own-text view only comes from the exact local receipts
+            # selected by this continuation, not from a caller's quoted packet.
+            supplied=body.pop("previous_action_text",None)
+            if previous_requests:
+                view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
+                if omitted:
+                    instructions+="\n"+agent_context.HISTORY_HINT
+                if previous:=view.get("previous_action_text"):
+                    body.update(view)
                     ident=previous["source_id"]
                     prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
+            if supplied is not None or "previous_action_text" in body:
                 prompt=_json(body)
         instructions = _conversation(personal, instructions)
         if dialogue:

@@ -625,7 +625,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}
 .message-actions.message-actions-compact{padding:3px}
-.message-actions-compact button{padding:2px;gap:0;line-height:1.2}
+.message-actions-compact button{padding:0;gap:0;line-height:1.1}
 .message-actions-compact button svg{display:none}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}

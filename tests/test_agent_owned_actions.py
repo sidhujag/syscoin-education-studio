@@ -30,6 +30,7 @@ class OwnedActions(TestCase):
         def exchange(packet):
             return self.team.exchange(packet)
         exchange.studio_origin=origin
+        self.client.transport=exchange
         self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
         self.model=self.enterContext(patch.object(agent_models,"complete"))
         self.provider=self.enterContext(patch.object(agent_image,"_provider",return_value=(self.second,(20,100,10))))

@@ -189,6 +189,7 @@
   color:#82ebbe;margin-top:6px;padding:5px 9px;border:1px solid #345246;border-radius:9px;background:#142a22
 }
 #detail .kb-link:hover,#detail .kb-link:focus-visible{border-color:#82ebbe}
+@media(any-pointer:coarse){#detail .kb-link{min-width:44px;min-height:44px}}
 
 /* Knowledge can be a separate modal on a phone. Keep its search and results
    above the keyboard just as the docked version follows the chat. */

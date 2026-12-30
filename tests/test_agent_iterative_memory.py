@@ -151,6 +151,43 @@ class IterativeMemory(TestCase):
         with self.a.store() as db:
             return db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0]
 
+    def test_private_cognition_has_same_core_and_history_with_unused_capability(self):
+        note="Workshop configuration: use Saffron hinge number 4713."
+        key=self.a.remember(note)
+        archive=self.a.remember("Archived inspection: Saffron hinge fits the frame.")
+        self.a.memory(enabled=True,core=[key])
+        seen=[]
+        for owned in (True,False):
+            self.a.continuation(dict(route=loops.A,effort="low",steps=2,budget_micros=0,
+                                     **({"owned_actions":["image_edit"]} if owned else {})))
+            goal=self.a.goal("Review the workshop configuration and choose the hinge.")
+            def model(route,prompt,**kw):
+                fields=kw["schema"]["properties"]
+                body=json.loads(prompt)
+                self.assertFalse(any(k.startswith("act:") for k in body["methods"]))
+                card,=[c for c in body["your_memory"]["reminders"] if c.get("source_id")==key]
+                self.assertEqual((card["source_kind"],card["origin"],card["who"]),("note","internal","self"))
+                self.assertIn(note,str(card))
+                self.assertIn("reflection",fields)
+                seen.append((route,body["objective"],card["source_id"]))
+                if len(seen)%2:
+                    self.assertIn("query",str(fields["text"]))
+                    return self.choice("reconsider",dict(query="",cursor="",open=[archive]))
+                selected,=[r for r in body["your_memory"]["reminders"]
+                           if r["kind"]=="history" and r["source_id"]==archive]
+                self.assertEqual((selected["source_kind"],selected["origin"]),("note","internal"))
+                self.assertIn("Saffron hinge fits the frame.",str(selected))
+                return self.choice("answer","Reviewed the configuration.",
+                    memories.lesson("Workshop",f"Saffron hinge {len(seen)} checked."))
+            self.provider.side_effect=model
+            self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
+            self.assertEqual(Agent(self.f.path).run(goal=goal)["state"],"completed")
+            with self.a.store() as db:
+                self.assertTrue(agent_recall.iteration_receipt(db,goal))
+        self.assertEqual(seen,[seen[0]]*4)
+        self.assertEqual(self.provider.call_count,4)
+        self.assertEqual(len(self.a.reflections("Workshop")),2)
+
     def test_pure_tool_model_switch_terminal_reflection_survives_restart(self):
         self.f.tools()
         goal=self.a.goal("Quartz length calculation.",text="Measure the Quartz input.",
@@ -457,30 +494,38 @@ class Boundaries(TestCase):
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
         self.assertNotIn("Verified the local result",str(f.agent.history("Verified the local result")))
 
-    def test_owned_paid_effect_keeps_existing_profile_only_and_no_evidence(self):
+    def test_owned_paid_effect_uses_private_cognition_not_external_memory_or_portable_evidence(self):
         from tests import test_agent_owned_actions as owned
         f=owned.OwnedActions()
         self.addCleanup(f.doCleanups)
         f.setUp()
-        f.staff.memory(enabled=True,profile="Private style preference.")
+        private="Synthetic private outfit history."
+        key=f.staff.remember(private)
+        f.staff.memory(enabled=True,profile="Private style preference.",core=[key])
         goal=f.goal()
         choices=[]
         def model(route,prompt,**kw):
-            self.assertNotIn("reflection",kw["schema"]["properties"])
-            self.assertNotIn("your_memory",prompt)
+            self.assertIn("reflection",kw["schema"]["properties"])
+            reminders=json.loads(prompt)["your_memory"]["reminders"]
+            card,=[c for c in reminders if c.get("source_id")==key]
+            self.assertEqual((card["source_kind"],card["origin"]),("note","internal"))
+            self.assertIn(private,str(card))
             choices.append(route)
-            return f.choose(route,prompt,**kw)
+            raw,usage=f.choose(route,prompt,**kw)
+            return json.dumps(dict(json.loads(raw),reflection=memories.lesson("Outfit","Do not export private history."))),usage
         f.model.side_effect=model
         result=f.staff.run(goal=goal)
         self.assertEqual(result["text"],"A private draft is ready.")
         self.assertEqual(len(choices),2)
         f.provider.assert_called_once()
+        self.assertEqual(f.provider.call_args.args[1],"Change jacket, preserve face.")
+        self.assertNotIn(private,str(f.provider.call_args))
         self.assertFalse(f.staff.reflections())
         with f.staff.store() as db:
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
         self.assertNotIn("A private draft is ready.",str(f.staff.history("private draft")))
 
-    def test_owned_capability_later_available_never_gets_prior_private_reminder(self):
+    def test_owned_capability_later_available_keeps_prior_private_reminder_in_reasoning(self):
         from studio import agent_owned_actions
         from tests import test_agent_owned_actions as owned
         f=owned.OwnedActions()
@@ -497,17 +542,19 @@ class Boundaries(TestCase):
         def first(route,prompt,**kw):
             body=json.loads(prompt)
             self.assertFalse(any(k.startswith("act:") for k in body["methods"]))
-            self.assertNotIn(marker,prompt)
-            self.assertNotIn("your_memory",body)
-            self.assertNotIn("reflection",kw["schema"]["properties"])
-            return json.dumps(dict(action="reconsider",text="Revisit available choices.",next="keep")),(20,10)
+            self.assertIn(marker,prompt)
+            self.assertIn("your_memory",body)
+            self.assertIn("reflection",kw["schema"]["properties"])
+            return json.dumps(dict(action="reconsider",text="Revisit available choices.",next="keep",
+                reflection=memories.lesson("",""))),(20,10)
         f.model.side_effect=first
         with patch.object(agent_owned_actions,"prefetch",return_value={}):
             self.assertEqual(f.staff.run(goal=goal,steps=1)["state"],"ready")
         def next_model(route,prompt,**kw):
-            self.assertNotIn(marker,prompt)
-            self.assertNotIn("reflection",kw["schema"]["properties"])
-            return f.choose(route,prompt,**kw)
+            self.assertIn(marker,prompt)
+            self.assertIn("reflection",kw["schema"]["properties"])
+            raw,usage=f.choose(route,prompt,**kw)
+            return json.dumps(dict(json.loads(raw),reflection=memories.lesson("",""))),usage
         f.model.side_effect=next_model
         self.assertEqual(Agent(f.staff.path).run(goal=goal)["state"],"completed")
         f.provider.assert_called_once()
@@ -516,7 +563,7 @@ class Boundaries(TestCase):
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
         self.assertEqual(len(f.staff.reflections()),1)
 
-    def test_mixed_capability_goal_that_answers_without_an_effect_remains_profile_only(self):
+    def test_mixed_capability_goal_that_answers_without_an_effect_can_learn(self):
         from tests import test_agent_owned_actions as owned
         f=owned.OwnedActions()
         self.addCleanup(f.doCleanups)
@@ -524,14 +571,15 @@ class Boundaries(TestCase):
         f.staff.memory(enabled=True)
         goal=f.goal(steps=1)
         def model(route,prompt,**kw):
-            self.assertNotIn("your_memory",prompt)
-            self.assertNotIn("reflection",kw["schema"]["properties"])
-            return json.dumps(dict(action="answer",text="No action needed.",next="keep")),(20,10)
+            self.assertIn("your_memory",prompt)
+            self.assertIn("reflection",kw["schema"]["properties"])
+            return json.dumps(dict(action="answer",text="No action needed.",next="keep",
+                reflection=memories.lesson("Outfit","No revision was needed."))),(20,10)
         f.model.side_effect=model
         self.assertEqual(f.staff.run(goal=goal)["state"],"completed")
-        self.assertFalse(f.staff.reflections())
+        self.assertEqual([i["insight"] for i in f.staff.reflections()],["No revision was needed."])
         with f.staff.store() as db:
-            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+            self.assertTrue(agent_recall.iteration_receipt(db,goal))
         f.provider.assert_not_called()
 
     def test_same_seat_progress_counts_real_private_iteration_without_identifiers(self):

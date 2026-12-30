@@ -50,8 +50,8 @@ def _local_goals(db, *, exact=False, within=None):
     return prefix + " EXCEPT ".join(operand(*source) for source in sources)
 
 
-def _iteration(db, goal):
-    """Original private text/pure-work loop, not a release or a reserved turn."""
+def _iteration(db, goal, *, evidence=False):
+    """Private reasoning, with the stricter ordinary-outcome boundary if requested."""
     from . import agent_iterative, agent_outcomes
     saved = agent_iterative.policy(db, goal)
     if not saved:
@@ -63,17 +63,21 @@ def _iteration(db, goal):
         return
     config = json.loads(saved["config"])
     if (config["identity"] != row["identity"] or config.get("assignment") or config.get("local_attention")
-            or config.get("owned_actions") or config.get("public_actions") or config.get("studio_actions")
             or agent_outcomes.installed(db) and db.execute(
                 "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone()):
         return
-    # This is a whole-goal boundary. A temporarily unavailable paid or
-    # releasable capability must not allow private reminders into a note
-    # that a later turn can use as its operation argument.
-    if (db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_public_scopes'").fetchone()
-            and db.execute("SELECT 1 FROM agent_public_scopes WHERE goal=?", (goal,)).fetchone()
-            or db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND json_valid(value)
-                AND json_extract(value,'$.tool_plan.owned') IS NOT NULL""", (goal,)).fetchone()):
+    # Configured capabilities are choices, not sources or disclosure. Only
+    # the actual isolated release excludes private reasoning. A selected
+    # external capability still does not qualify as ordinary private work
+    # evidence; its existing typed operation/result boundary is unchanged.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_public_scopes'").fetchone():
+        public = "" if evidence else " AND end IS NULL"
+        if db.execute("SELECT 1 FROM agent_public_scopes WHERE goal=?"+public, (goal,)).fetchone():
+            return
+    # _commit reduces external selections to an opaque plan pin; local pure
+    # tools retain their ordinary typed tool plan instead.
+    if evidence and db.execute("""SELECT 1 FROM checkpoints WHERE goal=? AND json_valid(value)
+        AND json_extract(value,'$.tool_plan.pin') IS NOT NULL""", (goal,)).fetchone():
         return
     return row, saved, config
 
@@ -107,7 +111,7 @@ def _iteration_receipt(db, goal, memo, *, learned=False):
     try:
         if not agent_outcomes.installed(db):
             return
-        item = _iteration(db, goal)
+        item = _iteration(db, goal, evidence=True)
         if not item:
             return
         row, saved, config = item

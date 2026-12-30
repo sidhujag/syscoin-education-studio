@@ -1302,8 +1302,9 @@ class UnifiedExperience(TestCase):
             goal=self.agent.goal("Review my information.")
             def model(route,prompt,**kw):
                 self.assertIn(CAPTION,prompt)
-                self.assertNotIn("reflection",kw["schema"]["properties"])
-                return json.dumps(dict(action="answer",text="Considered local source.",next="keep")),(30,8)
+                self.assertIn("reflection",kw["schema"]["properties"])
+                return json.dumps(dict(action="answer",text="Considered local source.",next="keep",
+                    reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
             agent=self.agent
             def commit(driver,*args,**kwargs):
                 with agent.store() as db:

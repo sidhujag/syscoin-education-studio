@@ -1141,6 +1141,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
 #people-form label,#people-note{margin:0}
+/* A large focused button can fill the People scrollport; keep the ring inside it. */
+#people-form button:focus-visible{outline-offset:-2px}
 #people-note{font-size:14px;line-height:1.45;color:var(--muted)}
 #people-list .contact{gap:10px;justify-content:space-between}
 #people-list strong{overflow-wrap:anywhere;white-space:normal}

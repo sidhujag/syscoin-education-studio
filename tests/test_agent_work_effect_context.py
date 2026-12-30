@@ -86,3 +86,83 @@ class WorkEffectContext(TestCase):
 
     def test_private_text_can_be_unexcerptable_without_hiding_effect(self):
         self.check_effect(iterative=True,function="request_input",long="private")
+
+
+class WorkPreviewGaps(TestCase):
+    def setUp(self):
+        for target in ("socket.socket.connect","socket.getaddrinfo"):
+            self.enterContext(patch(target,side_effect=AssertionError("Offline only.")))
+        self.agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"agent","Reader")
+        self.agent.memory(enabled=True)
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=practice.ROUTE,payer="own",calls=12,private=True)
+
+    def answer(self,words):
+        goal=self.agent.goal("Check the delivery date")
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,
+                          return_value=practice.response("answer",words)) as model:
+            self.assertEqual(self.agent.run(goal=goal,route=practice.ROUTE,decide=True)["state"],"completed")
+            model.assert_called_once()
+        return goal,model.call_args
+
+    def question(self,*,iterative=False):
+        self.note="Private assessment "+"文"*340
+        self.effect="Check platform "+"a"*1000+"?"
+        turn=agent_models.NativeTurn(self.note,dict(id="request",name="request_input",
+                                                    arguments=dict(question=self.effect)))
+        opts=dict(loop=dict(route=practice.ROUTE,effort="low",steps=3,budget_micros=0)) if iterative else {}
+        goal=self.agent.goal("Check local capacity",**opts)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(turn,(30,8))) as model:
+            a=self.agent
+            result=a.run(goal=goal,steps=1) if iterative else a.run(goal=goal,route=practice.ROUTE,decide=True)
+            self.assertEqual(result["state"],"help")
+            model.assert_called_once()
+        self.agent=Agent(self.agent.path)
+        return f"work:{goal}:0"
+
+    def test_empty_preview_signals_history_without_substituting_the_brief(self):
+        ident=self.question()
+        with self.agent.store() as db:
+            exact=agent_recall.exact_record(db,ident,self.agent,current_work=True)
+            self.assertIn(self.note,exact["text"])
+            self.assertIn(self.effect,exact["text"])
+            self.assertEqual(agent_context.recent(db,self.agent,agent_context.PRIVATE),([],True))
+            self.assertEqual(agent_recall.recent_work(db,self.agent,authored=True),[])
+        _,request=self.answer("Friday.")
+        self.assertIn(agent_context.HISTORY_HINT,str(request))
+        for value in (self.note,self.effect,"Check local capacity",ident):
+            self.assertNotIn(value,str(request))
+
+    def test_missing_preview_does_not_displace_a_readable_answer(self):
+        self.answer("We should check on Friday.")
+        self.question(iterative=True)
+        with self.agent.store() as db:
+            rows,omitted=agent_context.recent(db,self.agent,agent_context.PRIVATE,limit=1)
+            self.assertTrue(omitted)
+            self.assertEqual([agent_context.payload(r)["text"] for r in rows],["We should check on Friday."])
+
+    def test_excluded_already_covered_and_withdrawn_sources_leave_no_gap(self):
+        ident=self.question()
+        with self.agent.store(write=True) as db:
+            def recent(**kw):
+                return agent_context.recent(db,self.agent,agent_context.PRIVATE,**kw)
+            self.assertEqual(recent(exclude={ident}),([],False))
+            self.assertEqual(recent(prompt_ids={ident}),([],False))
+            self.assertEqual(agent_context.recent(db,self.agent,[]),([],False))
+            pin=agent_recall.record_pin(db,ident,self.agent)
+            self.assertTrue(pin)
+            card=dict(origins=dict(local_records={ident:pin}),view=dict(source_id=ident))
+            self.assertEqual(recent(reminders=[card]),([],False))
+            card["view"]["excerpt"]=True
+            self.assertEqual(recent(reminders=[card]),([],True))
+            db.execute("UPDATE agent_model_runs SET text='Changed.'")
+            self.assertIsNone(agent_context.private_pin(db,self.agent,agent_context.PRIVATE,ident,authored=True))
+            self.assertEqual(recent(),([],False))
+
+    def test_work_page_bound_warns_for_uncovered_answers(self):
+        for n in range(5):
+            self.answer(f"Delivery {n}.")
+        with self.agent.store() as db:
+            rows,omitted=agent_context.recent(db,self.agent,agent_context.PRIVATE)
+            self.assertTrue(omitted)
+            self.assertEqual(len(rows),4)

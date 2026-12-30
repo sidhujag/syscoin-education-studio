@@ -556,6 +556,25 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     }
     if(moved&&scrollY!==position)scrollTo({top:position,behavior:"instant"});
   }
+  // A passive read already retains equivalent lane DOM. Avoid creating
+  // a second detached lane when every current card and pager input agrees.
+  // The task action captures only its exact key. As in card(), portraits
+  // use name/sector/portrait, while contact() supplies the current label.
+  // Retain the raw task and pager inputs and both current displayed clocks.
+  const laneVersions=new WeakMap();
+  function laneVersion(id,overview,extra){
+    const group=groupFor(overview,id),more=extra?.page;
+    const cards=[...group.items,...(more?.items||[])];
+    const members=new Set(cards.flatMap(item=>[...item.assignees,item.creator,item.reporter,item.reviewer].filter(Boolean)));
+    return JSON.stringify([id,group,extra,latest.pendingDay,stacked.matches,
+      id==="attention"&&stacked.matches?groupFor(overview,"ready").count:0,
+      [...members].map(id=>{
+        const p=person(id);
+        return p?[id,p.name,p.sector,p.portrait,contact(p,true)]:[id,overview.names[id]];
+      }),
+      cards.map(({updated,reported_at})=>[elapsed(updated),updated&&localTimestamp(updated),
+        elapsed(reported_at),reported_at&&localTimestamp(reported_at)])]);
+  }
   function draw(move){
     if(!visible()||!latest)return;
     const {overview,extra}=latest;
@@ -580,9 +599,12 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(columns.querySelector(".empty-board"))columns.replaceChildren();
       const order=stacked.matches?["attention","working","review","ready","done"]:Object.keys(lanes);
       for(const [i,id] of order.entries()){
-        const next=section(id,overview,extra.get(id)),old=columns.children[i];
-        if(!old)columns.append(next);
-        else if(!old.isEqualNode(next))old.replaceWith(next);
+        const old=columns.children[i],page=extra.get(id),version=laneVersion(id,overview,page);
+        if(old&&laneVersions.get(old)===version)continue;
+        const next=section(id,overview,page);
+        if(!old){columns.append(next);laneVersions.set(next,version);}
+        else if(!old.isEqualNode(next)){old.replaceWith(next);laneVersions.set(next,version);}
+        else laneVersions.set(old,version);
       }
     },move);
   }

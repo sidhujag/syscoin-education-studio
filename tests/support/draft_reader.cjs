@@ -224,4 +224,22 @@ async function heldMentionTab(p,draft,label){
   await nextAction(p);
   assert.ok(await draft.evaluate(el=>el!==document.activeElement));
 }
-module.exports={nextAction,resizeViewport,scrollUp,pressEditingArrow,heldMentionTab,reverseTabEdit,movedSurnames,chooseMovedSurname,rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};
+// The first offset change can precede the end of a single wheel gesture.
+// Wait for that reader's scrollend after the actual wheel before measuring.
+async function wheelReader(p,reader,delta){
+  const point=await reader.evaluate(async port=>{
+    const {rect,clip}=(await import("/ui.js")).elementPlacement(port);
+    return [(Math.max(rect.left,clip.left)+Math.min(rect.right,clip.right))/2,
+            (Math.max(rect.top,clip.top)+Math.min(rect.bottom,clip.bottom))/2];
+  });
+  await p.mouse.move(...point);
+  await reader.evaluate(port=>{
+    window.readerWheel=new Promise(resolve=>port.addEventListener("wheel",event=>{
+      if(event.isTrusted)port.addEventListener("scrollend",()=>resolve(true),{once:true});
+    },{once:true,passive:true}));
+  });
+  await p.mouse.wheel(0,delta);
+  await p.waitForFunction(()=>window.readerWheel);
+}
+
+module.exports={wheelReader,nextAction,resizeViewport,scrollUp,pressEditingArrow,heldMentionTab,reverseTabEdit,movedSurnames,chooseMovedSurname,rememberPassage,readMiddle,visibleMention,crowdedMentions,chooseCrowdedMention};

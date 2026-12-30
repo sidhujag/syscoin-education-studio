@@ -624,6 +624,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}
+.message-actions.message-actions-compact{padding:3px}
+.message-actions-compact button{padding:2px;gap:0;line-height:1.2}
+.message-actions-compact button svg{display:none}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
@@ -1114,10 +1117,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .frames video{width:320px}
 .preview span{position:absolute;right:9px;bottom:9px;font-size:12px;border-radius:13px;color:white;background:#101e1ae0;padding:3px 9px}
 /* Put Close outside the original, using the longer viewport axis for its space. */
-#photo-view{--photo-tools:56px;padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
+#photo-view{font-size:24px;--photo-tools:max(56px,calc(.8em + 12px));padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
  background:#0a100e;max-width:96vw;max-height:96dvh;min-width:min(96px,96vw);min-height:min(96px,96dvh)}
 #photo-view[open]{display:grid;place-items:center}
-#photo-close{position:absolute;right:6px;top:6px;width:44px;height:44px;background:#1b3029;color:white}
+#photo-close{position:absolute;right:6px;top:6px;width:max(44px,.8em);height:max(44px,.8em);font-size:inherit;
+ grid-template:minmax(min(1em,48px),1fr)/minmax(0,1fr);background:#1b3029;color:white}
 #photo-full{display:block;max-width:96vw;max-height:min(88dvh,96dvh - var(--photo-tools))}
 @media(orientation:landscape){
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
@@ -1145,12 +1149,22 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #group-people .contact label{align-items:flex-start}
 }
 #group-notice:empty,#people-status:empty,#people-list:empty{display:none}
-#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;grid-template-rows:minmax(0,max-content) minmax(min(120px,40dvh),1fr);overflow:hidden}
+/* Reserve a text-relative full heading line and Close aperture. The outer
+   dialog scrolls only if its two existing reader minima exceed the viewport. */
+#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;
+ --people-heading-min:max(44px,calc(2.5em + 10px));
+ --people-editor-min:max(min(120px,40dvh),calc(1.6em + 30px));
+ grid-template-rows:minmax(var(--people-heading-min),max-content) minmax(var(--people-editor-min),1fr);
+ overflow-y:auto;overscroll-behavior-y:contain}
 /* A wrapped title or enlarged tabs must not cover the people editor on a
    short screen. Give each its own natural scroll only when necessary. */
-#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px;margin:-5px -5px 0;scroll-padding:5px}
+#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:var(--people-heading-min);max-height:max(77dvh,var(--people-heading-min));overflow:auto;overscroll-behavior:contain;padding:5px;padding-block:max(5px,.32em);margin:-5px -5px 0;scroll-padding:5px;scroll-padding-block:max(5px,.32em)}
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
+/* Chain each inner reader to the outer dialog only at its boundary. */
+#group-picker[open]:has(#people-form:not([hidden])) :is(#group-form,#people-form){overscroll-behavior-y:auto}
+#group-picker[open]:has(#people-form:not([hidden])) #people-form{min-height:var(--people-editor-min)}
+
 #people-form label,#people-note{margin:0}
 /* A large focused button can fill the People scrollport; keep the ring inside it. */
 #people-form button:focus-visible{outline-offset:-2px}

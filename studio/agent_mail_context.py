@@ -137,7 +137,7 @@ class _Mail(Choices):
         # delivery supplies its own body; a card has its existing display body.
         if name=="reply_meet":
             proposal["delivery_text"]=answer
-        return _text(turn.text,1200,optional=True),proposal,reflection
+        return turn.text,proposal,reflection
 
     def unpack(self, value):
         action, text = value["action"], value["text"]
@@ -624,8 +624,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
 
         with agent.store() as db:
             inputs=agent_messages.message_origins(agent,db,msg)
-            if check:
-                prompt.update(agent_recall.previous_words(db,agent,previous[0] if local_check else initial))
+            earlier=(previous[0] if local_check else initial,) if check else ()
             frame = frame or _draft(db, agent, msg, prompt, agent_local.now(), records=records)
             offer = _offer(db, agent, msg, methods, sender=sender, card=card_choice, pin=digest([key,check]),
                            check=check, local_check=local_check, mail_route=mail_route)
@@ -634,7 +633,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                                peer_reply=msg["sender"]!="owner",
                                request_id=request,now=agent_local.now(),route=choice["route"],
                                effort=choice["effort"],context="private",personal=offer,
-                               before_send=selected,memory=frame,input_origins=inputs,
+                               before_send=selected,memory=frame,input_origins=inputs,previous_requests=earlier,
                                owner_control="resources" in methods or "apps" in methods,
                                verify_source=verify_source if attachments or check and not local_check else None,
                                mail_turn=key if local_check else None,**attachments)

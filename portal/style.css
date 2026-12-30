@@ -2406,6 +2406,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
  }
 }
+/* A duplicate direct chat identity needs a distinct key row and one
+   editing line. Borrow the existing viewport margin only when needed. */
+@media (width > 560px){
+ #detail[open]:not(.view-only,.maximized,.sized,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]):has(#chat-member-key:not([hidden])):not(:has(#rail-toggle:not([hidden]))){
+  min-height:min(100dvh,6em);max-height:100dvh
+ }
+}
 /* A second header would crowd out the reader beside a reply and its status. */
 #detail[data-side=discussion]{--thread-open:1}
 @container chat ((max-width:500px) and (max-height:320px)) or (height < 240px)

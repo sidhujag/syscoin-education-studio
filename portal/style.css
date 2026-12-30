@@ -1357,7 +1357,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-link{display:block;text-decoration:none}
 .shelf-link:hover strong{text-decoration:underline}
 .shelf-link small,.shelf-work small{display:block;margin-top:3px}
-.shelf-link small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .shelf-work summary{cursor:pointer;color:var(--mint)}
 .shelf-document{white-space:pre-wrap;max-height:max(32dvh,1lh + 6px);overflow:auto;margin:10px 0;color:var(--fg)}
 .shelf-document>span{display:block;padding:3px;unicode-bidi:plaintext}

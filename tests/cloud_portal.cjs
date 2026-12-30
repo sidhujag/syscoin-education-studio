@@ -30357,6 +30357,29 @@ for(const width of [320,1180])for(const mode of ["unrelated Work","changed threa
  if(mode==="unrelated Work"||mode==="Work page fallback")assert.ok(identity.row&&identity.preview&&after.owns&&after.text===before.text&&after.open,JSON.stringify({before,after,identity}));else {assert.ok(!identity.row&&!identity.preview&&!after.owns&&!after.text.includes("Fictional")&&after.open,JSON.stringify({before,after,identity}));assert.equal(await preview.textContent(),mode==="History reopen"?previewText:"Replacement current preview");}
 });
 
+
+for(const width of [320,1180])test("History passive recovery after failed Work page fallback at "+width,async t=>{
+ const {p,threads,items,project,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ let collapse=false,fail=false;
+ data.more_projects=true;
+ handlers.briefing=(_,before,job,q)=>Number(q.get("project_page")||1)===2?
+   {...data,items:collapse?[]:[{...items[0],id:99,title:"Older project"}],more_projects:false}:fail?{status:503,error:"Unavailable"}:data;
+ await passiveBriefingTick(p);await p.waitForFunction(()=>{const b=document.getElementById("show-more");return !b.hidden&&b.textContent==="More projects";});
+ await p.locator("#show-more").press("Enter");await p.locator('#initiatives [data-key="Project-99"]').waitFor();
+ assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates · page 2");
+ await enterHistory(p);const row=p.locator('#conversations [data-thread="dm:eng"]');await row.waitFor();
+ const old=await row.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+ collapse=true;fail=true;await passiveBriefingTick(p);
+ const retry=p.locator("#history-retry");await retry.waitFor({timeout:4000});
+ assert.equal(await old.evaluate(e=>e.isConnected),false);assert.equal(await row.count(),0);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+2);const failed=await retry.elementHandle();
+ fail=false;await passiveBriefingTick(p);await project.waitFor({state:"attached"});
+ assert.equal(await p.locator("#initiatives-title").innerText(),"Work updates");
+ await row.waitFor({timeout:4000});assert.equal(await row.locator(".copy small").textContent(),threads[0].preview);
+ assert.equal(await failed.evaluate(e=>e.isConnected),false);assert.equal(await retry.count(),0);
+ assert.equal(reads.filter(op=>op==="briefing").length,count+3);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])
 test("History passive row removal · "+mode+" reader viewport at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});
@@ -53152,4 +53175,71 @@ test("Work exact open Case brief reader · "+mode+" at "+width,async t=>{
   assert.equal(boardLoads-initialBoard,1);assert.deepEqual(posts,[]);
   if(mode==="current changed"||mode==="withdrawn"){assert.equal(detailLoads,2);assert.ok(!after.same&&!after.detailSame&&after.open&&!after.selected.includes("Distinct"));}
   else{assert.equal(detailLoads,1);assert.ok(after.same&&after.detailSame&&after.open);assert.ok(after.owns&&after.selected===selected.text,"Unchanged, selected Case must retain native text selection");if(mode==="reordered")assert.deepEqual(await p.locator("#initiatives > article").evaluateAll(rows=>rows.map(row=>row.dataset.key)),["Case-8","Case-7"]);}
+});
+
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[568,180,3,"rtl"],[1180,180,3,"ltr"],[1180,180,3,"rtl"],[1180,200,3,"ltr"],[1180,220,3,"rtl"],[1180,180,2,"ltr"],[1180,760,1,"ltr"]])test("Chat direct no-rail · short enlarged draft reach "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:width===1180?1180:320});
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ const state=await draft.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),post=document.getElementById("post"),z=post.getBoundingClientRect(),clip=pos.clip,inside=Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top);const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");ctx.font=s.font;let m=ctx.measureText(e.value);return {focus:e===document.activeElement,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip,inside,full:pos.full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),font:s.font,lh:parseFloat(s.lineHeight),glyph:m.actualBoundingBoxAscent+m.actualBoundingBoxDescent,post:{rect:z.toJSON(),full:elementPlacement(post)?.full,hit:post.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))},header:document.querySelector(".chat-head").getBoundingClientRect().height,chat:document.getElementById("chat").getBoundingClientRect().height};});
+ console.log("PLAIN_COMPOSER",JSON.stringify({width,height,scale,dir,state}));
+ assert.equal(state.value,"BM");assert.deepEqual(state.selection,[2,2]);assert.ok(state.focus&&state.hit&&state.full&&state.inside+.5>=state.lh&&state.post.full&&state.post.hit,JSON.stringify(state));
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+ const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[568,180,3,"rtl"]])test("Chat direct no-rail · fine short enlarged draft reach "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:1180});
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ assert.ok(await p.evaluate(()=>matchMedia("(pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches));
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ const state=await draft.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),post=document.getElementById("post"),z=post.getBoundingClientRect(),clip=pos.clip,inside=Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top);const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");ctx.font=s.font;let m=ctx.measureText(e.value);return {focus:e===document.activeElement,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip,inside,full:pos.full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),font:s.font,lh:parseFloat(s.lineHeight),glyph:m.actualBoundingBoxAscent+m.actualBoundingBoxDescent,post:{rect:z.toJSON(),full:elementPlacement(post)?.full,hit:post.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))},detail:{height:document.getElementById("detail").clientHeight,width:document.getElementById("detail").clientWidth,font:getComputedStyle(document.getElementById("detail")).fontSize},header:document.querySelector(".chat-head").getBoundingClientRect().height,chat:document.getElementById("chat").getBoundingClientRect().height};});
+ console.log("PLAIN_COMPOSER",JSON.stringify({width,height,scale,dir,state}));
+ assert.equal(state.value,"BM");assert.deepEqual(state.selection,[2,2]);assert.ok(state.focus&&state.hit&&state.full&&state.inside+.5>=state.lh&&state.post.full&&state.post.hit,JSON.stringify(state));
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+ const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[320,181,3,"ltr"],[320,190,3,"ltr"],[320,195,3,"ltr"],[320,196,3,"ltr"],[320,220,3,"ltr"],[320,240,3,"ltr"],[320,300,3,"ltr"],[568,180,3,"ltr"],[568,181,3,"ltr"],[568,190,3,"ltr"],[568,195,3,"ltr"],[568,196,3,"ltr"],[568,220,3,"ltr"],[568,240,3,"ltr"],[568,300,3,"ltr"],[768,180,3,"ltr"],[768,181,3,"ltr"],[768,190,3,"ltr"],[768,195,3,"ltr"],[768,196,3,"ltr"],[768,220,3,"ltr"],[768,240,3,"ltr"],[768,300,3,"ltr"],[1180,180,3,"ltr"],[1180,181,3,"ltr"],[1180,190,3,"ltr"],[1180,195,3,"ltr"],[1180,196,3,"ltr"],[1180,220,3,"ltr"],[1180,240,3,"ltr"],[1180,300,3,"ltr"],[568,181,3,"rtl"],[568,190,3,"rtl"],[568,195,3,"rtl"],[568,196,3,"rtl"],[568,180,2,"ltr"],[568,180,1,"ltr"],[768,180,2,"ltr"],[320,180,2,"ltr"],[320,220,3,"rtl"]])test("Chat direct no-rail · fine aperture matrix "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:1180});
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ assert.ok(await p.evaluate(()=>matchMedia("(pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches));
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ const state=await draft.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),post=document.getElementById("post"),z=post.getBoundingClientRect(),clip=pos.clip,inside=Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top);const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");ctx.font=s.font;let m=ctx.measureText(e.value);return {focus:e===document.activeElement,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip,inside,full:pos.full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),font:s.font,lh:parseFloat(s.lineHeight),glyph:m.actualBoundingBoxAscent+m.actualBoundingBoxDescent,post:{rect:z.toJSON(),full:elementPlacement(post)?.full,hit:post.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))},detail:{height:document.getElementById("detail").clientHeight,width:document.getElementById("detail").clientWidth,font:getComputedStyle(document.getElementById("detail")).fontSize},header:document.querySelector(".chat-head").getBoundingClientRect().height,chat:document.getElementById("chat").getBoundingClientRect().height};});
+ console.log("PLAIN_COMPOSER",JSON.stringify({width,height,scale,dir,state}));
+ assert.equal(state.value,"BM");assert.deepEqual(state.selection,[2,2]);assert.ok(state.focus&&state.hit&&state.full&&state.inside+.5>=state.lh&&state.post.full&&state.post.hit,JSON.stringify(state));
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+ const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[400,180,3,"ltr"],[400,180,3,"rtl"],[400,195,3,"ltr"],[400,195,3,"rtl"],[480,180,3,"ltr"],[480,180,3,"rtl"],[480,195,3,"ltr"],[480,195,3,"rtl"],[499,180,3,"ltr"],[499,180,3,"rtl"],[499,195,3,"ltr"],[499,195,3,"rtl"],[500,180,3,"ltr"],[500,180,3,"rtl"],[500,195,3,"ltr"],[500,195,3,"rtl"],[501,180,3,"ltr"],[501,180,3,"rtl"],[501,195,3,"ltr"],[501,195,3,"rtl"],[320,180,3,"ltr"],[320,180,3,"rtl"]])test("Chat direct no-rail · fine width seam "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:1180});
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ assert.ok(await p.evaluate(()=>matchMedia("(pointer:fine)").matches&&!matchMedia("(any-pointer:coarse)").matches));
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ const state=await draft.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),post=document.getElementById("post"),z=post.getBoundingClientRect(),clip=pos.clip,inside=Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top);const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");ctx.font=s.font;let m=ctx.measureText(e.value);return {focus:e===document.activeElement,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip,inside,full:pos.full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),font:s.font,lh:parseFloat(s.lineHeight),glyph:m.actualBoundingBoxAscent+m.actualBoundingBoxDescent,post:{rect:z.toJSON(),full:elementPlacement(post)?.full,hit:post.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))},detail:{height:document.getElementById("detail").clientHeight,width:document.getElementById("detail").clientWidth,font:getComputedStyle(document.getElementById("detail")).fontSize},header:document.querySelector(".chat-head").getBoundingClientRect().height,chat:document.getElementById("chat").getBoundingClientRect().height};});
+ console.log("PLAIN_COMPOSER",JSON.stringify({width,height,scale,dir,state}));
+ assert.equal(state.value,"BM");assert.deepEqual(state.selection,[2,2]);assert.ok(state.focus&&state.hit&&state.full&&state.inside+.5>=state.lh&&state.post.full&&state.post.hit,JSON.stringify(state));
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+ const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
 });

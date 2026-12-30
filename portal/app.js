@@ -2513,6 +2513,7 @@ function historyFailed(){
   retry.onclick=()=>{historyLoading();refresh(undefined,false,undefined,true);};
   const failed=node("p","empty","Conversation history couldn’t be loaded.");
   failed.setAttribute("role","status");
+  historyProjection=undefined;
   $("conversations").replaceChildren(failed,retry);
   if(focused===$("work-history-title")||focused.id==="history-retry"){
     retry.focus({preventScroll:true});

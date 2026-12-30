@@ -6291,3 +6291,51 @@ test("Participant detail breakpoint transfers only retiring main focus · "+widt
  assert.equal(await sideDraft.inputValue(),threadText);
  await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const surface of ["Tasks","member","search"])
+for(const mode of surface==="Tasks"?["timestamp"]:surface==="member"?["timestamp","links","label","role","marker","withdrawn","newer focus"]:["timestamp","links","label","marker","withdrawn","newer focus"])
+test("Public task row held native Space · "+width+" "+surface+" "+mode,async t=>{
+ const p=await mount(t,width,undefined,{height:600}),sidebar=p.locator(".ph-sidebar"),side=p.locator(".ph-side"),main=p.locator(".ph-main"),
+   title="Check the release notes",search=sidebar.getByRole("searchbox");
+ await p.evaluate(async()=>{fixture.info.tasks[0].updated=1800000011;await home.refresh();});
+ await menu(p,width);
+ if(surface==="Tasks")await sidebar.locator('[data-anchor="tasks"]').press("Enter");
+ else if(surface==="member")await sidebar.locator('[data-anchor="member:ana"]').press("Enter");
+ else await search.fill(title);
+ const pane=surface==="Tasks"?main:surface==="member"?side:sidebar,row=pane.locator('[data-anchor="task:peer:3"]');
+ await row.waitFor();await row.focus();const old=await row.elementHandle(),before=await row.innerText();
+ const newer=surface==="member"?side.getByRole("button",{name:"Back",exact:true}):search;
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.keyboard.down("Space");
+ if(mode==="newer focus")await newer.focus();
+ await p.evaluate(async mode=>{
+   const task=fixture.info.tasks[0];
+   task.updated++;
+   if(mode==="links")task.links[0].id=39;
+   if(mode==="label")fixture.info.members.find(m=>m.id==="ana").name="Ana Updated";
+   if(mode==="role")fixture.info.members.find(m=>m.id==="ana").role="Updated educational reviewer";
+   if(mode==="marker")fixture.info.tasks.push({key:"peer:99",title:task.title,state:task.state,workers:["kai"],links:[],updated:task.updated});
+   if(mode==="withdrawn")fixture.info.tasks.splice(0,1);
+   await home.refresh();
+ },mode);
+ const observed=await old.evaluate(el=>({attached:el.isConnected,active:el===document.activeElement})),
+   live=await row.allTextContents(),same=["timestamp","links","newer focus"].includes(mode);
+ console.log("PUBLIC_TASK_ROW_HELD",JSON.stringify({width,surface,mode,observed,before,live}));
+ await p.keyboard.up("Space");
+ const opened=["timestamp","links"].includes(mode);
+ if(opened){
+   await side.locator(".ph-title").waitFor({state:"visible",timeout:1000});
+   assert.equal(await side.locator(".ph-title").textContent(),title);
+   assert.equal(await side.locator(".ph-link").getAttribute("data-anchor"),"discussion:1:"+(mode==="links"?39:40));
+ }else{
+   assert.equal(await side.locator(".ph-title").count(),0);
+   if(mode==="newer focus")assert.ok(await newer.evaluate(el=>el===document.activeElement));
+   if(mode==="withdrawn")assert.equal(await row.count(),0);
+   if(mode==="label")assert.equal(await row.locator("small").textContent(),"Ana Updated");
+   if(mode==="role")assert.match(await side.locator(".ph-heading small").textContent(),/Updated educational reviewer/);
+   if(mode==="marker")assert.equal(await row.locator("strong").textContent(),title+" · peer:3");
+ }
+ assert.equal(observed.attached,same);
+ if(same)assert.equal(observed.active,mode!=="newer focus");
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});

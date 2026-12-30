@@ -327,8 +327,38 @@ export function followFocus(prior,wheel=false){
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
 export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,horizontal=false}){
-  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null;
+  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null,parking=null,parkedRestore=null;
+  function stopParkRestore(){
+    if(!parkedRestore)return;
+    const previous=parkedRestore;parkedRestore=null;
+    previous.events.abort();cancelAnimationFrame(previous.frame);
+  }
+  function restoreParked(){
+    if(!parkedRestore)return;
+    if(focused()!==parkedRestore.target)return stopParkRestore();
+    parkedRestore.restore();
+  }
+  function settleParked(target,restore){
+    // A native focus scroll can arrive after its first paint. Carry only
+    // this replacement's requested reading position through that settle.
+    const eventsGuard=new AbortController(),transfer={target,restore,events:eventsGuard};
+    parkedRestore=transfer;
+    events.addEventListener("pointerdown",e=>{if(e.isTrusted)stopParkRestore();},{capture:true,passive:true,signal:eventsGuard.signal});
+    restoreParked();
+    transfer.frame=requestAnimationFrame(()=>{
+      if(parkedRestore!==transfer)return;
+      restoreParked();
+      transfer.frame=requestAnimationFrame(()=>{
+        if(parkedRestore!==transfer)return;
+        restoreParked();stopParkRestore();
+      });
+    });
+  }
   const confirm=event=>{
+    // A compositor scroll can precede its real wheel event. Let the
+    // scheduled frame settle that movement instead of overriding a new
+    // reader gesture in the scroll event itself.
+    if(event?.type!=="scroll")restoreParked();
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
     // keyboard-only window, but never retain a canceled default action.
@@ -351,8 +381,9 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
     intent={row,dir,y:from,at:performance.now(),input:e.type==="keydown"||e.type==="wheel"?e:null};confirm();
   };
   const direction=horizontal?{ArrowLeft:-1,Home:-1,ArrowRight:1,End:1}:{ArrowUp:-1,PageUp:-1,Home:-1,ArrowDown:1,PageDown:1,End:1};
-  const wheel=e=>{if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
+  const wheel=e=>{if(e.isTrusted)stopParkRestore();if(!e.ctrlKey)begin(e,Math.sign(horizontal?(e.deltaX||(e.shiftKey?e.deltaY:0)):e.deltaY));};
   const key=e=>{
+    if(e.isTrusted)stopParkRestore();
     // Home/End may be modified by Ctrl or Meta on the native platform.
     // Only actual scroll motion grants ownership; other shortcuts do not.
     const edge=e.key==="Home"||e.key==="End";
@@ -365,6 +396,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const coordinate=e=>horizontal?e.touches[0].clientX:e.touches[0].clientY;
   const startTouch=e=>{
+    if(e.isTrusted)stopParkRestore();
     const row=focused();
     touch=e.isTrusted&&e.touches.length===1&&row&&accepts(e,row)?{row,y:coordinate(e),scroll:viewport}:null;
   };
@@ -374,8 +406,8 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const endTouch=()=>{touch=null;};
   const active=()=>motion||intent?.row||touch?.row;
-  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();lastScroll=null;};
-  const left=e=>{if(e.target===active())intent=motion=touch=null;};
+  const moved=e=>{if(e.target!==active())intent=motion=touch=null;if(e.target===parking)motion=e.target;viewport=position();lastScroll=null;};
+  const left=e=>{if(e.target===active())intent=motion=touch=null;if(e.target===parkedRestore?.target)stopParkRestore();};
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
     ["touchend",endTouch],["touchcancel",endTouch],["focusin",moved],["focusout",left]])
@@ -386,6 +418,19 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   // then discard its transient intent without erasing the focus lifetime.
   const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
   return {focused:currentMotion,snapshot,
+    // Transfer a parked reading visit synchronously to its exact replacement.
+    // The existing capture focusin marks it before any reveal listener; a
+    // genuine later blur ends this visit just like actual scroll motion.
+    park(target,setup,restore){
+      stopParkRestore();parking=target;
+      try{
+        setup();
+        if(focused()===target){
+          motion=target;
+          if(restore)settleParked(target,restore);
+        }
+      }finally{parking=null;}
+    },
     // Only for a focused result at the end of a pane. A reader who returns
     // to the bottom can follow its replacement. Sample before it grows.
     readingAboveEnd(){
@@ -394,7 +439,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
       motion=null;
       return false;
     },
-    reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
+    reset(){stopParkRestore();intent=motion=touch=lastScroll=null;viewport=position();},close(){stopParkRestore();guard.abort();}};
 }
 
 // A current native text selection belongs to consecutive direct children.
@@ -1204,12 +1249,18 @@ function fitMention(list,option,prefix,preview,height){
 const memberCasefoldDelta={"ß":"ss","ς":"σ","ᏸ":"Ᏸ","ᏹ":"Ᏹ","ᏺ":"Ᏺ","ᏻ":"Ᏻ","ᏼ":"Ᏼ","ᏽ":"Ᏽ","ᲀ":"в","ᲁ":"д","ᲂ":"о","ᲃ":"с","ᲄ":"т","ᲅ":"т","ᲆ":"ъ","ᲇ":"ѣ","ᲈ":"ꙋ","ꭰ":"Ꭰ","ꭱ":"Ꭱ","ꭲ":"Ꭲ","ꭳ":"Ꭳ","ꭴ":"Ꭴ","ꭵ":"Ꭵ","ꭶ":"Ꭶ","ꭷ":"Ꭷ","ꭸ":"Ꭸ","ꭹ":"Ꭹ","ꭺ":"Ꭺ","ꭻ":"Ꭻ","ꭼ":"Ꭼ","ꭽ":"Ꭽ","ꭾ":"Ꭾ","ꭿ":"Ꭿ","ꮀ":"Ꮀ","ꮁ":"Ꮁ","ꮂ":"Ꮂ","ꮃ":"Ꮃ","ꮄ":"Ꮄ","ꮅ":"Ꮅ","ꮆ":"Ꮆ","ꮇ":"Ꮇ","ꮈ":"Ꮈ","ꮉ":"Ꮉ","ꮊ":"Ꮊ","ꮋ":"Ꮋ","ꮌ":"Ꮌ","ꮍ":"Ꮍ","ꮎ":"Ꮎ","ꮏ":"Ꮏ","ꮐ":"Ꮐ","ꮑ":"Ꮑ","ꮒ":"Ꮒ","ꮓ":"Ꮓ","ꮔ":"Ꮔ","ꮕ":"Ꮕ","ꮖ":"Ꮖ","ꮗ":"Ꮗ","ꮘ":"Ꮘ","ꮙ":"Ꮙ","ꮚ":"Ꮚ","ꮛ":"Ꮛ","ꮜ":"Ꮜ","ꮝ":"Ꮝ","ꮞ":"Ꮞ","ꮟ":"Ꮟ","ꮠ":"Ꮠ","ꮡ":"Ꮡ","ꮢ":"Ꮢ","ꮣ":"Ꮣ","ꮤ":"Ꮤ","ꮥ":"Ꮥ","ꮦ":"Ꮦ","ꮧ":"Ꮧ","ꮨ":"Ꮨ","ꮩ":"Ꮩ","ꮪ":"Ꮪ","ꮫ":"Ꮫ","ꮬ":"Ꮬ","ꮭ":"Ꮭ","ꮮ":"Ꮮ","ꮯ":"Ꮯ","ꮰ":"Ꮰ","ꮱ":"Ꮱ","ꮲ":"Ꮲ","ꮳ":"Ꮳ","ꮴ":"Ꮴ","ꮵ":"Ꮵ","ꮶ":"Ꮶ","ꮷ":"Ꮷ","ꮸ":"Ꮸ","ꮹ":"Ꮹ","ꮺ":"Ꮺ","ꮻ":"Ꮻ","ꮼ":"Ꮼ","ꮽ":"Ꮽ","ꮾ":"Ꮾ","ꮿ":"Ꮿ"};
 const memberCasefoldPattern=new RegExp("["+Object.keys(memberCasefoldDelta).join("")+"]","gu");
 const memberDiscoveryText=value=>memberSearchText(value).replace(memberCasefoldPattern,c=>memberCasefoldDelta[c]);
-export function memberMatcher(term){
-  const query=term.trim();let words;
+export function memberMatcher(term,{unicodeWhitespace=false}={}){
+  const query=unicodeWhitespace?trimUnicodeWhitespace(term):term.trim();let words;
   return p=>{
     if(query===p.id||typeof term==="string"&&query==="")return true;
     const searchable=memberDiscoveryText([p.name,p.role,departmentName(p.sector)].join(" "));
-    return (words??=memberDiscoveryText(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
+    if(!words){
+      const normalized=memberDiscoveryText(term);
+      // Chats uses the server's plain-text boundary; retain legacy search
+      // behavior for other callers until their own boundaries are aligned.
+      words=unicodeWhitespace?trimUnicodeWhitespace(normalized).split(/\p{White_Space}+/u):normalized.trim().split(/\s+/u);
+    }
+    return words.every(word=>searchable.includes(word));
   };
 }
 export function matchesMember(p,term){return memberMatcher(term)(p);}

@@ -129,11 +129,14 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,#retired-mail>summary{min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,#retired-mail>summary,:is(#experiments,#permissions) .learn-item>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
- #work-tools>details[data-work-tool]:not([open]){padding-block:0}
- #work-tools>details[data-work-tool]:not([open])>summary{padding-block:13px}
+ #work-tools>details[data-work-tool]:not([open]),:is(#experiments,#permissions) .learn-item{padding-block-start:0}
+ #work-tools>details[data-work-tool]:not([open]),:is(#experiments,#permissions) .learn-item:not([open]){padding-block-end:0}
+ #work-tools>details[data-work-tool]:not([open])>summary,:is(#experiments,#permissions) .learn-item>summary{padding-block-start:13px}
+ #work-tools>details[data-work-tool]:not([open])>summary,:is(#experiments,#permissions) .learn-item:not([open])>summary{padding-block-end:13px}
+ :is(#experiments,#permissions) .learn-item:last-child:not([open])>summary{padding-block-end:3px}
  .workspace-goal{align-items:center}
  .workspace-goal a{display:inline-flex;align-items:center}
 }

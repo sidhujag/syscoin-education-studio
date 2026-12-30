@@ -56961,3 +56961,156 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Chats rail · exact Unicode native search "+width,async t=>{
+  const {p,start,handlers,queries,reads,posts}=await chatDesk(t,width);
+  const original=handlers.conversations,prefix=String.fromCodePoint(0x20000).repeat(64);
+  const exact=prefix+"X",other=prefix+"Y",ascii="Review workshop";
+  assert.ok([...exact].length<=72&&exact.length>128);
+  const rows=[{id:71,title:exact},{id:72,title:other},{id:73,title:ascii}].map(row=>({...row,updated_at:now}));
+  handlers.conversations=(member,before,job,q)=>{
+    const page=original(member,before,job,q),term=q.get("search");
+    return {...page,channels:term?rows.filter(row=>row.title.toLowerCase().includes(term.toLowerCase())):[...page.channels,...rows],before:null};
+  };
+  await start();await pauseAfterSetup(p);
+  const field=p.locator("#rail-search"),result=p.locator("#rail-channels [data-thread]");
+  await field.evaluate(el=>{window.chatUnicodeInput=[];el.addEventListener("input",e=>chatUnicodeInput.push({trusted:e.isTrusted,type:e.inputType}));});
+  for(const [title,key] of [[ascii,"group:73"],[exact,"group:71"]]){
+    await field.fill("");await field.focus();const prior=queries.length;
+    await p.keyboard.insertText(title);
+    const actual=await field.inputValue();
+    await p.clock.fastForward(160);
+    await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+    await result.first().waitFor();
+    const keys=await result.evaluateAll(rows=>rows.map(row=>row.dataset.thread));
+    const input=await p.evaluate(()=>chatUnicodeInput.at(-1));
+    console.log("CHAT_UNICODE_SEARCH",JSON.stringify({width,requestedPoints:[...title].length,requestedUnits:title.length,actualPoints:[...actual].length,actualUnits:actual.length,queryPoints:queries.slice(prior).map(q=>[...q.search].length),keys,input}));
+    assert.equal(input.trusted,true);
+    assert.equal(actual,title);
+    assert.deepEqual(queries.slice(prior),[{before:null,search:title}]);
+    assert.deepEqual(keys,[key]);
+    await p.keyboard.press("ArrowDown");
+    assert.ok(await result.first().evaluate(el=>el===document.activeElement));
+  }
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · Unicode search limit recovery "+width,async t=>{
+  const {p,start,queries,reads,posts}=await chatDesk(t,width);
+  const field=p.locator("#rail-search"),error=p.locator("#rail-search-error");
+  const exact=String.fromCodePoint(0x20000).repeat(128),over=exact+"X";
+  await start();await pauseAfterSetup(p);
+  const prior=queries.length;
+  await field.focus();await p.keyboard.insertText(over);
+  assert.equal(await field.inputValue(),over);
+  assert.equal(await field.getAttribute("aria-invalid"),"true");
+  assert.equal(await field.getAttribute("aria-errormessage"),"rail-search-error");
+  assert.equal(await error.innerText(),"Use up to 128 characters for chat search.");
+  assert.equal(await error.getAttribute("role"),"status");
+  assert.ok(await field.evaluate(el=>el.validity.customError&&el===document.activeElement));
+  await p.keyboard.press("ArrowDown");
+  await p.clock.fastForward(16000);
+  assert.equal(queries.length,prior,"invalid search cannot become a request via Down or a passive refresh");
+  assert.equal(await p.locator("#rail-channels [data-thread],#rail-dms [data-thread]").count(),0);
+  assert.ok(await error.isVisible());
+  // The next native edit returns to the exact allowed 128 code points.
+  await field.press("End");await field.press("Backspace");
+  assert.equal(await field.inputValue(),exact);
+  assert.equal(await field.getAttribute("aria-invalid"),null);
+  assert.equal(await field.getAttribute("aria-errormessage"),null);
+  assert.ok(await field.evaluate(el=>el.validity.valid&&el===document.activeElement));
+  await p.clock.fastForward(160);await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+  assert.deepEqual(queries.slice(prior),[{before:null,search:exact}]);
+  assert.equal(await error.count(),0);
+  // A valid existing result remains reachable, without opening the chat.
+  await field.fill("Café");await p.keyboard.press("ArrowDown");await p.clock.fastForward(160);
+  const match=p.locator('#rail-channels [data-thread="group:25"]');await match.waitFor();
+  assert.ok(await match.evaluate(el=>el===document.activeElement));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · significant Unicode search markers "+width,async t=>{
+  const {p,start,handlers,queries,reads,posts}=await chatDesk(t,width),base=handlers.conversations;
+  const marker="\ufeff",nel="\u0085",roster=handlers.snapshot().members;
+  Object.assign(roster.find(m=>m.id==="eng"),{name:"Alex Reed"});
+  Object.assign(roster.find(m=>m.id==="dev-1"),{name:marker+"Marked reader"});
+  const rows=[{id:74,title:marker+"Review"},{id:75,title:"Review"},{id:76,title:"Alex Reed"}].map(row=>({...row,updated_at:now}));
+  // Python _fold preserves FEFF and splits White_Space including NEL. The
+  // synthetic titles contain only ASCII, FEFF and NEL, not differing folds.
+  const fold=s=>s.toLowerCase().replace(/\p{White_Space}+/gu," ").replace(/^ +| +$/g,"");
+  handlers.conversations=(member,before,job,q)=>{
+    const page=base(member,before,job,q),term=fold(q.get("search")||"");
+    return {...page,channels:term?rows.filter(row=>fold(row.title).includes(term)):[...page.channels,...rows],before:null};
+  };
+  await start();await pauseAfterSetup(p);
+  const field=p.locator("#rail-search"),keys=selector=>p.locator(selector+" [data-thread]").evaluateAll(rows=>rows.map(e=>e.dataset.thread));
+  for(const [raw,query,channels,people] of [
+    [marker+"Review",marker+"Review",["group:74"],[]],
+    [marker,marker,["group:74"],["dm:dev-1"]],
+    ["Alex"+nel+"Reed","Alex"+nel+"Reed",["group:76"],["dm:eng"]],
+    [nel,"",["group:7","group:74","group:75","group:76"],null]
+  ]){
+    await field.fill("");await field.focus();const prior=queries.length;
+    await p.keyboard.insertText(raw);assert.equal(await field.inputValue(),raw);
+    await p.clock.fastForward(160);
+    await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+    const actualChannels=await keys("#rail-channels"),actualPeople=await keys("#rail-dms"),actualQueries=queries.slice(prior);
+    console.log("CHAT_SEARCH_MARKERS",JSON.stringify({width,raw:[...raw].map(c=>c.codePointAt(0)),actualQueries,actualChannels,actualPeople}));
+    assert.deepEqual(actualQueries,[{before:null,search:query}]);
+    assert.deepEqual(actualChannels,channels);
+    if(people)assert.deepEqual(actualPeople,people);
+    else assert.ok(actualPeople.includes("dm:eng")&&actualPeople.includes("dm:dev-1"));
+    assert.ok(await field.evaluate(el=>el===document.activeElement));
+  }
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · Unicode whitespace exact limit "+width,async t=>{
+  const {p,start,queries,reads,posts}=await chatDesk(t,width);
+  const field=p.locator("#rail-search"),error=p.locator("#rail-search-error"),ascii="a".repeat(128),marker="\ufeff",nel="\u0085";
+  await start();await pauseAfterSetup(p);
+  const prior=queries.length,over=marker+ascii;
+  await field.focus();await p.keyboard.insertText(over);
+  assert.equal(await field.inputValue(),over);
+  await p.keyboard.press("ArrowDown");await p.clock.fastForward(16000);
+  console.log("CHAT_SEARCH_MARKER_LIMIT",JSON.stringify({width,raw:[...over].length,queries:queries.slice(prior),invalid:await field.getAttribute("aria-invalid")}));
+  assert.equal(await field.getAttribute("aria-invalid"),"true");
+  assert.equal(await error.innerText(),"Use up to 128 characters for chat search.");
+  assert.equal(queries.length,prior);
+  assert.ok(await field.evaluate(el=>el.validity.customError&&el===document.activeElement));
+  await field.fill("");const allowed=nel+ascii+nel;
+  await p.keyboard.insertText(allowed);
+  assert.equal(await field.inputValue(),allowed);
+  assert.equal(await field.getAttribute("aria-invalid"),null);
+  assert.equal(await error.count(),0);
+  assert.ok(await field.evaluate(el=>el.validity.valid&&el===document.activeElement));
+  await p.clock.fastForward(160);
+  await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+  assert.deepEqual(queries.slice(prior),[{before:null,search:ascii}]);
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Chats rail · Unicode whitespace native IME limit "+width,async t=>{
+  if(browser.browserType().name()!=="chromium"){t.skip("Native composition control requires Chromium CDP");return;}
+  const {p,start,queries,reads,posts}=await chatDesk(t,width),field=p.locator("#rail-search"),ascii="a".repeat(128);
+  const over="\ufeff"+ascii,allowed="\u0085"+ascii+"\u0085";
+  await start();await pauseAfterSetup(p);await field.focus();
+  const prior=queries.length,cdp=await p.context().newCDPSession(p);
+  const compose=text=>cdp.send("Input.imeSetComposition",{text,selectionStart:text.length,selectionEnd:text.length});
+  await compose(over);assert.equal(await field.inputValue(),over);
+  assert.equal(await field.getAttribute("aria-invalid"),"true");
+  await p.clock.fastForward(16000);assert.equal(queries.length,prior);
+  await cdp.send("Input.insertText",{text:over});assert.equal(await field.inputValue(),over);
+  assert.equal(await field.getAttribute("aria-invalid"),"true");
+  await p.clock.fastForward(160);assert.equal(queries.length,prior);
+  await field.fill("");await compose(allowed);
+  assert.equal(await field.inputValue(),allowed);
+  assert.equal(await field.getAttribute("aria-invalid"),null);
+  await cdp.send("Input.insertText",{text:allowed});assert.equal(await field.inputValue(),allowed);
+  assert.equal(queries.length,prior);
+  await p.clock.fastForward(160);
+  await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+  assert.deepEqual(queries.slice(prior),[{before:null,search:ascii}]);
+  assert.ok(await field.evaluate(el=>el.validity.valid&&el===document.activeElement));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});

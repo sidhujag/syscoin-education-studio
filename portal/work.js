@@ -1,4 +1,4 @@
-import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line, selectedChildRange, trimUnicodeWhitespace } from "./ui.js";
 import { storyboardPanel, storyboardSelection } from "./storyboard.js";
 
 const labels={
@@ -445,6 +445,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     const form=node("form"),buttons=node("div","buttons"),later=node("button","","Later");
     const send=node("button","primary","Send decision"),input=node("textarea"),retry=node("button","quiet","Retry");
     retry.type="button";
+    const draftHint=node("small","", "");
+    draftHint.id="decision-draft-error";draftHint.hidden=true;draftHint.setAttribute("role","status");
     const item=current={source,dialog,contact(){
       // A namesake can join while the owner types. Update only the labels
       // for this exact lead, preserving the question, answer and request.
@@ -518,11 +520,22 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       const warning=unconfirmed.size>1?"Multiple answers unconfirmed.":"Earlier answer unconfirmed.";
       return body?warning+" "+(error||"Send uses your edit."):warning;
     }
+    const answerText=()=>trimUnicodeWhitespace(input.value);
+    function validateDraft(body){
+      const error=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(input.value)?
+        "Use plain text for your answer.":[...body].length>1200?"Use up to 1200 characters for your answer.":"";
+      input.setCustomValidity(error);
+      if(error)input.setAttribute("aria-invalid","true");else input.removeAttribute("aria-invalid");
+      input.setAttribute("aria-describedby",error?"decision-scope decision-draft-error":"decision-scope");
+      if(draftHint.textContent!==error)draftHint.textContent=error;
+      draftHint.hidden=!error;
+      return error;
+    }
     function updateActions(){
-      const pending=!!item.sending,body=input.value.trim();
+      const pending=!!item.sending,body=answerText(),error=validateDraft(body);
       input.disabled=pending||!!item.changed;
       later.disabled=pending;
-      send.disabled=pending||(item.changed?!item.replay:!body);
+      send.disabled=pending||(item.changed?!item.replay:!body||!!error);
       setButtonDestination(send,send.disabled?null:item.replay?.request.request_id??draftRevision);
       setButtonDestination(later,pending?null:item.changed&&unconfirmed.size?"close":"later");
       // Match the same trimmed answer used on submit. Announce a change of
@@ -542,7 +555,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     }
     function dismiss(){
       if(!live()||item.sending)return;
-      if(!item.changed&&!unconfirmed.size&&data&&input.value.trim())
+      if(!item.changed&&!unconfirmed.size&&data&&answerText())
         drafts.set(id,{source:data,body:input.value});
       finish();
       if(unconfirmed.size)notice("Answer unconfirmed. Check "+who+"’s private chat.");
@@ -551,8 +564,9 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     dialog.oncancel=e=>{e.preventDefault();dismiss();};
     later.type="button";later.onclick=dismiss;
     send.type="submit";updateActions();
-    input.required=true;input.rows=3;input.maxLength=1200;input.dir="auto";
-    input.setAttribute("aria-describedby","decision-scope");
+    // The backend limit counts trimmed Unicode code points. Native UTF-16
+    // maxlength would silently discard part of a valid private direction.
+    input.required=true;input.rows=3;input.dir="auto";
     input.oninput=()=>{draftRevision++;updateActions();};
     status.id="decision-status";
     status.setAttribute("role","status");
@@ -637,7 +651,7 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
       label.append(destination,input);
       const scope=node("small","","Private direction only. Permissions and external systems stay unchanged.");
       scope.id="decision-scope";
-      content.append(label,scope);
+      content.append(label,scope,draftHint);
       status.textContent="";
       // On a short screen the initial Later button can be below the fold
       // once the question loads. Start at the question, without opening a
@@ -665,8 +679,8 @@ export function decisionPrompt({api,refresh,notice,memberName,version,ready}){
     form.onsubmit=async e=>{
       e.preventDefault();
       if(!live()||!ready()||!data||item.sending)return;
-      const body=item.changed?item.replay?.request.body:input.value.trim();
-      if(!body)return;
+      const body=item.changed?item.replay?.request.body:answerText();
+      if(!body||!item.changed&&validateDraft(body))return;
       last=attemptFor(body)??{number:++serial,request:{request_id:crypto.randomUUID(),version:pinned,event_id:id,
         revision,member_id:data.lead_id,work_id:data.work_id,work_version:data.work_version,body}};
       const {request}=last;

@@ -5994,6 +5994,51 @@ for(const width of [320,1180])test("Participant channel local dates after a time
   await client.detach();
 });
 
+test("Participant cached channel regroups days on a zone change without reading again",async t=>{
+  const p=await mount(t,1180),client=await p.context().newCDPSession(p);
+  await client.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+  await p.evaluate(async()=>{
+    fixture.messages[1].find(m=>m.id===42).created_at=Date.parse("2027-01-16T00:30:00Z")/1000;
+    fixture.info.channels[0].revision++;
+    await home.refresh("chat");
+  });
+  const days=p.locator(".ph-main .ph-day");
+  const stamp=await p.locator(".ph-main [data-message='42'] time").elementHandle();
+  const reads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").length);
+  const prior=await reads();
+  assert.equal(await days.count(),2);
+  for(const timezoneId of ["America/Los_Angeles","UTC"]){
+    await client.send("Emulation.setTimezoneOverride",{timezoneId});
+    await p.evaluate(()=>home.refresh("chat"));
+    assert.equal(await days.count(),timezoneId==="UTC"?2:1);
+    assert.ok(await stamp.evaluate(el=>el.isConnected&&el.title===new Date(el.dateTime).toLocaleString()));
+    assert.equal(await reads(),prior);
+  }
+  await client.detach();
+});
+
+test("Participant channel retained times follow a locale change in the same zone",async t=>{
+  const p=await mount(t,320,"UTC"),client=await p.context().newCDPSession(p);
+  const stamp=p.locator(".ph-main [data-message='42'] time");
+  const saved=await stamp.elementHandle(),instant=await stamp.getAttribute("datetime");
+  const draft=typed(p,"Message #Release planning");
+  await draft.fill("Keep this draft");
+  for(const locale of ["fr-FR","ar-EG","en-US"]){
+    await client.send("Emulation.setLocaleOverride",{locale:locale.replace("-","_")});
+    const expected=await p.evaluate(async iso=>{
+      await home.refresh("chat");
+      const d=new Date(iso),{locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();
+      return {locale,timeZone,title:d.toLocaleString(),text:d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})};
+    },instant);
+    assert.equal(expected.locale,locale);assert.equal(expected.timeZone,"UTC");
+    assert.deepEqual(await saved.evaluate(el=>[el.isConnected,el.dateTime,el.title,el.textContent]),
+      [true,instant,expected.title,expected.text]);
+    assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.value==="Keep this draft"));
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+  await client.detach();
+});
+
 for(const width of [320,1180])for(const mode of ["composer","message action","thread composer","newer search"])
 test("Participant channel withdrawal keeps neutral focus · "+mode+" at "+width,async t=>{
  const p=await mount(t,width,"UTC",{height:640});p.setDefaultTimeout(10000);
@@ -6414,4 +6459,110 @@ for(const width of [320,1280])for(const refocus of [false,true])test("Preview re
  assert.equal(await draft.inputValue(),"Keep this draft");
  assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
  assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);
+});
+
+
+// A terminal directory read retires the current workspace, not a newer
+// header focus. Its noninteractive status is the safe keyboard landing.
+for(const width of [320,1180])for(const status of [401,403])for(const mode of ["owned","newer"])
+test("Participant terminal workspace · passive focus "+mode+" "+status+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:340,passiveDirectory:true});
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),outside=button(p,"Sign out"),notice=p.locator("#participant-home > .ph-notice");
+ // Start at the real drawer/search keyboard stop without activating a row.
+ await search.focus();
+ await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {
+   focus:el===document.activeElement,visible:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await measure(search);assert.ok(before.focus&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ await p.evaluate(status=>{fixture.calls.length=0;fixture.directoryError=status;fixture.holdDirectory=true;fixture.pendingTerminal=home.refresh();},status);
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingTerminal;});
+ await notice.waitFor();assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.equal(await notice.getAttribute("role"),"status");
+ const after=await measure(mode==="newer"?outside:notice);
+ console.log("TERMINAL_WORKSPACE_FOCUS",JSON.stringify({width,status,mode,before,after,active:await p.evaluate(()=>document.activeElement.className||document.activeElement.tagName)}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await notice.getAttribute("tabindex"),mode==="owned"?"-1":null);
+ assert.equal(await p.locator("#participant-home > *").count(),1);
+ assert.equal(await p.locator("#participant-home button").count(),0);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+});
+
+for(const width of [320,1180])for(const status of [401,403])for(const mode of ["owned","newer denial","newer recovery","prior retry",...(width===320?["visible outside denial","visible outside recovery"]:[])])
+test("Participant terminal workspace · retry focus "+mode+" "+status+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:340,passiveDirectory:true});
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),notice=p.locator("#participant-home > .ph-notice");
+ const heading=p.locator(".ph-main .ph-heading h2");
+ const surviving=mode.startsWith("visible outside"),denial=mode.endsWith("denial"),recovery=mode.endsWith("recovery");
+ let outside=button(p,"Sign out"),outsideNode;
+ const focused=locator=>locator.evaluate(e=>e===document.activeElement);
+ const exactOutside=()=>outsideNode.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return e.isConnected&&e===document.activeElement&&elementPlacement(e)?.full&&
+     e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ });
+ async function focusOutside(){
+   // Keep the actual Sign out retirement cases. Separately exercise a
+   // visible external control that survives compact workspace recovery.
+   if(surviving){
+     await p.evaluate(()=>{
+       const alert=document.querySelector("#alert"),action=document.createElement("button");
+       action.id="fixture-outside-action";action.textContent="Review access notice";
+       alert.replaceChildren(action);alert.hidden=false;
+     });
+     outside=p.locator("#fixture-outside-action");
+   }
+   outsideNode=await outside.elementHandle();await outside.focus();
+   assert.ok(await exactOutside());
+ }
+ await search.focus();await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ assert.ok(await focused(search));
+ async function begin(error){
+   await p.evaluate(error=>{
+     fixture.calls.length=0;delete fixture.releaseDirectory;
+     if(error)fixture.directoryError=error;else delete fixture.directoryError;
+     fixture.holdDirectory=true;fixture.pendingTerminal=home.refresh();
+   },error);
+   await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ }
+ async function finish(){
+   await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingTerminal;});
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+ }
+ if(mode==="prior retry"){
+   await begin(500);await finish();
+   assert.ok(await focused(search));assert.ok(await button(p,"Try again").isEnabled());
+ }
+ await begin(status);await finish();
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.ok(await focused(notice));assert.equal(await notice.getAttribute("tabindex"),"-1");
+ const original=await notice.elementHandle();
+ await begin(status);
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+ if(denial)await focusOutside();
+ await finish();
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.ok(await focused(denial?outside:notice));
+ assert.equal(await notice.getAttribute("tabindex"),denial?null:"-1");
+ assert.equal(await p.locator("#participant-home > *").count(),1);
+ assert.equal(await p.locator("#participant-home button").count(),0);
+ await begin(null);
+ assert.ok(await focused(denial?outside:notice));
+ if(recovery)await focusOutside();
+ await finish();
+ assert.equal(await heading.innerText(),"Tasks");
+ assert.equal(await notice.getAttribute("tabindex"),null);
+ const hiddenHeader=outsideNode&&!surviving&&width===320;
+ const landing=!outsideNode||hiddenHeader?heading:outside;
+ assert.ok(await focused(landing));
+ if(hiddenHeader)assert.ok(await outsideNode.evaluate(e=>e.isConnected&&!e.getClientRects().length&&e!==document.activeElement));
+ else if(outsideNode)assert.ok(await exactOutside());
+ assert.ok(await landing.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ }));
 });

@@ -1204,12 +1204,18 @@ function fitMention(list,option,prefix,preview,height){
 const memberCasefoldDelta={"ß":"ss","ς":"σ","ᏸ":"Ᏸ","ᏹ":"Ᏹ","ᏺ":"Ᏺ","ᏻ":"Ᏻ","ᏼ":"Ᏼ","ᏽ":"Ᏽ","ᲀ":"в","ᲁ":"д","ᲂ":"о","ᲃ":"с","ᲄ":"т","ᲅ":"т","ᲆ":"ъ","ᲇ":"ѣ","ᲈ":"ꙋ","ꭰ":"Ꭰ","ꭱ":"Ꭱ","ꭲ":"Ꭲ","ꭳ":"Ꭳ","ꭴ":"Ꭴ","ꭵ":"Ꭵ","ꭶ":"Ꭶ","ꭷ":"Ꭷ","ꭸ":"Ꭸ","ꭹ":"Ꭹ","ꭺ":"Ꭺ","ꭻ":"Ꭻ","ꭼ":"Ꭼ","ꭽ":"Ꭽ","ꭾ":"Ꭾ","ꭿ":"Ꭿ","ꮀ":"Ꮀ","ꮁ":"Ꮁ","ꮂ":"Ꮂ","ꮃ":"Ꮃ","ꮄ":"Ꮄ","ꮅ":"Ꮅ","ꮆ":"Ꮆ","ꮇ":"Ꮇ","ꮈ":"Ꮈ","ꮉ":"Ꮉ","ꮊ":"Ꮊ","ꮋ":"Ꮋ","ꮌ":"Ꮌ","ꮍ":"Ꮍ","ꮎ":"Ꮎ","ꮏ":"Ꮏ","ꮐ":"Ꮐ","ꮑ":"Ꮑ","ꮒ":"Ꮒ","ꮓ":"Ꮓ","ꮔ":"Ꮔ","ꮕ":"Ꮕ","ꮖ":"Ꮖ","ꮗ":"Ꮗ","ꮘ":"Ꮘ","ꮙ":"Ꮙ","ꮚ":"Ꮚ","ꮛ":"Ꮛ","ꮜ":"Ꮜ","ꮝ":"Ꮝ","ꮞ":"Ꮞ","ꮟ":"Ꮟ","ꮠ":"Ꮠ","ꮡ":"Ꮡ","ꮢ":"Ꮢ","ꮣ":"Ꮣ","ꮤ":"Ꮤ","ꮥ":"Ꮥ","ꮦ":"Ꮦ","ꮧ":"Ꮧ","ꮨ":"Ꮨ","ꮩ":"Ꮩ","ꮪ":"Ꮪ","ꮫ":"Ꮫ","ꮬ":"Ꮬ","ꮭ":"Ꮭ","ꮮ":"Ꮮ","ꮯ":"Ꮯ","ꮰ":"Ꮰ","ꮱ":"Ꮱ","ꮲ":"Ꮲ","ꮳ":"Ꮳ","ꮴ":"Ꮴ","ꮵ":"Ꮵ","ꮶ":"Ꮶ","ꮷ":"Ꮷ","ꮸ":"Ꮸ","ꮹ":"Ꮹ","ꮺ":"Ꮺ","ꮻ":"Ꮻ","ꮼ":"Ꮼ","ꮽ":"Ꮽ","ꮾ":"Ꮾ","ꮿ":"Ꮿ"};
 const memberCasefoldPattern=new RegExp("["+Object.keys(memberCasefoldDelta).join("")+"]","gu");
 const memberDiscoveryText=value=>memberSearchText(value).replace(memberCasefoldPattern,c=>memberCasefoldDelta[c]);
-export function memberMatcher(term){
-  const query=term.trim();let words;
+export function memberMatcher(term,{unicodeWhitespace=false}={}){
+  const query=unicodeWhitespace?trimUnicodeWhitespace(term):term.trim();let words;
   return p=>{
     if(query===p.id||typeof term==="string"&&query==="")return true;
     const searchable=memberDiscoveryText([p.name,p.role,departmentName(p.sector)].join(" "));
-    return (words??=memberDiscoveryText(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
+    if(!words){
+      const normalized=memberDiscoveryText(term);
+      // Chats uses the server's plain-text boundary; retain legacy search
+      // behavior for other callers until their own boundaries are aligned.
+      words=unicodeWhitespace?trimUnicodeWhitespace(normalized).split(/\p{White_Space}+/u):normalized.trim().split(/\s+/u);
+    }
+    return words.every(word=>searchable.includes(word));
   };
 }
 export function matchesMember(p,term){return memberMatcher(term)(p);}
@@ -1359,8 +1365,13 @@ export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
 // Share lazy native short-time formatting for one synchronous reader draw.
 export function shortTimeFormatter(){
   const options={hour:"numeric",minute:"2-digit"};
-  let format;
-  return date=>Number.isFinite(date.getTime())?(format??=new Intl.DateTimeFormat([],options).format)(date):date.toLocaleTimeString([],options);
+  let clock;
+  const current=()=>clock??=new Intl.DateTimeFormat([],options);
+  const format=date=>Number.isFinite(date.getTime())?current().format(date):date.toLocaleTimeString([],options);
+  // Retained rows share the same locale, calendar, hour cycle and zone
+  // as a newly drawn row. The current DST offset is not a format change.
+  format.key=()=>JSON.stringify(current().resolvedOptions());
+  return format;
 }
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
   month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";

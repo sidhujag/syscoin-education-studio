@@ -2716,7 +2716,9 @@ function openHistory(key=null){
   $("new-group").hidden=hasRail();
   text("history-close",conversation()?"Back to chat":$("detail").open?"Back to Chats":view==="activity"?"Back to Work":"Back to Team");
   $("chat-history").showModal();$("chat-history").scrollTop=0;
-  $("history-close").focus({preventScroll:true});
+  const close=$("history-close");
+  close.focus({preventScroll:true});
+  if(!elementPlacement(close)?.full)close.scrollIntoView({block:"nearest",behavior:"instant"});
   focusHistory=typeof key==="string"?key:null;
   version++;refresh(undefined,false,undefined,true);
 }
@@ -4208,7 +4210,10 @@ $("send").onsubmit=e=>{
         text("receipt","Message not sent. "+(e.status?e.message:draft.fields.media?"Retry the attachment upload.":"Try again."));
         return;
       }
-      const refused=!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408;
+      // Only this exact text-only conflict proves the receipt was absent
+      // under the server's writer lock. Generic/media conflicts do not.
+      const refused=(!request.uncertain&&e.status>=400&&e.status<500&&e.status!==408)||
+        (e.status===409&&e.code==="owner_message_version_changed"&&!request.payload.media);
       if(!valid()){
         if(retired)return;
         const name=request.channelLabel||memberDisplayName(roster.get(member)?.name||"the previous conversation");
@@ -4219,7 +4224,7 @@ $("send").onsubmit=e=>{
       }
       // A rejected draft is still editable. An earlier lost receipt, however,
       // cannot be resolved by a subsequent request being refused.
-      if(refused)pendingPost=null;
+      if(refused){pendingPost=null;request.uncertain=false;}
       else request.uncertain=true;
       failed();
       if(e.status===409&&e.code==="thread_unavailable")$("draft").focus();

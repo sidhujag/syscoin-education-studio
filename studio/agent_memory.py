@@ -63,6 +63,7 @@ def bind_progress(db, goal):
     if settings(db) and (scope := owner(db)):
         db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_scope(
             goal TEXT PRIMARY KEY REFERENCES goals(id),scope TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS agent_goal_scope_current ON agent_goal_scope(scope,goal)")
         db.execute("INSERT INTO agent_goal_scope VALUES(?,?)", (goal, scope))
 
 
@@ -1045,12 +1046,12 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     literal = db.execute("PRAGMA user_version").fetchone()[0] >= 1
     rows = [(r, json.loads(r["terms"]) if literal else _literal_tags(db,r,json.loads(r["terms"])))
             for r in _insights(db, scope, views)]
+    if not rows:
+        return
     # At most 128 lessons, already loaded locally for ranking.
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
-    hidden=_retired_reflections(db)
+    hidden=None
     for row, indexed in rows:
-        if row["id"] in hidden:
-            continue
         matches = terms.intersection(indexed)
         learned = _reflection_text(row)
         if explicit:
@@ -1068,6 +1069,12 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
         # every turn would also make it a premise of every unrelated lesson,
         # filling the signed source window even when the model never used it.
         if not overlap and not literal_score and (query or not explicit):
+            continue
+        # Unrelated lexical candidates cannot be offered. Read retirement
+        # ancestry only when there is a possible current reflection.
+        if hidden is None:
+            hidden=_retired_reflections(db)
+        if row["id"] in hidden:
             continue
         # A source index can match boilerplate. Keep learned lessons
         # independently relevant and use actual current objective matches

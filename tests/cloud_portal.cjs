@@ -15798,6 +15798,31 @@ for(const width of [320,1180])test("Agent hosting offers the signed operator Mee
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
+for(const width of [320,1180])test("Meet choices distinguish colliding final names by slot at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width}),{host}=hostingFixture(handlers);
+  const labels=["East","East\u115f","East\u1160","East\u3164","East\uffa0","New   West","New West",
+    "Agent operator · Paired server","Agent operator · Paired server","Choose a Meet host","East · server-0000000000000001","South"];
+  host.options=labels.map((label,i)=>({label,slot:"server-"+(i+1).toString(16).padStart(16,"0"),proof:"check-"+i}));
+  handlers["set-meet-host"]=body=>Object.assign(host,{slot:body.slot,revision:1,state:"waiting"});
+  await open("/#settings");await p.locator("#hosting > summary").press("Enter");await p.waitForSelector("#meet-pick:enabled");
+  const pick=p.locator("#meet-pick"),summary=p.locator("#host-summary"),toggle=p.locator("#meet-toggle");
+  const options=await pick.locator("option").allTextContents();
+  assert.equal(options[0],"Choose a Meet host");assert.equal(options.at(-1),"South");
+  for(const [i,{label,slot}] of host.options.slice(0,-1).entries())assert.equal(options[i+1],label+" · "+slot);
+  const item=host.options[1],caption=options[2];
+  await pick.selectOption(item.slot);assert.equal(await summary.textContent(),"Selected host: "+caption+" · Not connected.");
+  let prompt;
+  p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await toggle.press("Enter");
+  assert.ok(prompt.startsWith("Connect Meet on "+caption+"?"));assert.deepEqual(posts,[]);
+  host.options.reverse();await p.locator("#hosting-refresh").press("Enter");await p.waitForSelector("#meet-pick:enabled");
+  assert.equal(await pick.inputValue(),item.slot);assert.equal(await summary.textContent(),"Selected host: "+caption+" · Not connected.");
+  p.once("dialog",d=>{prompt=d.message();return d.accept();});await toggle.press("Enter");
+  await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet")');
+  assert.ok(prompt.startsWith("Connect Meet on "+caption+"?"));assert.ok((await summary.textContent()).startsWith(caption+" · "));
+  assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"auto",slot:item.slot,revision:0,proof:item.proof}}]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
 for(const width of [320,1180])test("Agent hosting requires explicit Meet confirmation, never central profile creation at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{width});
   hostingFixture(handlers);

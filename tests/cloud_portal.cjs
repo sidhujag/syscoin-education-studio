@@ -31494,6 +31494,49 @@ for(const width of [320,1180])for(const clipped of [true,false])test("History pa
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])
+test("History passive row removal · "+mode+" reader viewport at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});
+  await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+  const data={retired:[],items:[],threads:Array.from({length:18},(_,i)=>({
+    thread:"group:"+(100+i),title:"Fictional discussion "+i,preview:"Long current reading ".repeat(8),created_at:now-i}))};
+  handlers.briefing=()=>data;
+  await open();await enterHistory(p);
+  const row=p.locator('#conversations [data-thread="group:104"]'),fallback=p.locator('#chat-filter [aria-pressed="true"]');
+  await row.waitFor();await p.locator("#chat-more").press("Enter");
+  await row.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const geometry=target=>target.evaluate(el=>{
+    const box=el.closest("#chat-history"),r=el.getBoundingClientRect(),d=box.getBoundingClientRect();
+    return {focus:el===document.activeElement,scroll:box.scrollTop,max:box.scrollHeight-box.clientHeight,
+      top:r.top,bottom:r.bottom,height:r.height,dialogTop:d.top,dialogBottom:d.bottom,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const initial=await geometry(row);
+  assert.ok(initial.focus&&initial.top>=initial.dialogTop&&initial.bottom<=initial.dialogBottom&&initial.hit,JSON.stringify(initial));
+  if(mode!=="visible"){
+    await p.evaluate(()=>{window.historyRemovalWheel=false;document.addEventListener("wheel",e=>window.historyRemovalWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+    const b=await row.boundingBox(),delta=Math.ceil(initial.top-initial.dialogTop+(mode==="clipped"?8:initial.height+12));
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>Math.abs(document.querySelector("#chat-history").scrollTop-y)<=1,initial.scroll+delta,{polling:20});
+    assert.ok(await p.evaluate(()=>historyRemovalWheel));
+  }
+  const before=await geometry(row),oldFilter=await geometry(fallback),readCount=reads.filter(op=>op==="briefing").length;
+  assert.ok(before.focus&&oldFilter.bottom<oldFilter.dialogTop,JSON.stringify({before,oldFilter}));
+  if(mode!=="visible")assert.ok(before.top<before.dialogTop&&(mode==="clipped"?before.bottom>before.dialogTop:before.bottom<before.dialogTop),JSON.stringify(before));
+  await p.evaluate(()=>{window.historyRowReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.closest("#chat-filter"))historyRowReveals.push(this.dataset.kind);return original.apply(this,args);
+  };});
+  data.threads=data.threads.filter(r=>r.thread!=="group:104");
+  await passiveBriefingTick(p);await row.waitFor({state:"detached"});
+  const after=await geometry(fallback),reveals=await p.evaluate(()=>historyRowReveals);
+  console.log("HISTORY_ROW_REMOVAL",JSON.stringify({width,mode,before,oldFilter,after,reveals}));
+  assert.ok(after.focus,JSON.stringify(after));
+  assert.equal(reads.filter(op=>op==="briefing").length,readCount+1);
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+  if(mode==="visible")assert.ok(after.top>=after.dialogTop&&after.bottom<=after.dialogBottom&&after.hit&&reveals.length===1,JSON.stringify({before,after,reveals}));
+  else{assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));}
+});
+
 // Passive directional text: use the actual header span from the authored
 // HTML, the established rail channel dir policy and exact Worklog CSS.
 // Text selection is local to fictional markup, not a clipboard write.

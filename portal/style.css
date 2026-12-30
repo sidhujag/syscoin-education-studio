@@ -304,6 +304,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #meet-connection>summary{cursor:pointer;font-weight:560;line-height:1.5}
 #meet-connection>summary .pill{margin-inline-start:6px;vertical-align:middle}
 #meet-connection p{margin:8px 0 14px}
+#host-summary{overflow-wrap:anywhere}
 #meet-choice{max-width:30rem}
 #access-resources,#service-health{margin-top:20px}
 #access-resources>p{margin:10px 0 18px}

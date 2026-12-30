@@ -518,14 +518,20 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     text("host-summary",""); text("hosting-message","");
     lock();
   }
+  function showHostSummary(){
+    if(!host)return;
+    const chosen=host.options.find(item=>item.slot===host.slot);
+    const pending=!host.slot&&host.reader&&selected()?.proof?selected():null;
+    const label=pending?"Selected host: "+pending.label+" · ":
+      chosen&&host.state!=="changed"?chosen.label+" · ":"";
+    const status=pending&&host.state==="off"?"Not connected.":states[host.state]||"Refresh to check Meet.";
+    const when=host.seen?" Last check "+new Date(host.seen*1000).toLocaleTimeString()+".":"";
+    text("host-summary",label+status+when+
+         (!host.reader?" Configure read-only Calendar access before connecting.":
+          !host.options.length?" Add a paired server in Resources.":""));
+  }
   function draw(last){
     if(host){
-      const chosen=host.options.find(item=>item.slot===host.slot);
-      const label=chosen&&host.state!=="changed"?chosen.label+" · ":"";
-      const when=host.seen?" Last check "+new Date(host.seen*1000).toLocaleTimeString()+".":"";
-      text("host-summary",label+(states[host.state]||"Refresh to check Meet.")+when+
-           (!host.reader?" Configure read-only Calendar access before connecting.":
-            !host.options.length?" Add a paired server in Resources.":""));
       pick.replaceChildren(new Option("Choose a Meet host",""),
                            ...host.options.map(option=>new Option(option.label,option.slot)));
       const unchanged=host.options.find(item=>item.slot===last?.slot&&item.proof===last.proof);
@@ -533,6 +539,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       $("meet-choice").hidden=!!host.slot;
       toggle.hidden=!host.slot&&(!host.reader||!host.options.length);
       toggle.textContent=host.slot?"Disconnect Meet":"Connect Meet";
+      showHostSummary();
     }
     lock();
   }
@@ -764,7 +771,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};
-  pick.onchange=lock;
+  pick.onchange=()=>{showHostSummary();lock();};
   refresh.onclick=()=>request();
   return {
     hasDraft,goalState,reviewGoal,

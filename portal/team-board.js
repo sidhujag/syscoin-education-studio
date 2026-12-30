@@ -234,7 +234,12 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       sector.title=total>owners.length?location:(!assigned.length?"Created in ":"")+sectors.join(", ");
       meta.append(sector);
     }
-    meta.append(showWhen(node("time","team-updated"),item.updated,elapsed,item.closed?"Completed":"Updated",distinct));
+    // Clamped authored text can hide the only difference between two cards.
+    // Keep the exact task reference with existing metadata, not a layout scan.
+    const stamp=node("span","team-stamp");
+    stamp.append(showWhen(node("time","team-updated"),item.updated,elapsed,item.closed?"Completed":"Updated",distinct),
+      copy("small","team-task-identity",item.key));
+    meta.append(stamp);
     b.append(title,summary,worker,meta);
     return b;
   }

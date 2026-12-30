@@ -51,10 +51,10 @@ def history(db, now, actor, lookup, *, exclude=0, intent=None, vector=None, chec
         # independently pinned library receipt keeps its original time.
         if clock is not None and not exclude:
             now=clock()
-    # A standalone signed participant search can retrieve the same deliberate
-    # communications as event replay. Scoped answer context retains its
-    # narrower evidence filters; a read receipt never widens its audience.
-    page=org_agent_history.page(db,now,actor,exclude=exclude,wire=not exclude,**args)
+    # The signed participant can retrieve the same deliberately authored
+    # communication as event replay. The current source and audience checks
+    # still apply when a pending question excludes itself.
+    page=org_agent_history.page(db,now,actor,exclude=exclude,wire=True,**args)
     if general:
         page.update(library if library is not None else references())
     if exclude:

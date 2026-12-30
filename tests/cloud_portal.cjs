@@ -53115,6 +53115,36 @@ for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"
  }
 });
 
+for(const width of [320,1180])for(const mode of ["visible","newer focus","newer during reload"])test("Shared Media · confirmed removal preserves reader "+mode+" at "+width,async t=>{
+ const {p,handlers,open,posts}=await portal(t,{width});await p.setViewportSize({width,height:640});
+ const raw=silence().buffer,id="a".repeat(32),clip={id:9,member_id:"owner",body:"Release review.",created_at:now,media:[{id,mime:"audio/wav",size:raw.length}]};
+ handlers.messages=member=>({member,items:[clip]});
+ const reloading=Promise.withResolvers(),reload=Promise.withResolvers();t.after(()=>reload.resolve());
+ handlers.thread_files=async thread=>{
+   if(!clip.media&&mode==="newer during reload"){reloading.resolve();await reload.promise;}
+   return {thread,category:"media",items:clip.media?[clip]:[],before:0};
+ };
+ handlers.media=()=>({data:raw.toString("base64")});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers["remove-media"]=async()=>{started.resolve();await held.promise;delete clip.media;return {ok:true};};
+ await open();await p.click("#branches button");await p.locator("#messages .preview").press("Enter");await p.waitForSelector("#messages audio[src]");
+ p.once("dialog",d=>d.accept());await p.locator("#messages .delete-file").press("Enter");await started.promise;
+ if(!await p.locator("#open-shared").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#open-shared").press("Enter");
+ const target=p.locator("#side-shared .shelf-save"),tab=p.locator('.shelf-tab[data-category="media"]'),close=p.locator("#side-close");await target.waitFor();await target.focus();
+ const before=await mediaPagerFocus(p);assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer focus")await close.focus();
+ held.resolve();await target.waitFor({state:"detached"});
+ if(mode==="newer during reload"){
+   await reloading.promise;
+   assert.ok(await p.locator(".shelf-panel").evaluate(e=>e===document.activeElement));
+   await close.focus();reload.resolve();
+ }
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const after=await mediaPagerFocus(p);console.log("SHARED_HELD_REMOVE_FOCUS",JSON.stringify({width,mode,before,after}));
+ assert.deepEqual(posts.filter(r=>r.op==="remove-media").map(r=>r.body),[{id,event_id:9,confirm:true}]);
+ assert.ok(await (mode==="visible"?tab:close).evaluate(e=>e===document.activeElement)&&after.full&&after.hit,JSON.stringify(after));
+});
+
 for(const width of [320,1180])test("Chat linked tasks · exact same and authored-suffix identity at "+width,async t=>{
   const {p,items,row,link,requests}=await editDesk(t,width);
   const title="Review release",key="peer:79",authored=title+" · "+key;
@@ -53196,4 +53226,59 @@ for(const width of [320,1180])for(const link of [false,true])test("Work ordinary
  assert.deepEqual(labels.map(e=>e.kind),["Shared task · peer:101","Shared task · peer:102","Shared task","Shared task · peer:104","Shared task"]);
  await cards.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));await cards.nth(1).scrollIntoViewIfNeeded();
  assert.ok(await cards.nth(1).evaluate(async e=>{const {elementPlacement}=await import("/ui.js");const target=e.querySelector('.task-byline span');const r=target.getBoundingClientRect();return elementPlacement(target)?.full&&target.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Team Work · exact visible card identity at "+width,async t=>{
+ const {p,board,ready,data,posts,reads}=await boardDesk(t,width);
+ const lane=data.lanes.find(g=>g.id==="working"),first=lane.items[0],second=lane.items[1];
+ const title=first.title,key=first.key,secondKey=second.key,thirdKey="peer:100",uniqueKey="peer:101";
+ Object.assign(second,first,{key:secondKey});
+ lane.items.push({...first,key:thirdKey,title:title+" · "+key},{...first,key:uniqueKey,update:"Different progress report."});
+ lane.count=lane.items.length;
+ await ready();const cards=board.locator('[data-lane="working"] .team-card');await cards.nth(3).waitFor();
+ const seen=await cards.evaluateAll(els=>els.map(e=>({id:e.dataset.taskKey,text:e.innerText,title:e.querySelector(".team-objective").title,mark:e.querySelector(".team-task-identity")?.innerText||""})));
+ assert.deepEqual(seen.map(v=>v.id),[key,secondKey,thirdKey,uniqueKey]);
+ assert.deepEqual(seen.map(v=>v.title),[title,title,title+" · "+key,title]);
+ assert.deepEqual(seen.map(v=>v.mark),[key,secondKey,thirdKey,uniqueKey]);
+ const ax=await Promise.all([0,1,2,3].map(i=>cards.nth(i).ariaSnapshot()));
+ assert.equal(new Set(ax).size,4);
+ for(let i=0;i<4;i++){
+   const mark=cards.nth(i).locator(".team-task-identity");await mark.scrollIntoViewIfNeeded();
+   assert.ok(await mark.evaluate(e=>{
+     const b=e.getBoundingClientRect(),card=e.closest("button"),c=card.getBoundingClientRect(),r=document.createRange();r.selectNodeContents(e);
+     const glyphs=[...r.getClientRects()].filter(v=>v.width>0&&v.height>0);
+     return b.width>0&&b.height>0&&glyphs.length>0&&glyphs.every(g=>g.left>=b.left-.5&&g.right<=b.right+.5&&g.top>=b.top-.5&&g.bottom<=b.bottom+.5&&g.left>=c.left&&g.right<=c.right)&&card.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+   }));
+   assert.ok(ax[i].includes(seen[i].mark));
+ }
+ await cards.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));
+ first.update="A new distinct progress report.";
+ await p.clock.fastForward(9200);
+ await p.waitForFunction(key=>document.querySelector('[data-task-key="'+key+'"] .team-progress')?.textContent==="A new distinct progress report.",key);
+ assert.equal(await cards.nth(1).locator(".team-task-identity").textContent(),secondKey);
+ assert.equal(await cards.nth(1).getAttribute("data-task-key"),secondKey);
+ assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));
+ assert.ok(!reads.includes("worklog"));assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+for(const width of [320,1180])for(const field of ["title","update"])test("Team Work · clipped exact tuple QA "+width+" "+field,async t=>{
+ const {p,board,ready,data,posts,handlers,reads}=await boardDesk(t,width);
+ const lane=data.lanes.find(g=>g.id==="working"),first=lane.items[0],second=lane.items[1],secondKey=second.key;
+ first.title="Morgan Bay";first.update="Review these records.";
+ Object.assign(second,first,{key:secondKey});
+ const prefix="Review these records. ".repeat(9);first[field]=prefix+"A";second[field]=prefix+"B";
+ const exact=[],worklog=handlers.worklog;handlers.worklog=(...args)=>{const key=args[3]?.get("item");if(key)exact.push(key);return worklog(...args);};
+ await ready();const cards=board.locator('[data-lane="working"] .team-card');await cards.nth(1).waitFor();
+ const seen=await cards.evaluateAll((rows,field)=>rows.map(card=>{
+  const e=card.querySelector(field==="title"?".team-objective":".team-progress"),r=e.getBoundingClientRect(),text=e.firstChild;
+  const range=new Range();range.setStart(text,text.length-1);range.setEnd(text,text.length);const g=range.getBoundingClientRect();
+  return {key:card.dataset.taskKey,end:text.data.slice(-1),suffixBelow:g.top>=r.bottom-.5,rect:[r.top,r.bottom],glyph:[g.top,g.bottom],mark:card.querySelector(".team-task-identity")?.textContent||""};
+ }),field);
+ assert.deepEqual(seen.map(x=>x.end),["A","B"]);assert.ok(seen.every(x=>x.suffixBelow),JSON.stringify(seen));
+ for(const card of await cards.all()){
+  const mark=card.locator(".team-task-identity");await mark.scrollIntoViewIfNeeded();
+  assert.ok(await mark.evaluate(e=>{const b=e.getBoundingClientRect(),c=e.closest("button"),r=new Range();r.selectNodeContents(e);const glyphs=[...r.getClientRects()];return b.width>0&&b.height>0&&glyphs.length>0&&glyphs.every(g=>g.width>0&&g.height>0&&g.left>=b.left-.5&&g.right<=b.right+.5&&g.top>=b.top-.5&&g.bottom<=b.bottom+.5)&&c.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));}));
+ }
+ await cards.nth(1).locator(".team-task-identity").click();await p.waitForSelector("#team-task[open]");assert.deepEqual(exact,[secondKey]);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.deepEqual(seen.map(x=>x.mark),seen.map(x=>x.key));
 });

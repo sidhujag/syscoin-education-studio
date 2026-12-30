@@ -606,11 +606,11 @@ function visibleGraphemePrefix(text,count){
   return result||prefix;
 }
 export function displayMark(name){return visibleGraphemePrefix(name,1).toUpperCase();}
-export function avatarInitials(name){
+export function avatarInitials(name,{compact=false}={}){
   const words=memberDisplayName(name).trim().split(/\s+/u);
   const visible=words.filter(visibleName),[first,second]=visible.length?visible:words;
-  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,2);
-  return graphemePrefix(letters.toUpperCase(),2);
+  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,compact?1:2);
+  return compact?letters:graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
   if(id==="coordinator")return 0;

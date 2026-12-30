@@ -90,9 +90,10 @@ class OwnerMemory(TestCase):
         report="Review the Magnolia compiler."
         goal=(actor.goal(report,context="private") if objective_only else
               actor.goal("Magnolia compiler",text=report,context="private"))
-        self.model.return_value=json.dumps(dict(text="Compiler checked.",reflection=dict(
-            topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",importance="high",
-            feeling="",performance=None,used=[]))),(20,15)
+        from studio.agent_models import NativeTurn
+        self.model.return_value=NativeTurn("Compiler checked.",dict(id="compiler",name="remember_reflection",
+            arguments=dict(topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",
+                           importance="high",feeling="",performance=None))),(20,15)
         self.assertEqual(actor.run(goal=goal)["state"],"completed")
         event=self.ask(report if duplicate else "Magnolia compiler" if title_match else "Magnolia compiler needs a new check.")
         self.model.return_value=offer(topic="Magnolia compiler",lesson="The new check informs my working view.",importance="high")

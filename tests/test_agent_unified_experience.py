@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
-from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields,actual_functions
 
 from studio import agent_inference, agent_live, agent_messages, agent_models
 from studio import agent_observation_turn as attention, organization, org_store, client_agentmail
@@ -1303,7 +1303,7 @@ class UnifiedExperience(TestCase):
             goal=self.agent.goal("Review my information.")
             def model(route,prompt,**kw):
                 self.assertIn(CAPTION,prompt)
-                self.assertIn("reflection",kw["schema"]["properties"])
+                self.assertIn("remember_reflection",actual_functions(kw))
                 return json.dumps(dict(action="answer",text="Considered local source.",next="keep",
                     reflection=dict(topic="",insight="",summary="",importance="normal",used=[]))),(30,8)
             agent=self.agent

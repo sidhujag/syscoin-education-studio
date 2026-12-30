@@ -60,6 +60,15 @@ class Initiative(TestCase):
         def respond():
             if during:
                 during()
+            data=json.loads(self.local.request.call_args.kwargs["body"])
+            if data.get("tools") and "reflection" in result:
+                spec=next(t["function"]["parameters"] for t in data["tools"] if t["function"]["name"]=="remember_reflection")
+                lesson=dict(summary="",used=[],replaces=0,feeling="",performance=None) | result["reflection"]
+                call=dict(id="own-lesson",type="function",function=dict(name="remember_reflection",
+                          arguments=json.dumps({k:lesson[k] for k in spec["properties"]})))
+                return http.reply(dict(model="offline",choices=[dict(finish_reason="tool_calls",
+                    message=dict(role="assistant",content=result["text"],tool_calls=[call]))],
+                    usage=dict(prompt_tokens=93,completion_tokens=17)))
             return http.reply(dict(model="offline", choices=[dict(finish_reason="stop",
                 message=dict(role="assistant", content=json.dumps(result)))],
                 usage=dict(prompt_tokens=93, completion_tokens=17)))

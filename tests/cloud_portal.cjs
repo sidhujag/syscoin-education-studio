@@ -58197,3 +58197,43 @@ for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw 
    assert.equal(posts.length,1);assert.equal(posts[0].body.usage_ref,validRef);assert.ok(question.includes(validRef));
  }
 });
+
+
+for(const width of [320,1180])for(const mode of ["stationary","parked","newer"])test("Pass59 Community · passive form field reading "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width,wheel:true});user.community=true;
+ const project=(i,member=false)=>({id:"field-"+i,label:"Generic feedback project "+i,brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,members:member?[{id:9,revision:1,state:"active",posts:[]}]:[],evidence:[]});
+ let projects=Array.from({length:16},(_,i)=>project(i,i===4));
+ const fresh=()=>({owner:false,can_invite:false,now,projects});handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="field-4"] > summary'),field=panel.locator('[data-project="field-4"] [data-key="post-9"] [name="body"]'),outside=p.locator("#logout");
+ await summary.press("Enter");await field.fill("Keep this private draft");await field.focus();
+ await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await field.evaluate(e=>{e.setSelectionRange(2,8,"backward");e.scrollIntoView({block:"center",behavior:"instant"});});
+ const state=locator=>locator.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),x=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:x?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY};});
+ const initial=await state(field);assert.ok(initial.focus&&initial.keyboard&&initial.full&&initial.hit,JSON.stringify(initial));
+ if(mode==="parked"){
+  await p.evaluate(()=>{window.fieldWheel=false;window.fieldEnd=false;document.addEventListener("wheel",e=>{if(e.isTrusted)window.fieldWheel=true;},{once:true,passive:true});function end(){if(window.fieldWheel){window.fieldEnd=true;document.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end);});
+  await p.mouse.move(6,160);await p.mouse.wheel(0,500);await p.waitForFunction(()=>window.fieldEnd);
+  const parked=await state(field);assert.ok(parked.focus&&!parked.full&&!parked.hit&&parked.y>initial.y,JSON.stringify(parked));
+ }
+ if(mode==="newer"){await outside.focus();assert.ok((await state(outside)).focus);}
+ const before=await state(mode==="newer"?outside:field),count=reads.filter(op=>op==="community").length;
+ const marker=mode==="parked"?await panel.evaluate(el=>{
+   for(const s of el.querySelectorAll(":scope > [data-project] > summary")){
+    const r=s.getBoundingClientRect();if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:s.parentElement.dataset.project,top:r.top,text:s.textContent};
+   }
+ }):null;
+ if(mode==="parked")assert.ok(marker,JSON.stringify(before));
+ projects=[...Array.from({length:8},(_,i)=>project(100+i)),...projects];
+ await p.clock.fastForward(23000);await panel.locator('[data-project="field-100"] > summary').waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ const after=await state(mode==="newer"?outside:field);
+ const afterMarker=marker?await panel.locator('[data-project="'+marker.id+'"] > summary').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,text:el.textContent,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};}):null;
+ console.log("COMMUNITY_FORM_PASSIVE_FIELD",JSON.stringify({width,mode,initial,before,after,marker,afterMarker}));
+ assert.equal(await field.inputValue(),"Keep this private draft");
+ if(mode!=="newer")assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,8,"backward"]);
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="stationary"||mode==="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ else assert.ok(!after.full&&!after.hit&&afterMarker.hit&&afterMarker.text===marker.text&&Math.abs(afterMarker.top-marker.top)<=1,JSON.stringify({before,after,marker,afterMarker}));
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});

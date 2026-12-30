@@ -37234,13 +37234,94 @@ for(const width of [320,568,1180])test("Chats channel collision · long current 
  assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Channel labels · history separates matching previews and keeps the chosen channel at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});user.briefing=true;
+  const names=["Design","# Design","Build day","Build\u2800day","\u2800","Review"];
+  const threads=names.map((title,i)=>({thread:"group:"+(i+7),title,preview:"Same post",created_at:now}));
+  handlers.briefing=()=>({items:[],retired:[],threads});
+  handlers.conversation=thread=>{
+    const id=Number(thread.slice(6)),title=names[id-7];
+    return {thread,group:{id,title,revision:2,members:["eng"]},items:[{id:90+id,member_id:"eng",body:"Post in "+id,created_at:now}]};
+  };
+  await open();await enterHistory(p);
+  const rows=p.locator("#conversations button[data-thread]");await rows.first().waitFor();
+  assert.deepEqual(await rows.locator("strong").allTextContents(),[
+    "# Design · Channel #7","# Design · Channel #8","# Build day · Channel #9",
+    "# Build\u2800day · Channel #10","Channel #11","# Review"]);
+  for(const id of [8,10,11,12]){
+    const row=p.locator('#conversations button[data-thread="group:'+id+'"]');
+    await row.press("Enter");await p.getByText("Post in "+id,{exact:true}).waitFor();
+    const name=id===11?"Channel #11":names[id-7];
+    assert.equal(await p.textContent("#person"),name);
+    const toggle=p.getByRole("button",{name:id===10||id===12?"# "+name:name,exact:true});
+    assert.ok(await toggle.and(p.locator("#profile-toggle")).isVisible());
+    const key=p.locator("#chat-member-key");
+    if(id===8||id===10)assert.equal(await key.innerText(),"Channel #"+id);
+    else assert.ok(await key.isHidden());
+    await p.click("#close");await row.waitFor();
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Channel labels · Retry restores the exact history marker until a confirmed rename at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});user.briefing=true;
+  const threads=["Archive","# Archive"].map((title,i)=>({thread:"group:"+(81+i),title,preview:"Same post",created_at:now}));
+  handlers.briefing=()=>({items:[],retired:[],threads});
+  let title=threads[1].title,unavailable=false;
+  handlers.conversation=thread=>unavailable?{status:404,error:"Unavailable"}:{
+    thread,group:{id:82,title,revision:2,members:["eng"]},
+    items:[{id:93,member_id:"eng",body:"Release notes",created_at:now}]};
+  await pauseBeforeOpen(p,2);await open();await enterHistory(p);
+  await p.locator('#conversations button[data-thread="group:82"]').press("Enter");
+  const message=p.locator('#messages [data-message="93"]'),key=p.locator("#chat-member-key");
+  await message.waitFor();await p.fill("#draft","Check the release date");
+  assert.equal(await key.innerText(),"Channel #82");assert.ok(await key.isVisible());
+  for(const next of [title,"Winter reading"]){
+    unavailable=true;await p.clock.fastForward(5200);
+    const retry=p.locator("#messages .read-retry button");await retry.waitFor();
+    assert.equal(await p.textContent("#person"),"Channel #82");assert.ok(await key.isHidden());
+    title=next;unavailable=false;await retry.press("Enter");await message.waitFor();
+    assert.equal(await p.textContent("#person"),title);
+    assert.equal(await key.isVisible(),title===threads[1].title);
+    if(await key.isVisible())assert.equal(await key.innerText(),"Channel #82");
+    assert.equal(await p.inputValue("#draft"),"Check the release date");
+  }
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Channel labels · an unlisted linked channel carries its identity through Team and chat at "+width,async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width);
+ const channel=handlers.conversation("group:7");
+ channel.group.title=channel.items[0].title="\u2800";
+ handlers.conversations=()=>({channels:[{id:25,title:"Other",updated_at:now}],recent:[],before:"c".repeat(34)});
+ await open();await p.click("#team-people");await p.fill("#find","Sam");
+ await p.click('#filters [data-group="engineering"]');
+ await p.locator("#people .task-jump").press("Enter");
+ const source=p.locator("#team-task .task-conversation");
+ await source.waitFor();
+ for(const [name,label] of [["Channel #7","Channel #7"],["\u2801","#\u2801"]]){
+   assert.equal(await source.locator(".task-byline strong").innerText(),label);
+   await source.press("Enter");await p.waitForSelector("#team-task .task-target");
+   assert.equal(await p.locator("#team-task .task-title").innerText(),label);
+   await p.click("#team-task .task-open");await p.waitForSelector("#messages [data-message='44']:focus");
+   assert.equal(await p.locator("#person").innerText(),name);
+   assert.ok(await p.locator("#profile-toggle").isVisible());
+   assert.ok(await p.locator("#chat-member-key").isHidden());
+   channel.group.title=channel.items[0].title="\u2801";
+   await p.click("#close");await p.waitForSelector("#team-task .task-conversation:focus");
+ }
+ assert.ok(!posts.some(x=>x.op==="send"||x.op==="reply"));
+});
+
 for(const width of [320,1180])test("Channel labels · nested authored identity suffixes cannot collide at "+width,async t=>{
  const {p,start,handlers,rail,posts}=await chatDesk(t,width);
  const rows=[
    {id:7,title:"Design"},{id:25,title:"Design"},
    {id:31,title:"Design · Channel #7"},{id:32,title:"Design · Channel #7 · Channel #31"},
    {id:33,title:"De\u200Bsign"},{id:34,title:"Design  "},{id:35,title:"Ordinary channel"},
-   {id:36,title:"\u200B"},{id:37,title:"Channel #36"},{id:38,title:"Channel #36 · Channel #37"}
+   {id:36,title:"\u200B"},{id:37,title:"Channel #36"},{id:38,title:"Channel #36 · Channel #37"},
+   {id:39,title:"\u2800"},{id:40,title:"Channel #39"},
+   {id:41,title:"Build day"},{id:42,title:"Build\u2800day"},{id:43,title:"\u2801"}
  ].map((r,i)=>({...r,updated_at:now-i}));
  handlers.conversations=()=>({channels:rows,recent:["eng","coordinator"],before:null});
  handlers.conversation=thread=>{
@@ -37257,7 +37338,10 @@ for(const width of [320,1180])test("Channel labels · nested authored identity s
  assert.equal(new Set(labels.map(x=>normalized(x.title))).size,rows.length);
  assert.equal(new Set(labels.map(x=>normalized(x.accessible))).size,rows.length);
  assert.equal(labels.find(x=>x.id==="group:35").title,"Ordinary channel");
- for(const id of [7,25,31,32,33,34,36,37,38]){
+ assert.equal(labels.find(x=>x.id==="group:39").title,"Channel #39");
+ assert.equal(labels.find(x=>x.id==="group:42").title,"Build\u2800day · Channel #42");
+ assert.equal(labels.find(x=>x.id==="group:43").title,"\u2801");
+ for(const id of [7,25,31,32,33,34,36,37,38,39,40,41,42]){
    const label=labels.find(x=>x.id==="group:"+id);assert.match(label.detail,new RegExp("Channel #"+id+"(?:$| · )"));
    await p.locator("#rail-channels [data-thread='group:"+id+"']").press("Enter");
    await p.getByText("Exact "+id,{exact:true}).waitFor();assert.match(await p.textContent("#chat-member-key"),new RegExp("Channel #"+id+"(?:$| · )"));
@@ -47659,7 +47743,10 @@ test("Profile reading · the keyboard reaches enlarged names and a refused read 
   await p.clock.fastForward(5200);
   const retry=p.locator("#messages .read-retry button");await retry.waitFor();
   assert.equal(await p.textContent("#profile-channel"),"");assert.ok(await p.isHidden("#send"));
+  assert.equal(await p.textContent("#person"),"Channel #7");
+  assert.ok(await p.getByRole("button",{name:"Channel #7",exact:true}).and(p.locator("#profile-toggle")).isVisible());
   handlers.conversation=read;await retry.press("Enter");await pane.getByText(title,{exact:true}).waitFor();
+  assert.equal(await p.textContent("#person"),title);
   assert.equal(await p.inputValue("#draft"),"Keep writing");assert.deepEqual(posts,[]);
 });
 

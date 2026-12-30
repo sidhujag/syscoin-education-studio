@@ -53785,6 +53785,72 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const width of [320,1180])for(const [scope,before,after] of [
+  ["Studio","Details","Source"],["Studio","Source","Details"],
+  ["Field report","Details","Topic"],["Field report","Topic","Details"],
+])test("Knowledge · fresh card destination label "+before+" to "+after+" at "+width,async t=>{
+  const {p,row,item,handlers,reads,posts}=await libraryDesk(t,width);
+  delete item.task_key;
+  item.scope=scope;
+  const url="https://example.invalid/reference";
+  if(before!=="Details")item.source=url;
+  else delete item.source;
+  const peer={...item,key:"method:3"};
+  const changed={...item};
+  if(after==="Details")delete changed.source;else changed.source=url;
+  const held=Promise.withResolvers(),original=handlers.knowledge;
+  handlers.knowledge=async(...args)=>{
+    if(args[3].has("item"))return held.promise;
+    await original(...args);
+    return {items:[item,peer],before:"",total:2,disputed:0};
+  };
+  await p.click("#top-knowledge");await row.waitFor();
+  const peerRow=p.locator(".kb-entry").filter({has:p.locator('[data-item="method:3"]')});
+  const card=row.locator(".kb-card"),otherCard=peerRow.locator(".kb-card");
+  const destination=row.locator(".kb-row button").filter({hasText:new RegExp("^"+before+"$")});
+  const sibling=peerRow.locator(".kb-row button").filter({hasText:new RegExp("^"+before+"$")});
+  const existing=await destination.elementHandle(),title=await card.locator("strong").elementHandle();
+  const old=await destination.getAttribute("aria-label"),other=await sibling.getAttribute("aria-label");
+  assert.ok(old?.startsWith(before+" · ")&&other?.startsWith(before+" · "));
+  assert.notEqual(old,other);
+  const originalMeta=await card.locator(".kb-meta").textContent();
+  const otherMeta=await otherCard.locator(".kb-meta").textContent();
+  const count=reads.filter(op=>op==="knowledge").length;
+  // Inspect the existing read-only card, never activate its destination.
+  await card.press("Enter");await p.locator("#knowledge-detail:has-text('Opening')").waitFor();
+  held.resolve({item:changed});
+  await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();
+  if(after==="Details")assert.equal(await p.locator("#knowledge-detail .kb-source a").count(),0);
+  else if(scope==="Field report"){await p.locator("#knowledge-detail .kb-source").getByText("Topic · "+url,{exact:true}).waitFor();assert.equal(await p.locator("#knowledge-detail .kb-source a").count(),0);}
+  else assert.equal(await p.locator("#knowledge-detail .kb-source a").getAttribute("href"),url);
+  await p.locator("#knowledge-back").press("Enter");
+  assert.ok(await card.evaluate(el=>document.activeElement===el));
+  assert.equal(await existing.evaluate(el=>el.isConnected),true);
+  assert.equal(await title.evaluate(el=>el.isConnected),true);
+  assert.equal(await card.locator(".kb-meta").textContent(),originalMeta);
+  assert.equal(await otherCard.locator(".kb-meta").textContent(),otherMeta);
+  assert.equal(await sibling.getAttribute("aria-label"),other);
+  assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="knowledge").length,count+1);
+  const observed=await existing.evaluate(el=>({text:el.textContent,aria:el.getAttribute("aria-label"),icon:!!el.querySelector("svg")}));
+  console.log("KNOWLEDGE_DESTINATION_LABEL",JSON.stringify({width,scope,before,after,observed}));
+  assert.deepEqual(observed,{text:after,aria:after+old.slice(before.length),icon:true});
+  assert.equal(await row.getByRole("button",{name:observed.aria,exact:true}).count(),1);
+  // A formerly Source/Topic button now really says Details. Its next
+  // activation must read the current Details even if source appears again.
+  if(after==="Details"){
+    const restored={...changed,source:url,body:"Newly linked exact current reference."};
+    handlers.knowledge=(...args)=>args[3].has("item")?{item:restored}:original(...args);
+    await row.getByRole("button",{name:observed.aria,exact:true}).press("Enter");
+    await p.locator("#knowledge-detail").getByText(restored.body,{exact:true}).waitFor({timeout:2500});
+    if(scope==="Field report"){await p.locator("#knowledge-detail .kb-source").getByText("Topic · "+url,{exact:true}).waitFor();assert.equal(await p.locator("#knowledge-detail .kb-source a").count(),0);}
+    else assert.equal(await p.locator("#knowledge-detail .kb-source a").getAttribute("href"),url);
+    assert.equal(await row.locator(".kb-inline .kb-source a").count(),0);
+    assert.equal(reads.filter(op=>op==="knowledge").length,count+2);
+    assert.deepEqual(posts,[]);
+  }
+});
+
 for(const width of [320,1180])for(const mode of ["stationary","newer focus","current source","current task","source removed","source removed newer"])
 test("Knowledge Details · one exact current read "+mode+" at "+width,async t=>{
  const {p,row,item,handlers,posts}=await libraryDesk(t,width);
@@ -53808,6 +53874,7 @@ test("Knowledge Details · one exact current read "+mode+" at "+width,async t=>{
  await p.click("#top-knowledge");await row.waitFor();
  const detail=p.locator("#knowledge-detail"),close=p.locator("#knowledge-close");
  const action=row.getByRole("button",{name:fallback?"Source":"Details",exact:true});
+ const originalAction=await action.elementHandle();
  try{
    await action.press("Enter");await started.promise;
    if(moves){
@@ -53822,6 +53889,7 @@ test("Knowledge Details · one exact current read "+mode+" at "+width,async t=>{
      await row.getByText("No source is now recorded. Open this reference to read its details.",{exact:true}).waitFor();
      assert.ok(await close.evaluate(e=>e===document.activeElement));
      assert.equal(await detail.getByRole("heading",{name:item.title,exact:true}).count(),0);
+     assert.equal(await originalAction.evaluate(el=>el.getAttribute("aria-expanded")),null);
    }else{
      await detail.getByText(current.body,{exact:true}).waitFor({timeout:2500});
      assert.ok(await detail.getByRole("heading",{name:item.title,exact:true}).isVisible());
@@ -53832,6 +53900,41 @@ test("Knowledge Details · one exact current read "+mode+" at "+width,async t=>{
      }
      if(mode==="current task")assert.ok(await detail.getByRole("button",{name:"Open task",exact:true}).isVisible());
    }
+   const expected=mode==="current source"||mode==="current task"?"Source":"Details";
+   if(!(fallback&&moves)){
+     await p.locator("#knowledge-back").press("Enter");
+     assert.ok(await row.locator(".kb-card").evaluate(e=>document.activeElement===e));
+   }
+   assert.equal(await originalAction.evaluate(el=>el.isConnected&&!!el.querySelector("svg")),true);
+   assert.equal(await originalAction.evaluate(el=>el.textContent),expected);
+   assert.equal(await row.getByRole("button",{name:expected,exact:true}).count(),1);
    assert.deepEqual(requests,[item.key]);assert.deepEqual(posts,[]);
  }finally{held.resolve({item:current});duplicate.resolve({item:current});}
+});
+for (const width of [320,1180])for(const mode of ["same task","new task","return focus"])test("Source after a later choice · "+mode+" "+width,async t=>{
+ const {p,row,item,handlers,posts}=await libraryDesk(t,width);
+ const current={...item,task_key:item.task_key||"peer:31"};
+ if(mode==="new task"){delete item.task_key;item.source="https://example.invalid/reference";}
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),original=handlers.knowledge;
+ const sourceReads=[];
+ t.after(()=>held.resolve({item:current}));
+ handlers.knowledge=(...a)=>{if(!a[3].has("item"))return original(...a);sourceReads.push(a[3].get("item"));started.resolve();return held.promise;};
+ await p.click("#top-knowledge");await row.waitFor();
+ const source=row.getByRole("button",{name:"Source",exact:true}),close=p.locator("#knowledge-close");
+ await source.press("Enter");await started.promise;
+ await close.focus();assert.ok(await close.evaluate(e=>e===document.activeElement));
+ if(mode==="return focus")await source.focus();
+ const reply=p.waitForResponse(r=>r.url().includes("op=knowledge")&&new URL(r.url()).searchParams.get("item")===item.key);
+ held.resolve({item:current});await (await reply).finished();
+ await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const target=mode==="return focus"?source:close;
+ const screen=await p.evaluate(()=>({active:document.activeElement.id||document.activeElement.className,open:document.getElementById("knowledge").open,task:[...document.querySelectorAll(".task-title")].filter(t=>t.getClientRects().length).map(t=>t.textContent)}));
+ console.log("RETURN_STAGE76",width,mode,JSON.stringify(screen));
+ assert.ok(screen.open&&await target.evaluate(e=>e===document.activeElement),JSON.stringify(screen));
+ assert.equal(await source.getAttribute("aria-expanded"),null);
+ await row.getByText("Task source checked. Choose Source again to open it.",{exact:true}).waitFor();
+ assert.deepEqual(posts,[]);assert.deepEqual(sourceReads,[item.key]);
+ // Explicit later activation still opens the exact fictional current linked task.
+ await source.press("Enter");await p.locator(".task-title:visible").filter({hasText:"Check the wallet upgrade"}).waitFor();
+ assert.ok(!await p.locator("#knowledge").evaluate(e=>e.open));assert.deepEqual(sourceReads,[item.key,item.key]);assert.deepEqual(posts,[]);
 });

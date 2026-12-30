@@ -177,7 +177,7 @@ function resultBody(result,choose){
   let remaining=200;
   // A list of titled summaries reads as a single column. Use only the
   // record shape, with the same authorized choices and exact field values.
-  const titled=item=>item&&typeof item.title==="string"&&item.title.trim()&&
+  const titled=item=>item&&typeof item.title==="string"&&visibleName(item.title)&&
     typeof item.summary==="string"&&item.summary.trim();
   // Compare complete accessible names without rewriting visible labels.
   const labelKey=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")

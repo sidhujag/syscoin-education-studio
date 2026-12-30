@@ -54703,3 +54703,29 @@ test("Task reader · retain the exact visible key of a matching task "+width+" "
  assert.deepEqual([...new Set(queries)],items.map(c=>c.key));
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
+for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[1180,340,1,"ltr"],[320,180,2,"ltr"],[320,180,2,"rtl"],[1180,240,2,"ltr"],[1180,240,2,"rtl"]])for(const mode of scale===1?["failure","update and removal"]:["update and removal"])
+test("Calendar manual tag keyboard selection · "+width+"x"+height+" "+scale+"x "+dir+" "+mode,async t=>{
+ const {p,user,handlers,open,posts}=await portal(t,{width});user.voice=true;handlers.snapshot().members[1].independent=true;
+ const first="[Studio:Fictional-12345678901234567890]",second="[Studio:Replacement-abcdefghijklmnopqrstuvwxyz]";let tag=first;
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await p.addInitScript(()=>{window.manualCopies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{manualCopies.push(v);throw Error("Unavailable");}}});});
+ await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#copy-calendar-tag");await pauseAfterSetup(p);
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const els=[...document.querySelectorAll("#person-more,#person-more *")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale!==1)els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+ const copy=p.locator("#copy-calendar-tag"),code=p.locator("#calendar-tag");
+ const selected=()=>code.evaluate(e=>{const s=getSelection();return {text:s.toString(),local:e.contains(s.anchorNode)&&e.contains(s.focusNode),active:e===document.activeElement};});
+ await copy.focus();await p.keyboard.press("Enter");await p.waitForSelector("#calendar-copy-status:has-text('manually')");
+ assert.ok(await copy.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");
+ assert.ok((await selected()).active&&await code.evaluate(e=>e.matches(":focus-visible")),"manual recovery must be reachable by ordinary Tab after Copy fails");
+ await p.keyboard.press("Control+Enter");assert.equal((await selected()).text,"");
+ await p.keyboard.press("Enter");assert.deepEqual(await selected(),{text:first,local:true,active:true});
+ if(scale>1){const reach=await code.evaluate(e=>{const port=e.closest("#person-more"),n=e.firstChild,r=new Range(),miss=[];for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);let q=r.getBoundingClientRect(),b=port.getBoundingClientRect();port.scrollTop+=q.y+q.height/2-(b.y+port.clientTop+port.clientHeight/2);q=r.getBoundingClientRect();b=port.getBoundingClientRect();const l=b.left+port.clientLeft,t=b.top+port.clientTop,x=q.x+q.width/2,y=q.y+q.height/2;if(!(q.width>0&&q.height>0&&q.left>=l-1&&q.right<=l+port.clientWidth+1&&q.top>=t-1&&q.bottom<=t+port.clientHeight+1&&x>=0&&x<innerWidth&&y>=0&&y<innerHeight&&e.contains(document.elementFromPoint(x,y))))miss.push(n.data[i]);}return{miss,overflow:port.scrollWidth-port.clientWidth};});assert.ok(!reach.miss.length&&reach.overflow<=1,JSON.stringify(reach));}
+ assert.deepEqual(await p.evaluate(()=>manualCopies),[first],"manual local selection never writes clipboard");
+ if(mode==="update and removal"){
+   tag=second;await p.clock.fastForward(4100);await p.waitForFunction(want=>document.querySelector("#calendar-tag").textContent===want,tag);
+   assert.deepEqual(await selected(),{text:"",local:false,active:true});
+   await p.keyboard.press("Enter");assert.deepEqual(await selected(),{text:second,local:true,active:true});
+   tag=undefined;await p.clock.fastForward(4100);await p.waitForSelector("#calendar-invite",{state:"hidden"});
+   assert.equal((await selected()).text,"");assert.ok(await p.locator("#side-close").evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(await p.evaluate(()=>manualCopies),[first]);assert.deepEqual(posts,[]);
+});

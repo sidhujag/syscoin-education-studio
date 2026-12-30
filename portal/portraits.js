@@ -219,7 +219,8 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     edit.textContent=p.portrait?"Change portrait":"Choose portrait";
     edit.hidden=!!p.appearance_managed;
     appearanceStatus.hidden=!p.appearance_managed;
-    appearanceStatus.textContent=p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance");
+    const status=p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance");
+    if(appearanceStatus.textContent!==status)appearanceStatus.textContent=status;
   }
   select.onchange=showChoice;
   let signature;

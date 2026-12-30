@@ -357,7 +357,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-feed :is(.ph-older,.ph-reply,button.ph-author,button.ph-quote){min-width:44px;min-height:44px}
   #participant-home .ph-meta:has(.ph-reply){min-height:44px;padding-right:48px}
   #participant-home .ph-meta .ph-reply{top:0;right:0}
-  #participant-home :is(.ph-head>button,.ph-identity>.ph-mobile){min-height:44px;min-width:44px}
+  #participant-home :is(.ph-head>button,.ph-identity>.ph-mobile,.ph-list>.ph-nav){min-height:44px;min-width:44px}
   /* Oversized channel details can scroll before they push the composer out. */
   #participant-home .ph-chat>.ph-head{flex-shrink:1;align-items:safe center;overflow:auto}
   /* Keep the message and its recovery action together, even with a draft open. */

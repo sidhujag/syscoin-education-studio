@@ -64,7 +64,7 @@ export function roleGuidance(api,member){
     panel.hidden=true;panel.open=false;
     controls();
   }
-  function draw(row){
+  function draw(row,receipt=null){
     if(!valid(row)){
       const focused=document.activeElement,owned=saved&&saved.member===member()&&panel.contains(focused);
       reset();
@@ -83,7 +83,10 @@ export function roleGuidance(api,member){
       if(owned)focusOn(summary,reveal);
       return;
     }
-    if(row.revision===saved.revision)return;
+    // An unchanged explicit Save can be acknowledged without a revision bump.
+    // Equal-revision passive reads still cannot settle a pending write.
+    if(row.revision===saved.revision&&!(receipt&&receipt===pending&&
+      row.text===saved.text&&row.text===receipt.text))return;
     const sent=pending||uncertain;
     const confirmed=sent&&sent.text===row.text;
     const dirty=editing()&&draftText()!==row.text;
@@ -108,8 +111,8 @@ export function roleGuidance(api,member){
       const {role_brief:row}=await api("role-brief",request);
       if(pending!==request||member()!==request.member)return;
       if(!valid(row)||row.assignment!==saved.assignment||row.text!==request.text||
-        row.revision<=saved.revision)throw Error();
-      draw(row);
+        row.revision<saved.revision||row.revision===saved.revision&&row.text!==saved.text)throw Error();
+      draw(row,request);
     }catch(error){
       if(pending!==request||member()!==request.member)return;
       pending=null;

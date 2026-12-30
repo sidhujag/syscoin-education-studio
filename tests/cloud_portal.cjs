@@ -57000,3 +57000,41 @@ for(const width of [320,1180])test(`Role guidance exact Unicode payload · norma
  await save.click();await p.waitForSelector("#role-note:text-is('Saved.')");
  assert.deepEqual(posts,[posts[0],posts[0]]);assert.equal(scope.current.revision,1);assert.equal(scope.current.text,expected);
 });
+
+for(const width of [320,1180])for(const mode of ["restore","clear","newer draft","newer focus","wrong saved text","wrong receipt text","stale revision","other assignment"])test("Role guidance exact unchanged save acknowledgement · "+mode+" "+width,async t=>{
+ const {p,handlers,scope,posts}=await guidanceChat(t,width),field=p.locator("#role-brief"),save=p.locator("#role-save"),note=p.locator("#role-note");
+ const original=mode==="clear"?"":"Keep the original guidance.";
+ if(original){await field.fill(original);await save.click();await p.waitForSelector("#role-note:text-is('Saved.')");}
+ const prior={...scope.current},n=posts.length,lost="Unconfirmed fictional direction.";
+ handlers["role-brief"]=()=> "drop";
+ await field.fill(lost);await save.click();await p.waitForSelector("#role-note:has-text('unconfirmed')");
+ assert.deepEqual(scope.current,prior);
+ const retried=mode==="wrong saved text"?lost:original;
+ await field.fill(retried);assert.ok(await save.isEnabled());
+ // An equal-revision passive read is not an explicit save receipt.
+ await p.clock.fastForward(4100);assert.ok(await save.isEnabled());assert.ok(await p.isVisible("#role-reset"));assert.equal(posts.length,n+1);
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>pending.resolve({status:400,error:"Denied"}));
+ handlers["role-brief"]=body=>{started.resolve(body);return pending.promise;};
+ await save.press("Enter");const request=await started.promise;await p.waitForSelector("#role-note:focus");
+ assert.deepEqual(request,{...prior,text:retried});assert.ok(await save.isDisabled());
+ await p.clock.fastForward(4100);assert.equal(await note.textContent(),"Saving…");assert.ok(await save.isDisabled());
+ if(mode==="newer draft"){
+  await field.fill("Newer unsent direction.");await field.evaluate(el=>el.setSelectionRange(2,7,"backward"));
+ }else if(mode==="newer focus")await p.fill("#draft","Newer unrelated fictional DM.");
+ const receipt={...request};
+ if(mode==="wrong receipt text")receipt.text=lost;
+ if(mode==="stale revision")receipt.revision--;
+ if(mode==="other assignment")receipt.assignment="unrelated-assignment";
+ pending.resolve({role_brief:receipt});
+ await p.waitForFunction(()=>/Saved\.|Guidance cleared\.|Earlier draft saved\.|unconfirmed/.test(document.querySelector("#role-note").textContent));
+ const refuse=["wrong saved text","wrong receipt text","stale revision","other assignment"].includes(mode);
+ assert.equal(await note.textContent(),refuse?"Save unconfirmed. Your draft is here.":mode==="clear"?"Guidance cleared.":mode==="newer draft"?"Earlier draft saved.":"Saved.");
+ assert.equal(await field.inputValue(),mode==="newer draft"?"Newer unsent direction.":retried);
+ assert.equal(await save.isEnabled(),refuse||mode==="newer draft");
+ if(mode==="newer draft"){assert.ok(await field.evaluate(el=>el===document.activeElement));assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[2,7,"backward"]);}
+ else if(mode==="newer focus"){assert.ok(await p.isVisible("#draft:focus"));assert.equal(await p.inputValue("#draft"),"Newer unrelated fictional DM.");}
+ else assert.ok(await (refuse?save:field).evaluate(el=>el===document.activeElement));
+ assert.deepEqual(scope.current,prior);assert.deepEqual(posts.slice(n),[{op:"role-brief",body:{...prior,text:lost}},{op:"role-brief",body:request}]);
+ await p.clock.fastForward(4100);assert.equal(posts.length,n+2);assert.equal(await save.isEnabled(),refuse||mode==="newer draft");
+});

@@ -547,11 +547,7 @@ def expire(db, now):
 
 
 def busy(db, now, slot, *, exclude=0):
-    """Include other worker builds, previous slot revisions and ambiguous dispatches."""
-    if org_fleet.installed(db) and db.execute("""SELECT 1 FROM org_compute WHERE device='cpu'
-            AND state IN ('running','unknown') AND deadline>%s
-            AND substr(worker,1,length(%s::text)+1)=%s||':' LIMIT 1""",(now,slot,slot)).fetchone():
-        return True
+    """Include previous slot revisions and ambiguous signed dispatches."""
     return bool(installed(db) and db.execute("""SELECT 1 FROM org_peer_cpu_jobs j
         JOIN org_peer_cpu_grants g ON g.id=j.grant_id WHERE g.slot=%s AND j.id!=%s
         AND j.state IN ('claimed','running','unknown') AND j.deadline>%s LIMIT 1""",

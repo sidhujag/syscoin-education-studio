@@ -29279,8 +29279,8 @@ test("Edit message · an older edit preserves the newer wait, draft and file fee
   assert.equal(await receipt(),"");assert.equal(posts.length,3);
 });
 
-async function editDesk(t,width){
-  const setup=await streamPortal(t,{width});
+async function editDesk(t,width,{wheel=false}={}){
+  const setup=await streamPortal(t,{width,wheel});
   const {p,handlers,open,ready}=setup;
   const items=[{id:9,member_id:"owner",body:"Review the Friday schedule.",created_at:now},
     {id:10,member_id:"eng",body:"I have the draft.",created_at:now+1}];
@@ -38164,7 +38164,7 @@ for(const width of [320,1180])for(const mode of [
   "stationary","wheel return","raw return","small wheel return","wheel away","key away","touch away",
   "clipped origin","stationary rotate","wheel return rotate","newer focus","refocus status","refocus status failure","refocus status rotate","refocus status wheel away","stationary failure","wheel return failure","wheel away failure","wheel return then retry"
 ])test("Work opening Retry · reader context "+width+" "+mode,async t=>{
-  const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.briefing,worklog=handlers.worklog;
+  const {p,open,handlers,posts,reads}=await chatDesk(t,width,{wheel:mode.includes("wheel")}),base=handlers.briefing,worklog=handlers.worklog;
   handlers.worklog=(...args)=>{const page=worklog(...args);return page.items?{...page,items:Array.from({length:16},(_,i)=>({...page.items[0],key:"peer:"+(i+1),title:"Ordinary reading task "+(i+1)}))}:page;};
   handlers.briefing=()=>({status:503,error:"Unavailable"});await p.setViewportSize({width,height:340});await open();await p.click("#workspace-work");
   const retry=p.locator("#workspace-notice button"),status=p.locator("#workspace-notice");await retry.waitFor();await p.locator("#directory-work .task-card").first().waitFor();
@@ -38182,6 +38182,8 @@ for(const width of [320,1180])for(const mode of [
     const rows=[...document.querySelectorAll("#directory-work .task-card")],row=rows.find(el=>rect(el).full)||rows.find(el=>{const r=rect(el);return r.bottom>0&&r.top<innerHeight&&r.bottom>r.top;});
     return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
       focus:a===retry?"retry":a.id||a.tagName,retry:rect(retry),title:rect(title),
+      workspaceTop:rect(document.getElementById("workspace")).top,
+      alert:rect(document.getElementById("alert")),
       marker:row?{key:row.dataset.key,top:rect(row).top}:null};
   });
   const before=await geo();assert.equal(before.focus,"retry");assert.equal(before.retry.full,mode!=="clipped origin");
@@ -38194,10 +38196,12 @@ for(const width of [320,1180])for(const mode of [
   if(mode.includes("wheel")){
     const distance=mode.includes("small")?12:mode.includes("away")?500:180;
     const origin=await geo();await p.mouse.move(5,160);await p.mouse.wheel(0,distance);
-    await p.waitForFunction(({y,distance})=>scrollY>y+distance/2,{y:origin.y,distance});
+    // A wheel gesture may produce several scroll events. Do not reverse it
+    // or resolve the pending request while the reader is still moving.
+    await p.waitForFunction(y=>scrollY===y,Math.min(origin.y+distance,origin.max));
     if(mode.includes("return")){
       const away=await geo();await p.mouse.wheel(0,parked.y-away.y-(parked.y===0?3:0));
-      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+      await p.waitForFunction(y=>scrollY===y,parked.y);
     }
   }else if(mode==="raw return"){
     const raw=y=>p.evaluate(y=>new Promise(resolve=>{
@@ -38242,7 +38246,10 @@ for(const width of [320,1180])for(const mode of [
   }else if(mode==="stationary failure")assert.ok(after.retry.full);
   else{
     assert.deepEqual(reveals,[]);
-    if(mode!=="newer focus"&&after.y!==Math.min(rotated.y,after.max)){
+    // After the reader passes the warning, a fixed scrollY can still hide
+    // a jump by the full height of the warning. Check the task itself.
+    const pastWarning=!failure&&rotated.workspaceTop<0&&mode.endsWith("away");
+    if(mode!=="newer focus"&&(pastWarning||after.y!==Math.min(rotated.y,after.max))){
       const marker=rotated.marker;
       if(marker){
         const top=await p.evaluate(key=>[...document.querySelectorAll("#directory-work .task-card")].find(el=>el.dataset.key===key)?.getBoundingClientRect().top,marker.key);
@@ -53479,6 +53486,79 @@ for(const width of [320,1180])test("Shared resources · new server mode reversal
  assert.ok(await p.locator("#server option").allTextContents().then(items=>items.includes("Workshop host")));
  assert.equal(await p.textContent("#enrollment"),"");
  await p.clock.fastForward(61000);assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const mode of ["newer focus","reader scroll","nonterminal scroll","owned success","owned retry"])test("Edit history · pending earlier version respects "+mode+" at "+width,async t=>{
+ const {p,items,handlers,link,row,requests}=await editDesk(t,width,{wheel:mode.includes("scroll")});
+ const passage=label=>Array.from({length:12},(_,i)=>label+" line "+(i+1)+": fictional reading passage.").join("\n");
+ items[0].body=passage("Original");
+ amendOwnerPost(items,11,{reply_to:9,supersedes:9,body:passage("Previous")});
+ amendOwnerPost(items,12,{reply_to:11,supersedes:11,body:passage("Current")});
+ if(mode==="nonterminal scroll")amendOwnerPost(items,13,{reply_to:12,supersedes:12,body:passage("Newest")});
+ link.changed();await p.waitForSelector("#messages [data-current='"+(mode==="nonterminal scroll"?13:12)+"']");
+ await p.fill("#draft","Keep this draft.");
+ await row.locator(".edit-history").press("Enter");
+ const dialog=p.locator("#message-history"),more=p.locator("#versions-more"),close=p.locator("#versions-close"),status=p.locator("#versions-status");
+ await p.waitForSelector("#edit-versions article:nth-child(2)");await more.waitFor();
+ await p.setViewportSize({width,height:width===320?240:420});
+ const source=handlers.messages,ready=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ let reads=0;
+ handlers.messages=async(member,before)=>{
+  if(Number(before)===(mode==="nonterminal scroll"?12:10)){reads++;if(reads===1){ready.resolve();await held.promise;if(mode==="owned retry")return {status:503,error:"Fixture unavailable"};}}
+  return source(member,before);
+ };
+ const geometry=()=>dialog.evaluate(d=>{const e=document.activeElement,r=e.getBoundingClientRect(),b=d.getBoundingClientRect();return {focus:e.id||e.tagName,y:d.scrollTop,max:d.scrollHeight-d.clientHeight,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:b.top,bottom:b.bottom}});
+ await more.focus();await p.keyboard.press("Enter");await ready.promise;
+ if(mode==="newer focus")await close.focus();
+ if(mode==="reader scroll"||mode==="nonterminal scroll"){
+  const at=await geometry(),b=await dialog.boundingBox();
+  await p.mouse.move(b.x+8,b.y+b.height/2);await p.mouse.wheel(0,-10000);
+  assert.ok(at.y>3,JSON.stringify(at));
+  await p.waitForFunction(()=>document.querySelector("#message-history").scrollTop<=.5);
+ }
+ const before=await geometry();held.resolve();
+ if(mode==="owned retry"){
+  await p.waitForFunction(()=>document.getElementById("versions-more").textContent==="Retry"&&!document.getElementById("versions-more").disabled);
+  const after=await geometry();assert.ok(after.focus==="versions-more"&&after.hit,JSON.stringify({before,after}));
+  assert.match(await status.innerText(),/Couldn’t load this version/);
+  assert.equal(reads,1);await p.keyboard.press("Enter");await p.waitForSelector("#edit-versions article:nth-child(3)");
+ }else{
+  await p.waitForSelector("#edit-versions article:nth-child(3)");
+  const after=await geometry();
+  if(mode==="newer focus"){assert.equal(after.focus,"versions-close");assert.ok(after.hit);assert.ok(Math.abs(after.y-Math.min(before.y,after.max))<=1,JSON.stringify({before,after}));}
+  else if(mode==="reader scroll"||mode==="nonterminal scroll"){assert.equal(after.focus,mode==="nonterminal scroll"?"versions-more":"ARTICLE");assert.ok(Math.abs(after.y-Math.min(before.y,after.max))<=1,JSON.stringify({before,after}));}
+  else {assert.equal(after.focus,"ARTICLE");assert.ok(await p.locator("#edit-versions article:last-child strong").evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return r.top>=Math.max(0,d.top)-.5&&r.bottom<=Math.min(innerHeight,d.bottom)+.5}));}
+ }
+ assert.equal(await more.isHidden(),mode!=="nonterminal scroll");
+ assert.equal(await p.locator("#edit-versions article:last-child p").textContent(),(mode==="nonterminal scroll"?items.find(r=>r.id===11):items[0]).body);
+ assert.equal(reads,mode==="owned retry"?2:1);
+ assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+ assert.deepEqual(requests("message"),[]);
+});
+
+for(const [width,height,dir,forcedColors,colorScheme] of [[320,180,"ltr","none","dark"],[320,240,"rtl","active","light"],[568,220,"ltr","active","dark"],[1180,340,"rtl","none","dark"],[1180,340,"ltr","active","light"]])test("Knowledge detail reader · visible keyboard focus indicator "+[width,height,dir,forcedColors,colorScheme].join(" "),async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,item,posts}=await libraryDesk(t,width);
+ item.body=Array.from({length:38},(_,i)=>"Fictional reference passage "+(i+1)+": compare the earlier and later reading.").join("\n");
+ await p.emulateMedia({forcedColors,colorScheme});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.locator("#top-knowledge").press("Enter");
+ const card=p.locator('[data-item="method:2"]');await card.waitFor();
+ await card.press("Enter");
+ const reader=p.locator("#knowledge-detail");await reader.getByRole("heading",{name:item.title,exact:true}).waitFor();
+ await p.setViewportSize({width,height});
+ const measure=()=>reader.evaluate(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return {focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),style:s.outlineStyle,width:parseFloat(s.outlineWidth),offset:parseFloat(s.outlineOffset),rect:[r.x,r.y,r.width,r.height],y:e.scrollTop,range:e.scrollHeight-e.clientHeight}});
+ const before=await measure();assert.ok(before.focus&&before.focusVisible&&before.range>0,JSON.stringify(before));
+ assert.ok(before.style==="solid"&&before.width>=2&&before.offset<=-2,"The keyboard-focused reader needs an inset visible focus indicator: "+JSON.stringify(before));
+ const marked=await p.screenshot({animations:"disabled"});
+ await reader.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+ const bare=await p.screenshot({animations:"disabled"});
+ await reader.evaluate(e=>e.style.removeProperty("outline-style"));
+ const ring=await rasterChange(p,bare,marked);assert.ok(ring.sameSize&&ring.changed>3&&ring.maxRGB>2,JSON.stringify(ring));
+ const after=await measure();assert.deepEqual(after.rect,before.rect);assert.equal(after.y,before.y);assert.ok(after.focus);
+ await p.keyboard.press("PageDown");
+ await p.waitForFunction(()=>document.getElementById("knowledge-detail").scrollTop>0);
+ assert.ok((await measure()).focus);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","wheel unchanged poll","stationary reorder","stationary retire","refocus reorder","refocus retire"])

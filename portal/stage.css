@@ -16,6 +16,7 @@
 .stage-text small{display:block;color:var(--mint);font-size:12px;border-left:3px solid #ffce8e;padding-left:7px}
 .stage-text strong{display:block;margin:8px 0 4px;font-size:18px;line-height:1.2}
 .stage-text p{margin:0;color:#c5d8d0;font-size:14px}
+.stage-text :is(small,strong,p,li){unicode-bidi:plaintext}
 .stage-text ol{display:grid;gap:3px;margin:10px 0 0;padding:0;font-size:14px;list-style-position:inside}
 .stage-text li{padding:4px 8px;border-radius:5px;background:#233e36}
 .stage-text .code li{white-space:pre-wrap;font:13px/1.35 var(--mono)}

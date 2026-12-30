@@ -1178,14 +1178,23 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // A genuine Tab into an oversized study is an owned keyboard visit,
       // not a reader who subsequently chose to clip the old disclosure.
       document.addEventListener("keydown",event=>{
-        studyTab=event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?event:null;
+        studyTab=event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
+          {event,y:scrollY}:null;
       },options);
       document.addEventListener("keyup",event=>{
         const active=document.activeElement,start=studyTab;studyTab=null;
-        if(!event.isTrusted||event.key!=="Tab"||!start||start.defaultPrevented||start.target===active||
+        if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===active||
            active.parentElement!==studyDisclosure(active)||!active.matches(":focus-visible"))return;
         clearPartialStudy();
-        const place=elementPlacement(active);
+        let place=elementPlacement(active);
+        // Native Tab can focus an oversized summary before the browser
+        // delivers its default scroll. Complete that keyboard placement
+        // now, before taking the reader's scroll baseline. Subsequent
+        // reader or raw motion must still relinquish this visit.
+        if(place&&!place.full&&scrollY===start.y&&studyReader?.focused()!==active){
+          active.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+          place=elementPlacement(active);
+        }
         if(place?.visible&&!place.full)
           partialStudy={control:active,reader:watchFocusedReader(active,{current:()=>here()&&seq===serial})};
       },options);

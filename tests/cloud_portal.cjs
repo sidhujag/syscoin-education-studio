@@ -56979,9 +56979,15 @@ for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"sta
    if(mode==="wheel return"){await p.mouse.wheel(0,-40);await p.waitForFunction(y=>scrollY===y&&JSON.stringify(learningPartialWheel)==="[40,-40]",before.y);}
  }
  if(mode.startsWith("raw")){
-   await p.evaluate(()=>scrollBy({top:40,behavior:"instant"}));await p.waitForFunction(y=>scrollY>=y+30,before.y);
-   await p.clock.runFor(32);
-   if(mode==="raw return"){await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),before.y);await p.waitForFunction(y=>scrollY===y,before.y);}
+   // A raw movement and its return can coalesce into one unchanged scroll
+   // event. Require the displaced position to be delivered before rebounding.
+   await p.evaluate(()=>{window.studyRawScroll=[];window.addEventListener("scroll",e=>{if(e.isTrusted)studyRawScroll.push(scrollY);},{passive:true});});
+   await p.evaluate(()=>scrollBy({top:40,behavior:"instant"}));
+   await p.waitForFunction(y=>scrollY===y+40&&studyRawScroll.includes(y+40),before.y);
+   if(mode==="raw return"){
+     await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),before.y);
+     await p.waitForFunction(y=>scrollY===y&&studyRawScroll.lastIndexOf(y)>studyRawScroll.indexOf(y+40),before.y);
+   }
  }
  if(mode==="newer")await outer.focus();
  await p.clock.runFor(32);

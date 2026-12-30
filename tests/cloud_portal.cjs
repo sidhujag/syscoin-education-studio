@@ -53113,3 +53113,20 @@ for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"
    assert.equal(retained,24);assert.ok(await old.evaluate(el=>el.isConnected));assert.equal(after.y,chosen.y);assert.equal(after.active,chosen.active);assert.equal(after.hit,chosen.hit);assert.equal(after.member,chosen.member);assert.equal(after.title,chosen.title);
  }
 });
+
+for(const width of [320,1180])test("Draft attachments · same names keep exact Remove identity "+width,async t=>{
+ const {p,posts}=await previewDM(t,width);
+ const bytes=await p.evaluate(()=>["#ff0000","#0000ff","#00ff00"].map(color=>{const c=document.createElement("canvas");c.width=48;c.height=32;const x=c.getContext("2d");x.fillStyle=color;x.fillRect(0,0,48,32);return c.toDataURL().split(",")[1];}));
+ const files=bytes.map((b,i)=>({name:i===2?"other.png":"proof.png",mimeType:"image/png",buffer:Buffer.from(b,"base64")}));
+ await p.setInputFiles("#files",files);const thumbs=p.locator("#file-previews .thumb");await thumbs.locator("img[src]").nth(2).waitFor();await p.waitForFunction(()=>[...document.querySelectorAll("#file-previews img")].every(e=>e.complete&&e.naturalWidth>0));
+ const observe=()=>thumbs.evaluateAll(rows=>rows.map(row=>{const img=row.querySelector("img"),button=row.querySelector("button"),c=document.createElement("canvas");c.width=c.height=1;const x=c.getContext("2d");x.drawImage(img,0,0,1,1);return {name:button.getAttribute("aria-label"),title:button.title,alt:img.alt,src:img.src,pixel:[...x.getImageData(0,0,1,1).data],focus:button===document.activeElement};}));
+ const before=await observe();console.log("STAGED_FILE_IDENTITY",JSON.stringify({width,before}));assert.equal(new Set(before.map(r=>r.name)).size,3,"Each distinct staged file has a distinct Remove name");assert.deepEqual(before.map(r=>r.name),["Remove proof.png · Attachment 1","Remove proof.png · Attachment 2","Remove other.png"]);
+ assert.deepEqual(before.map(r=>r.alt),["proof.png · Attachment 1","proof.png · Attachment 2","other.png"]);assert.deepEqual(before.map(r=>r.title),[before[0].name,before[1].name,""]);
+ assert.equal(new Set(before.map(r=>r.src)).size,3);assert.equal(new Set(before.map(r=>r.pixel.join())).size,3,"Fictional thumbnails remain visually distinct");
+ const first=thumbs.nth(0).getByRole("button",{name:before[0].name,exact:true}),second=thumbs.nth(1).getByRole("button",{name:before[1].name,exact:true});
+ const ax=await Promise.all((await thumbs.all()).map(e=>e.ariaSnapshot()));assert.match(ax[0],/Attachment 1/);assert.match(ax[1],/Attachment 2/);
+ await thumbs.nth(2).getByRole("button",{name:before[2].name,exact:true}).press("Enter");await thumbs.nth(2).waitFor({state:"detached"});
+ const retained=await observe();assert.deepEqual(retained.map(r=>[r.name,r.src]),before.slice(0,2).map(r=>[r.name,r.src]));
+ await first.focus();await p.keyboard.press("Tab");assert.ok(await second.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ await second.press("Enter");await thumbs.nth(1).waitFor({state:"detached"});const after=await observe();assert.deepEqual(after.map(r=>r.src),[before[0].src]);assert.deepEqual(after.map(r=>r.name),["Remove proof.png"]);assert.deepEqual(after.map(r=>[r.alt,r.title]),[["proof.png",""]]);assert.deepEqual(posts,[]);
+});

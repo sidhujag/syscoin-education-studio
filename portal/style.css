@@ -622,6 +622,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}
+.message-actions.message-actions-compact{padding:3px}
+.message-actions-compact button{padding:2px;gap:0;line-height:1.2}
+.message-actions-compact button svg{display:none}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}

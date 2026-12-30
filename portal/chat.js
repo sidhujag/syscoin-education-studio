@@ -755,16 +755,35 @@ function messageMenu(article){
     const left=visualViewport.offsetLeft+8,right=left+visualViewport.width-16;
     const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
     menu.style.maxWidth=Math.max(0,right-left)+"px";
-    const w=menu.offsetWidth;
-    const above=rect.top-top-4,below=bottom-rect.bottom-4;
-    const h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,bottom-top);
+    menu.style.width="";menu.classList.remove("message-actions-compact");
+    let w=menu.offsetWidth;
+    const above=rect.top-top-4,below=bottom-rect.bottom-4,vertical=Math.max(above,below),height=bottom-top;
+    const sideLeft=rect.left-left-4,sideRight=right-rect.right-4;
+    const space=Math.max(sideLeft,sideRight);
+    let h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,height);
+    let side=sideLeft>=w?-1:sideRight>=w?1:0;
     // When there isn't room above or below, keep the trigger exposed.
     // A second tap on it must never choose a command.
-    const beside=Math.max(above,below)<h&&rect.left>=left+w+4;
+    let beside=vertical<h&&!!side;
+    let limit=beside?height:vertical;
+    const commandHeight=()=>Math.max(...[...menu.children].map(b=>b.offsetHeight))+menu.offsetHeight-menu.clientHeight+2;
+    if(commandHeight()>limit&&space>=96){
+      // A full-sized menu can leave less than one command line. Try the
+      // larger physical side with its actual width and retain the user's
+      // text size, dropping only the decorative icons and spare padding.
+      menu.style.width=Math.min(space,right-left)+"px";
+      menu.classList.add("message-actions-compact");
+      if(commandHeight()<=height){
+        w=menu.offsetWidth;h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,height);
+        side=sideLeft>=sideRight?-1:1;beside=true;limit=height;
+      }else{
+        menu.style.width="";menu.classList.remove("message-actions-compact");
+      }
+    }
     const up=below<h&&above>below;
-    const limit=beside?bottom-top:Math.max(above,below);
     menu.style.maxHeight=Math.max(0,limit)+"px";
-    menu.style.left=Math.max(left,Math.min(right-w,beside?rect.left-w-4:rect.right-w))+"px";
+    const x=beside?(side<0?rect.left-w-4:rect.right+4):rect.right-w;
+    menu.style.left=Math.max(left,Math.min(right-w,x))+"px";
     menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
       up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
     // A resize or arrow key can leave a command partly clipped. Move only the menu.

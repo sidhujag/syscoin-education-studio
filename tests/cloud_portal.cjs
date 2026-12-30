@@ -52326,8 +52326,25 @@ for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[320,180,3,"ltr"],[1180
  console.log("PEOPLE_TITLE_REACH",JSON.stringify({width,height,scale,geometry}));assert.ok(geometry.chars.length&&geometry.chars.every(c=>c.positive&&c.full&&c.hit),JSON.stringify(geometry));
  const close=p.locator("#group-close");await close.focus();const placement=async target=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),h:r.height,reading:e.closest("form")?.clientHeight};});
  assert.ok((await placement(close)).focus&&(await placement(close)).full&&(await placement(close)).hit);
- const person=p.locator("#people-name");await person.focus();await person.fill("Fictional person");const lower=await placement(person);assert.ok(lower.focus&&lower.hit,JSON.stringify(lower));
+ const settle=()=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ const person=p.locator("#people-name"),email=p.locator("#people-email");await p.locator("#group-humans").focus();await p.keyboard.press("Tab");await settle();
+ const lower=await placement(person);assert.ok(lower.focus&&lower.full&&lower.hit,JSON.stringify(lower));
+ await p.keyboard.type("Fictional person");await settle();const typed=await placement(person);assert.ok(typed.focus&&typed.full&&typed.hit,JSON.stringify(typed));assert.equal(await person.inputValue(),"Fictional person");
+ await p.keyboard.press("Tab");await settle();const next=await placement(email);assert.ok(next.focus&&next.full&&next.hit,JSON.stringify(next));
+ await p.keyboard.type("fictional@example.invalid");await settle();const typedEmail=await placement(email);assert.ok(typedEmail.focus&&typedEmail.full&&typedEmail.hit,JSON.stringify(typedEmail));
  await close.focus();await close.press("Enter");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[1180,241,3,"rtl"]])test("Channel People · deliberate reader motion after native typing "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,enter,posts}=await channelFixture(t,width,false,{wheel:true,nativeClock:true});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#manage-group").press("Enter");
+ const dialog=p.locator("#group-picker"),person=p.locator("#people-name"),email=p.locator("#people-email");await dialog.waitFor();await p.locator("#group-humans").press("Enter");await p.locator("#people-form").waitFor();
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);await p.setViewportSize({width,height});
+ await p.locator("#group-humans").focus();await p.keyboard.press("Tab");await p.keyboard.type("Fictional person");await p.keyboard.press("Tab");await p.keyboard.type("fictional@example.invalid");
+ const placement=()=>email.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return{focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),x:r.x+r.width/2,y:r.y+r.height/2,outer:document.querySelector("#group-picker").scrollTop,inner:document.querySelector("#people-form").scrollTop};});
+ await p.waitForFunction(async()=>{const e=document.querySelector("#people-email"),r=e.getBoundingClientRect();return e===document.activeElement&&(await import("/ui.js")).elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+ const before=await placement();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ await p.mouse.move(before.x,before.y);await p.mouse.wheel(0,-80);await p.waitForFunction(old=>document.querySelector("#group-picker").scrollTop!==old.outer||document.querySelector("#people-form").scrollTop!==old.inner,before);await p.waitForTimeout(180);const away=await placement();await p.waitForTimeout(150);const settled=await placement();
+ assert.ok(settled.focus&&away.outer===settled.outer&&away.inner===settled.inner,JSON.stringify({before,away,settled}));assert.equal(await email.inputValue(),"fictional@example.invalid");assert.deepEqual(posts,[]);
 });
 
 for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,"ltr","none","dark","renew"],[320,180,2,"rtl","active","dark","renew"],[320,240,2,"ltr","active","light","renew"],[320,180,3,"ltr","none","dark","add"],[320,180,3,"rtl","active","dark","add"],[1180,340,1,"ltr","none","dark","renew"]])test("Channel People · oversized keyboard button focus paint "+[width,height,scale,dir,forcedColors,mode].join(" "),async t=>{

@@ -57145,6 +57145,26 @@ test(`Meet passive lost visit · parked warning reader ${width} ${dir}`,async t=
  assert.ok(after.focused&&after.keyboard);assert.ok(Math.abs((after.max-after.scroll)-(chosen.max-chosen.scroll))<=1&&after.scroll===early.scroll,JSON.stringify({chosen,early,after}));
  assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
  assert.ok(reads.filter(op=>op==="messages").length>n);assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"c".repeat(20)}]);
+ // A genuine later reader gesture owns the viewport, not the inherited
+ // parked end. Bring the first warning glyph into view without refocusing.
+ const delta=-Math.min(after.scroll,Math.ceil(after.clip.top-after.rect.top+5));
+ assert.ok(delta<-2,JSON.stringify(after));
+ await p.locator("#detail").evaluate(d=>{
+   window.nextMeetWheel=new Promise(resolve=>d.addEventListener("wheel",e=>{
+     if(e.isTrusted)d.addEventListener("scrollend",()=>resolve(d.scrollTop),{once:true});
+   },{once:true,capture:true,passive:true}));
+ });
+ await p.mouse.move((Math.max(after.rect.left,after.clip.left)+Math.min(after.rect.right,after.clip.right))/2,
+   (Math.max(after.rect.top,after.clip.top)+Math.min(after.rect.bottom,after.clip.bottom))/2);
+ await p.mouse.wheel(0,delta);await p.waitForFunction(y=>window.nextMeetWheel.then(next=>next<y-1),after.scroll);
+ const reading=await sample(warning);await p.waitForTimeout(300);const settled=await sample(warning);
+ const first=await warning.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),n=e.firstChild,m=[...n.data.matchAll(/\S/gu)][0],q=new Range();
+   q.setStart(n,m.index);q.setEnd(n,m.index+m[0].length);const g=q.getBoundingClientRect(),c=elementPlacement(e).clip;
+   return g.width>0&&g.height>0&&g.left>=c.left-.5&&g.right<=c.right+.5&&g.top>=c.top-.5&&g.bottom<=c.bottom+.5&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2));
+ });
+ console.log("MEET_PARKED_WARNING_NEW_READER",JSON.stringify({width,dir,after,delta,reading,settled,first}));
+ assert.ok(settled.focused&&settled.keyboard&&settled.scroll<after.scroll-1&&settled.scroll===reading.scroll&&first,JSON.stringify({after,reading,settled,first}));
  // A genuine later keyboard visit retires the inherited parked ownership.
  await p.keyboard.press("Tab");const fresh=await sample(dismiss);assert.ok(fresh.focused&&fresh.keyboard&&fresh.full,JSON.stringify(fresh));
  assert.ok(await dismiss.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));

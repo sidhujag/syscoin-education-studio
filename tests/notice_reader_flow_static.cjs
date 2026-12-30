@@ -21,9 +21,9 @@ async function testPage(t){
  return p;
 }
 const settle=p=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
-async function mount(p,width,height,dir,scale,old=false,noReveal=false){
+async function mount(p,width,height,dir,scale,old=false,noReveal=false,staticReference=false){
  await p.setViewportSize({width,height});
- await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="shell"><button id="before">Before</button><button id="logout" hidden>Sign out</button>'+markup+'<div id="workspace"><button id="after">Continue</button><p>'+("Fictional text. ".repeat(80))+'</p></div></main></html>',{waitUntil:"domcontentloaded"});
+ await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+(staticReference?'\n#alert:has(.delivery-notice){position:static;max-height:none;overflow:visible}':'')+'</style><main class="shell"><button id="before">Before</button><button id="logout" hidden>Sign out</button>'+markup+'<div id="workspace"><button id="after">Continue</button><p>'+("Fictional text. ".repeat(80))+'</p></div></main></html>',{waitUntil:"domcontentloaded"});
  await p.addScriptTag({content:'window._noticeTestPhase="mount";window.addEventListener("error",event=>window._noticeTestWindowError({message:event.message,phase:window._noticeTestPhase}));'});
  // Only the actual neutral row and focus helper, never the delivery action.
  const script=old?prior:noReveal?helper.replace("if(flow||parked){","if(flow||parked||window._testSuppressReveal){").replace("if(flow&&changed&&!parked&&panel.contains(button))","if(flow&&changed&&!parked&&!window._testSuppressReveal&&panel.contains(button))").replace("if(flow&&!parked&&panel.contains(button)&&(changed||event?.type===\"focusin\"))","if(flow&&!parked&&!window._testSuppressReveal&&panel.contains(button)&&(changed||event?.type===\"focusin\"))").replace("if(flow&&!motion&&panel.contains(button))","if(flow&&!motion&&!window._testSuppressReveal&&panel.contains(button))"):helper;
@@ -83,12 +83,28 @@ test("Native enlarged notice flow exposes full focused glyph "+dir+" "+scale,asy
  assert.ok(ink.points.length>0&&!ink.outside);
  if(scale===3)await wheelPark(p,g);
  const next=await following(p);assert.ok(next.focus&&next.hit&&next.full,JSON.stringify(next));
- // Same horizontal layout and font phase with room for the original sticky
- // aperture to show its complete native glyph without any changed font.
- await mount(p,568,480,dir,scale);const reference=await geometry(p),expected=await paint(p,reference);
- assert.ok(reference.focus&&reference.hit&&reference.full&&!reference.flow&&!expected.outside&&expected.points.length>0);
- assert.deepEqual(g.button.slice(2),reference.button.slice(2));
- assert.deepEqual(ink,expected,"complete same-phase native Dismiss pixels");
+ // Keep the original default native sticky reference as a diagnostic.
+ // LCD fringe rasterization may differ between sticky/layered and static
+ // flow even with the same font and fractional glyph phase.
+ await mount(p,568,480,dir,scale);const sticky=await geometry(p),stickyInk=await paint(p,sticky);
+ assert.ok(sticky.focus&&sticky.hit&&sticky.full&&!sticky.flow&&!stickyInk.outside&&stickyInk.points.length>0);
+ assert.deepEqual(g.button.slice(2),sticky.button.slice(2));
+ const actualSet=new Set(ink.points.map(point=>point.join(","))),stickySet=new Set(stickyInk.points.map(point=>point.join(",")));
+ console.log("Native sticky reference "+JSON.stringify({dir,scale,actual:ink.points.length,sticky:stickyInk.points.length,
+   onlyActual:[...actualSet].filter(point=>!stickySet.has(point)).length,
+   onlySticky:[...stickySet].filter(point=>!actualSet.has(point)).length}));
+ // An independent taller aperture supplies the full natural glyph. Match
+ // the actual short reader's static rendering context and physical origin,
+ // not its pixels. All actual short-view native focus, hit, positive ink,
+ // and lifecycle checks above remain unchanged.
+ await mount(p,568,480,dir,scale,false,false,true);const tall=await geometry(p);
+ assert.ok(tall.focus&&tall.hit&&tall.full&&!tall.flow&&tall.position==="static");
+ await p.evaluate(dy=>scrollTo(0,scrollY+dy),tall.button[1]-g.button[1]);await settle(p);
+ const reference=await geometry(p),expected=await paint(p,reference);
+ assert.ok(reference.focus&&reference.hit&&reference.full&&!reference.flow&&reference.position==="static"&&!expected.outside&&expected.points.length>0);
+ assert.deepEqual(g.button,reference.button,"same physical button origin and rectangle");
+ assert.deepEqual(g.glyph,reference.glyph,"same physical native glyph origin and metrics");
+ assert.deepEqual(ink,expected,"complete same-origin native Dismiss pixels");
  assert.deepEqual(requests,[]);
 });
 for(const [width,height,scale] of [[568,118,1],[320,340,3],[768,640,2]])for(const dir of ["ltr","rtl"])

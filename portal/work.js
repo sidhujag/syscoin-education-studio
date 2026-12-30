@@ -1,4 +1,4 @@
-import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination, identitySuffixes, line } from "./ui.js";
 import { storyboardPanel, storyboardSelection } from "./storyboard.js";
 
 const labels={
@@ -206,13 +206,14 @@ export function captureWorkPager(){
   };
 }
 
-function initiative(item,{memberName,elapsed,ask,available,details,decide,storyboard,coordinator},selection){
+function initiative(item,{memberName,elapsed,ask,available,details,decide,storyboard,coordinator},selection,decisionMark){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   const clock=node("span","",elapsed(item.updated_at)),byline=node("small");
   if(item.category!=="Decision")clock.dataset.initiativeUpdated=String(item.updated_at||0);
   byline.append(memberName(item.lead_id)+" · ",clock);
-  card.append(node("small","",workStatus(item)),node("strong","",item.title),byline);
+  const title=line(item.title,decisionMark);
+  card.append(node("small","",workStatus(item)),node("strong","",title),byline);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available,selection));
   const buttons=node("div","buttons");
@@ -221,6 +222,7 @@ function initiative(item,{memberName,elapsed,ask,available,details,decide,storyb
     since.dataset.wait=String(item.updated_at);
     card.lastChild.replaceChildren(memberName(item.lead_id)+" · ",since);
     const answer=node("button","primary","Answer");
+    if(decisionMark)answer.ariaLabel=line("Answer",title,memberName(item.lead_id));
     identifyAction(answer,"answer",item.lead_id,item.revision,item.work_id,item.work_version,item.route);
     answer.onclick=()=>decide(item);
     buttons.append(answer);
@@ -299,10 +301,15 @@ export function drawWork(items,actions,previous=expandedWork()){
   const uniqueReader=readerKey&&[...root.children].filter(card=>card.dataset.key===readerKey).length===1&&
     items.filter(item=>item.category+"-"+item.id===readerKey).length===1;
   let anchor;
+  // Questions can share the same title and lead. The waiting clock ages,
+  // so it is not a reliable distinction between exact decision identities.
+  const decisionMarks=identitySuffixes(items.filter(item=>item.category==="Decision"),item=>item.title,item=>"Decision #"+item.id,{
+    labels:(item,mark)=>[line(workStatus(item),line(item.title,mark),actions.memberName(item.lead_id))]
+  });
   const cards=items.map(item=>{
     const old=previous.get(item.category+"-"+item.id);
     const choice=storyboardSelection(old)??pendingStoryboardSelections.get(old);
-    const card=initiative(item,actions,choice),detail=card.querySelector("details");
+    const card=initiative(item,actions,choice,item.category==="Decision"?decisionMarks.get(item.id):undefined),detail=card.querySelector("details");
     if(detail){
       const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;

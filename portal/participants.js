@@ -316,7 +316,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   let overview,main,detail,readNumber=0,epoch=0,menu=false,stack=[],directoryVersion;
   const owner={id:"owner",name:"Owner"};
   const channel=id=>overview?.channels.find(g=>g.id===id);
-  let channelLabels=new Map();
+  let channelLabels=new Map(),taskMarks=new Map();
   const channelName=g=>line(channelLabel(authoredDisplayName(g.title)),channelLabels.get(g.id));
   let directoryMembers=new Map();
   const member=id=>directoryMembers.get(id);
@@ -477,7 +477,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     apps()?.workspace(null);
     ++epoch;++readNumber;
     closePreview();document.removeEventListener("visibilitychange",checkPreview);
-    main=detail=overview=directoryVersion=null;directoryNames.clear();directoryNameFields=null;directoryMembers.clear();channelLabels.clear();stack=[];menu=false;pages=[];wanted=[];
+    main=detail=overview=directoryVersion=null;directoryNames.clear();directoryNameFields=null;directoryMembers.clear();channelLabels.clear();taskMarks.clear();stack=[];menu=false;pages=[];wanted=[];
     drafts.clear();checkingDrafts=false;input.value="";
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
@@ -657,11 +657,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     b.append(face(person.name,person.id,person.portrait),copy);
     return b;
   }
+  function taskTitle(tag,cls,item){
+    const label=memberDisplayName(item.title),title=node(tag,cls,label),mark=taskMarks.get(item.key);
+    if(mark){
+      const exact=node("bdi","",mark);exact.dir="ltr";
+      title.replaceChildren(...(authoredDisplayName(label)?[node("bdi","",label)," · "]:[]),exact);
+    }
+    return title;
+  }
   function taskButton(item){
     const b=button("ph-task","",event=>inspect({...info("task"),key:item.key},event));
     b.dataset.anchor="task:"+item.key;
     const names=workerNames(item).filter(Boolean).map(memberDisplayName);
-    b.append(node("span","ph-label",taskState(item.state)),node("strong","",item.title),
+    b.append(node("span","ph-label",taskState(item.state)),taskTitle("strong","",item),
       node("small","",names.join(", ")||noListedMembers));
     return b;
   }
@@ -720,7 +728,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // A filtered-out namesake can affect a visible label. Include names of
     // workers on matching tasks even when those members are themselves hidden.
     const current=JSON.stringify([overview.name,overview.portrait,channels.map(g=>[g.id,g.title,channelLabels.get(g.id)]),members.map(p=>[p,directoryNames.get(p.id)]),
-      q?tasks.map(t=>[t,workerNames(t)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
+      q?tasks.map(t=>[t,workerNames(t),taskMarks.get(t.key)]):overview.tasks?.length,pages,overview.before,q,main.id,main.type]);
     if(current===directoryVersion)return;
     directoryVersion=current;
     myProfile();
@@ -768,10 +776,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // An unrelated roster change should leave a detail panel intact.
     // All channel titles can affect the labels of linked discussions.
     const signature=JSON.stringify(type==="person"?
-      [person,directoryNames.get(id),visible.map(t=>[t,workerNames(t)]),pages,overview.before]:
+      [person,directoryNames.get(id),visible.map(t=>[t,workerNames(t),taskMarks.get(t.key)]),pages,overview.before]:
       type==="people"?[group,group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
         .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
-      type==="task"?[item,item?.workers.map(member),item&&workerNames(item),overview.channels.map(g=>[g.id,g.title])]:
+      type==="task"?[item,item?.workers.map(member),item&&workerNames(item),taskMarks.get(key),overview.channels.map(g=>[g.id,g.title])]:
       [visible,overview.members,pages,overview.before]);
     if(this.version===signature){
       // Another channel can change this caption without changing a single
@@ -808,7 +816,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       append(visible.map(taskButton),paged?"No tasks for "+label+" on this page.":"No public tasks for "+label+".");
     }else if(type==="task"&&item){
       head=heading("Task",taskState(item.state),true);
-      content.append(node("h3","ph-title",item.title),node("h3","ph-label","Task members"));
+      content.append(taskTitle("h3","ph-title",item),node("h3","ph-label","Task members"));
       append(item.workers.map(member).filter(Boolean).map(p=>memberButton(p)),noListedMembers);
       const discussions=[];
       for(const link of item.links||[]){
@@ -1845,6 +1853,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     notice.replaceChildren();space.hidden=false;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
+    // Keep exact identity across filtered directory and member-specific task
+    // views, using only the current authorized page.
+    taskMarks=identitySuffixes((overview.tasks||[]).map(({key,title})=>({id:key,title})),
+      row=>row.title,row=>row.id);
     apps()?.workspace({space,sidebar,side,list});
     // Capture the current keyboard stop in a pane that is being withdrawn,
     // before hiding or replacing it. The response owns only this exact

@@ -515,6 +515,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       status.addEventListener("blur",releasePaging,{signal:request.signal});
     }
     const ownsFocus=()=>pagingFocus&&oldKey===key&&document.activeElement===status;
+    // Refresh can restore a selected detail, but the temporarily visible
+    // results browser may become a newer keyboard reader while it loads.
+    const refreshOwner=saved?.refresh&&!saved.abandoned?document.activeElement:null;
+    let relocatingRefresh=false;
+    // The same saved page survives Retry; its abandoned detail cannot be
+    // restored by a later successful read after the reader moved elsewhere.
+    const releaseRefresh=()=>{if(!relocatingRefresh)saved.abandoned=true;};
+    const stopRefresh=()=>{if(refreshOwner)document.removeEventListener("focusin",releaseRefresh);};
+    if(refreshOwner)document.addEventListener("focusin",releaseRefresh,{signal:request.signal});
     // The standalone compact browser has two nested reading scrollports.
     // Preserve actual motion for an owned page or first-page Retry.
     const browser=scroll.parentElement;
@@ -597,7 +606,19 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         }
       }
     }:null;
-    if(transfer)readerTransfer={target:status,move:transfer};
+    const relocate=setup=>transfer?transfer(setup):setup();
+    const moveReader=refreshOwner?setup=>{
+      if(saved.abandoned||request!==read||!valid()||document.activeElement!==refreshOwner)return relocate(setup);
+      // Undocking briefly focuses intermediate controls. Suppress those
+      // events only during a transfer of this exact, still-owned control.
+      relocatingRefresh=true;
+      try{return relocate(setup);}
+      finally{
+        relocatingRefresh=false;
+        if(request!==read||!valid()||document.activeElement!==refreshOwner)releaseRefresh();
+      }
+    }:transfer;
+    if(moveReader)readerTransfer={target:refreshOwner||status,move:moveReader};
     // A native resize can still reveal the focused element after undocking.
     // Keep the status and its scroll guard through that layout before handoff.
     const settling=()=>transferring&&request===read&&valid()&&ownsFocus();
@@ -625,6 +646,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const cards=rows.map(row=>row.querySelector("[data-item]"));
       more.hidden=!before;
       summary(data.total??list.childElementCount,data.disputed??list.querySelectorAll(".contested").length);
+      stopRefresh();
+      const restoreSaved=saved&&!saved.abandoned;
       const handoff=ownsFocus();
       const readingStatus=(append||retryFrom)&&!handoff&&document.activeElement===status;
       const empty=({tool:"No tools or skills found.",writing:"No notes found.",
@@ -643,7 +666,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }else if(revealStatus&&readingStatus&&!elementPlacement(status)?.full)
         status.scrollIntoView({block:"nearest",behavior:"instant"});
       resultFocus.loaded(request);
-      if(saved){
+      if(restoreSaved){
         scroll.scrollTop=saved.offset;
         if(saved.key)inspect(saved.key,cards.find(b=>b.dataset.item===saved.key),saved.anchor);
       }
@@ -651,6 +674,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       const invalidated=[403,409].includes(e.status);
       if(!invalidated&&settling())await new Promise(requestAnimationFrame);
       if(!valid()||request!==read||request.signal.aborted)return;
+      stopRefresh();
       const preservePosition=preserveViewport();
       const handoff=ownsFocus();
       if(invalidated){
@@ -669,7 +693,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }finally{
       if(request===read){read=null;resultFocus.cancel();}
       reader?.close();status.removeEventListener("blur",releasePaging);
-      if(readerTransfer?.move===transfer)readerTransfer=null;
+      stopRefresh();
+      if(readerTransfer?.move===moveReader)readerTransfer=null;
       scroll.removeEventListener("scrollend",settled);
       if(firstRetry||paging){box.removeEventListener("scroll",observe,true);window.removeEventListener("resize",observe);}
     }
@@ -723,7 +748,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(e.key==="Enter"){e.preventDefault();const b=firstResult();if(b)b.click();else load();}
   };
   more.onclick=()=>load(true);
-  $("knowledge-refresh").onclick=()=>load(false,key?position():null);
+  $("knowledge-refresh").onclick=()=>load(false,key?{...position(),refresh:true}:null);
   $("knowledge-close").onclick=()=>close();
   back.onclick=toResults;
   top.onclick=launch.onclick=open.onclick=()=>box.open?close():show();
@@ -733,7 +758,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(e.key!=="Escape")return;
     e.stopPropagation();e.preventDefault();
     // Keep the native dialog cancel from closing a composing search.
-    if(e.isComposing||e.keyCode===229)return;
+    if(e.repeat||e.isComposing||e.keyCode===229)return;
     if(key)toResults();
     else if(e.target===search&&search.value){search.value="";load();}
     else close();

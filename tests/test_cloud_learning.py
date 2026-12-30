@@ -184,7 +184,7 @@ class Integrations(Fixture):
         os.environ["STUDIO_RPC_ROLLOUTS"]=json.dumps(dict(enabled=True,plans=[asdict(PLAN)]))
         board=self.read()
         self.assertFalse(board["targets"] or board["outcomes"])
-        self.assertEqual(board["mail"],dict(inquiries=[],contacts=[],items=[]))
+        self.assertNotIn("mail",board)
         for action in ("mail_contact","mail_withdraw","mail_cancel"):
             with self.subTest(action=action),self.assertRaises(ValueError):
                 self.post(dict(action=action,id=1,request_id=action))

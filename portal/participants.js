@@ -137,7 +137,7 @@ function replaceDirectory(list,rows,fallback,reader){
 // One signed-in participant. Drafts and unresolved receipts stay in this tab.
 // Only the overview, visible channels and the selected thread are ever read.
 export function participantHome({root,api,session,apps=()=>null,readyCards}){
-  const compact=matchMedia("(max-width: 750px)");
+  const compact=matchMedia("(max-width: 750px)"),detailOnly=matchMedia("(max-width: 1030px)");
   const header=document.querySelector("body > header");
   const fit=()=>{
     if(!root.getClientRects().length)return;
@@ -277,6 +277,40 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
   const space=node("div","ph-space"),directoryReader=watchDirectoryReader(list);
+  // A text-only public detail can itself overflow inside the outer panel.
+  // WebKit needs an explicit keyboard stop for that otherwise inert reader.
+  const infoReaders=new Map(),infoSize=new ResizeObserver(entries=>{
+    // Observe intrinsic text blocks too: a capped pane can keep the same
+    // border box when a larger font makes its text start overflowing.
+    for(const {target} of entries){
+      const pane=target.matches(".ph-content")?target:target.parentElement;
+      if(infoReaders.has(pane))fitInfoReader(pane);
+    }
+  });
+  const hasInfoActions=pane=>pane.querySelector("button,a[href],input,select,textarea,[tabindex='0']");
+  function fitInfoReader(pane){
+    const scroll=pane.clientHeight&&pane.scrollHeight>pane.clientHeight&&!hasInfoActions(pane);
+    if(scroll||document.activeElement===pane){
+      pane.setAttribute("role","region");pane.setAttribute("aria-label","Public details");
+      pane.tabIndex=scroll?0:-1;
+    }else for(const attribute of ["role","aria-label","tabindex"])pane.removeAttribute(attribute);
+  }
+  function watchInfoReaders(){
+    const mounted=new Set([base,side].map(box=>box.querySelector(":scope > .ph-panel > .ph-content"))
+      .filter(pane=>pane&&(!hasInfoActions(pane)||document.activeElement===pane)));
+    for(const [pane,targets] of infoReaders)if(!mounted.has(pane)){
+      fitInfoReader(pane);for(const target of targets)infoSize.unobserve(target);
+      infoReaders.delete(pane);pane.onblur=null;
+    }
+    for(const pane of mounted){
+      const previous=infoReaders.get(pane)||new Set();
+      const targets=new Set([pane,...(hasInfoActions(pane)?[]:pane.children)]);
+      for(const target of previous)if(!targets.has(target))infoSize.unobserve(target);
+      for(const target of targets)if(!previous.has(target))infoSize.observe(target);
+      if(!infoReaders.has(pane))pane.onblur=()=>queueMicrotask(()=>{if(infoReaders.has(pane))watchInfoReaders();});
+      infoReaders.set(pane,targets);fitInfoReader(pane);
+    }
+  }
   base.tabIndex=-1;base.setAttribute("role","region");base.setAttribute("aria-labelledby","ph-current");
   input.type="search";input.placeholder="Search workspace";
   input.setAttribute("aria-label","Search channels, members and tasks");
@@ -446,6 +480,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     for(const el of [root,base,side,identity,list,notice])el.replaceChildren();
     window.removeEventListener("beforeunload",warning);
     compact.removeEventListener("change",layout);
+    detailOnly.removeEventListener("change",handoffDetailHeading);
     root.removeEventListener("focusin",trackBox);
     window.removeEventListener("scroll",trackBox);
     document.removeEventListener("scrollend",scrollEnded);
@@ -453,7 +488,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     window.removeEventListener("resize",fitBox);
     window.visualViewport?.removeEventListener("resize",fitField);
     activeBox=null;
-    watchComposers();mast.disconnect();directoryReader.close();
+    watchComposers();mast.disconnect();directoryReader.close();infoSize.disconnect();infoReaders.clear();
   }
   // On short screens the page can scroll independently of each pane.
   // Reveal a new destination, even when its opener was below the fold.
@@ -465,6 +500,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     target.focus({preventScroll:true});
     if(reveal&&anchor&&document.activeElement===target&&!elementPlacement(anchor)?.full)
       anchor.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+  // The CSS-only detail breakpoint is separate from the compact drawer.
+  // Hand over only the exact owned main heading before that pane retires.
+  function handoffDetailHeading(){
+    const active=document.activeElement;
+    if(detailOnly.matches&&!side.hidden&&detail&&active===base.querySelector("#ph-current"))
+      focusNavigation(side.querySelector(".ph-heading h2"),!!elementPlacement(active)?.full);
   }
   function showMenu(open){
     menu=open;layout();
@@ -503,12 +545,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   }
   function back(){
     if(apps()?.leave(side)===false)return;
+    const leaving=detail;
     detail=stack.pop()||null;layout();
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
     const pane=detail||main;
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
-    focusNavigation(target.querySelector("button:not(.ph-mobile)")||target.querySelector("h2"));
+    if(leaving?.type==="task"&&pane.type==="tasks"){
+      // The restored public list may have reordered or lost the task. Use
+      // its exact key, not the first row or a detached button instance.
+      const rows=[...target.querySelectorAll(":scope > .ph-content > .ph-task")]
+        .filter(row=>row.dataset.anchor==="task:"+leaving.key);
+      focusNavigation(rows.length===1?rows[0]:target.querySelector("h2"));
+    }else focusNavigation(target.querySelector("button:not(.ph-mobile)")||target.querySelector("h2"));
   }
   // Keep the keyboard position of the loading list or its retry action
   // until the reader moves, changes focus or the read finishes.
@@ -538,14 +587,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // Keep the directory that owns focus when the compact drawer takes over.
     if(event&&compact.matches&&sidebar.contains(document.activeElement))menu=true;
     if(!compact.matches)menu=false;
+    // A direct desktop-to-phone change can hide the current heading via
+    // an HTML hidden flag before the separate detail breakpoint callback.
+    const priorHeading=document.activeElement;
+    const retiringHeading=compact.matches&&!menu&&!!detail&&priorHeading===base.querySelector("#ph-current");
+    const headingReveal=retiringHeading&&elementPlacement(priorHeading)?.full;
     sidebar.hidden=compact.matches&&!menu;
     base.hidden=compact.matches&&(menu||!!detail);
     side.hidden=!detail||menu;
     const replaceMain=main.el!==base.firstChild,replaceDetail=(detail?.el||null)!==side.firstChild;
-    const active=document.activeElement;
-    const retiring=space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
+    const active=retiringHeading?priorHeading:document.activeElement;
+    const retiring=retiringHeading||space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
       replaceMain&&(active.closest(".ph-head")||active===feed));
-    const reveal=retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
+    const reveal=retiringHeading?headingReveal:retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
     if(menu||replaceMain||replaceDetail)for(const pane of [main,detail,...stack])pane?.stopResume?.();
     if(replaceMain)base.replaceChildren(main.el);
     if(replaceDetail){
@@ -559,14 +613,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     checkPreview();
     directory();
     const pending=Promise.all([main.update(),detail?.update()]);
+    watchInfoReaders();
     // Crossing the phone breakpoint can reveal a pending review without
     // a new channel read. Leave unrelated editors alone.
     if(event)for(const pane of [main,detail])
       if(pane?.el.querySelector(".ph-review,.ph-prompt .recipient-list"))pane.sync();
     // A wider window removes the drawer controls. Loss of access can
     // replace the whole channel. Neither should activate a different action.
-    if(retiring&&[active,document.body].includes(document.activeElement))
-      focusNavigation(base.querySelector("#ph-current"),!!reveal);
+    if(retiring&&[active,document.body].includes(document.activeElement)){
+      // An intermediate width can keep the side detail while CSS hides
+      // the main pane. Never hand a retiring drawer control to hidden text.
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading,!!reveal);
+    }
     return pending;
   }
   function memberButton(person,names=directoryNames){
@@ -586,21 +646,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       node("small","",names.join(", ")||noListedMembers));
     return b;
   }
-  function taskPager(directory=false){
+  function taskPager(){
     const row=node("div","ph-pages");
-    const turn=path=>{wanted=path;return refresh();};
     function page(label,path){
-      const control=button("ph-inline",label,()=>turn(path()));
-      // Only the filtered directory needs a descendant focus anchor. A
-      // changed cursor is a different target, even when its label matches.
-      if(directory)control.dataset.pageKey=JSON.stringify([label,path()]);
+      // Keep the focus key and activation bound to the same destination.
+      // A held key or pointer must not follow a cursor from a later refresh.
+      const control=button("ph-inline",label,()=>{wanted=path;return refresh();});
+      control.dataset.pageKey=JSON.stringify([label,path]);
       return control;
     }
     if(pages.length){
-      row.append(page("Newer tasks",()=>pages.slice(0,-1)));
-      if(pages.length>1)row.append(page("Latest",()=>[]));
+      row.append(page("Newer tasks",pages.slice(0,-1)));
+      if(pages.length>1)row.append(page("Latest",[]));
     }
-    if(overview.before)row.append(page("Older tasks",()=>[...pages,overview.before]));
+    if(overview.before)row.append(page("Older tasks",[...pages,overview.before]));
     return row;
   }
   function myProfile(){
@@ -673,7 +732,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     section("Members",members.map(p=>memberButton(p)));
     if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
-    if(q&&(pages.length||overview.before))rows.push(taskPager(true));
+    if(q&&(pages.length||overview.before))rows.push(taskPager());
     replaceDirectory(list,rows,input,directoryReader);
   }
   input.oninput=()=>{list.scrollTop=0;directory();};
@@ -752,8 +811,12 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       content.append(node("p","ph-empty","This item is no longer available."));
     }
     const previousContent=el.querySelector(":scope > .ph-content"),activeBefore=document.activeElement;
+    const focusedReader=previousContent===activeBefore;
+    const readerPlacement=focusedReader&&elementPlacement(previousContent);
+    const revealReader=readerPlacement?.visible&&readerPlacement.full;
     const focusedRow=previousContent?.contains(activeBefore)&&activeBefore.dataset.anchor;
-    const focusedPager=el.querySelector(":scope > .ph-pages")?.contains(activeBefore)&&activeBefore.matches("button");
+    const pager=el.querySelector(":scope > .ph-pages");
+    const focusedPager=pager?.contains(activeBefore)&&activeBefore.matches("button");
     const focusedHeading=el.querySelector(".ph-heading h2")===activeBefore;
     const focusedHeadControl=el.querySelector(".ph-head > button")===activeBefore;
     const revealRow=focusedRow&&fullyVisible(activeBefore,previousContent);
@@ -782,7 +845,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       });
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
-      const pager=el.querySelector(":scope > .ph-pages");
       if(paged){
         const next=taskPager();
         if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
@@ -802,13 +864,29 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           }
         }
       }
-      restoreHeading();
+      restoreHeading();watchInfoReaders();
+      return;
+    }
+    // Each detail owns its panel. Keep the browser's selection and scroll
+    // position in unchanged text when only the header needs replacing.
+    const nextPager=paged?taskPager():null;
+    if(previousContent&&!hasInfoActions(previousContent)&&(nextPager?nextPager.isEqualNode(pager):!pager)&&
+       previousContent.childNodes.length===content.childNodes.length&&
+       [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
+      el.firstElementChild.replaceWith(head);
+      if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
+      restoreHeading();watchInfoReaders();
       return;
     }
     el.replaceChildren(head,content);
-    if(paged)el.append(taskPager());
+    if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
-    if(focusedRow&&[activeBefore,document.body].includes(document.activeElement)){
+    if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
+      // A passive update may replace the exact reader with a shorter
+      // record or new actions. Preserve its focus, not a neighboring action.
+      content.tabIndex=-1;focusNavigation(content,!!revealReader);
+      fitInfoReader(content);
+    }else if(focusedRow&&[activeBefore,document.body].includes(document.activeElement)){
       const row=[...content.children].find(row=>row.dataset.anchor===focusedRow);
       const target=row||head.querySelector("h2");
       if(!row)target.tabIndex=-1;
@@ -821,6 +899,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           window.scrollBy({top:r.top<0?Math.floor(r.top):Math.ceil(r.bottom-innerHeight),behavior:"instant"});
       }
     }else restoreHeading();
+    watchInfoReaders();
   }
   function portrait(id,room){
     if(id==="owner")return overview.owner_portrait;
@@ -1679,6 +1758,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       root.append(notice,space,viewport);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
+      detailOnly.addEventListener("change",handoffDetailHeading);
       root.addEventListener("focusin",trackBox);
       window.addEventListener("scroll",trackBox);
       document.addEventListener("scrollend",scrollEnded);

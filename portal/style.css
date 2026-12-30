@@ -91,6 +91,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  /* System colors erase the ordinary selected fill. Keep a distinct
     non-color selection marker separate from the keyboard focus outline. */
  #nav button[aria-current="page"],
+ .segments button[aria-pressed=true],
  .roster-mode button[aria-pressed=true],
  .task-filter button[aria-pressed=true],
  #chat-filter button[aria-pressed=true],
@@ -265,7 +266,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #agent-host #managed-card,#host-scope{margin:20px 0 0;padding-top:20px;border-top:1px solid var(--hair)}
 #host-scope[open]{padding-bottom:1px}
 #agent-host .row,#collaboration .row{flex-wrap:wrap}
-#shared-overview{white-space:pre-wrap;max-height:14rem;overflow:auto}
+#shared-overview{white-space:pre-wrap;max-height:min(14rem,100dvh - 12px);overflow:auto;scroll-margin-block:6px}
 #shared-overview>span{display:block}
 #work-team-actions{flex-wrap:wrap}
 #service-health>.row{flex-wrap:wrap}
@@ -1118,7 +1119,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #group-form .segments{margin:0}
 #group-form>.row:has(>#group-save){flex-wrap:wrap}
 #group-save{flex:none;max-width:100%}
-@media(any-pointer:coarse){#group-close{width:44px;height:44px}}
+@media(any-pointer:coarse){
+ #group-close{width:44px;height:44px}
+ #group-modes>button{min-width:44px;min-height:44px}
+}
 #group-people{overflow:auto;overscroll-behavior:contain;min-height:84px;flex:1 1 45dvh;container:group-members / inline-size}
 .contact,.contact label{display:flex;align-items:center;gap:9px;margin:0;cursor:pointer}
 .contact{border-bottom:1px solid var(--hair);padding:10px 4px}
@@ -1706,6 +1710,18 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-shortcuts button:hover,#chat-rail .rail-link:hover,#chat-rail #rail-pages button:hover,
 #rail-retry:hover,#rail-contacts:hover,#rail-expand:hover{background:#ffffff0f;color:#edf6f1}
 #chat-rail .rail-link[aria-current],#rail-shortcuts button.current{background:#1c3029;color:#82ebbe}
+@media(forced-colors:active){
+ /* System colors can erase the selected fill. Keep a logical inset
+    marker separate from the native keyboard focus outline. */
+ #chat-rail .rail-link[aria-current=true],#rail-shortcuts button.current{position:relative}
+ #chat-rail .rail-link[aria-current=true]::before,#rail-shortcuts button.current::before{
+  content:"";position:absolute;inset-block:9px;inset-inline-start:4px;border-inline-start:3px solid ButtonText;pointer-events:none
+ }
+ @media(min-height:501px),(min-width:860px) and (max-width:960px){
+  /* Compact and taller shortcut layouts have at most 4px of padding. */
+  #rail-shortcuts button.current::before{inset-inline-start:0}
+ }
+}
 .rail-link:has(.count) .rail-name{font-weight:650}
 .rail-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rail-contact-name{display:grid;flex:1;min-width:0;gap:2px;padding:4px 0}

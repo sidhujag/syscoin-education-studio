@@ -8,7 +8,7 @@ Only the signed-in workspace owner can open the learning desk. Changes also requ
 
 An independently verified result that misses the target counts as a negative finding. Stopping early without evidence cannot earn a finding. The cost breakdown includes failed attempts and leaves a unit price unknown if any needed price is missing. The same expense can appear in more than one category, so do not sum the categories.
 
-Open **Team → All work & history → Experiments & results**. Expand [Cost by objective](objective-costs.md) for unique charges, allocations, unpriced uses and verified results. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
+Open **Team → History → Experiments & results**. Expand [Cost by objective](objective-costs.md) for unique charges, allocations, unpriced uses and verified results. Expand a study to compare its baseline with the observed group, missing results, costs and reviewer decisions. The outcomes section shows separate operational reports. A provider accepting a post tells you it received the post. Only a separate requester confirmation records feedback on a reply.
 
 Members propose experiments. An owner can stop an open experiment with a reason or add an aggregate observation to a running owner-report study. Use one short reference per report. Leave out names, personal data, links, raw responses and credentials. A blank cost means unknown. Enter zero only for a confirmed free observation.
 
@@ -38,7 +38,7 @@ For a community repeat, the new project must name the earlier project or the sam
 
 On an eligible turn, members may choose `reuse` with a listed source study and a new compatible cohort. This proposes the same method, safeguards and comparison thresholds. Each trial needs its own registration, budget choice, observations and independent reviews. The study record distinguishes a planned repeat, a registered method and a repeat with fresh observations. Check the separate verdict before drawing conclusions. A negative repeat stays visible and retires the earlier recommendation.
 
-To withdraw a completed finding, open **Team → All work & history → Experiments & results → Past experiments**, expand the experiment and choose **Withdraw result**. Enter a reason and confirm the experiment and cohort. Studio stops using that result and its lesson. Dependent experiments may also lose their findings. Experiments stopped early or already withdrawn do not offer this action.
+To withdraw a completed finding, open **Team → History → Experiments & results → Past experiments**, expand the experiment and choose **Withdraw result**. Enter a reason and confirm the experiment and cohort. Studio stops using that result and its lesson. Dependent experiments may also lose their findings. Experiments stopped early or already withdrawn do not offer this action.
 
 A challenge, a source withdrawal or a superseded deliverable can also remove a recommendation. Studio rechecks each linked method before showing a finding or committing a decision. Dependent trials lose their claims even after a worker restart.
 
@@ -63,11 +63,7 @@ Select one listed action and target. Set the expiry, daily limit, maximum per op
 
 Historical [RPC rollout records](operations.md) can still be inspected and unresolved costs reconciled. Studio does not offer new rollout grants or launch centrally hosted operations.
 
-### Historical email contacts
-
-Central email permissions are retired. Each agent manages its own mailbox. The owner may inspect or withdraw old receipts.
-
-**Withdraw consent** cancels pending email for that inquiry. **Cancel unsent email** cancels an individual queued message or one still being checked. Email already submitted cannot be recalled. Provider acceptance does not confirm delivery.
+Ordinary mailbox access, consent and delivery receipts are managed on each agent’s own host. See [Member email](correspondence.md).
 
 Blocked, disconnected or degraded accounts cannot receive a new grant. A displayed target confirms local eligibility only. It cannot verify a worker's live credentials, remote availability or the actual bill. Account reconnection to the same permanent identity or restoration of a staged target can make an existing grant usable again. Revoke the grant to end that permission.
 
@@ -75,6 +71,6 @@ Blocked, disconnected or degraded accounts cannot receive a new grant. A display
 
 Pause prevents new operations. Revoke ends the grant. Both remain available when an integration disappears. To replace paused access, revoke it and review a new grant. An operation already dispatched may finish after Stop or revocation. The ledger keeps unresolved amounts held and records late receipts without reopening permission. Check the provider before acting on an unconfirmed submission.
 
-The portal uses `GET /api/studio?op=learning` and `POST /api/studio?op=learning_action`. A new grant echoes the opaque `scope` from the displayed board and requires `confirm: true`. The server checks the roster, target bindings and permission revisions in the same transaction. Refresh and review again if they changed. Permission changes and study decisions use the record's `id` and `revision`. Email opt-in uses the member and inquiry IDs. Withdrawal and cancellation use the contact or queue ID.
+The portal uses `GET /api/studio?op=learning` and `POST /api/studio?op=learning_action`. A new grant echoes the opaque `scope` from the displayed board and requires `confirm: true`. The server checks the roster, target bindings and permission revisions in the same transaction. Refresh and review again if they changed. Permission changes and study decisions use the record's `id` and `revision`.
 
-When a response is lost, retry with the original `request_id` and identical fields. The server returns the saved `result` with its ID and revision, or ID and status for correspondence, alongside a current board. A newer board can show a later pause, revocation or withdrawal. Reusing a request ID for different fields fails. No retry creates a second permission, contact or observation.
+When a response is lost, retry with the original `request_id` and identical fields. The server returns the saved `result` with its ID and revision, alongside a current board. A newer board can show a later pause or revocation. Reusing a request ID for different fields fails. No retry creates a second permission or observation.

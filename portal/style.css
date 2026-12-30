@@ -466,7 +466,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
 .count{padding:2px 6px;border-radius:1rem;background:var(--mint);color:#10251c;margin-left:5px;font-size:12px;font-weight:700}
-#chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
+#chat-inbox{width:min(470px,95vw);max-width:calc(100vw - 24px);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}

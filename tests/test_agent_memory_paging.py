@@ -10,6 +10,7 @@ from studio import agent_inference, agent_iterative, agent_memory, agent_local, 
 from studio.agent import Agent
 from tests.agent_fixture import operator_directory
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests import test_agent_personal_reflections as reflections
 from tests.test_agent_personal_reflections import lesson
 
@@ -474,7 +475,7 @@ class IterativePageRecoveryCases:
         self.a.memory(enabled=True)
         with self.a.store(write=True) as db:
             agent_inference.grant(db,self.a.actor,route=self.route,payer="own",calls=12,private=True)
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
 
     def choice(self,action,body,reflection=None):
         return json.dumps(dict(action=action,text=body,next="keep",reflection=reflection or lesson("",""))),(30,8)

@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
@@ -23,6 +23,7 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
 let sessionTimer;
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
+let rosterLabelProjection;
 const branchChoices=new Map();
 const operatingRoster=()=>session?.team_board===true&&hasRail();
 const directReports=id=>reportsByManager.get(id)||[];
@@ -732,7 +733,7 @@ function clean(){
   notice();
   returnMemberFocus=null;
   board.clear();onlyWorking=false;
-  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
+  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterLabelProjection=undefined;rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -1191,6 +1192,22 @@ function departmentControls(){
     host.replaceChildren(...controls);
   if(menu&&(host.value!==filter||host.dataset.group!==filter))host.dataset.group=host.value=filter;
 }
+// A native Tab may stop on a sliver of a filter in the compact strip.
+// Reveal only fresh keyboard navigation, not a passive focus restoration.
+document.addEventListener("keydown",event=>{
+  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+  const filters=$("filters");
+  if(filters.scrollWidth<=filters.clientWidth)return;
+  const reveal=({target})=>{
+    if(event.defaultPrevented||target.parentElement!==filters||!target.matches("button:focus-visible"))return;
+    const bounds=filters.getBoundingClientRect(),r=target.getBoundingClientRect();
+    if(!r.width||r.width>bounds.width)return;
+    const delta=r.left<bounds.left?Math.floor(r.left-bounds.left):r.right>bounds.right?Math.ceil(r.right-bounds.right):0;
+    if(delta)filters.scrollBy({left:delta,behavior:"instant"});
+  };
+  filters.addEventListener("focusin",reveal,{once:true});
+  setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
+});
 narrowRoster.addEventListener("change",()=>{
   if(!teamEnabled||!state)return;
   const anchor=teamDirectoryFocus();
@@ -2469,7 +2486,8 @@ function adoptRoster(next){
   state=next.founder_pending?{...next,members:[]}:next;
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
-  rosterLabels=memberDisambiguators(roster.values());
+  rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
+  rosterLabels=rosterLabelProjection.labels;
   // A conversation read may have rendered before this authoritative roster.
   // Reconcile only the already opened and confirmed exact pair, never an
   // unselected, closed or still-loading historical source.

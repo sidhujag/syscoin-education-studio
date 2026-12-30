@@ -32,6 +32,10 @@
   width:44px;height:44px;flex:none;padding:0;color:var(--ap-note);
 }
 :is(#participant-home,.ap-panel) .ap-icon:is([aria-pressed=true],[data-panel-control=unpin]){color:var(--ap-accent);background:#20392e}
+@media(forced-colors:active){
+  /* The same pin command glyph needs a shape cue when system colors erase its fill. */
+  :is(#participant-home,.ap-panel) .ap-pin[data-panel-control=unpin] svg{fill:currentColor}
+}
 :is(#participant-home,.ap-panel,.ap-card) .ap-btn.ap-primary{
   background:var(--ap-accent);color:#102d20;font-weight:650;border-color:transparent;
 }
@@ -189,10 +193,15 @@
   display:flex;gap:12px;min-height:72px;width:100%;padding:13px 5px;text-align:left;color:inherit;
   border-radius:0;border:0;border-bottom:1px solid var(--ap-line);
 }
-.ap-person-result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-bottom:1px solid var(--ap-line)}
+.ap-person-result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;container:find-person/inline-size;border-bottom:1px solid var(--ap-line)}
 :is(#participant-home,.ap-panel) .ap-person-result>.ap-row{border-bottom:0}
 .ap-person-result>.ap-link{min-height:44px;margin-left:4px;white-space:nowrap}
 .ap-person-result>.ap-hint{grid-column:1/-1;padding-bottom:5px}
+/* Preserve readable identities when the adjacent Message label would crowd them. */
+@container find-person (max-width:17em){
+  .ap-person-result>:is(.ap-row,.ap-link){grid-column:1/-1}
+  .ap-person-result>.ap-link{justify-self:end}
+}
 .ap-row .ap-copy strong,.ap-row .ap-copy small,.ap-card .ap-summary{
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;
 }
@@ -287,7 +296,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-range>span{max-width:max(34cqi,min(50cqi,10ch),min(60cqi,7ch))}
 .ap-range:has(:only-child){justify-content:center}
 :is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{
-  flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;
+  flex:1;min-width:0;align-self:center;height:clamp(72px,20cqh,110px);color:var(--ap-accent);stroke:none;overflow:visible;
 }
 @media(forced-colors:active){
   :is(#participant-home,.ap-panel,.ap-card) .ap-plot svg{color:CanvasText}

@@ -182,6 +182,12 @@ def _work_reflection_links(db,key,expected):
     # The audit answer can survive its withdrawn memory source. Verify the
     # same typed history record, then its original checkpoint context pins,
     # without requiring that the already-withdrawn source still reopen.
+    if agent_recall._work_observation_key(key):
+        links={}
+        for ident,source,at,_,parts,meta in agent_recall._work_observations(db,only={key},_receipt_links=links):
+            if ident in links and agent_recall._record_stamp(agent_recall._record(ident,source,at,parts,meta))==expected:
+                return links[ident]
+        return {}
     row=db.execute("""SELECT g.step,g.objective,g.brief,g.result,c.recorded,c.phase FROM goals g
         JOIN originated o ON o.goal=g.id JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
@@ -226,7 +232,7 @@ def _reflection_dependencies(db,row,memo,*,lineage=None):
             parents.append(key.removeprefix("reflection:"))
         elif key.partition(":")[0] in attention.SOURCES:
             parents.append(key)
-        elif ":" not in key:
+        elif ":" not in key or agent_recall._work_observation_key(key):
             if (key,stamp) not in memo:
                 memo[key,stamp]=_work_reflection_links(db,key,stamp)
             links=memo[key,stamp]
@@ -1729,14 +1735,19 @@ def _work_sources(row, raw):
         return source
 
 
+def work_context_links(db, row):
+    """Recover the exact stored checkpoint inputs, even after their withdrawal."""
+    if row["memory_context"] and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
+        saved = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=? AND request=?",
+                           (row["id"], row["step"], row["request_id"])).fetchone()
+        if saved:
+            return _work_sources(row,saved[0])
+
+
 def work_context_current(db, row, memo=None):
     """Reopen only the original paid turn's private inputs, never the current window."""
-    if not row["memory_context"] or not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone():
-        return False
-    saved = db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=? AND request=?",
-                       (row["id"], row["step"], row["request_id"])).fetchone()
-    if not saved or not (source := _work_sources(row, saved[0])):
+    if not (source := work_context_links(db,row)):
         return False
     if source["notes"] and not source["notes"].keys() <= set(json.loads(settings(db)["core"])):
         return False

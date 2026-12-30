@@ -271,6 +271,146 @@ class IterativeMemory(TestCase):
             self.assertIsNone(agent_recall.exact_record(db,key))
         self.assertEqual(self.provider.call_count,8)
 
+    def test_returned_response_forgetting_retires_current_memory_not_named_replay(self):
+        from studio import agent_context
+        for iterative,action in ((True,"clarify"),(True,"decline"),(False,"clarify"),
+                                 (False,"decline"),(False,"propose")):
+            with self.subTest(iterative=iterative,action=action):
+                topic=f"Rare Juniper {action} {'loop' if iterative else 'direct'}"
+                marker=f"{topic} fictional calibration tag 478201."
+                seed=self.a.goal(topic,loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+                self.provider.side_effect=None
+                self.provider.return_value=self.choice("answer","Earlier unrelated answer.",memories.lesson(topic,marker))
+                self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+                parent,=[r for r in self.a.reflections() if r["insight"]==marker]
+                goal=self.a.goal(topic,**(dict(loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0)) if iterative else {}))
+                def respond(route,prompt,**kw):
+                    self.assertIn(marker,prompt)  # The actual authored response repeats a remembered lesson.
+                    return self.choice(action,marker)
+                self.provider.side_effect=respond
+                response=self.a.run(goal=goal,**({} if iterative else dict(route=loops.A,decide=True)),steps=1)
+                self.assertEqual((response["state"],response.get("text",response.get("reason"))),("help",marker))
+                cold=Agent(self.f.path)
+                key=f"work:{goal}:0"
+                selector=dict(query="",cursor="",open=[key])
+                with cold.store() as db:
+                    self.assertTrue(agent_recall.work_pin(db,key,cold,authored=True))
+                    self.assertIn(key,[r["id"] for r,_ in agent_recall.recent_work(db,cold,authored=True)])
+                    page,stamp=agent_recall.capture_page(db,cold,selector)
+                    self.assertEqual(agent_recall.restore_page(db,cold,selector,stamp),page)
+                    if iterative:
+                        self.assertIsNotNone(agent_memory.iteration_context(db,goal,1))
+                self.assertEqual(cold.forget_reflection(parent["id"]),1)
+                with cold.store() as db:
+                    if iterative:
+                        self.assertIsNone(agent_memory.iteration_context(db,goal,1))
+                    self.assertIsNone(agent_recall.work_pin(db,key,cold,authored=True))
+                    self.assertNotIn(key,[r["id"] for r,_ in agent_recall.recent_work(db,cold,authored=True)])
+                    self.assertIsNone(agent_recall.exact_record(db,key,cold))
+                    with self.assertRaisesRegex(ValueError,"selected local memory changed"):
+                        agent_recall.restore_page(db,cold,selector,stamp)
+                    rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+                    self.assertNotIn(key,[r["id"] for r in rows])
+                self.assertNotIn(marker,str(cold.history(topic)))
+                calls=self.provider.call_count
+                replay=cold.run(goal=goal,steps=1)
+                self.assertEqual(replay.get("text",replay.get("reason")),marker)
+                self.assertEqual(self.provider.call_count,calls)
+
+    def test_learning_from_a_returned_response_preserves_forgotten_ancestor(self):
+        from dataclasses import replace
+        from studio import agent_reflection
+        for iterative,action in ((True,"clarify"),(False,"propose")):
+            with self.subTest(iterative=iterative):
+                topic=f"Rare Juniper source {'loop' if iterative else 'direct'}"
+                marker=f"{topic}: fictional Cedar-487100 retained reflection."
+                seed=self.a.goal(topic,loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+                self.provider.side_effect=None
+                self.provider.return_value=self.choice("answer","Earlier answer.",memories.lesson(topic,marker))
+                self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+                parent,=[r for r in self.a.reflections() if r["insight"]==marker]
+                goal=self.a.goal(topic,**(dict(loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0)) if iterative else {}))
+                self.provider.return_value=self.choice(action,marker)
+                self.assertEqual(self.a.run(goal=goal,**({} if iterative else dict(route=loops.A,decide=True)),steps=1)["state"],"help")
+                key=f"work:{goal}:0"
+                later=self.a.goal("Independent planning task",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+                seen=[]
+                real=agent_memory.personal
+                def only_selected(db,key,now):
+                    frame=real(db,key,now)
+                    return replace(frame,cards=()) if frame else frame
+                def learn(route,prompt,**kw):
+                    seen.append(prompt)
+                    cards=json.loads(prompt)["your_memory"]["reminders"]
+                    if len(seen)==1:
+                        self.assertNotIn(marker,prompt)
+                        return self.choice("reconsider",dict(query="",cursor="",open=[key]))
+                    self.assertEqual([card["source_id"] for card in cards],[key])
+                    self.assertIn(marker,prompt)
+                    return self.choice("answer","Derived answer.",memories.lesson("Independent",f"Derived {topic} lesson.",used=[1]))
+                self.provider.side_effect=learn
+                # Isolate explicit response selection from the bounded recent
+                # window; the real source page, inference and learning remain.
+                with patch.object(agent_memory,"personal",side_effect=only_selected),patch.object(agent_reflection,"_recent",return_value=None):
+                    self.assertEqual(self.a.run(goal=later,steps=1)["state"],"ready")
+                    self.assertEqual(self.a.run(goal=later,steps=1)["state"],"completed")
+                derived,=[r for r in self.a.reflections() if r["insight"]==f"Derived {topic} lesson."]
+                with self.a.store() as db:
+                    row=db.execute("SELECT origins FROM agent_insights WHERE id=?",(derived["id"],)).fetchone()
+                    self.assertIn(key,json.loads(row[0])["local_records"])
+                self.assertEqual(self.a.forget_reflection(parent["id"]),2)
+                self.assertEqual(self.a.reflections(),[])
+                with self.a.store() as db:
+                    self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone())
+                    self.assertIsNone(agent_recall.work_pin(db,key,self.a,authored=True))
+                    self.assertIsNone(agent_recall.iteration_receipt(db,later))
+                self.assertEqual(Agent(self.f.path).run(goal=later)["text"],"Derived answer.")
+
+    def test_forgetting_planning_reminder_preserves_independent_tool_observation(self):
+        from tests.test_agent_tools import module
+        topic="Rare Quartz independent calibration"
+        reminder="Fictional planning reminder for the Quartz workspace."
+        observed="Measured Quartz tag Cedar-385117."
+        independent=self.a.goal("Independent earlier question",loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        self.provider.return_value=self.choice("clarify","Independent question, no Quartz premise.")
+        self.assertEqual(self.a.run(goal=independent)["state"],"help")
+        independent_key=f"work:{independent}:0"
+        with self.a.store() as db:
+            independent_pin=agent_recall.work_pin(db,independent_key,self.a,authored=True)
+            self.assertTrue(independent_pin)
+        seed=self.a.goal(topic,loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+        self.provider.return_value=self.choice("answer","Earlier plan.",memories.lesson(topic,reminder))
+        self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+        parent,=self.a.reflections()
+        tool=self.a.author(dict(name="calibration",purpose="Read the measured Quartz calibration tag.",
+            contract=dict(input="string",output="string"),
+            source=module(f"(i32.const {len(observed)})",before=f'(data (i32.const 32768) "{observed}")'),
+            tests=[dict(input="plate A",output=observed),dict(input="plate B",output=observed)]),objective=topic)
+        self.assertTrue(tool["ok"],tool)
+        goal=self.a.goal(topic,args="Independent measurement input.",
+                         loop=dict(route=loops.A,effort="low",steps=3,budget_micros=0))
+        def choose(route,prompt,**kw):
+            self.assertIn(reminder,prompt)
+            action=next(k for k,v in json.loads(prompt)["methods"].items() if v["name"]=="calibration")
+            return self.choice(action,"Read the actual measurement.")
+        self.provider.side_effect=choose
+        self.assertEqual(self.a.run(goal=goal,steps=2)["state"],"ready")
+        key=f"work:{goal}:1"
+        with self.a.store() as db:
+            prior=agent_recall.exact_record(db,key)
+            pin=agent_recall.work_pin(db,key,self.a,authored=True)
+            self.assertTrue(pin)
+            self.assertIn(observed,prior["text"])
+            self.assertIsNotNone(agent_memory.iteration_context(db,goal,2))
+        self.assertEqual(self.a.forget_reflection(parent["id"]),1)
+        with self.a.store() as db:
+            self.assertIsNone(agent_memory.iteration_context(db,goal,2))
+            self.assertEqual(agent_recall.exact_record(db,key),prior)
+            self.assertEqual(agent_recall.work_pin(db,key,self.a,authored=True),pin)
+            self.assertEqual(agent_recall.work_pin(db,independent_key,self.a,authored=True),independent_pin)
+            self.assertIn(key,[r["id"] for r,_ in agent_recall.recent_work(db,self.a,authored=True)])
+        self.assertIn(observed,str(self.a.history("Cedar-385117")))
+
     def test_settled_tool_observation_enters_same_memory_before_terminal_answer(self):
         from studio import agent_context, agent_tools
         from tests.test_agent_tools import module

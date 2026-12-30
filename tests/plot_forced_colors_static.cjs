@@ -86,3 +86,38 @@ for(const host of Object.keys(containers))for(const width of [320,1180])for(cons
   assert.ok((await p.locator(".ap-series ol").ariaSnapshot()).includes("3 values in order"));
   assert.equal(await p.evaluate(()=>clicks),0);assert.deepEqual(requests,[]);
 });
+
+// The non-scaling endpoint remains a six-pixel dot even beside enlarged
+// extrema. Compare actual ink with the same unclipped reference, capturing
+// pixels past the SVG viewport rather than a screenshot clipped to its box.
+for(const host of Object.keys(containers))for(const width of [280,1180])for(const dir of ["ltr","rtl"])for(const forced of ["none","active"])test("Endpoint marker containment "+[host,width,dir,forced].join(" "),async t=>{
+  const p=await browser.newPage({viewport:{width:Math.max(320,width),height:700},offline:true,serviceWorkers:"block"});t.after(()=>p.close());
+  const requests=[];await p.route("**/*",route=>{requests.push(route.request().url());return route.abort();});
+  await p.emulateMedia({forcedColors:forced,colorScheme:"dark",reducedMotion:"reduce"});
+  await p.setContent(documentFor(host));
+  const measure=()=>p.evaluate(()=>{
+    const svg=document.querySelector(".ap-plot svg"),dot=new DOMPoint(296,50).matrixTransform(svg.getScreenCTM());
+    const box=e=>{const r=e.getBoundingClientRect();return [r.left,r.top,r.right,r.bottom];};
+    const bound=[dot.x-3,dot.y-3,dot.x+3,dot.y+3],contains=(a,b)=>b[0]>=a[0]-.01&&b[1]>=a[1]-.01&&b[2]<=a[2]+.01&&b[3]<=a[3]+.01;
+    const intersects=(a,b)=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1];
+    const chart=box(svg),plot=box(svg.closest(".ap-plot")),result=box(svg.closest(".ap-result")),panel=box(svg.closest(".ap-card,.ap-panel"));
+    return {center:[dot.x,dot.y],chart,plot,result,panel,bound,inside:contains(panel,bound)&&contains([0,0,innerWidth,innerHeight],bound),overlap:intersects(bound,box(svg.previousElementSibling))||intersects(bound,box(svg.closest(".ap-series").querySelector("ol"))),withinPlot:contains([plot[0]-3,plot[1],plot[2]+3,plot[3]],bound)};
+  });
+  await p.evaluate(({width,dir})=>{
+    document.documentElement.dir=dir;
+    const shell=document.querySelector(".ap-panel,#participant-home,.apps-inline");shell.style.width=width+"px";if(shell.matches(".ap-panel"))shell.style.height="650px";
+    if(width===280){const labels=[...document.querySelectorAll(".ap-range span")];labels[0].textContent="1.234567890123e+123";labels[1].textContent="−1.234567890123e+123";const sizes=labels.map(e=>parseFloat(getComputedStyle(e).fontSize));labels.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));}
+  },{width,dir});
+  const before=await measure();assert.ok(before.inside&&!before.overlap&&before.withinPlot,JSON.stringify(before));
+  const [x,y]=before.center,clip={x:Math.floor(x)-6,y:Math.floor(y)-6,width:12,height:12};
+  const shot=()=>p.screenshot({clip,animations:"disabled",scale:"css"});
+  const visible=await shot(),svg=p.locator(".ap-plot svg");
+  await svg.evaluate(e=>e.style.setProperty("overflow","visible","important"));
+  const reference=await shot();assert.deepEqual(await measure(),before,"overflow must not affect chart or neighbouring geometry");
+  restoredRaster(await rasterChange(p,visible,reference));
+  await svg.evaluate(e=>e.style.removeProperty("overflow"));
+  const path=svg.locator("path");await path.evaluate(e=>e.style.display="none");
+  const hidden=await rasterChange(p,visible,await shot());assert.ok(hidden.sameSize&&hidden.changed>3&&hidden.maxRGB>32&&!hidden.alphaChanged,JSON.stringify(hidden));
+  await path.evaluate(e=>e.style.removeProperty("display"));restoredRaster(await rasterChange(p,visible,await shot()));
+  assert.deepEqual(await measure(),before);assert.deepEqual(requests,[]);
+});

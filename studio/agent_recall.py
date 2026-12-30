@@ -287,9 +287,9 @@ def _work_scope(db, goal):
     return (row[0] if row else "")==agent_memory.owner(db)
 
 
-def _work_response(db,current,work,row,value,usage):
+def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=False):
     """An actual authored response, not an internal choice or computed help status."""
-    from . import agent_local,client_expenses
+    from . import agent_local,agent_memory,client_expenses
     if not isinstance(value,dict) or not isinstance(usage,dict):
         return
     goal,step,phase=row["goal"],row["step"],row["phase"]
@@ -310,10 +310,31 @@ def _work_response(db,current,work,row,value,usage):
     if (phase=="iterate" and value!=dict(proposal,text=run["text"])
             or phase=="decision" and (value.get("state")!="help" or value.get("goal")!=goal)):
         return
-    return _WORK_RESPONSE_TYPES[action][0],run["text"]
+    # Named checkpoint replay remains immutable. Reusing its text as a
+    # current memory has the same source-withdrawal boundary as a finished
+    # answer, including earlier decisions in the same iterative goal.
+    links={}
+    if phase=="iterate":
+        lineage=agent_memory.iteration_context(db,goal,step+1,memo=memo,_receipt_links=_receipt_links)
+        if lineage is None:
+            return
+        if _receipt_links:
+            links=lineage
+    elif usage.get("memory_context"):
+        source=dict(id=goal,step=step,request_id=run["request_id"],digest=run["digest"],
+                    usage_ref=run["usage_ref"],memory_context=usage["memory_context"])
+        if _receipt_links:
+            if (links:=agent_memory.work_context_links(db,source)) is None:
+                return
+        elif not agent_memory.work_context_current(db,source,memo):
+            return
+    elif db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() and db.execute(
+            "SELECT 1 FROM agent_iteration_context WHERE goal=? AND step=?",(goal,step)).fetchone():
+        return  # Do not reopen a source-bound decision as source-free.
+    return _WORK_RESPONSE_TYPES[action][0],run["text"],links
 
 
-def _work_observations(db, agent=None, *, only=None, recent=None):
+def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _receipt_links=None):
     """Project recorded work observations/responses, not another history store."""
     from . import agent_memory, agent_public_scope, agent_tools, agent_outcomes
     current=_actor(db)
@@ -370,8 +391,11 @@ def _work_observations(db, agent=None, *, only=None, recent=None):
             value,usage=(json.loads(row[k]) for k in ("value","receipt"))
             key=work_observation_id(goal,step)
             if row["phase"]!="iterate_tool":
-                if (response:=_work_response(db,current,work,row,value,usage)) and _safe(key,work["objective"],response[1]):
-                    kind,result=response
+                if (response:=_work_response(db,current,work,row,value,usage,memo,
+                                             _receipt_links=_receipt_links is not None)) and _safe(key,work["objective"],response[1]):
+                    kind,result,links=response
+                    if _receipt_links is not None:
+                        _receipt_links[key]=links  # Internal withdrawal ancestry only, never model context.
                     yield key,"work",row["recorded"],row["rowid"],(work["objective"],"",result),dict(
                         audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step)
                 continue
@@ -485,7 +509,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
                 id,source,at,line=(record.pop(k) for k in ("id","source","at","text"))
                 yield id,source,at,row["rowid"],(line,),record
 
-    yield from _work_observations(db,agent,only=only)
+    yield from _work_observations(db,agent,only=only,memo=memo)
     if local is None:
         return
     assignment = ("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id "

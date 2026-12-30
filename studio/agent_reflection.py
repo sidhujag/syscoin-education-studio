@@ -141,6 +141,13 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 for line in context.get(name,()) if type(line.get("id")) is int)
             excluded.update(item["source_id"] for item in context.get("reminders",()) if "source_id" in item)
             excluded.update(item["id"] for item in body.get("local_history",{}).get("items",()))
+            if goal:
+                from . import agent_recall
+                # This goal already received its own settled tool results.
+                excluded.update(agent_recall.work_observation_id(goal,int(index))
+                    for item in body.get("observations",())
+                    if (label:=item.get("source","")).startswith("result:")
+                    and (index:=label.removeprefix("result:")).isascii() and index.isdecimal())
         return _recent(db,route,exclude_events=events,exclude=excluded,
                        profile_only=frame is not None and not (frame.source or frame.draft_context),
                        reminders=reminders)
@@ -169,7 +176,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 # A ranked excerpt may only include the byline as prose.
                 # Use its exact current source's structured attribution
                 # without widening the selected excerpt or changing its pin.
-                view=dict(kind="history",source_kind=row["source"],source_id=ident,
+                view=dict(kind="history",source_kind=exact.get("source_kind",row["source"]),source_id=ident,
                           origin="internal" if internal else "external",
                           who=exact.get("who",exact.get("name",exact.get("role","self" if internal else "correspondent"))),
                           at=row["at"],audience=row.get("audience","agent_private"),record=row,

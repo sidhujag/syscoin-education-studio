@@ -111,7 +111,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   let cursors=[];
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
-  let peek,activeRow,total=0,disputes=0,anchor;
+  let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null;
   let sourceFocus,readerTransfer,authorContact;
   function sourcePosition(){
     const link=document.activeElement;
@@ -164,7 +164,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     text("knowledge-summary",total+(total===1?" result":" results")+" · Studio");
     issues.hidden=!disputes&&kind!=="contested";
     // The changing command name identifies the available action.
-    issues.replaceChildren(icon("question"),kind==="contested"?"Show all":disputes+" disputed");
+    const command=kind==="contested"?(disputeOrigin?"Back to "+disputeOrigin.label:"Show all"):
+      disputes+" disputed"+(kind?" here · View all disputes":"");
+    issues.replaceChildren(icon("question"),command);
   }
   const cardLabels=new WeakMap();
   function distinguishCards(){
@@ -256,7 +258,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     status.textContent="";more.hidden=first.hidden=counts.hidden=true;before="";target=null;anchor=undefined;cursors=[];
   }
   function close(focus=true,replace=false){
-    reset();search.value="";
+    reset();search.value="";disputeOrigin=null;
     closeDialog(box,returnFocus);
     if(isDocked()){
       home.append(box);
@@ -737,7 +739,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
   }
   function filter(value){
-    kind=value;
+    kind=value;disputeOrigin=null;
     for(const b of filters.children)b.setAttribute("aria-pressed",String(b.dataset.kind===kind));
   }
   function show({kind:type="",term="",key:id="",offset=0,path=[],anchor,restore}={}){
@@ -794,7 +796,20 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   $("knowledge-close").onclick=()=>close();
   back.onclick=toResults;
   top.onclick=launch.onclick=open.onclick=()=>box.open?close():show();
-  issues.onclick=()=>{filter(kind==="contested"?"":"contested");load(false,null,document.activeElement===issues?issues:null);};
+  issues.onclick=()=>{
+    if(kind==="contested"){
+      const origin=disputeOrigin;
+      filter(origin?.kind||"");
+      if(origin)search.value=origin.term;
+    }else{
+      // Counts describe the current category and query. The disputes view
+      // spans categories, so keep only a transient return to that explicit origin.
+      const label=kind&&kinds.find(([value])=>value===kind)?.[1];
+      const origin=label?{kind,term:search.value,label}:null;
+      filter("contested");disputeOrigin=origin;
+    }
+    load(false,null,document.activeElement===issues?issues:null);
+  };
   box.oncancel=e=>{e.preventDefault();if(key)toResults();else close();};
   box.onkeydown=e=>{
     if(e.key!=="Escape")return;

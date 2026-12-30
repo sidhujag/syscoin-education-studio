@@ -6803,3 +6803,33 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
 });
+
+// A compact keyboard visit can outlive the compact drawer. Once the
+// directory is visible again, Back returns to its exact current result.
+for(const [width,wide] of [[320,1180],[568,900]])for(const mode of ["same","reordered","removed"])
+test("Public task directory · compact origin then wide Back "+width+" "+mode,async t=>{
+ const p=await mount(t,width,undefined,{height:760,passiveDirectory:true,mouse:true});
+ const title="Review public map north",key="peer:11";
+ await p.evaluate(title=>{fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]},{key:"peer:12",title:"Review public map south",state:"open",workers:[],links:[]}];return home.refresh();},title);
+ await menu(p,width);
+ const search=p.locator(".ph-search input"),row=p.locator('.ph-list [data-anchor="task:'+key+'"]'),side=p.locator(".ph-side"),back=side.getByRole("button",{name:"Back",exact:true});
+ await search.fill("Review public");await row.waitFor();await search.focus();await p.keyboard.press("Tab");
+ const measure=locator=>locator.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement?.textContent?.slice(0,70)};});
+ const initial=await measure(row);assert.ok(initial.focused&&initial.keyboard&&initial.full&&initial.hit,JSON.stringify(initial));
+ await p.keyboard.press("Enter");await side.locator(".ph-title").waitFor();assert.equal(await side.locator(".ph-title").innerText(),title);assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await p.locator(".ph-sidebar").waitFor({state:"hidden"});
+ await p.setViewportSize({width:wide,height:640});await p.locator(".ph-sidebar").waitFor();
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ await p.evaluate(()=>fixture.calls.length=0);
+ if(mode!=="same"){
+  await p.evaluate(async mode=>{if(mode==="reordered")fixture.info.tasks.reverse();else fixture.info.tasks=fixture.info.tasks.filter(t=>t.key!=="peer:11");await home.refresh();},mode);
+  if(mode==="removed")await row.waitFor({state:"detached"});
+  else assert.equal(await p.locator(".ph-list [data-anchor]").first().getAttribute("data-anchor"),"task:peer:12");
+ }
+ assert.equal(await search.inputValue(),"Review public");assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await p.keyboard.press("Enter");await side.waitFor({state:"hidden"});
+ const after=await measure(mode==="removed"?search:row);
+ console.log("PARTICIPANT_COMPACT_WIDE_BACK",JSON.stringify({width,wide,mode,initial,after}));
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));assert.equal(await search.inputValue(),"Review public");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),mode==="same"?[]:["channel-list"]);await noParticipantWrites(p);
+});

@@ -53857,3 +53857,23 @@ for(const width of [320,568])test(`Chats rail · enlarged outer-clipped result r
  assert.equal(reads.filter(op=>op==="conversations").length,count);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
  assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1&&Math.abs(after.outer-Math.min(before.outer,after.outerMax))<=1,JSON.stringify({before,after}));
 });
+
+for(const [width,scale,dir,authored,rtl] of [[320,2,"ltr","مرحبا 12.5!",true],[320,2,"rtl","English 78.9?",false],[1180,1,"ltr","שלום 10.2!",true],[1180,1,"rtl","English 78.9?",false]])test("Work task title · authored punctuation in card and reader "+[width,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),original=handlers.worklog;
+ handlers.worklog=(...args)=>{const d=original(...args);return d.card?{...d,card:{...d.card,title:authored}}:{...d,items:d.items.map(card=>({...card,title:authored}))};};
+ await p.setViewportSize({width,height:540});await open();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();
+ const measure=async locator=>{
+   if(scale===2)await locator.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));
+   return locator.evaluate(el=>{const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect(),chars=[];
+     for(let i=0;i<n.length;i++){if(/\S/.test(n.data[i])){r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();chars.push({left:b.left,right:b.right,top:b.top,width:b.width,height:b.height});}}
+     const text=n.data,selection=getSelection();selection.setBaseAndExtent(n,n.length,n,0);const selected=selection.toString(),backward=selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0;selection.removeAllRanges();
+     const last=chars.at(-1),words=chars.slice(0,-1);
+     return {text,selected,backward,positive:chars.every(c=>c.width>0&&c.height>0),singleLine:chars.every(c=>Math.abs(c.top-last.top)<1),contained:chars.every(c=>c.left>=box.left-.5&&c.right<=box.right+.5),left:last.right<=Math.min(...words.map(c=>c.left))+1,right:last.left>=Math.max(...words.map(c=>c.right))-1};
+   });
+ };
+ const list=await measure(card.locator(":scope>strong"));await card.focus();await p.keyboard.press("Enter");const heading=root.locator(".task-title");await heading.waitFor();assert.ok(await heading.evaluate(el=>document.activeElement===el));
+ const detail=await measure(heading);
+ for(const item of [list,detail]){assert.equal(item.text,authored);assert.equal(item.selected,authored);assert.ok(item.backward&&item.positive&&item.singleLine&&item.contained,JSON.stringify({width,dir,item}));}
+ assert.deepEqual([rtl?list.left:list.right,rtl?detail.left:detail.right],[true,true],JSON.stringify({width,dir,list,detail}));assert.deepEqual(posts,[]);
+});

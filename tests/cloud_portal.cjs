@@ -53784,3 +53784,26 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])test("Team tools & skills · exact same-title skill and tool action context "+width,async t=>{
+ const {p,ready,tools,reviews,row,pending,checked,details,back,lookups,posts}=await teamToolsDesk(t,width);
+ Object.assign(checked,{key:"peer:28:2",version:pending.version,title:pending.title,author:pending.author,reviewer:pending.reviewer,reviews_left:pending.reviews_left,state:pending.state});
+ await ready();await reviews.press("Enter");await details(checked).waitFor();
+ const controls=[details(pending),details(checked)],labels=await Promise.all(controls.map(c=>c.ariaSnapshot()));
+ const visible=await Promise.all([row(pending),row(checked)].map(e=>e.locator(".tool-author").innerText()));
+ console.log("TOOLS_KIND_ACTION",JSON.stringify({width,labels,visible}));
+ await controls[0].focus();await p.keyboard.press("Tab");assert.ok(await controls[1].evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const inspectKind=async entry=>{
+   const button=details(entry);await button.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+   await p.keyboard.press("Enter");
+   await p.locator("#knowledge-detail").getByText("Evidence for "+entry.key,{exact:true}).waitFor({timeout:15000});
+   assert.equal(lookups.at(-1),entry.key);
+   await back(entry);assert.ok(await button.evaluate(e=>e===document.activeElement));
+ };
+ await inspectKind(checked);assert.deepEqual(lookups,[checked.key]);
+ await inspectKind(pending);assert.deepEqual(lookups,[checked.key,pending.key]);
+ assert.match(visible[0],/Tool by/);assert.match(visible[1],/Skill by/);
+ assert.notEqual(labels[0],labels[1],"Distinct exact kind must be in each action's accessible name");
+ assert.match(labels[0],/View details · Tool · Compare/);assert.match(labels[1],/View details · Skill · Compare/);
+ assert.ok(posts.every(({op})=>op==="apps"));
+});

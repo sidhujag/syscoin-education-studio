@@ -6445,3 +6445,44 @@ for(const width of [320,1180])test("Public Tasks · parked reader survives prepe
  assert.ok(after.bottom<after.paneTop&&current.connected&&current.text===marker.text&&current.hit&&Math.abs(current.top-marker.top)<=1,JSON.stringify({before,after,marker,current}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])test("Public Tasks · repeated parked reader anchor and fresh wheel "+width,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ const p=await passiveTaskDirectory(t,width),pane=p.locator(".ph-main .ph-content"),selected=pane.locator('[data-anchor="task:peer:10"]');
+ await selected.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const first=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');assert.ok(first.focused&&first.top>=first.paneTop&&first.bottom<=Math.min(first.paneBottom,first.height),JSON.stringify(first));
+ const exact=await selected.elementHandle();await wheelReader(p,pane,310);
+ const pick=()=>pane.evaluate(e=>{
+   const b=e.getBoundingClientRect(),top=Math.max(0,b.top+e.clientTop),bottom=Math.min(innerHeight,b.top+e.clientTop+e.clientHeight),middle=(top+bottom)/2;
+   const rows=[...e.querySelectorAll(":scope > [data-anchor]")].map(x=>({x,r:x.getBoundingClientRect()})).filter(({x,r})=>r.top>=top&&r.bottom<=bottom&&x.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   rows.sort((a,b)=>Math.abs((a.r.top+a.r.bottom)/2-middle)-Math.abs((b.r.top+b.r.bottom)/2-middle));
+   const mark=rows[0];return mark&&{key:mark.x.dataset.anchor,top:mark.r.top,text:mark.x.textContent};
+ });
+ const tracks=[];
+ for(const phase of ["initial","fresh wheel"]){
+  if(phase==="fresh wheel"){
+   const old=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');await wheelReader(p,pane,160);
+   const moved=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');assert.ok(moved.scroll>old.scroll+100,JSON.stringify({old,moved}));
+  }
+  const parked=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');
+  assert.ok(parked.focused&&parked.bottom<parked.paneTop&&parked.scroll>first.scroll,JSON.stringify(parked));
+  const marker=await pick();assert.ok(marker&&marker.key!=="task:peer:10",JSON.stringify(marker));
+  const same=await pane.locator('[data-anchor="'+marker.key+'"]').elementHandle(),steps=[];
+  await p.evaluate(()=>fixture.calls.length=0);
+  for(let i=0;i<8;i++)for(const prepend of [true,false]){
+   await p.evaluate(async({prepend,i})=>{
+    if(prepend)fixture.info.tasks.unshift(...Array.from({length:4},(_,j)=>({key:"peer:"+(101+i*4+j),title:"New public task "+j,state:"open",workers:[],links:[]})));
+    else fixture.info.tasks.splice(0,4);
+    await home.refresh();
+   },{prepend,i});
+   const state=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]'),current=await same.evaluate(e=>{const r=e.getBoundingClientRect();return {connected:e.isConnected,text:e.textContent,top:r.top,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+   steps.push({i,prepend,scroll:state.scroll,delta:current.top-marker.top,hit:current.hit});
+   assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.ok(state.bottom<state.paneTop&&current.connected&&current.text===marker.text&&current.hit,JSON.stringify({phase,marker,state,current,steps}));
+  }
+  tracks.push({phase,marker,steps});
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(16).fill("channel-list"));await noParticipantWrites(p);
+ }
+ console.log("PUBLIC_TASK_ANCHOR_CYCLES",JSON.stringify({width,tracks}));
+ assert.ok(tracks.every(track=>track.steps.every(s=>Math.abs(s.delta)<=1)),JSON.stringify(tracks));
+});

@@ -142,6 +142,25 @@ class Progress(TestCase):
         self.assertNotIn(FIELD, str(self.w.packet()["page"]))
         self.assertEqual(self.model.call_count, 2)
 
+    def test_history_lookup_keeps_progress_private_and_only_if_initially_offered(self):
+        self.w.ask()
+        self.model.return_value = mail.offer()
+        self.w.wake()
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                self.w.ask("Find the compiler decision.")
+                self.model.side_effect = [mail.offer("Magnolia",action="history"),
+                                          decision("answer","The target was Magnolia.")]
+                self.w.wake("ready")
+                first = self.w.packet()["your_memory"].get(FIELD)
+                self.assertEqual(bool(first), existing)
+                if not existing:
+                    finish(self, self.a)
+                self.w.wake()
+                self.assertEqual(self.w.packet()["your_memory"].get(FIELD), first)
+                self.assertNotIn(FIELD, str(self.w.packet()["page"]))
+                self.assertNotIn(FIELD, str(self.w.p.sent))
+
     def test_local_change_while_model_is_running_cannot_publish_or_become_an_insight(self):
         finish(self, self.a)
         self.w.ask("What have you completed?")
@@ -174,9 +193,13 @@ class Progress(TestCase):
             return self.w.p.exchange(packet)
         self.w.wake("check slot", drop)
         self.assertEqual(self.w.packet()["your_memory"][FIELD]["counts"], {"completed":1})
+        # The private observation already happened. Holding the stale answer
+        # must neither forget it nor learn it a second time.
+        learned = self.a.reflections()
+        self.assertEqual([r["insight"] for r in learned], ["This draft is obsolete."])
         finish(self, self.a)
         self.w.wake("held")
-        self.assertFalse(self.a.reflections())
+        self.assertEqual(self.a.reflections(), learned)
         self.assertFalse(self.c.requests("deliver"))
         self.assertEqual(self.model.call_count, 1)
         self.assertEqual(self.ask()["counts"], {"completed":2})

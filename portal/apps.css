@@ -202,6 +202,8 @@
   display:flex;gap:12px;min-height:72px;width:100%;padding:13px 5px;text-align:start;color:inherit;
   border-radius:0;border:0;border-bottom:1px solid var(--ap-line);
 }
+/* Find keeps the reader's position when a focused name gains an identity label. */
+.ap-scroll:has(.ap-person-result:focus-within){overflow-anchor:none}
 .ap-person-result{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;container:find-person/inline-size;border-bottom:1px solid var(--ap-line)}
 :is(#participant-home,.ap-panel) .ap-person-result>.ap-row{border-bottom:0}
 .ap-person-result>.ap-link{min-height:44px;margin-left:4px;white-space:nowrap}
@@ -477,6 +479,9 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   }
   .ap-content:has(>.ap-form,.ap-settings){gap:5px;padding-top:3px}
   .ap-content:has(>.ap-form,.ap-settings) .ap-identity{display:none}
+  /* Settings belong to an exact installation, even on a short phone. */
+  .ap-content:has(.ap-settings)>.ap-identity{display:flex}
+  .ap-content:has(.ap-settings)>.ap-identity .ap-copy{display:block;min-width:0}
   .ap-form{gap:6px}
   .ap-form .ap-field :is(input,select){margin-top:3px}
 }

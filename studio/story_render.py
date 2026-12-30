@@ -75,6 +75,7 @@ def _layout(text):
     width=[0]
     for ch in text:
         width.append(width[-1]+_advance(ch))
+    start_width=[width[i+(ch==" ")] for i,ch in enumerate(text)]
     words=[m.span() for m in re.finditer(r"\S+",text)]
     # Avoid separating names or amounts from their units when a similar fit exists.
     keep={end for start,end in words[:-1] if text[end-1].isdigit() or
@@ -99,15 +100,16 @@ def _layout(text):
             continue
         # For each break store (fewest lines, squared slack, previous break).
         best={0:(0,0,0)}
+        break_penalty=limit**2//3
         for end in stops:
             choice=None
+            remaining=limit-width[end]
             for prev,(n,cost,_) in reversed(best.items()):
-                start=prev+(text[prev]==" ")
-                slack=limit-(width[end]-width[start])
+                slack=remaining+start_width[prev]
                 if slack<0:
                     break
                 if n<rows:
-                    penalty=limit**2//3 if prev in keep else 0
+                    penalty=break_penalty if prev in keep else 0
                     candidate=(n+1,cost+slack**2+penalty,prev)
                     if choice is None or candidate<choice:
                         choice=candidate

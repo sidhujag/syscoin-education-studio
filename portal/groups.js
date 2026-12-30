@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberRole, memberDisambiguators, identitySuffixes, authoredDisplayName, line, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, memberDisambiguators, identitySuffixes, authoredDisplayName, line, memberMatcher, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -215,7 +215,7 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   function list(){
     const term=search.value.trim();
     const peopleShown=people.filter(p=>mode==="remove"?group.members.includes(p.id):
-      !group?.members.includes(p.id)||reports.has(p.id)).filter(p=>matchesMember(p,term));
+      !group?.members.includes(p.id)||reports.has(p.id)).filter(memberMatcher(term));
     const labels=memberDisambiguators(people);
     const content=peopleShown.slice(0,100).map(p=>{
       const row=node("div","contact"),label=node("label"),pick=node("input"),copy=node("span","copy");
@@ -248,7 +248,8 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     count();
   }
   function setMode(value){
-    if(saving)return;
+    // Reopening initializes the draft; choosing the already active mode does not.
+    if(saving||dialog.open&&mode===value&&!editing())return;
     if(editing()){
       switchPanel(false);clearPeople();
       if(mode===value){search.focus();return;}

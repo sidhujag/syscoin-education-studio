@@ -703,7 +703,7 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
     for(const [variant,group] of groups.entries())for(const [key,indices] of group){
       if(variant===0&&held.has(key))for(const i of indices)if(held.get(key)!==current[i].id)collisions.add(i);
       // Repeated rows of the same exact destination are not ambiguous.
-      if(key&&new Set(indices.map(i=>current[i].id)).size===1)continue;
+      if(key&&(indices.length===1||new Set(indices.map(i=>current[i].id)).size===1))continue;
       const plain=indices.filter(i=>!suffixes.has(current[i].id));
       for(const i of plain.length?plain:indices)collisions.add(i);
     }
@@ -1170,20 +1170,25 @@ function fitMention(list,option,prefix,preview,height){
   }
   return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
 }
-export function matchesMember(p,term){
-  const query=term.trim();
-  if(query===p.id||typeof term==="string"&&query==="")return true;
-  const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
-  return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
+// Prepare one query per list traversal; exact IDs and blank searches
+// still avoid reading or normalizing any displayed member fields.
+export function memberMatcher(term){
+  const query=term.trim();let words;
+  return p=>{
+    if(query===p.id||typeof term==="string"&&query==="")return true;
+    const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
+    return (words??=memberSearchText(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
+  };
 }
+export function matchesMember(p,term){return memberMatcher(term)(p);}
 
 // Keep the first eight display matches without sorting or materializing the
 // roster. Exact IDs retain priority, even if they appear late in the list.
 function memberOptions(people,term){
-  const exact=[],ordinary=[],lower=term.toLowerCase();
+  const exact=[],ordinary=[],lower=term.toLowerCase();let match;
   for(const person of people){
     if(person.id===term){exact.push(person);if(exact.length===8)break;}
-    else if(ordinary.length<8&&(person.id.toLowerCase().includes(lower)||matchesMember(person,term)))ordinary.push(person);
+    else if(ordinary.length<8&&(person.id.toLowerCase().includes(lower)||(match??=memberMatcher(term))(person)))ordinary.push(person);
   }
   return [...exact,...ordinary].slice(0,8);
 }
@@ -1283,7 +1288,12 @@ export function memberLookup(input,members){
       // A single wrapped result may be taller than the popup; read it
       // without changing the highlighted member or sending the form.
       e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});
-      pageListOption(list,options[index],e.key==="PageDown"?1:-1);
+      const option=options[index],label=option?.getBoundingClientRect().height>list.clientHeight?{
+        getClientRects:()=>[...option.children].flatMap(child=>{
+          const range=new Range();range.selectNodeContents(child);return [...range.getClientRects()];
+        }).filter(rect=>rect.width&&rect.height)
+      }:null;
+      pageListOption(list,option,e.key==="PageDown"?1:-1,label);
     }else if(e.key==="Enter"&&!e.defaultPrevented&&!list.hidden&&index>=0){
       e.preventDefault();options[index].click();revealField();
     }

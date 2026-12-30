@@ -816,6 +816,18 @@ def _guidance(db, actor, now, instructions, decision):
             " progress and cost. Keep these figures out of messages and tool arguments."), private_totals
 
 
+def _response_contract(schema, functions, frame, *, ordinary):
+    """Use the same reply contract when estimating a reservation and dispatching it."""
+    reflection = (schema or {}).get("properties", {}).get("reflection")
+    if not functions and not (ordinary and frame and frame.source and reflection):
+        return schema, functions
+    if reflection:
+        functions = (*functions, dict(type="function", name="remember_reflection", strict=True,
+            description="Optionally retain your own useful private reflection, grounded in current source-labelled context.",
+            parameters=reflection))
+    return None, functions
+
+
 def _bound(prompt, instructions, schema, *, preview_count=0):
     # Each low-detail preview has its own reserve, independent of JPEG byte size.
     return len(_json([prompt, instructions, schema]).encode()) + 512 + 4096 * preview_count
@@ -1024,7 +1036,6 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         frame = None
-        plain_native=False
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
                 and task not in ("summarize", "plan") and allow_external and not release and not source_only):
@@ -1035,15 +1046,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 prompt, instructions, schema, frame = agent_reflection.augment(
                     db, now, prompt, instructions, schema, goal=goal, frame=memory,
                     decision=personal,route=preview["route"])
-                plain_native=bool(personal is None and goal and frame and frame.source and schema
-                                  and "reflection" in schema.get("properties",{}))
-        if (functions or plain_native) and schema:
-            reflection_schema=schema.get("properties",{}).get("reflection")
-            if reflection_schema:
-                functions=(*functions,dict(type="function",name="remember_reflection",strict=True,
-                    description="Optionally retain your own useful private reflection, grounded in current source-labelled context.",
-                    parameters=reflection_schema))
-            schema=None
+        schema, functions = _response_contract(schema, functions, frame, ordinary=personal is None and goal)
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
@@ -1089,7 +1092,6 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             prompt, instructions, schema = plain
             frame = None
             functions=()
-            plain_native=False
         if personal is not None and target != route:
             # Decision recovery names the route actually charged. The offer
             # and consent pin must also match on this route before sending.

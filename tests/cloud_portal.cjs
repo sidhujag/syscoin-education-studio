@@ -5151,6 +5151,44 @@ for(const [width,height] of [[320,340],[1180,420]])for(const mode of ["wheel or 
   assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);assert.equal(reads.filter(op=>op==="resources").length,count+1);assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["visible","wheel away","newer focus","failure"])test("Resources · later status focus after explicit read "+width+" "+mode,async t=>{
+ const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width,wheel:mode==="wheel away"});await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ handlers.resource=()=>{throw Error("Unexpected mutation");};
+ const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status");await refresh.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());handlers.resources=async()=>{started.resolve();await held.promise;return mode==="failure"?{status:503,error:"Synthetic unavailable"}:inventory;};
+ const before=reads.filter(x=>x==="resources").length;await p.keyboard.press("Enter");await started.promise;await p.waitForSelector("#resource-refresh:disabled");assert.ok(await status.evaluate(el=>el===document.activeElement));
+ // Native focus leaves the temporary status and returns on explicit reader click.
+ await p.keyboard.press("Tab");assert.notEqual(await p.evaluate(()=>document.activeElement.id),"resource-status");
+ await status.click();assert.ok(await status.evaluate(el=>el===document.activeElement));
+ const geo=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect(),s=document.querySelector("#resource-status");return {active:e.id||e.tagName,text:e.textContent.slice(0,100),rect:r.toJSON(),hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),statusText:s.textContent,statusTab:s.getAttribute("tabindex"),y:scrollY};});
+ const pending=await geo();assert.ok(pending.hit&&pending.statusText,JSON.stringify(pending));
+ if(mode==="wheel away"){
+  // A prior click may still dispatch scrollend. Wait for the complete trusted
+  // outward wheel while the response is held, not merely an earlier scroll event.
+  await p.evaluate(()=>{
+    window.resourceStatusMotion={wheel:false,end:null,target:Math.min(scrollY+260,document.scrollingElement.scrollHeight-innerHeight)};
+    document.addEventListener("wheel",e=>{if(e.isTrusted&&e.deltaY>0)window.resourceStatusMotion.wheel=true;},{passive:true});
+    document.addEventListener("scrollend",e=>{if(e.isTrusted&&window.resourceStatusMotion.wheel)window.resourceStatusMotion.end=scrollY;});
+  });
+  await p.mouse.move(5,160);await p.mouse.wheel(0,260);
+  await p.waitForFunction(()=>{const m=window.resourceStatusMotion;return m.wheel&&scrollY===m.target&&(!("onscrollend" in document)||m.end===scrollY);},null,{polling:20});
+  assert.ok((await geo()).y>pending.y+100&&!(await geo()).hit);
+ }else if(mode==="newer focus"){
+  await p.locator("#prefs").focus();assert.equal((await geo()).active,"prefs");
+ }
+ const chosen=await geo();await p.evaluate(()=>{window.resourceReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="resource-refresh")resourceReveals.push(this.id);return original.apply(this,args);};});
+ held.resolve();await p.waitForSelector("#resource-refresh:enabled");
+ await p.waitForFunction(mode=>document.querySelector("#resource-status").textContent===(mode==="failure"?"Synthetic unavailable":""),mode);
+ await p.waitForTimeout(200);
+ const after=await geo();console.log("TWELFTH_RESOURCE_STATUS",JSON.stringify({width,mode,pending,chosen,after}));assert.equal(reads.filter(x=>x==="resources").length,before+1);assert.deepEqual(posts,[]);
+ if(mode==="visible")assert.ok(after.active==="resource-refresh"&&after.hit&&after.rect.top>=0&&after.rect.bottom<=340,JSON.stringify(after));
+ else if(mode==="wheel away"){assert.equal(after.active,"resource-refresh");assert.ok(!after.hit&&Math.abs(after.y-chosen.y)<=1,JSON.stringify({chosen,after}));}
+ else if(mode==="newer focus")assert.equal(after.active,"prefs");
+ else assert.ok(after.active==="resource-status"&&after.hit&&after.statusText==="Synthetic unavailable",JSON.stringify(after));
+ assert.deepEqual(await p.evaluate(()=>resourceReveals),[]);
+});
+
+
 for(const [width,height,nextWidth,nextHeight] of [[1180,420,320,340],[568,320,320,240]])for(const mode of ["stationary","real wheel","real wheel after","canceled wheel after","newer focus"])test("Resources · owned pending resize "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
   const {p,inventory,handlers,reads,posts}=await resourcesPage(t,{width});await p.setViewportSize({width,height});
   const refresh=p.locator("#resource-refresh"),status=p.locator("#resource-status"),count=reads.filter(op=>op==="resources").length;
@@ -53042,6 +53080,40 @@ for(const width of [320,1180])test("Channel People exact remove identity for sam
  assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,scale] of [[320,180,2],[1180,241,3]])for(const dir of ["ltr","rtl"])test("Channel People · immediate first native field character "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,enter,posts}=await channelFixture(t,width,false,{wheel:true,nativeClock:true});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#manage-group").press("Enter");
+ const dialog=p.locator("#group-picker"),person=p.locator("#people-name"),email=p.locator("#people-email");await dialog.waitFor();await p.locator("#group-humans").press("Enter");await p.locator("#people-form").waitFor();
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);await p.setViewportSize({width,height});
+ await dialog.evaluate(async d=>{const {elementPlacement}=await import("/ui.js");window.firstFieldSamples=[];d.addEventListener("input",e=>{
+   if(!e.isTrusted||!["people-name","people-email"].includes(e.target.id))return;
+   const el=e.target,g=elementPlacement(el),r=el.getBoundingClientRect();
+   firstFieldSamples.push({id:el.id,value:el.value,focus:el===document.activeElement,full:g?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:g?.clip,
+     inner:document.querySelector("#people-form").scrollTop,outer:d.scrollTop});
+ });});
+ const geometry=target=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,rect:r.toJSON(),clip:g?.clip,inner:document.querySelector("#people-form").scrollTop,outer:document.querySelector("#group-picker").scrollTop};});
+ await p.locator("#group-humans").focus();await p.keyboard.press("Tab");await p.keyboard.type("F");const name=await geometry(person);assert.ok(name.focus&&name.full&&name.hit&&name.value==="F",JSON.stringify(name));
+ await p.keyboard.press("Tab");await p.keyboard.type("f");const address=await geometry(email);assert.ok(address.focus&&address.full&&address.hit&&address.value==="f",JSON.stringify(address));
+ await p.waitForTimeout(200);const after=await geometry(email),samples=await p.evaluate(()=>firstFieldSamples);console.log("PEOPLE_IMMEDIATE_FIELD",JSON.stringify({width,height,scale,dir,name,address,after,samples}));assert.deepEqual(samples.map(s=>[s.id,s.value]),[["people-name","F"],["people-email","f"]]);assert.ok(samples.every(s=>s.focus&&s.full&&s.hit),JSON.stringify(samples));assert.ok(after.focus&&after.full&&after.hit&&after.value==="f",JSON.stringify(after));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[1180,241,3,"rtl"]])test("Channel People · held Tab release preserves deliberate field parking "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,enter,posts}=await channelFixture(t,width,false,{wheel:true,nativeClock:true});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#manage-group").press("Enter");
+ const dialog=p.locator("#group-picker"),person=p.locator("#people-name");await dialog.waitFor();await p.locator("#group-humans").press("Enter");await p.locator("#people-form").waitFor();
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);await p.setViewportSize({width,height});
+ const geometry=()=>person.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),f=e.closest("form").getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,rect:r.toJSON(),clip:g?.clip,inner:e.closest("form").scrollTop,outer:e.closest("dialog").scrollTop,port:{left:Math.max(0,f.left,d.left),right:Math.min(innerWidth,f.right,d.right),top:Math.max(0,f.top,d.top),bottom:Math.min(innerHeight,f.bottom,d.bottom)}};});
+ await p.locator("#group-humans").focus();await p.keyboard.down("Tab");await p.waitForFunction(()=>document.activeElement?.id==="people-name");await p.waitForTimeout(120);
+ const before=await geometry();assert.ok(before.focus&&before.port.bottom>before.port.top,JSON.stringify(before));
+ const wheel=async delta=>{await wheelReader(p,p.locator("#people-form"),delta);return geometry();};
+ let parked=await wheel(-400);
+ if(parked.full||parked.inner===before.inner&&parked.outer===before.outer)parked=await wheel(720);
+ assert.ok(parked.focus&&!parked.full&&(parked.inner!==before.inner||parked.outer!==before.outer),JSON.stringify({before,parked}));
+ await p.keyboard.up("Tab");await p.waitForTimeout(180);const released=await geometry();console.log("PEOPLE_HELD_TAB",JSON.stringify({width,height,scale,dir,before,parked,released}));
+ assert.ok(released.focus&&released.inner===parked.inner&&released.outer===parked.outer&&!released.full,JSON.stringify({parked,released}));
+ await p.keyboard.type("F");await p.waitForTimeout(100);const fresh=await geometry();
+ assert.ok(fresh.focus&&fresh.full&&fresh.hit&&fresh.value==="F",JSON.stringify(fresh));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const action of ["add","remove"])
 test("Channel People receipt identifies the exact "+action+" target at "+width,async t=>{
   const {p,state,enter,posts,handlers}=await channelFixture(t,width),room=state.group;
@@ -53112,36 +53184,32 @@ for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"
  }
 });
 
-for(const [width,height,scale] of [[320,180,2],[1180,241,3]])for(const dir of ["ltr","rtl"])test("Channel People · immediate first native field character "+[width,height,scale,dir].join(" "),async t=>{
- const {p,enter,posts}=await channelFixture(t,width,false,{wheel:true,nativeClock:true});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#manage-group").press("Enter");
- const dialog=p.locator("#group-picker"),person=p.locator("#people-name"),email=p.locator("#people-email");await dialog.waitFor();await p.locator("#group-humans").press("Enter");await p.locator("#people-form").waitFor();
- await p.evaluate(dir=>document.documentElement.dir=dir,dir);await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);await p.setViewportSize({width,height});
- await dialog.evaluate(async d=>{const {elementPlacement}=await import("/ui.js");window.firstFieldSamples=[];d.addEventListener("input",e=>{
-   if(!e.isTrusted||!["people-name","people-email"].includes(e.target.id))return;
-   const el=e.target,g=elementPlacement(el),r=el.getBoundingClientRect();
-   firstFieldSamples.push({id:el.id,value:el.value,focus:el===document.activeElement,full:g?.full,
-     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:g?.clip,
-     inner:document.querySelector("#people-form").scrollTop,outer:d.scrollTop});
- });});
- const geometry=target=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,rect:r.toJSON(),clip:g?.clip,inner:document.querySelector("#people-form").scrollTop,outer:document.querySelector("#group-picker").scrollTop};});
- await p.locator("#group-humans").focus();await p.keyboard.press("Tab");await p.keyboard.type("F");const name=await geometry(person);assert.ok(name.focus&&name.full&&name.hit&&name.value==="F",JSON.stringify(name));
- await p.keyboard.press("Tab");await p.keyboard.type("f");const address=await geometry(email);assert.ok(address.focus&&address.full&&address.hit&&address.value==="f",JSON.stringify(address));
- await p.waitForTimeout(200);const after=await geometry(email),samples=await p.evaluate(()=>firstFieldSamples);console.log("PEOPLE_IMMEDIATE_FIELD",JSON.stringify({width,height,scale,dir,name,address,after,samples}));assert.deepEqual(samples.map(s=>[s.id,s.value]),[["people-name","F"],["people-email","f"]]);assert.ok(samples.every(s=>s.focus&&s.full&&s.hit),JSON.stringify(samples));assert.ok(after.focus&&after.full&&after.hit&&after.value==="f",JSON.stringify(after));assert.deepEqual(posts,[]);
-});
-
-for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[1180,241,3,"rtl"]])test("Channel People · held Tab release preserves deliberate field parking "+[width,height,scale,dir].join(" "),async t=>{
- const {p,enter,posts}=await channelFixture(t,width,false,{wheel:true,nativeClock:true});await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#manage-group").press("Enter");
- const dialog=p.locator("#group-picker"),person=p.locator("#people-name");await dialog.waitFor();await p.locator("#group-humans").press("Enter");await p.locator("#people-form").waitFor();
- await p.evaluate(dir=>document.documentElement.dir=dir,dir);await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);await p.setViewportSize({width,height});
- const geometry=()=>person.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),f=e.closest("form").getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,rect:r.toJSON(),clip:g?.clip,inner:e.closest("form").scrollTop,outer:e.closest("dialog").scrollTop,port:{left:Math.max(0,f.left,d.left),right:Math.min(innerWidth,f.right,d.right),top:Math.max(0,f.top,d.top),bottom:Math.min(innerHeight,f.bottom,d.bottom)}};});
- await p.locator("#group-humans").focus();await p.keyboard.down("Tab");await p.waitForFunction(()=>document.activeElement?.id==="people-name");await p.waitForTimeout(120);
- const before=await geometry();assert.ok(before.focus&&before.port.bottom>before.port.top,JSON.stringify(before));
- const wheel=async delta=>{await wheelReader(p,p.locator("#people-form"),delta);return geometry();};
- let parked=await wheel(-400);
- if(parked.full||parked.inner===before.inner&&parked.outer===before.outer)parked=await wheel(720);
- assert.ok(parked.focus&&!parked.full&&(parked.inner!==before.inner||parked.outer!==before.outer),JSON.stringify({before,parked}));
- await p.keyboard.up("Tab");await p.waitForTimeout(180);const released=await geometry();console.log("PEOPLE_HELD_TAB",JSON.stringify({width,height,scale,dir,before,parked,released}));
- assert.ok(released.focus&&released.inner===parked.inner&&released.outer===parked.outer&&!released.full,JSON.stringify({parked,released}));
- await p.keyboard.type("F");await p.waitForTimeout(100);const fresh=await geometry();
- assert.ok(fresh.focus&&fresh.full&&fresh.hit&&fresh.value==="F",JSON.stringify(fresh));assert.deepEqual(posts,[]);
+for(const width of [320,1180])for(const mode of ["visible","newer focus","newer during reload"])test("Shared Media · confirmed removal preserves reader "+mode+" at "+width,async t=>{
+ const {p,handlers,open,posts}=await portal(t,{width});await p.setViewportSize({width,height:640});
+ const raw=silence().buffer,id="a".repeat(32),clip={id:9,member_id:"owner",body:"Release review.",created_at:now,media:[{id,mime:"audio/wav",size:raw.length}]};
+ handlers.messages=member=>({member,items:[clip]});
+ const reloading=Promise.withResolvers(),reload=Promise.withResolvers();t.after(()=>reload.resolve());
+ handlers.thread_files=async thread=>{
+   if(!clip.media&&mode==="newer during reload"){reloading.resolve();await reload.promise;}
+   return {thread,category:"media",items:clip.media?[clip]:[],before:0};
+ };
+ handlers.media=()=>({data:raw.toString("base64")});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers["remove-media"]=async()=>{started.resolve();await held.promise;delete clip.media;return {ok:true};};
+ await open();await p.click("#branches button");await p.locator("#messages .preview").press("Enter");await p.waitForSelector("#messages audio[src]");
+ p.once("dialog",d=>d.accept());await p.locator("#messages .delete-file").press("Enter");await started.promise;
+ if(!await p.locator("#open-shared").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#open-shared").press("Enter");
+ const target=p.locator("#side-shared .shelf-save"),tab=p.locator('.shelf-tab[data-category="media"]'),close=p.locator("#side-close");await target.waitFor();await target.focus();
+ const before=await mediaPagerFocus(p);assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer focus")await close.focus();
+ held.resolve();await target.waitFor({state:"detached"});
+ if(mode==="newer during reload"){
+   await reloading.promise;
+   assert.ok(await p.locator(".shelf-panel").evaluate(e=>e===document.activeElement));
+   await close.focus();reload.resolve();
+ }
+ await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ const after=await mediaPagerFocus(p);console.log("SHARED_HELD_REMOVE_FOCUS",JSON.stringify({width,mode,before,after}));
+ assert.deepEqual(posts.filter(r=>r.op==="remove-media").map(r=>r.body),[{id,event_id:9,confirm:true}]);
+ assert.ok(await (mode==="visible"?tab:close).evaluate(e=>e===document.activeElement)&&after.full&&after.hit,JSON.stringify(after));
 });

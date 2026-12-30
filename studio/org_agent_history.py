@@ -399,25 +399,17 @@ def _earlier(db, now, params, names, question):
     Use the same current permissions and corrections as an exact lookup. Never
     follow another question's context or expand into a linked group or call.
     """
-    from . import org_conversation, org_episodes
-    text = question["text"]
-    restricted = (org_episodes.scope(text) in ("current", "previous")
-                  or org_conversation.reference_source(text) == "Studio call")
     parent = db.execute("SELECT reply_to FROM org_events WHERE id=%s AND kind='message'",
                         (question["id"],)).fetchone()
     if not parent:
         return []
     quote = parent[0]
-    if restricted and not quote:
-        return []
     direct = dict(params, thread=params["direct"], before=question["id"], now=question["at"], ambient=True)
     direct.pop("ids")
-    # Wording can narrow ambient recall, but not erase an explicit quote.
-    # Reopen only its exact authorized source within the original visit.
-    selected = {}
-    if not restricted:
-        rows = _items(db, now, dict(direct, recent=True), names, ())
-        selected = {row["id"]: row for row in islice(rows, 4)}
+    # Source and current visit determine eligibility, not the wording of the
+    # question. The worker decides how its own typed context relates to speech.
+    rows = _items(db, now, dict(direct, recent=True), names, ())
+    selected = {row["id"]: row for row in islice(rows, 4)}
     if quote and quote not in selected:
         exact = dict(direct, ids=store.compact([quote]))
         cited = next(_items(db, now, exact, names, ()), None)
@@ -450,7 +442,7 @@ def anchors(db, now, actor, event, ids, *, pending_after=None):
         raise ValueError("Choose up to eight distinct messages through the current question.")
     params = dict(placed=_placement(db, now, actor), now=now, search=False, actor=actor,
                   direct="dm:" + actor, thread="", direction="both", author="", before=2**63-1,
-                  exclude=0, ids=store.compact(ids))
+                  exclude=0, wire=True, ids=store.compact(ids))
     from . import org_meet_chat
     visit=org_meet_chat.context(db,actor,event)
     if visit:

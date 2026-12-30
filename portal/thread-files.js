@@ -479,6 +479,11 @@ export function threadFiles({root,api,name,jump}){
       if(category!=="media")return;
       for(const [key,row] of entries){
         if(row.fileId===id&&Number(row.dataset.event)===event){
+          // A confirmed removal can land while the reader is focused on
+          // this shared copy. Park its exact control before retirement,
+          // just as a passive refresh does, without acquiring newer focus.
+          const active=document.activeElement;
+          if(row.contains(active)&&entryControl(active))parkReaderFocus(active);
           row.release();row.remove();entries.delete(key);
         }
       }

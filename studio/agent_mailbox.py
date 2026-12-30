@@ -658,7 +658,7 @@ class Tools:
 
     @staticmethod
     def _projection(p,item):
-        from . import agent_memory, agent_recall
+        from . import agent_recall
         body={k:item[k] for k in ("at","redacted","sender","title")}
         body["text"]=""
         body["permission"]=p["permission"]
@@ -668,7 +668,7 @@ class Tools:
             body["redacted"]=True
         if not body["redacted"]:
             body.update(locator=item.get("_locator"),content=item.get("_content"),
-                        preview_stamp=store.digest(item["text"]),substance=agent_memory._substance(item["text"]))
+                        preview_stamp=store.digest(item["text"]))
         if item.get("_origin") and (p["reply_inbound"] or item["sender"].lower() in p["recipients"]):
             body["origin"]=item["_origin"]
             body["reply_purpose"]=p["purpose"]

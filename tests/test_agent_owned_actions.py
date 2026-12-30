@@ -3,6 +3,7 @@ import json
 import os
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture
 
 from studio import agent_arrival, agent_image, agent_inference as ai, agent_iterative, agent_models
 from studio.agent import Agent
@@ -32,7 +33,7 @@ class OwnedActions(TestCase):
         exchange.studio_origin=origin
         self.client.transport=exchange
         self.enterContext(patch.object(agent_arrival,"https",return_value=exchange))
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.provider=self.enterContext(patch.object(agent_image,"_provider",return_value=(self.second,(20,100,10))))
 
     def goal(self,budget=200000,*,owned=True,steps=3):

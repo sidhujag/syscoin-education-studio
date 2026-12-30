@@ -3,6 +3,7 @@ const {before,after,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
+const {wheelReader}=require("./support/draft_reader.cjs");
 
 const origin="https://studio.example.invalid",email="frank@example.org",name="Frank Lee";
 const identity="human-"+"a".repeat(32),now=1800000000;
@@ -11,7 +12,9 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROM
 after(()=>browser?.close());
 
 async function mount(t,width,options={}){
-  const p=await browser.newPage({viewport:{width,height:width===320?620:760},isMobile:width<500,
+  // A touch viewport still works for WebKit, which disallows mouse wheels in mobile emulation.
+  const mobile=width<500&&!(options.wheel&&browser.browserType().name()==="webkit");
+  const p=await browser.newPage({viewport:{width,height:width===320?620:760},isMobile:mobile,
     hasTouch:width<500,offline:true,serviceWorkers:"block"});
   p.setDefaultTimeout(4000);
   await p.clock.install({time:new Date(now*1000)});
@@ -265,6 +268,16 @@ for(const expired of [true,false]){
     await p.waitForSelector("#people-confirm");
     assert.ok(await p.isDisabled("#people-add"));
     assert.equal(posts.length,expired?0:1);
+    if(!expired){
+      let warning;
+      p.once("dialog",d=>{warning=d.message();return d.dismiss();});
+      await p.click("#people-confirm");
+      assert.match(warning,/Discard unsaved edits and drafts/);
+      assert.equal(await p.inputValue("#people-name"),name);
+      assert.equal(await p.inputValue("#people-email"),email);
+      assert.equal(posts.length,1);
+      p.once("dialog",d=>d.accept());
+    }
     await p.click("#people-confirm");
     await p.waitForURL(/signin\.html\?confirm=1/);
     assert.equal(new URL(p.url()).hash,"#channel=42");
@@ -422,7 +435,7 @@ for(const width of [320,1180])for(const action of ["add","remove"])test("Channel
 });
 
 for(const width of [320,1180])for(const mode of ["invalid","auth","lost","offline","newer","scroll"])test("Channel People focus · "+mode+" access response retains safe keyboard ownership at "+width,async t=>{
-  const f=await mount(t,width,{mode:"wait"}),{p,posts}=f;
+  const f=await mount(t,width,{mode:"wait",wheel:mode==="scroll"}),{p,posts}=f;
   await p.setViewportSize({width,height:340});await open(p);
   await p.fill("#people-name",name);await p.fill("#people-email",email);
   const trigger=p.locator("#people-add"),note=p.locator("#people-status"),panel=p.locator("#people-form");
@@ -447,7 +460,7 @@ for(const width of [320,1180])for(const mode of ["invalid","auth","lost","offlin
         };
       });
     }else{
-      const r=await panel.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-3000);
+      await wheelReader(p,panel,-3000);
       await p.waitForFunction(()=>document.querySelector("#people-form").scrollTop===0);
       chosen=await panel.evaluate(el=>el.scrollTop);
       assert.ok(await note.evaluate(el=>el===document.activeElement&&el.getBoundingClientRect().top>=el.closest("form").getBoundingClientRect().bottom));
@@ -471,8 +484,8 @@ for(const width of [320,1180])for(const mode of ["invalid","auth","lost","offlin
   else assert.equal(f.group.people.length,1);
 });
 
-async function enlargedPeople(t,width,height){
- const f=await mount(t,width===568?390:width,{mode:"wait"}),{p}=f;
+async function enlargedPeople(t,width,height,wheel=false){
+ const f=await mount(t,width===568?390:width,{mode:"wait",wheel}),{p}=f;
  await p.setViewportSize({width,height});await open(p);
  await p.locator("#group-picker").evaluate(dialog=>{
    const nodes=[dialog,...dialog.querySelectorAll("*")],sizes=nodes.map(el=>[el,parseFloat(getComputedStyle(el).fontSize)]);
@@ -502,7 +515,16 @@ for(const [width,height] of [[320,340],[568,300],[320,160]])test("Channel People
  assert.equal(posts.length,1);assert.deepEqual(await p.evaluate(()=>savedText),[]);await clean(p);
  assert.ok(enlargedUsable(after),JSON.stringify({before,pending,reading,after}));
  assert.ok([pending,reading].every(enlargedUsable),JSON.stringify({pending,reading}));
- assert.ok(await p.evaluate(()=>document.querySelector("#group-picker").scrollTop===0));
+ // When the two reader minima cannot fit, the dialog itself must scroll.
+ // The receipt must be readable through *all* scrollports, including that one.
+ const view=await copy.evaluate(async el=>{
+   const d=el.closest("dialog"),{rect,clip,full}=(await import("/ui.js")).elementPlacement(el);
+   const center=(Math.max(rect.top,clip.top)+Math.min(rect.bottom,clip.bottom))/2;
+   const fills=rect.top<=clip.top&&rect.bottom>=clip.bottom&&rect.left>=clip.left&&rect.right<=clip.right;
+   return {offset:d.scrollTop,overflow:d.scrollHeight>d.clientHeight,full,fills,
+     hit:el.contains(document.elementFromPoint(rect.x+rect.width/2,center)),top:rect.top,bottom:rect.bottom,clip};
+ });
+ assert.ok(view.hit&&(view.full||view.fills)&&(view.overflow||view.offset===0),JSON.stringify(view));
  if(height>=300){
    // The header is an independent scrollport only when enlarged text
    // needs it. Keyboard navigation must still reach its Close action.
@@ -513,7 +535,7 @@ for(const [width,height] of [[320,340],[568,300],[320,160]])test("Channel People
 });
 
 for(const [width,height] of [[320,340],[568,300]])for(const mode of ["clipped before","wheel pending","newer status","header scroll"])test("Channel People focus · enlarged "+mode+" preserves intent at "+width,async t=>{
- const f=await enlargedPeople(t,width,height),{p,posts,field,note,copy,pane}=f;
+ const f=await enlargedPeople(t,width,height,mode==="wheel pending"||mode==="header scroll"),{p,posts,field,note,copy,pane}=f;
  if(mode==="clipped before"){
    await field.evaluate(el=>{const box=el.closest("form"),r=el.getBoundingClientRect(),b=box.getBoundingClientRect();box.scrollTop+=r.top-(b.top+box.clientTop+box.clientHeight-8);});
    const before=await enlargedGeometry(field);assert.ok(before.focused&&before.top<before.paneBottom&&before.bottom>before.paneBottom&&before.overlap<10,JSON.stringify(before));
@@ -530,13 +552,13 @@ for(const [width,height] of [[320,340],[568,300]])for(const mode of ["clipped be
  try{
    await status(p,/Updating access/);assert.ok(await note.evaluate(el=>el===document.activeElement));
    if(mode==="wheel pending"){
-     assert.ok(enlargedUsable(await enlargedGeometry(note)));const r=await pane.boundingBox();await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,-3000);
+     assert.ok(enlargedUsable(await enlargedGeometry(note)));await wheelReader(p,pane,-3000);
      await p.waitForFunction(()=>document.querySelector("#people-form").scrollTop===0);await spy();
    }else if(mode==="newer status"){
      await p.locator("#group-title").click();assert.ok(await note.evaluate(el=>el!==document.activeElement));await note.click();assert.ok(await note.evaluate(el=>el===document.activeElement));await spy();
    }else if(mode==="header scroll"){
-     const header=p.locator("#group-form"),r=await header.boundingBox();assert.ok(await header.evaluate(e=>e.scrollHeight>e.clientHeight+10));
-     await p.mouse.move(r.x+r.width/2,r.y+r.height/2);await p.mouse.wheel(0,3000);await p.waitForFunction(()=>document.querySelector("#group-form").scrollTop>10);
+     const header=p.locator("#group-form");assert.ok(await header.evaluate(e=>e.scrollHeight>e.clientHeight+10));
+     await wheelReader(p,header,3000);await p.waitForFunction(()=>document.querySelector("#group-form").scrollTop>10);
      headerScroll=await header.evaluate(e=>e.scrollTop);
    }
    f.holdReadback=true;assert.equal(posts.length,1);

@@ -107,6 +107,56 @@ class Personal(TestCase):
             org_peers.task(db,"coordinator",self.w.now,page["grant"],f"{step}-{target}",
                            target,step,stamp,"Compare both build profiles.",member)
 
+    def test_empty_board_and_blind_invite_keep_only_own_pinned_guidance_and_identity(self):
+        from tests.test_agent_personal_reflections import lesson, ANSWER
+        self.grant()
+        worker=self.w.reopen(0)
+        worker.memory(enabled=True)
+        for topic in ("Orchard","Harbour"):
+            self.answer(dict(text=ANSWER,reflection=lesson(
+                topic,"Run the experiment with a partner.",importance="high")))
+            goal=worker.goal(topic,text="Inspect the logs.")
+            self.assertEqual(worker.run(goal=goal,route=personal.LOCAL)["state"],"completed")
+        identity="I enjoy independently comparing evidence before choosing."
+        self.answer(dict(text=ANSWER,reflection=lesson("Style",identity,
+            importance="high",aspect="identity",parents=[1,2])))
+        goal=worker.goal("Orchard Harbour",text="Inspect the logs.")
+        self.assertEqual(worker.run(goal=goal,route=personal.LOCAL)["state"],"completed")
+        current,=[row for row in worker.reflections() if row.get("aspect")=="identity"]
+        pinned="Check the organization's current priorities before volunteering."
+        key=worker.remember(pinned)
+        unrelated=worker.remember("Unselected lavender note.")
+        worker.memory(core=[key])
+        self.approve(calls=2)
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        prompt,actions=self.wire()
+        self.assertEqual(prompt["records"],[])
+        self.assertEqual(set(actions),{"skip","idea","new_need"})
+        def own_memory(packet):
+            cards=packet["your_memory"]["reminders"]
+            self.assertEqual([card["source_id"] for card in cards],[key,"reflection:"+current["id"]])
+            self.assertIn(pinned,cards[0]["thought"])
+            self.assertEqual((cards[1]["aspect"],cards[1]["thought"]),("identity",identity))
+            self.assertNotIn(unrelated,str(packet))
+            self.assertNotIn("Unselected lavender note.",str(packet))
+        own_memory(prompt)
+        self.assertEqual(self.b.sync()["records"],[])
+        # The next signed blind invitation still contains no task prose;
+        # the agent's own deliberately pinned guidance is not task evidence.
+        self.invite(private=True)
+        self.answer(decision("decline","I cannot take this assignment now."))
+        self.assertEqual(self.wake(),"completed")
+        invite,actions=self.wire()
+        self.assertTrue(invite["team_only"])
+        self.assertEqual(set(invite["records"][0]),{"id","task"})
+        self.assertEqual(set(actions),{"accept_1","decline_1","skip"})
+        self.assertNotIn("Ultraviolet launch",str(invite))
+        own_memory(invite)
+        self.assertEqual(self.history()["task"]["commitments"][0]["state"],"declined")
+        self.assertNotIn(pinned,str(self.history()))
+        self.assertNotIn(identity,str(self.history()))
+
     def test_older_team_invitation_comes_back_after_a_different_offer(self):
         self.invite(private=True)
         self.manage(1,"duplicate")
@@ -173,6 +223,65 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.status()["calls"],4)
         self.assertEqual(self.local.request.call_count,4)
+
+    def test_isolated_team_task_reuses_older_retained_and_pending_private_sources(self):
+        from studio import agent_messages, agent_observation_turn as attention, organization
+        self.invite(private=True)
+        self.grant()
+        agent=self.w.reopen(0)
+        agent.memory(enabled=True)
+        self.approve(calls=3)
+        retained="Indigo print run calibration uses the first sample."
+        pending="Indigo print run calibration needs a second sample."
+        def message(body,index):
+            self.w.now+=1
+            with self.w.db() as db:
+                version=org_store.settings(db)["version"]
+            return organization.act(self.w.service.swarm,dict(action="message",version=version,
+                request_id=f"task-memory-{index}",member_id=self.w.members[0],body=body),
+                now=self.w.now)["event_id"]
+        first,second=message(retained,0),message(pending,1)
+        for i in range(22):
+            message(f"Unrelated lavender ledger row {i}.",i+2)
+        self.assertEqual(agent_messages.catch_up(agent,self.w.transport),"caught_up")
+        with agent.store() as db:
+            rows={item["source_id"]:item["id"] for item in attention.observations(
+                db,agent,["studio_chat"],limit=128)}
+        ids=[rows[first],rows[second]]
+        agent.consume_observations(ids[:1],retain=True)
+        selected=agent.open_observations(ids)["items"]
+        self.assertEqual([item["pending"] for item in selected],[False,True])
+        # Private invitations do not disclose the task title/body. Inheritance
+        # must not invent a query or offer another action for that blind card.
+        self.answer(decision("accept","I can check the print run."))
+        self.assertEqual(self.wake(),"ready")
+        invite,actions=self.wire()
+        self.assertEqual(set(actions),{"accept_1","decline_1","skip"})
+        self.assertTrue(invite["team_only"])
+        self.assertNotIn("Ultraviolet launch",str(invite))
+        self.assertNotIn(retained,str(invite))
+        self.assertNotIn(pending,str(invite))
+        # Once the signed assignment supplies the actual brief, its ordinary
+        # private decision gets the same old source-labelled knowledge as
+        # other private reasoning, without consuming or sharing either source.
+        self.answer(personal.SKIP)
+        self.assertEqual(self.wake(),"ready")
+        prompt,actions=self.wire()
+        self.assertTrue(prompt["team_only"])
+        self.assertEqual(set(actions),{"submit_1","update_1","update_continue_1","decline_1","skip"})
+        self.assertEqual(prompt["records"][0]["title"],"Ultraviolet launch")
+        self.assertNotIn("onboarding_context",prompt)
+        self.assertNotIn("services",prompt)
+        cards={card.get("source_id"):card for card in prompt["your_memory"]["reminders"]}
+        for ident,body,is_pending in zip(ids,[retained,pending],[False,True]):
+            self.assertEqual((cards[ident]["source_kind"],cards[ident]["direction"],cards[ident]["pending"]),
+                             ("studio_chat","incoming",is_pending))
+            self.assertIn(body,cards[ident]["thought"])
+        self.assertEqual([item["pending"] for item in agent.open_observations(ids)["items"]],[False,True])
+        self.assertEqual(self.status()["last"],"skip")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertNotIn(retained,str(self.history()))
+        self.assertNotIn(pending,str(self.history()))
 
     def _revision_survives_progress(self, private):
         self.invite(private=private)

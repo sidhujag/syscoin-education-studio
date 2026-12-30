@@ -81,9 +81,20 @@ function editor(title,save,commit,build){
     submit.disabled=!collect();
   }
   form.oninput=form.onchange=valid;
-  form.onkeydown=e=>{if(!e.isComposing&&e.keyCode!==229&&e.key==="Enter"&&e.target.tagName==="INPUT")e.preventDefault();};
+  let composingEnter=null;
+  form.onkeydown=e=>{
+    composingEnter=null;
+    if(e.key!=="Enter"||e.target.tagName!=="INPUT")return;
+    if(!e.isComposing&&e.keyCode!==229){e.preventDefault();return;}
+    // Let the IME finish its text, but not the browser's implicit submit
+    // from that same composing press. A later deliberate action is independent.
+    composingEnter=e;
+    setTimeout(()=>{if(composingEnter===e)composingEnter=null;});
+  };
+  form.onpointerdown=()=>{composingEnter=null;};
   form.onsubmit=e=>{
     e.preventDefault();
+    if(composingEnter)return;
     const request=collect();
     if(request&&e.submitter===submit&&!submit.disabled)commit(request[0],request[1],request[2],form);
   };

@@ -206,7 +206,7 @@ class Recovery(TestCase):
         self.assertFalse(indexed())
         self.assertEqual(self.t.f.sent,[])
         # A failed admission must roll back its schema change too.
-        with patch.object(live,"_plan",side_effect=RuntimeError("Rollback admission")),self.assertRaisesRegex(RuntimeError,"Rollback admission"):
+        with patch.object(live.pools,"select",side_effect=RuntimeError("Rollback admission")),self.assertRaisesRegex(RuntimeError,"Rollback admission"):
             self.t.reserve("Studio call")
         self.assertFalse(indexed())
         current=self.t.open("Studio call")

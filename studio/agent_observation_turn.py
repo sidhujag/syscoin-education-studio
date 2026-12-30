@@ -78,14 +78,24 @@ def _body(original,source="studio_chat"):
                         body["card_actions"]=card["actions"]
                 except (ValueError,TypeError,KeyError):
                     return dict(id=original["id"],withheld=True)
+    if source=="studio_chat" and original.get("superseded_sources"):
+        from .agent_messages import corrected_sources
+        body["superseded_sources"]=corrected_sources(original)
+    if original.get("event_subject"):
+        body["subject"]=original["event_subject"]
     if (type(body["id"]) is not int or any(type(v) is not str for k,v in body.items()
-                                            if k not in ("id","coordination","attachment","card_data","card_actions"))
+                                            if k not in ("id","coordination","attachment","card_data","card_actions","superseded_sources"))
             or not _safe("observation",*(v for v in body.values() if isinstance(v,str)))
             or len(agent_store.encode(body).encode())>_MAX_BYTES-512):
         # Do not let unsafe or indivisible text pin the intake queue forever.
         # This exact receipt-bound marker is not a view of the original text.
         return dict(id=original["id"],withheld=True)
     return body
+
+
+def stale(body):
+    """The message itself or an explicit source has been corrected."""
+    return bool(body.get("superseded") or body.get("superseded_sources"))
 
 
 def scope(db):
@@ -147,8 +157,11 @@ def _call_body(original):
         from . import agent_call_memory
         agent_call_memory.output_status(body,body["role"],body["start"],body["end"])
         body.update(role="draft",speech="playback_unconfirmed")
-    elif body["role"]=="context":
-        body["speech"]="context_sent"
+    elif body["role"] in ("context","room_input"):
+        # Earlier forwarded rows were recorded after send. A new room
+        # input is observed at ingress, independent of provider delivery.
+        body["speech"]="context_sent" if body["role"]=="context" else "context_received"
+        body["role"]="context"
     if not _safe_prose([body["text"]]) or len(agent_store.encode(body).encode())>_MAX_BYTES-512:
         return dict(id=original["id"],withheld=True)
     return body
@@ -179,7 +192,7 @@ def _shared_source(source, *, recent=False):
     return card if source=="studio_callbacks" else "NOT ("+card+")"
 
 
-def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None,count_only=False,exists_only=False):
+def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,exclude_ticket=None,count_only=False,exists_only=False):
     from . import agent_messages as events
     if source=="personal_mail":
         from . import agent_mailbox
@@ -190,11 +203,13 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             return
         for row in rows:
             original=dict(json.loads(row["payload"]),id=row["id"])
+            if pending is not True:
+                original.pop("preview",None)
             yield row["id"],original,original.get("observed",original["at"]),bool(row["pending"])
     elif source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         rows=calls._select(db,agent,_CALL_CHANNELS[source],pending_only=pending is True,key=exact,
-                            recent=recent,retained_only=pending is False,speech_only=speech_only,
+                            recent=recent,retained_only=pending is False,
                             exclude_ticket=exclude_ticket,all_pending=True,count_only=count_only,exists_only=exists_only)
         if count_only or exists_only:
             yield rows
@@ -202,7 +217,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         for row in rows:
             if pending is None or (row["retained"] is None)==pending:
                 yield row["id"],calls._original(row),row["observed"],row["retained"] is None
-    elif events._has_observations(db):
+    elif schema:=events._observation_schema(db):
         args=list(scope)
         where=" AND payload IS NOT NULL"
         if pending is not None:
@@ -216,11 +231,10 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
         # The mixed-status recent view can seek the source/time expression
         # index. Keep the existing pending index plan for status-specific
         # reads, including a large pending archive with very few retained rows.
-        indexed = (recent is not None and pending is None and exact is None and
-                   db.execute("SELECT 1 FROM sqlite_master WHERE name='arrival_observations_recent'").fetchone())
+        indexed = recent is not None and pending is None and exact is None and "arrival_observations_recent" in schema
         if source!=_STUDIO_PENDING:
             where+=" AND "+_shared_source(source,recent=bool(indexed))
-        where=" FROM arrival_observations WHERE workspace=? AND reference=? AND member=?"+where
+        where=" FROM arrival_observations o WHERE workspace=? AND reference=? AND member=?"+where
         if exists_only:
             yield bool(db.execute("SELECT 1"+where+" LIMIT 1",args).fetchone())
             return
@@ -237,8 +251,7 @@ def _source_rows(db,agent,scope,source,*,pending=True,exact=None,recent=None,spe
             order=f" ORDER BY {chronological},observed{partition},event"
         else:
             order=" ORDER BY event"
-        for row in db.execute("SELECT event,payload,observed,pending"+where+order,args):
-            original=json.loads(row["payload"])
+        for row,original in events._observation_rows(db,scope,schema,where+order,args):
             yield row["event"],original,row["observed"],bool(row["pending"])
 
 
@@ -275,6 +288,16 @@ def _direction(original,source,scope):
 
 
 def _item(source,scope,key,original,observed):
+    # Bind mail to the stable reference, never to a second body in memory.
+    preview=None
+    if source=="personal_mail":
+        # Reopening a retained link after key renewal preserves its original
+        # citation. A current permission only governs new provider actions.
+        if "permission" in original:
+            scope=(*scope[:2],original["permission"])
+        if "preview" in original:
+            original=dict(original)
+            preview=original.pop("preview")
     ident=qualify(source,key,scope,original)
     body=_projection(original,source)
     at=original.get("at",observed)
@@ -284,6 +307,9 @@ def _item(source,scope,key,original,observed):
     # Quiet controls scheduling only; it never changes an observed source's
     # identity, reflection or ordinary private memory.
     content={k:v for k,v in original.items() if k!="quiet"} if "quiet" in original else original
+    if source=="studio_chat" and "at" in original and original.get("kind")!="coordination":
+        from .agent_messages import observed_chat
+        content=observed_chat(original)
     item=dict(id=ident,source=source,source_id=key,scope=list(scope),observed=observed,
               stamp=agent_store.digest(content),body_stamp=agent_store.digest(body),body=body)
     if original.get("quiet"):
@@ -294,8 +320,17 @@ def _item(source,scope,key,original,observed):
         item.update(body=body,body_stamp=agent_store.digest(body))
     # Direction is derived entirely from the authenticated original and scope
     # above, not additional evidence. Keep valid older content/source pins.
+    # The link, like direction, is derived from the original signed event.
+    if source=="studio_chat" and type(original.get("supersedes")) is int and not body.get("withheld"):
+        body["supersedes"]=qualify(source,original["supersedes"],scope,{})
     body["direction"]=_direction(original,source,scope)
     if source=="personal_mail" and body["direction"]=="incoming" and not body.get("withheld"):
+        if original.get("substance"):
+            item["substance"]=original["substance"]
+        if preview is not None:
+            if agent_store.digest(preview)!=original["preview_stamp"] or not _safe_prose([preview]):
+                raise ValueError("The screened mailbox excerpt changed.")
+            body["text"]=preview
         # The screened From address is a claim, never an authenticated person
         # or reply authorization. The original immutable mail stamp already
         # binds it; this is additive presentation metadata like direction.
@@ -315,15 +350,15 @@ def _source_items(db,agent,binding,source,**options):
             coordination=original.get("coordination")
             actual=("studio_callbacks" if isinstance(coordination,dict)
                     and coordination.get("type")=="card.response" else "studio_chat")
-        yield dict(_item(actual,binding,key,original,observed),pending=is_pending)
+        yield _local_item(_item(actual,binding,key,original,observed),is_pending)
 
 
-def _items(db,agent,config,*,pending=True,exact=None,recent=None,speech_only=False,exclude_ticket=None):
+def _items(db,agent,config,*,pending=True,exact=None,recent=None,exclude_ticket=None):
     for source in sources(config):
         if not (binding:=_source_scope(db,agent,source)):
             continue
         yield from _source_items(db,agent,binding,source,pending=pending,exact=exact,recent=recent,
-                                 speech_only=speech_only,exclude_ticket=exclude_ticket)
+                                 exclude_ticket=exclude_ticket)
 
 
 def _pending_sources(db,agent,config):
@@ -521,7 +556,7 @@ def _row(db,agent,item):
     event=item["source_id"]
     if source=="personal_mail":
         from . import agent_mailbox
-        return agent_mailbox.observation(db,agent,event)
+        return agent_mailbox.observation(db,agent,event,local=True)
     if source in _CALL_CHANNELS:
         from . import agent_call_memory as calls
         return calls.observation(db,agent,_CALL_CHANNELS[source],event)
@@ -533,17 +568,31 @@ def _row(db,agent,item):
 
 def open_observation(db,agent,item,*,retained=False,pending=False):
     """Reopen exactly one private source pin; neither restore nor lookup fetches the network."""
-    if item["source"] not in SOURCES or not _active(db,agent,item["scope"],item["source"]):
+    source=item["source"]
+    if source not in SOURCES or source!="personal_mail" and not _active(db,agent,item["scope"],source):
         return None
     row=_row(db,agent,item)
     if not row or row["payload"] is None or pending and not row["pending"] or retained and row["pending"]:
         return None
-    original=json.loads(row["payload"])
+    if source=="personal_mail" and row["scope"]!=tuple(item["scope"]):
+        return None
+    from . import agent_messages
+    original=(agent_messages._observation(db,item["scope"],row["payload"])
+              if item["source"]=="studio_chat" else json.loads(row["payload"]))
     observed=row["observed"] if "observed" in row.keys() else original.get("observed",original.get("at"))
+    if pending and item["source"]=="personal_mail":
+        original["preview"]=row["preview"]
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
     if pin_item(fresh)!=pin_item(item):
         return None
-    return dict(fresh,pending=bool(row["pending"]))
+    return _local_item(fresh,row["pending"])
+
+
+def _local_item(item,pending):
+    if item["source"]=="personal_mail" and not pending:
+        item["body"].pop("reply_allowed",None)
+        item["body"].pop("reply_purpose",None)
+    return dict(item,pending=bool(pending))
 
 
 def restore(db,agent,saved):
@@ -551,20 +600,22 @@ def restore(db,agent,saved):
         raise ValueError("The original local observation scope changed.")
     items=[]
     for item in saved["items"]:
-        if not (fresh:=open_observation(db,agent,item)):
+        if not (fresh:=open_observation(db,agent,item,pending=item["source"]=="personal_mail")):
             raise ValueError("The original local observation changed.")
         items.append(fresh)
     return dict(saved,items=items)
 
 
-def current(db,agent,page,*,pending=False):
+def _page_shape(page):
     if not page or page["source"] not in ("mixed","personal_mail") or not page["items"]:
         return False
     if (page["source"]=="personal_mail" and (len(page["items"])!=1 or page["items"][0]["source"]!="personal_mail")):
         return False
-    if len({i["id"] for i in page["items"]})!=len(page["items"]):
-        return False
-    return all(_active(db,agent,item["scope"],item["source"]) and
+    return len({i["id"] for i in page["items"]})==len(page["items"])
+
+
+def current(db,agent,page,*,pending=False):
+    return _page_shape(page) and all(_active(db,agent,item["scope"],item["source"]) and
                (not pending or open_observation(db,agent,item,pending=True)) for item in page["items"])
 
 
@@ -610,20 +661,27 @@ def _dispose(db,agent,item,retain,*,discard_retained=False):
             (*item["scope"],event))
 
 
-def iter_observations(db,agent,approved,*,retained=None,recent=None,speech_only=False,exclude_ticket=None):
+def iter_observations(db,agent,approved,*,retained=None,recent=None,exclude_ticket=None):
     """One current-source iterator; do not silently cap old searchable history."""
     return _items(db,agent,dict(observation_sources=list(approved)),
-                  pending=None if retained is None else not retained,recent=recent,speech_only=speech_only,exclude_ticket=exclude_ticket)
+                  pending=None if retained is None else not retained,recent=recent,exclude_ticket=exclude_ticket)
 
 
-def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only=False,exclude_ticket=None,literal=True):
-    """Generic source-labelled local recall. No provider, network or shared projection."""
+def observations(db,agent,approved,query="",limit=20,retained=None,*,exclude_ticket=None,literal=True,
+                 per_source=False):
+    """Generic source-labelled local recall. No provider, network or shared projection.
+
+    Keep bounded recent candidates from each source when the caller needs
+    to filter and diversify them before imposing the overall limit.
+    """
     from heapq import nlargest
-    from . import client_terms
+    from . import agent_recall, client_terms
     if (type(limit) is not int or not 1<=limit<=128 or type(query) is not str
             or len(query)>2000 or retained not in (None,True,False)):
         raise ValueError("Choose a topic and a bounded history count.")
     query=query.strip()
+    if per_source and (query or retained is not None):
+        raise ValueError("Per-source pages require unfiltered recent history.")
     if literal:
         terms,identifiers,soft=client_terms._literal_query(query)
     else:
@@ -632,15 +690,10 @@ def observations(db,agent,approved,query="",limit=20,retained=None,*,speech_only
     if query and not terms:
         return []
     def relevance(item):
-        body=item["body"]
-        values=body.get("coordination",{}).get("facts",{}).get("values",{})
-        # Typed callback fields have already passed the projection's prose gate.
-        text=" ".join([*(str(body.get(k,"")) for k in ("title","name","text","claimed_sender")),
-                       *(str(v) for v in values.values() if type(v) in (str,int,float,bool))])
-        return client_terms._match_score(text,terms,identifiers,soft)
-    items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,speech_only=speech_only,exclude_ticket=exclude_ticket)
+        return client_terms._match_score(agent_recall.observation_search_text(item),terms,identifiers,soft)
+    items=iter_observations(db,agent,approved,retained=retained,recent=None if terms else limit,exclude_ticket=exclude_ticket)
     if not terms:
-        return nlargest(limit,items,key=_chronological)
+        return list(items) if per_source else nlargest(limit,items,key=_chronological)
     scored=((score,item) for item in items if not item["body"].get("withheld") and (score:=relevance(item)))
     return [item for _,item in nlargest(limit,scored,key=lambda pair:(pair[0],_chronological(pair[1])))]
 
@@ -662,7 +715,17 @@ def open_ids(db,agent,ids):
         if source not in SOURCES or not sep or not sep2 or not key.isascii() or not key.isdecimal():
             continue
         key=int(key)
-        if not 0<key<2**63 or not (binding:=_source_scope(db,agent,source)):
+        if not 0<key<2**63:
+            continue
+        if source=="personal_mail":
+            from . import agent_mailbox
+            if row:=agent_mailbox.observation(db,agent,key,local=True):
+                original=json.loads(row["payload"])
+                item=_item(source,row["scope"],key,original,original.get("observed",original["at"]))
+                if item["id"]==ident:
+                    result.append(_local_item(item,row["pending"]))
+            continue
+        if not (binding:=_source_scope(db,agent,source)):
             continue
         for candidate,original,observed,pending in _source_rows(db,agent,binding,source,pending=None,exact=key):
             item=_item(source,binding,candidate,original,observed)
@@ -839,6 +902,11 @@ def queue(db,agent,run,key,*,automatic=False):
             and base.get("studio_scope")==agent_studio_turn.scope(db)
             and "studio_chat" in sources(base)):
         spec.update(steps=2,studio_actions=["channels","changes"])
+    if ("channels" in caps and base["steps"]>=3
+            and base.get("studio_scope")==agent_studio_turn.scope(db)
+            and current(db,agent,bound,pending=True)
+            and any(agent_studio_turn.attention_cards(restore(db,agent,bound)))):
+        spec.update(steps=base["steps"],studio_actions=list(dict.fromkeys([*spec.get("studio_actions",[]),"channels"])))
     if ("apps" in caps and base["steps"]>=3 and fresh["source"]=="mixed"
             and base.get("studio_scope")==agent_studio_turn.scope(db)):
         spec.update(steps=base["steps"],studio_actions=[*spec.get("studio_actions",[]),"apps"])
@@ -852,7 +920,7 @@ def queue(db,agent,run,key,*,automatic=False):
                   attention_source=fresh["source"])
     if automatic:
         config["attention_automatic"]=True
-    if "apps" in spec.get("studio_actions",[]):
+    if spec["steps"]>=3 and spec.get("studio_actions"):
         if not current(db,agent,bound,pending=True):
             return None
         config["attention_pin"]=bound
@@ -960,7 +1028,7 @@ def reflection_pin(db,goal,prompt):
 
 
 def origins_current(db,pages,*,retained=False):
-    """Validate source lineage using only the current encrypted local store."""
+    """Validate source lineage in the current private local store."""
     from types import SimpleNamespace
     from . import agent_messages as events
     if not isinstance(pages,dict) or not 1<=len(pages)<=4:
@@ -968,7 +1036,7 @@ def origins_current(db,pages,*,retained=False):
     agent=SimpleNamespace(identity=db.execute("SELECT identity FROM person").fetchone()[0],path=None)
     try:
         for key,page in pages.items():
-            if key!=agent_store.digest(page) or not page["items"] or not current(db,agent,page):
+            if key!=agent_store.digest(page) or not _page_shape(page):
                 return False
             for item in page["items"]:
                 if not (fresh:=open_observation(db,agent,item,retained=retained)) or fresh["body"].get("withheld"):

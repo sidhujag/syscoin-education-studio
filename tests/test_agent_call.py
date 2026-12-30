@@ -364,6 +364,7 @@ class WorkerSocket(TestCase):
 
         boundary = asyncio.Event()
         recv = p.recv
+        opening = p.call.on_peer_run
 
         async def interrupt_delivery(relay):
             # The worker publishes this notice only after settling the genuine
@@ -376,6 +377,9 @@ class WorkerSocket(TestCase):
                     raise ConnectionError("Synthetic peer disconnected")
                 return await send(event)
             relay.send = deliver
+            # Preserve the peer's ordinary opening. Lose the terminal frame
+            # only after the worker has supplied its private context.
+            await opening(relay)
 
         async def interrupt_receive(**kw):
             data = await recv(**kw)
@@ -420,7 +424,7 @@ class WorkerSocket(TestCase):
         self.assertEqual(profile["model"],"gpt-live-1.2")
         # A private actor-owned call never imports the old Studio conversation
         # into its provider opening or asks Studio to replay the old lesson.
-        for private in (workers.QUESTION,workers.ANSWER,workers.PROFILE,workers.SPOKEN,workers.SPOKEN_REPLY):
+        for private in (workers.QUESTION,workers.ANSWER,workers.PROFILE,workers.recall.LESSON,workers.SPOKEN,workers.SPOKEN_REPLY):
             self.assertNotIn(private,str(profile))
         self.assertFalse(any(f["type"]=="recall" for f in p.call.wire))
         self.assertEqual(p.live_keys,[p.live_keys[0]])
@@ -431,7 +435,9 @@ class WorkerSocket(TestCase):
         context="".join(c["content"] for c in p.commands if c["type"]=="session.thinking.append")
         self.assertIn(workers.PROFILE,context)
         self.assertIn(p.call.secret,context)
-        self.assertNotIn(workers.recall.LESSON,context)
+        lesson, = p.f.agent.reflections("compiler")
+        self.assertIn("reflection:"+lesson["id"],context)
+        self.assertEqual(context.count(workers.recall.LESSON),1)
         p.separate()
         self.browser_end()
         with p.f.agent.store() as db:

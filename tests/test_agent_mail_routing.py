@@ -103,11 +103,16 @@ class Routing(TestCase):
         self.assertEqual(self.provider.call_count, 5)
 
     def test_saved_speed_preference_cannot_pin_an_unaffordable_first_call(self):
-        for route, price in ((FAST, 12), (CHEAP, 1)):
-            self.grant(route, input_rate=price, output_rate=price, budget_micros=80)
+        rates = ((FAST, 12), (CHEAP, 1))
+        for route, price in rates:
+            self.grant(route, input_rate=price, output_rate=price)
             self.assertEqual(self.turn(route, "fixed", 1), [route])
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT sum(cost) FROM agent_model_runs").fetchone()[0], 50)
+        # Price the next turn against the same 30 remaining micros, independently
+        # of the cost of the two requests that established the speed history.
+        for route, price in rates:
+            self.grant(route, input_rate=price, output_rate=price, budget_micros=80)
         self.assertEqual(self.turn(FAST, "fast", 1), [CHEAP])
         self.assertEqual(self.f.wake(), "idle")
         self.assertEqual(self.provider.call_count, 3)

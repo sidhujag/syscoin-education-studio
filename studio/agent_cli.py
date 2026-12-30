@@ -59,6 +59,12 @@ def _parser():
     grant.add_argument("--calls", type=int, metavar="N",
                        help="Limit model calls. Required with --budget-micros. Omit with "
                             "--provider-managed to allow ongoing calls.")
+    grant.add_argument("--peer-calls", type=int, metavar="N",
+                       help="Optionally limit paid replies to other members per payer in 24 hours. "
+                            "Zero disables them. A positive cap reserves the last finite call for the owner.")
+    grant.add_argument("--peer-budget-micros", type=int, metavar="M",
+                       help="Cap paid peer replies in USD micros. Defaults to the peer share of "
+                            "a finite call budget. Leave one call's share for the owner.")
     for limit in ("input-rate", "output-rate"):
         grant.add_argument("--" + limit, type=int, required=True)
     anam = commands.add_parser("grant-anam", help="Approve this slot's sealed renderer account and existing media")
@@ -199,6 +205,8 @@ def _dispatch(factory, a):
         from .agent_cloud import grant_model, grant_pool
         limits = dict(private=a.private, payer=a.payer, calls=a.calls, budget_micros=a.budget_micros,
                       input_rate=a.input_rate, output_rate=a.output_rate)
+        if a.peer_calls is not None or a.peer_budget_micros is not None:
+            limits.update(peer_calls=a.peer_calls, peer_budget_micros=a.peer_budget_micros)
         flags = {k:True for k in agent_inference.OPTIONAL_TOOLS if getattr(a,k)}
         if flags:
             limits["tools"] = agent_inference.operator_tools(a.route, flags)

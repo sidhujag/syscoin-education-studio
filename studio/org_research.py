@@ -292,8 +292,8 @@ def _decide(db,now,reviewer,actor,data):
     db.execute("UPDATE org_research_scopes SET revision=%s,open=%s WHERE id=%s",
                (revision+1,int(action!="decline"),ident))
     store.event(db,now,reviewer,"review",f"Research scope #{ident} · v{revision+1}",
-                "Proposal declined." if action=="decline" else "The research scope is ready. Choose the tests and budget.",
-                peer=actor,notify=action!="decline" and not _waiting(db,now,actor))
+                "Proposal declined." if action=="decline" else _waiting(db,now,actor),
+                peer=actor)
     return result
 
 

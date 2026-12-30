@@ -166,6 +166,7 @@ class EndedObserver(IsolatedAsyncioTestCase):
             if request["data"].get("enabled") is False:
                 raise OSError("Lost withdrawal acknowledgment")
             return result
+        lose.studio_origin=self.send.studio_origin
         def withdraw(reply):
             if len(self.requests)==1:
                 try:

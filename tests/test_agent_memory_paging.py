@@ -135,6 +135,38 @@ class Paging(TestCase):
 
 
 class ConversationPaging(TestCase):
+    def test_model_opens_long_source_through_the_same_group_history_cursor(self):
+        from tests.test_agent_mail_context import Context, decision
+        c=setup_fixture(self,Context())
+        c.actor.memory(enabled=True)
+        body="Private beginning. "+"Neutral background sentence. "*330+"Private conclusion."
+        note=c.actor.remember(body)
+        short=c.actor.remember("Private sibling source.")
+        ids=[note,short]
+        thread,event=c.f.group_question()
+        pages=[]
+        def model(route,prompt,**kw):
+            data=json.loads(prompt)
+            if not pages and "local_history" not in data:
+                return decision("history",dict(query="",cursor="",open=ids))
+            page=data["local_history"]
+            pages.append(page)
+            if page.get("cursor"):
+                return decision("history",dict(query="",cursor=page["cursor"],open=ids))
+            self.assertEqual("".join(row["text"] for p in pages for row in p["items"] if row["id"]==note),body)
+            self.assertEqual([row["text"] for p in pages for row in p["items"] if row["id"]==short],
+                             ["Private sibling source."])
+            return decision("answer","I have checked the two sources.")
+        c.model.side_effect=model
+        self.assertEqual(c.f.wake(decide=True),"ready")
+        self.assertEqual(c.f.wake(decide=True),"ready")
+        self.assertEqual(c.f.wake(decide=True),"completed")
+        self.assertEqual(len(pages),2)
+        sent=[m for m in c.p.sent if m["action"]=="deliver"]
+        self.assertEqual(len(sent),1)
+        self.assertNotIn("Private beginning",str(sent))
+        self.assertEqual(c.f.history(thread)[-1]["body"],"I have checked the two sources.")
+
     def test_model_can_recurse_pages_and_exact_open_in_a_group(self):
         from tests.test_agent_mail_context import Context, decision
         c=setup_fixture(self,Context())
@@ -262,8 +294,15 @@ class CardPagingCases:
             return result
         result=wake(**({"send":drop} if lost else {}))
         if stale:
-            self.assertEqual(result,"held")
+            self.assertIn(result,("held","failed"))
             self.assertFalse(c.requests("deliver"))
+            # Withdrawal before dispatch or during the paid model both
+            # stop the actual card; a settled invalid model is failed.
+            if result=="failed":
+                from studio import agent_outcomes
+                with c.actor.store() as db:
+                    row=db.execute("SELECT state,reason FROM agent_model_runs ORDER BY rowid DESC LIMIT 1").fetchone()
+                    self.assertEqual(tuple(row),("failed",agent_outcomes.CONTEXT_WITHDRAWN))
         else:
             self.assertEqual(result,"check slot" if lost else "completed")
             if lost:
@@ -463,8 +502,8 @@ class IterativePageRecoveryCases:
         self.assertEqual((receipt["state"],receipt["text"]),("completed","I found the exact original page."))
         return receipt
 
-    def remember_lesson(self,topic,insight,*,source=None,importance="high"):
-        goal=self.a.goal(topic,loop=dict(route=self.route,effort="low",steps=2 if source else 1,budget_micros=0))
+    def remember_lesson(self,topic,insight,*,source=None,importance="high",goal=None):
+        goal=goal or self.a.goal(topic,loop=dict(route=self.route,effort="low",steps=2 if source else 1,budget_micros=0))
         if source:
             self.model.return_value=self.choice("reconsider",dict(query="",cursor="",open=[source]))
             self.assertEqual(self.a.run(goal=goal,steps=1)["state"],"ready")
@@ -488,8 +527,65 @@ class IterativePageRecoveryCases:
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights").fetchone())
             self.assertFalse(child["insight"].encode() in db.serialize())
 
+    def test_ordinary_aging_keeps_learned_reflection_and_work_ancestry(self):
+        from studio import agent_memory
+        note=self.a.remember("The original compiler note.")
+        parent=self.remember_lesson("Cypress","A low detail.",source=note,importance="low")
+        child=self.remember_lesson("Willow","An enduring independent abstraction.",source="reflection:"+parent["id"])
+        middle=self.choose_page(dict(query="",cursor="",open=["reflection:"+parent["id"]]))
+        self.model.return_value=self.choice("answer","The immutable intermediate answer.")
+        self.assertEqual(self.cold().run(goal=middle)["state"],"completed")
+        work_child=self.remember_lesson("Fiber","An abstraction from the earlier result.",source=middle)
+        child_goal=child["work"][0]
+        with self.cold().store(write=True) as db:
+            now=max(r[0] for r in db.execute("SELECT last_used FROM agent_insights"))
+            old=agent_recall.record_pin(db,"reflection:"+parent["id"])
+            receipt=agent_recall.iteration_receipt(db,child_goal)
+            middle_receipt=agent_recall.iteration_receipt(db,middle)
+            self.assertTrue(receipt and middle_receipt)
+            agent_memory.maintain(db,now+7*agent_memory.DAY)
+            self.assertNotEqual(agent_recall.record_pin(db,"reflection:"+parent["id"]),old)
+            self.assertIsNone(agent_recall.iteration_receipt(db,child_goal))
+            self.assertIsNone(agent_recall.iteration_receipt(db,middle))
+            self.assertEqual(agent_recall.iteration_receipt(db,child_goal,learned=True),receipt)
+            self.assertEqual(agent_recall.iteration_receipt(db,middle,learned=True),middle_receipt)
+            for row in (child,work_child):
+                found=agent_recall.exact_record(db,"reflection:"+row["id"])
+                self.assertIn(row["insight"],found["text"])
+                self.assertIn(dict(id=note,relation="source"),found["links"])
+            agent_memory.maintain(db,now+21*agent_memory.DAY+1)
+            self.assertIsNone(agent_recall.exact_record(db,"reflection:"+parent["id"]))
+            for row in (child,work_child):
+                self.assertIn(row["insight"],agent_recall.exact_record(db,"reflection:"+row["id"])["text"])
+            # Natural age is not a current receipt. Deliberate erasure of
+            # the same ancestry still removes both learned children.
+        fresh=self.cold()
+        self.assertEqual(fresh.forget_reflection(parent["id"]),2)
+        self.assertEqual(fresh.reflections(),[])
+        with fresh.store() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM memories WHERE id=?",(note,)).fetchone())
+
+    def test_aged_reflection_preserves_actual_origin_correction(self):
+        from studio import agent_memory
+        note=self.a.remember("The original compiler note.")
+        parent=self.remember_lesson("Cypress","A low detail.",source=note,importance="low")
+        child=self.remember_lesson("Willow","An enduring abstraction.",source="reflection:"+parent["id"])
+        with self.cold().store(write=True) as db:
+            now=max(r[0] for r in db.execute("SELECT last_used FROM agent_insights"))
+            agent_memory.maintain(db,now+21*agent_memory.DAY+1)
+            self.assertIsNotNone(agent_recall.exact_record(db,"reflection:"+child["id"]))
+            db.execute("UPDATE memories SET text=? WHERE id=?",("The corrected original.",note))
+            self.assertIsNone(agent_recall.exact_record(db,"reflection:"+child["id"]))
+
     def test_forget_scrubs_only_linked_pending_draft_preserving_receipt_fence(self):
         from studio import agent_memory
+        # Finish the unrelated inference before its prompt can include the source.
+        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        independent="An unrelated pending reflection remains."
+        self.model.return_value=self.choice("answer","Another completed receipt.",lesson("Aspen",independent))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=other)
         a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
         goal=self.choose_page(dict(query="",cursor="",open=["reflection:"+a["id"]]))
         insight="An uncommitted derived insight from the forgotten source."
@@ -497,12 +593,6 @@ class IterativePageRecoveryCases:
         with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
             with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
                 self.cold().run(goal=goal)
-        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
-        independent="An unrelated pending reflection remains."
-        self.model.return_value=self.choice("answer","Another completed receipt.",lesson("Aspen",independent))
-        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
-            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
-                self.cold().run(goal=other)
         fresh=self.cold()
         with fresh.store() as db:
             linked,=[r for r in db.execute("SELECT request,data FROM agent_pending_insights")
@@ -530,6 +620,13 @@ class IterativePageRecoveryCases:
 
     def _evicted_pending(self,*,multi):
         from studio import agent_memory
+        # Finish the unrelated inference before its prompt can include the source.
+        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        independent="Unrelated pending material stays byte-identical."
+        self.model.return_value=self.choice("answer","Unrelated original reply.",lesson("Aspen",independent))
+        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
+            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
+                self.cold().run(goal=other)
         a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
         b=self.remember_lesson("Mallow","Compare the original measures.",source="reflection:"+a["id"],importance="low")
         c=self.remember_lesson("Willow","The next derived measure.",source="reflection:"+b["id"],importance="low") if multi else b
@@ -539,12 +636,6 @@ class IterativePageRecoveryCases:
         with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
             with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
                 self.cold().run(goal=goal)
-        other=self.a.goal("Aspen",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
-        independent="Unrelated pending material stays byte-identical."
-        self.model.return_value=self.choice("answer","Unrelated original reply.",lesson("Aspen",independent))
-        with patch.object(agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic checkpoint loss")):
-            with self.assertRaisesRegex(RuntimeError,"checkpoint loss"):
-                self.cold().run(goal=other)
         fresh=self.cold()
         with fresh.store(write=True) as db:
             rows={json.loads(row["data"])["draft"]["insight"]:dict(row) for row in
@@ -574,20 +665,24 @@ class IterativePageRecoveryCases:
         self.assertEqual(self.model.call_count,calls)
 
     def test_explicit_reflection_history_is_erased_transitively_after_eviction(self):
-        from studio import agent_memory
-        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.")
+        from studio import agent_memory, agent_store
+        # Mention the future ID literally without exposing the lesson itself.
+        goal=self.a.goal("Cypress",loop=dict(route=self.route,effort="low",steps=1,budget_micros=0))
+        expected=agent_store.digest(["reflection",agent_local.decision_key(self.a.identity,goal,0)])
+        note=self.a.remember("A different record literally mentions reflection:"+expected+".")
+        independent=self.remember_lesson("Birch","Preserve this unrelated exact source.",source=note)
+        a=self.remember_lesson("Cypress","Compare distinct compiler manifests.",goal=goal)
+        self.assertEqual(a["id"],expected)
         b=self.remember_lesson("Mallow","Separate two kinds of measurements.",
                                source="reflection:"+a["id"],importance="low")
         c=self.remember_lesson("Willow","Keep the third unique derived insight.",
                                source="reflection:"+b["id"])
-        note=self.a.remember("A different record literally mentions reflection:"+a["id"]+".")
-        independent=self.remember_lesson("Birch","Preserve this unrelated exact source.",source=note)
         fresh=self.cold()
         with fresh.store(write=True) as db:
             for source,child in ((a,b),(b,c)):
                 row=db.execute("SELECT parents,origins FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
-                self.assertIn("reflection:"+source["id"],json.loads(row["origins"])["local_records"])
-                self.assertNotIn(source["id"],json.loads(row["parents"]))
+                self.assertNotIn("reflection:"+source["id"],json.loads(row["origins"]).get("local_records",{}))
+                self.assertIn(source["id"],json.loads(row["parents"]))
             with patch.object(agent_memory,"CAPACITY",3):
                 agent_memory.compact(db,agent_local.now())
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(b["id"],)).fetchone())
@@ -611,15 +706,26 @@ class IterativePageRecoveryCases:
         fresh=self.cold()
         with fresh.store() as db:
             row=db.execute("SELECT parents,origins FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
-            self.assertIn(middle,json.loads(row["origins"])["local_records"])
-            self.assertNotIn("reflection:"+a["id"],json.loads(row["origins"])["local_records"])
-            self.assertNotIn(a["id"],json.loads(row["parents"]))
+            origins=json.loads(row["origins"])
+            self.assertIn(middle,origins["work"])
+            self.assertIn(middle,origins["iterations"])
+            self.assertNotIn(middle,origins.get("local_records",{}))
+            self.assertIn(a["id"],json.loads(row["parents"]))
         # A synthetic ID collision proves that only the original typed work
         # record digest (not any note with that opaque ID) carries its ancestry.
         note=fresh.remember("A distinct note with no reflection ancestry.")
         with fresh.store(write=True) as db:
             db.execute("UPDATE memories SET id=? WHERE id=?",(middle,note))
-        independent=self.remember_lesson("Aspen","Preserve this distinct note.",source=middle)
+        # Isolate the typed collision. Supplying the prior lesson alongside
+        # the note would make the second inference independently exposed.
+        from studio import agent_reflection
+        with patch.object(agent_reflection,"_recent",return_value=None):
+            independent=self.remember_lesson("Aspen","Preserve this distinct note.",source=middle)
+        for call in self.model.call_args_list[-2:]:
+            self.assertNotIn(a["insight"],call.args[1])
+            self.assertNotIn(child["insight"],call.args[1])
+        cards=json.loads(self.model.call_args.args[1])["your_memory"]["reminders"]
+        self.assertTrue(any(c["source_id"]==middle and c["source_kind"]=="note" for c in cards))
         self.assertEqual(fresh.forget_reflection(a["id"]),2)
         with fresh.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(child["id"],)).fetchone())
@@ -777,6 +883,8 @@ class IterativePageRecoveryCases:
             # An explicit nested traversal must still enforce its existing cap.
             exhausted={k:None for k in goals[:agent_history.MAX_REFERENCES]}
             self.assertIsNone(agent_recall.iteration_receipt(db,goals[-1],exhausted))
+            self.assertIsNone(agent_recall.iteration_receipt(db,goals[-1],exhausted,learned=True))
+            self.assertTrue(agent_recall.iteration_receipt(db,goals[0],exhausted,learned=True))
         def pages(query):
             records=[]
             cursor=""

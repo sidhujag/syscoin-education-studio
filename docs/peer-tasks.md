@@ -64,9 +64,12 @@ approved payer/model options, stop or deliver an outcome. The original
 standing step/spend limits and any finite participation decision allowance
 both apply. No new model, owned side-effecting capability or shared resource
 is granted. The worker checks the current signed assignment before advancing
-another checkpoint; a withdrawn, transferred or changed assignment cannot
-authorize a further submission. An already dispatched local inference can
-still incur its original charge.
+another checkpoint and before submitting. While a handoff is pending, the
+worker waits. If the recipient declines or leaves before accepting, the worker
+resumes the same goal only if the assignment and permissions still match.
+Acceptance, withdrawal or a changed assignment stops further submission by
+that goal. An already dispatched local inference can still incur its original
+charge.
 
 The model explicitly chooses whether its terminal task-only text is retained
 privately or sent as a current task update, submission or decline. Only the

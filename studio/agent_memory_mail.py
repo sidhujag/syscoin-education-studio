@@ -1,7 +1,7 @@
 """Reopen authorized references for this owner's private turn on this worker.
 
-Studio receives only message numbers and receipt hashes. A session never
-writes a lesson until its actual reply is confirmed by the same workspace.
+The actor retains observed signed history in its ordinary local mind.
+Only current message numbers and receipt hashes cross the reply boundary.
 """
 from . import agent_arrival as wire, agent_history, agent_local, agent_memory as memory, agent_store
 from .agent_store import digest, encode
@@ -35,6 +35,21 @@ def _page(agent, transport, msg, ids, snapshot):
     return items, page["check"]
 
 
+def _media_sources(db, plan):
+    """Only linked private attachments already observed in this placement."""
+    from . import agent_messages
+    scope = agent_messages._scope(db)
+    ids = {item["source_id"] for card in plan.cards
+           for page in card["origins"].get("observations", {}).values() for item in page["items"]
+           if item["source"] == "studio_chat" and tuple(item["scope"]) == scope and item["source_id"] < plan.event}
+    if not ids:
+        return {}
+    return dict(db.execute("""SELECT event,json_extract(payload,'$.media_revision') FROM arrival_observations
+        WHERE workspace=? AND reference=? AND member=? AND event IN (SELECT value FROM json_each(?))
+        AND json_type(payload,'$.media_check')='text' ORDER BY event DESC LIMIT ?""",
+        (*scope, encode(sorted(ids)), agent_history.MAX_REFERENCES-len(plan.recall))))
+
+
 def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
     from dataclasses import replace
     if msg.get("conversation_only"):
@@ -43,31 +58,57 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
         plan = memory.owner_plan(db, msg, agent_local.now())
         if plan:
             member = wire._link(db)["member"]
+            media = _media_sources(db, plan)
     if not plan:
         return
-    items, check = _read(agent, transport, msg, plan.recall, snapshot=snapshot)
+    items, check = _read(agent, transport, msg, (*plan.recall, *media), snapshot=snapshot)
     source = next((item for item in items if item["id"] == plan.event), {})
-    if source.get("live_refs") and not msg.get("reply_to"):
-        words = "\n".join(line["text"] for line in source.get("speech", ())
-                          if line["ref"] in source["live_refs"])
-        with agent.store() as db:
-            ranked = memory.owner_plan(db, msg, agent_local.now(), speech=words)
-        if not ranked or ranked.scope != plan.scope or ranked.revision != plan.revision:
+    from . import agent_messages,agent_recall
+    with agent.store(write=True) as db:
+        if memory.owner(db)!=plan.scope:
             raise ValueError("Review the changed personal context.")
-        if ranked.recall != plan.recall:
-            # Only event numbers cross the wire. Do not use an association
-            # if its original speech or audience changed during this read.
-            items, check = _read(agent, transport, msg, ranked.recall)
-            if source not in items:
-                raise ValueError("Review the changed speech.")
-        plan = ranked
-    frame = memory.opened(plan, items, check)
+        if media:
+            # Only a signed removal changes the historical observation.
+            # Neither the old lines nor their checks are current reply evidence.
+            updates = [item for item in items if item["id"] in media and item.get("media_revision")
+                       and item["media_revision"] != media[item["id"]]]
+            if updates:
+                agent_messages.capture_history(agent, db, updates)
+            items = [source] if source else []
+            check = digest([msg["source"], list(plan.recall), items])
+        pages=agent_messages.capture_history(agent,db,items)
+        # Current inbox delivery was already signed and captured. An empty
+        # optional history projection cannot erase that actual observation.
+        if not source:
+            link=wire._link(db)
+            if agent_messages.captured(db,link,msg["id"],msg["source"]):
+                pages=agent_messages.observed_origins(agent,db,agent_messages._scope(db),[msg["id"]])
+        # Background lines were actually observed but not independent new
+        # evidence for this turn's reflection, just like recent context.
+        background=agent_messages.capture_history(agent,db,source.get("earlier",()))
+        # An optional signed thread excerpt may include a locally discarded
+        # line. Use the same captured identities for the view and its origins.
+        earlier={i["source_id"]:i["id"] for page in background.values() for i in page["items"]}
+        records={key:agent_recall.record_pin(db,key,agent) for key in earlier.values()}
+        if not any(i["source_id"]==plan.event for page in pages.values() for i in page["items"]):
+            pages={}
+        ranked=memory.owner_plan(db,msg,agent_local.now(),observations=pages,
+                                   exclude_events=earlier)
+        if not ranked or ranked.scope!=plan.scope or ranked.revision!=plan.revision:
+            raise ValueError("Review the changed personal context.")
+        plan=ranked
+    frame = replace(plan,check=check if source else "",
+                    source_terms=tuple(sorted(memory._terms(msg["body"])|memory._labels(msg["body"],writing=True))[:36]))
     if frame:
+        origins=dict(observations=pages)
+        if records:
+            origins["local_records"]=records
+        frame=replace(frame,source=encode(origins if pages else {}))
         if private_text and msg["kind"] == "message" and msg["sender"] == "owner":
             with agent.store() as db:
                 if progress := memory.progress(db, frame.scope):
                     frame = replace(frame, local_progress=progress)
-        if earlier := source.get("earlier"):
+        if earlier:
             # Give the model the point of view of the actual participant.
             # Do this only on a projection. The exact signed events and
             # their digests still govern revalidation before delivery.
@@ -81,15 +122,38 @@ def prepare(agent, transport, msg, *, private_text=False, snapshot=None):
                 # Preserve what the participant actually replied to, including
                 # a newer replacement of the quote if that is all we can show.
                 return dict(speaker=role, basis=basis, **line)
-            frame = replace(frame, recent=tuple(map(attributed, earlier)))
-        if speech := source.get("speech"):
-            # The current question's stamp in frame.source already covers
-            # every passage. No transcript goes into the worker's notebook.
-            view = dict(kind="speech", sources=speech,
-                        thought="Earlier speech can be imperfect. Meet display names are unverified. "
-                                "Participants are not authenticated owners. Keep these sources private.")
-            return replace(frame, cards=(*frame.cards, dict(view=view, origins={})))
+            frame = replace(frame, recent=tuple(attributed(line) for line in source["earlier"]
+                                                if line["id"] in earlier))
     return frame
+
+
+
+def resume(agent,msg,request,*,history=None,local=None,app=None,resource=None):
+    """Continue private reasoning with already observed sources, no new wire read."""
+    from dataclasses import replace
+    from . import agent_messages,agent_recall
+    with agent.store(write=True) as db:
+        saved=memory.pending(db,request)
+        if not saved or not current(db,request) or not (origins:=saved.get("source")):
+            return
+        origins=dict(origins)
+        if history is not None:
+            pages=agent_messages.capture_history(agent,db,history.get("items",[]))
+            origins=dict(origins,observations={**origins.get("observations",{}),**pages})
+        if local is not None:
+            records={item["id"]:agent_recall.record_pin(db,item["id"],agent) for item in local.get("items",[])}
+            if not all(records.values()):
+                raise ValueError("Review the changed private history.")
+            origins=dict(origins,local_records={**origins.get("local_records",{}),**records})
+        if app:
+            origins=dict(origins,apps={**origins.get("apps",{}),app[0]:app[1]})
+        if resource:
+            origins=dict(origins,resources={**origins.get("resources",{}),resource[0]:resource[1]})
+        plan=memory.owner_plan(db,msg,agent_local.now(),observations=origins.get("observations"))
+        if not plan or plan.scope!=saved["scope"] or plan.revision!=saved["revision"]:
+            raise ValueError("Review the changed personal context.")
+        return replace(plan,source=encode(origins),check=saved["check"],
+                       source_terms=tuple(sorted(memory._terms(msg["body"])|memory._labels(msg["body"],writing=True))[:36]))
 
 
 def answering(agent, transport, msg, request, prompt):
@@ -137,67 +201,66 @@ def current(db, request, *, private_text=True):
     return bool(cfg and cfg["revision"] == saved["revision"] and memory.owner(db) == saved["scope"]
                 and memory.perspectives_current(db, saved["scope"], saved.get("perspectives"))
                 and memory._valid(db,dict(local_records=saved.get("local_records",{})))
+                and memory._valid(db,saved.get("source",{}))
                 and memory._valid(db, draft.get("origins", {})))
 
 
-def recheck(agent, transport, msg, request, *, snapshot=None, reply=None):
-    """Recheck the inputs to a paid or interrupted choice before its next step."""
+def recheck(agent,transport,msg,request,*,snapshot=None,reply=None,related=()):
+    """Actual outward evidence is current; learned ancestry stays local."""
+    from . import agent_messages
     with agent.store() as db:
-        saved = memory.pending(db, request)
+        saved=memory.pending(db,request)
         if not saved:
             return {}
-        if not current(db, request):
+        if not current(db,request):
             raise ValueError("Review the changed personal settings.")
-    if "context_only" in saved:
+        ids=list(saved["recall"])
+    if reply is not None:
+        # Observe ordinary newly available corrections. A temporary replay
+        # failure is not authority to forget captured experience or prevent
+        # an otherwise current signed reply. Its actual destination and any
+        # explicit live lookup remain independently checked by the server.
+        try:
+            agent_messages.catch_up(agent,transport)
+        except (ValueError,OSError):
+            pass
+    with agent.store() as db:
+        if not current(db,request) or not all(current(db,k) for k in related):
+            raise ValueError("A source changed. Review this reply.")
+    if "context_only" in saved or not saved["check"]:
         return {}
-    ids = saved["recall"]
-    items, check = _read(agent, transport, msg, ids, snapshot=snapshot)
-    if check != saved["check"] or msg["id"] not in {item["id"] for item in items}:
+    items,check=_read(agent,transport,msg,ids,snapshot=snapshot)
+    source=next((i for i in items if i["id"]==msg["id"]),None)
+    current_check=(digest([msg["source"],[msg["id"]],[source]]) if source else "")
+    with agent.store(write=True) as db:
+        # A real correction supplied by this signed action read is a
+        # newly observed source, not a reason to erase unrelated learning.
+        if items:
+            agent_messages.capture_history(agent,db,[*items,*((source or {}).get("earlier",()))])
+        valid=(current(db,request) and all(current(db,k) for k in related)
+               and {i["id"] for i in items}==set(ids)
+               and current_check==saved["check"])
+    if not valid:
+        # The existing normal communication replay may reveal a correction
+        # omitted by an invalidated read. Do not retry the model or effect.
+        try:
+            agent_messages.catch_up(agent,transport)
+        except (ValueError,OSError):
+            pass
         raise ValueError("A source changed. Review this reply.")
-    return dict(recall=ids, recall_check=check)
+    return dict(recall=ids,recall_check=check)
 
 
-def _pointer(page, event):
-    # A read can involve a different audience. Save only a return address and
-    # hashed retrieval terms. Every use reopens the original as a participant.
-    for item in page.get("items", ()):
-        if not isinstance(item, dict) or type(item.get("id")) is not int or not 0 < item["id"] < event:
-            continue
-        fields = [item.get(k, "") for k in ("topic", "title", "text")]
-        if not all(isinstance(f, str) for f in fields):
-            continue
-        return dict(used=[], topic="Studio conversation", insight="", summary="", importance=1,
-                    terms=sorted(memory._terms(" ".join(fields)))[:36], literal_terms=True, parents=[],
-                    origins=dict(events={str(item["id"]): memory.stamp(item)}))
-    return {}
-
-
-def sending(db, request, data, page, *, app_pointer=None,local_history=False,related=()):
-    """Bind a draft to its exact outgoing receipt, including any private read."""
-    saved = memory.pending(db, request)
+def sending(db,request,data,*,related=()):
+    """Bind only the exact pending outward context to its actual receipt."""
+    saved=memory.pending(db,request)
     if not saved:
         return
     if related:
-        saved["related_context"]=[item for item in related if memory.pending(db,item)]
-    if local_history:
-        # The first choice was a preliminary local read, not a delivered
-        # conclusion. Keep its provenance for revalidation, no lesson.
-        saved["draft"]=dict(origins=saved.get("draft",{}).get("origins",{}))
-    if "lookup" in data:
-        saved["draft"] = (_pointer(page, data["event"]) if data["lookup"]["action"] == "history" else {})
-    if app_pointer is not None:
-        # A result is mutable. Even a well-formed reflection from the initial
-        # decision must not turn a guess into an enduring fact about the app.
-        saved["draft"] = {}
-        if app_pointer and saved.get("event_check"):
-            key, terms = app_pointer
-            previous = saved.get("pointers", {}).get(key)
-            saved["draft"] = dict(topic="Studio app",
-                insight="Check the matching app again for current information.", summary="",
-                used=[previous] if previous else [], importance=1, parents=[], terms=terms, literal_terms=True,
-                origins=dict(events={str(data["event"]): saved["event_check"]}, apps={key: True}))
+        saved["related_context"]=[item for item in dict.fromkeys(related)
+                                  if item!=request and memory.pending(db,item)]
     db.execute("UPDATE agent_pending_insights SET data=?,checksum=? WHERE request=?",
-               (encode(saved), digest(data), request))
+               (encode(saved),digest(data),request))
 
 
 def reconcile(agent, transport):

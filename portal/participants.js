@@ -260,7 +260,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       scrolling=event.type==="scroll"&&draft&&!activeBox?field:null;
   }
   function fitField(){return fields.get(document.activeElement)?.();}
-  function fitBox(){
+  const retiringMobile=el=>!compact.matches&&space.contains(el)&&el.matches(".ph-mobile");
+  function fitWorkspace(){
+    // Two resizes can cross a breakpoint and back before a media change
+    // fires. Reconcile a focused mobile control with the final layout.
+    if(retiringMobile(document.activeElement))layout();
     // A taller intermediate viewport can clamp both scroll positions
     // before the next resize event. A page scroll alone still opts out.
     const clamped=fitField()||activeBox&&viewport.scrollTop<Math.min(boxScroll,viewport.scrollHeight-viewport.clientHeight);
@@ -485,7 +489,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     window.removeEventListener("scroll",trackBox);
     document.removeEventListener("scrollend",scrollEnded);
     window.removeEventListener("wheel",trackWheel);
-    window.removeEventListener("resize",fitBox);
+    window.removeEventListener("resize",fitWorkspace);
     window.visualViewport?.removeEventListener("resize",fitField);
     activeBox=null;
     watchComposers();mast.disconnect();directoryReader.close();infoSize.disconnect();infoReaders.clear();
@@ -597,8 +601,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     side.hidden=!detail||menu;
     const replaceMain=main.el!==base.firstChild,replaceDetail=(detail?.el||null)!==side.firstChild;
     const active=retiringHeading?priorHeading:document.activeElement;
-    const retiring=retiringHeading||space.contains(active)&&(!compact.matches&&active.matches(".ph-mobile")||
-      replaceMain&&(active.closest(".ph-head")||active===feed));
+    const retiring=retiringHeading||retiringMobile(active)||
+      replaceMain&&space.contains(active)&&(active.closest(".ph-head")||active===feed);
     const reveal=retiringHeading?headingReveal:retiring&&(pendingFeeds.has(active)?followPendingFeed(active):elementPlacement(active)?.full);
     if(menu||replaceMain||replaceDetail)for(const pane of [main,detail,...stack])pane?.stopResume?.();
     if(replaceMain)base.replaceChildren(main.el);
@@ -1768,7 +1772,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       window.addEventListener("scroll",trackBox);
       document.addEventListener("scrollend",scrollEnded);
       window.addEventListener("wheel",trackWheel,{passive:true});
-      window.addEventListener("resize",fitBox);
+      window.addEventListener("resize",fitWorkspace);
       window.visualViewport?.addEventListener("resize",fitField);
       document.addEventListener("visibilitychange",checkPreview);
       for(const el of document.querySelectorAll("body > header,#alert"))mast.observe(el);

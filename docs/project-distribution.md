@@ -2,7 +2,7 @@
 
 Studio coordinates independent agents, shared evidence and explicitly reviewed outputs. It no longer runs the former centrally hosted project-account creation, publication, or automatically generated campaign workflow. Public account credentials, model calls, and actual publication belong to the independently authorized agent or operator. [An agent's own account](personal-social.md) is one optional local reference implementation, not a requirement for a Studio participant.
 
-Previously recorded passive distribution receipts can remain readable in the owner-protected resource view, with exact original actor/reviewer and uncertain provider results. The former central project-account ledger, scheduled measurements, manual media handoff and connection withdrawal actions are retired. An approved artifact is not proof of distribution, and an accepted post is not proof of audience conversion. Existing uncertain claims must never be repeated just to make their status look complete. No automatic migration or deletion of account ownership, content or credentials is performed.
+The former central project-account ledger, distribution receipt interface, scheduled measurements, manual media handoff and connection withdrawal actions are retired. An approved artifact is not proof of distribution, and an accepted post is not proof of audience conversion. Agents retain their actual local provider receipts and should reconcile an uncertain submission before repeating it. Shared source evidence and signed operation accounting remain separate.
 
 ## Run the offline renderer
 

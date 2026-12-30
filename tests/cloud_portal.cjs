@@ -56238,3 +56238,45 @@ test("Team decision passive pager focus · "+width+" "+layout+" "+mode,async t=>
  assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
 });
+
+
+// The report polls while a person reads or copies an exact history passage.
+for(const width of [320,1180])for(const mode of ["sibling","reorder","changed","removed"])
+test("Work decision history · exact selected row during "+mode+" at "+width,async t=>{
+ const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+ const project={id:7,category:"Project",lead_id:"eng",title:"Earlier public notes",status:"active",updated_at:now};
+ const selected={id:9,status:"answered",route:"direct",title:"Distinct earlier reference",lead_id:"eng",wait_seconds:60,answered_at:now-60};
+ const sibling={id:10,status:"answered",route:"direct",title:"Other earlier reference",lead_id:"eng",wait_seconds:90,answered_at:now-90};
+ const owner_wait={open:0,oldest_at:null,answered_30d:2,mean_seconds_30d:75,superseded_30d:0,history:[selected,sibling]};
+ handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
+ await open("/#activity");const panel=p.locator("#owner-wait"),summary=panel.locator("summary");await summary.press("Enter");
+ const row=panel.locator("small").filter({hasText:selected.title});await row.waitFor();
+ const old=await row.elementHandle(),oldSummary=await summary.elementHandle();
+ const selection=await row.evaluate(el=>{
+  const text=el.firstChild,range=document.createRange(),start=text.data.indexOf("Distinct");
+  range.setStart(text,start);range.setEnd(text,start+"Distinct".length);
+  getSelection().removeAllRanges();getSelection().addRange(range);return getSelection().toString();
+ });
+ assert.equal(selection,"Distinct");assert.ok(await oldSummary.evaluate(el=>el===document.activeElement));
+ const count=reads.filter(op=>op==="briefing").length;
+ owner_wait.answered_30d=3;owner_wait.mean_seconds_30d=120;sibling.title="Current sibling";
+ if(mode==="reorder")owner_wait.history.reverse();
+ else if(mode==="changed")selected.title="Current selected record";
+ else if(mode==="removed")owner_wait.history=[sibling];
+ await p.clock.fastForward(31000);await panel.getByText(/Current sibling/).waitFor();
+ assert.match(await panel.innerText(),/3 answered · 2m average wait/);
+ assert.ok(await oldSummary.evaluate(el=>el.isConnected&&el===document.activeElement&&el.parentElement.open));
+ const observed=await old.evaluate(el=>({attached:el.isConnected,selection:getSelection().toString(),
+   owned:el.contains(getSelection().anchorNode)&&el.contains(getSelection().focusNode)}));
+ const retained=mode==="sibling"||mode==="reorder";
+ if(retained){
+  assert.deepEqual(observed,{attached:true,selection:"Distinct",owned:true});
+  const order=await panel.locator("small").allTextContents(),a=order.findIndex(t=>t.includes("Distinct earlier reference")),b=order.findIndex(t=>t.includes("Current sibling"));
+  assert.ok(a>=0&&b>=0&&(mode==="reorder"?b<a:a<b),JSON.stringify(order));
+ }else{
+  assert.ok(!observed.attached&&!observed.owned);assert.notEqual(observed.selection,"Distinct");
+  if(mode==="changed")assert.ok(await panel.getByText(/Current selected record/).isVisible());
+  else assert.equal(await panel.getByText(/Distinct earlier reference/).count(),0);
+ }
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
+});

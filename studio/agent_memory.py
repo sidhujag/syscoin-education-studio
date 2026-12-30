@@ -2267,7 +2267,7 @@ def _remember(db, key, scope, draft, now):
         if set(json.loads(row["parents"])) == parent_set), None)
     if same:
         db.execute("UPDATE agent_insights SET last_used=max(last_used,?) WHERE id=?", (now,same[0]))
-        return
+        return True
     terms = draft.get("terms") or []
     if not draft.get("literal_terms"):
         hints=_opaque_source_tags(draft,terms,draft["origins"])
@@ -2293,6 +2293,7 @@ def _remember(db, key, scope, draft, now):
          origins, encode(parents), encode(terms), previous))
     if added.rowcount and previous:
         db.execute("UPDATE agent_insights SET revised=1 WHERE id=? AND scope=?", (previous,scope))
+    return bool(added.rowcount)
 
 
 def commit(db, request, now, *, accepted=True, iteration=None, explicit=False):
@@ -2395,8 +2396,10 @@ def commit(db, request, now, *, accepted=True, iteration=None, explicit=False):
         for origin,context in cues:
             _delivery_cues(db,origin,context)
         if data["scope"]=="personal":
-            _remember(db,digest(["reflection",request]),"personal",data["draft"],now)
+            learned = _remember(db,digest(["reflection",request]),"personal",data["draft"],now)
             compact(db,now)
+            return bool(learned)
+    return False
 
 
 def _delivery_cues(db,request,data):

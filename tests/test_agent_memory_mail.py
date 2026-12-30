@@ -90,10 +90,15 @@ class OwnerMemory(TestCase):
         report="Review the Magnolia compiler."
         goal=(actor.goal(report,context="private") if objective_only else
               actor.goal("Magnolia compiler",text=report,context="private"))
-        self.model.return_value=json.dumps(dict(text="Compiler checked.",reflection=dict(
-            topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",importance="high",
-            feeling="",performance=None,used=[]))),(20,15)
+        from tests.native_work_fixture import native_fixture
+        def work(route,prompt,**kw):
+            answer=json.dumps(dict(text="Compiler checked.",reflection=dict(
+                topic="Magnolia compiler",insight="I checked the Magnolia compiler.",summary="",importance="high",
+                feeling="",performance=None,used=[])))
+            return native_fixture((answer,(20,15)),kw)
+        self.model.side_effect=work
         self.assertEqual(actor.run(goal=goal)["state"],"completed")
+        self.model.side_effect=None
         event=self.ask(report if duplicate else "Magnolia compiler" if title_match else "Magnolia compiler needs a new check.")
         self.model.return_value=offer(topic="Magnolia compiler",lesson="The new check informs my working view.",importance="high")
         self.wake()

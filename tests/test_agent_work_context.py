@@ -9,7 +9,6 @@ from unittest.mock import patch
 from studio import agent_discovery, agent_inference, agent_local, agent_models, agent_recall, agent_store, agent_tools
 from studio.agent import Agent
 from tests import test_agent_practice_history_provenance as practice
-from tests.test_agent_personal_reflections import lesson
 from tests.test_event_replay_scale import instruction_count
 
 
@@ -31,8 +30,7 @@ class WorkChecks:
             agent_inference.grant(db, self.a.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
         answer = "The package passed."
         goal = self.a.goal("Review the package.", text="Private supporting material.")
-        response = dict(text=answer, reflection=lesson("", ""))
-        with patch.object(agent_models, "complete", return_value=(agent_store.encode(response), (30, 8))):
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn(answer), (30, 8))):
             self.assertEqual(self.a.run(goal=goal, route=practice.ROUTE)["text"], answer)
         # Identical wording from an extractive receipt stays in explicit history.
         copied = self.finish(answer)
@@ -156,7 +154,7 @@ class WorkChecks:
             agent_inference.grant(db, self.a.actor, route=practice.ROUTE, private=True, payer="own", calls=2)
         goal = self.a.goal("Review the build.", text="Private brief.")
         answer = "Older observation. " * 100 + "Final result confirmed."
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", answer)):
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn(answer), (30, 8))):
             result = self.a.run(goal=goal, decide=True, route=practice.ROUTE)
             self.assertEqual(result["state"], "completed")
         with self.a.store() as db:
@@ -174,7 +172,7 @@ class WorkChecks:
         goal = practice.selected_goal(self.a, dict(query="Café", cursor="", open=[]))
         with self.a.store() as db:
             self.assertIsNone(agent_recall.work_pin(db, goal))
-        with patch.object(agent_models, "complete", return_value=practice.response("answer", "The result is ready.")):
+        with patch.object(agent_models, "complete", return_value=(agent_models.NativeTurn("The result is ready."), (30, 8))):
             self.assertEqual(self.a.run(goal=goal)["state"], "completed")
         with self.a.store(write=True) as db:
             step=db.execute("SELECT step FROM checkpoints WHERE goal=? AND phase='tool'",(practice_goal,)).fetchone()[0]

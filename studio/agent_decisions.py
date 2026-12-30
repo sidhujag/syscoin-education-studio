@@ -373,8 +373,10 @@ def _save(db, agent, row, choices, receipt, key, objective):
     db.execute("""UPDATE goals SET phase=?,step=?,state=?,reason=?,result=? WHERE id=?""",
                (phase, step + 1, state, outcome["text"] if state == "help" else "",
                 outcome["text"] if phase == "done" else "", row["id"]))
-    agent_memory.commit(db, key, now, accepted=phase=="done" or proposal.get("reflected") is True,
-                        explicit=proposal.get("reflected") is True)
+    reflected = agent_memory.commit(db, key, now, accepted=phase=="done" or proposal.get("reflected") is True,
+                                    explicit=proposal.get("reflected") is True)
+    if phase == "done":
+        agent_local.require_completion(outcome["text"], reflected)
     return dict(outcome, receipt=usage)
 
 

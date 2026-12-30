@@ -13,6 +13,7 @@ from tests import test_meet_local_recall as meet
 from tests.anam_local import MEDIA
 from tests.borrowed_fixture import setup_fixture
 from tests.test_agent_personal_reflections import LLAMA, lesson
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 ANSWER="The northern tray has sprouted."
@@ -24,7 +25,7 @@ class PrivateTurn(TestCase):
     def seed(self,agent,route=LLAMA):
         self.agent=agent
         response=dict(text=ANSWER,reflection=lesson("Seedlings",THOUGHT))
-        self.model=self.enterContext(patch.object(agent_models,"complete",
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,
             return_value=(agent_store.encode(response),(30,8))))
         self.goal=agent.goal("Survey the nursery.",text=BRIEF)
         result=agent.run(goal=self.goal,route=route)

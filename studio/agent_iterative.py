@@ -1562,8 +1562,11 @@ class Iterative(agent_local.Personal):
                 # now, but a selected terminal effect may still be unknown.
                 # Retain its existing pending reflection until exact receipt.
                 if not (config.get("local_attention") and plan.get("studio")=="preference"):
-                    agent_memory.commit(db, step.key, agent_local.now(), accepted=state=="completed" or value.get("reflected") is True,
-                                        iteration=self.goal,explicit=value.get("reflected") is True)
+                    reflected = agent_memory.commit(db, step.key, agent_local.now(),
+                        accepted=state=="completed" or value.get("reflected") is True,
+                        iteration=self.goal,explicit=value.get("reflected") is True)
+                    if state == "completed":
+                        agent_local.require_completion(final, reflected, effect=bool(value.get("task_update")))
             elif config.get("local_attention") and state=="completed" and "studio" in usage:
                 from . import agent_memory
                 request=agent_local.decision_key(self.agent.identity,self.goal,row["step"]-1)

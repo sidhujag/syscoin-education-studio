@@ -73,6 +73,104 @@ class Ordinary(TestCase):
             self.assertIsNone(agent_recall.work_pin(db,goal,cold,authored=True))
         self.assertEqual(self.client.request.call_count,1)
 
+    def test_blank_reflection_is_not_completed_work_for_any_ordinary_driver(self):
+        self.agent.memory(enabled=True)
+        for driver in ("direct", "choice", "iterative"):
+            with self.subTest(driver=driver):
+                options = dict(loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0)) if driver=="iterative" else {}
+                goal=self.agent.goal("Measure a result "+driver,text="Review the observed facts.",**options)
+                run = dict(decide=True,route=ROUTE) if driver=="choice" else {} if driver=="iterative" else dict(route=ROUTE)
+                self.respond(lambda payload,functions:("  ",self.reflection(functions,"Invalid reflection"," ")))
+                before=self.client.request.call_count
+                result=self.agent.run(goal=goal,**run)
+                self.assertEqual(result["state"],"failed",result)
+                self.assertEqual(self.client.request.call_count,before+1)
+                self.assertNotIn("Invalid reflection",str(self.agent.reflections()))
+                cold=Agent(self.path)
+                self.assertEqual(cold.run(goal=goal,**run)["state"],"failed")
+                self.assertEqual(self.client.request.call_count,before+1)
+                with cold.store() as db:
+                    self.assertEqual(tuple(db.execute("SELECT state,result FROM goals WHERE id=?",(goal,)).fetchone()),("failed",""))
+                    runs=list(db.execute("""SELECT r.state,r.inputs,r.outputs FROM agent_model_runs r
+                        JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=?""",(goal,)))
+                    self.assertEqual([tuple(r) for r in runs],[("failed",30,8)])
+
+    def test_only_a_preference_is_not_completed_work_even_after_restart(self):
+        for choice in ("bm25:passages/medium","llama:unoffered/low"):
+            for body in ("","  "):
+                with self.subTest(choice=choice,body=body):
+                    goal=self.agent.goal("Measure a result "+choice+repr(body),text="Review evidence.")
+                    self.respond(lambda payload,functions:(body,("prefer_next_model",dict(route_effort=choice))))
+                    before=self.client.request.call_count
+                    result=self.agent.run(goal=goal,route=ROUTE,decide=True)
+                    self.assertEqual(result["state"],"failed",result)
+                    cold=Agent(self.path)
+                    self.assertEqual(cold.run(goal=goal,route=ROUTE,decide=True)["state"],"failed")
+                    self.assertEqual(self.client.request.call_count,before+1)
+                    with cold.store() as db:
+                        self.assertEqual(tuple(db.execute("SELECT state,result FROM goals WHERE id=?",(goal,)).fetchone()),("failed",""))
+                        self.assertEqual([tuple(r) for r in db.execute("""SELECT r.state,r.inputs,r.outputs FROM agent_model_runs r
+                            JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=?""",(goal,))],[("failed",30,8)])
+
+    def test_empty_paid_reflection_keeps_exact_charge_but_not_work_success(self):
+        import os
+        from studio import cloud_usage
+        route="openai:test-chat"
+        self.agent.memory(enabled=True)
+        with patch.dict(os.environ,TEST_PERSONAL_MODEL="synthetic-operator-secret"):
+            with self.agent.store(write=True) as db:
+                ai.grant(db,self.agent.actor,route=route,private=True,calls=20,
+                         input_rate=1000,output_rate=2000,budget_micros=100000,key_env="TEST_PERSONAL_MODEL")
+            goal=self.agent.goal("Measure a paid result",text="Review the observed facts.")
+            def provider(*args,**kw):
+                kw["before_post"]()
+                functions={t["name"]:t["parameters"] for t in kw["functions"]}
+                name,arguments=self.reflection(functions,"Invalid paid reflection","")
+                return agent_models.NativeTurn("",dict(id="paid-call-1",name=name,arguments=arguments)),cloud_usage.Usage((30,8),{},cost_micros=17)
+            with patch.object(agent_models,"complete",side_effect=provider) as sent:
+                result=self.agent.run(goal=goal,route=route,decide=True)
+                self.assertEqual(result["state"],"failed",result)
+                cold=Agent(self.path)
+                self.assertEqual(cold.run(goal=goal,route=route,decide=True)["state"],"failed")
+                sent.assert_called_once()
+                with cold.store() as db:
+                    row=db.execute("""SELECT r.state,r.cost,r.inputs,r.outputs,r.dispatches FROM agent_model_runs r
+                        JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=?""",(goal,)).fetchall()
+                    self.assertEqual([tuple(r) for r in row],[("failed",17,30,8,1)])
+                    self.assertEqual(tuple(db.execute("SELECT state,result FROM goals WHERE id=?",(goal,)).fetchone()),("failed",""))
+                self.assertNotIn("Invalid paid reflection",str(cold.reflections()))
+                self.assertEqual(cold.retry(goal)["state"],"ready")
+                def recovered(*args,**kw):
+                    kw["before_post"]()
+                    return agent_models.NativeTurn("The measured answer is seven."),cloud_usage.Usage((31,9),{},cost_micros=19)
+                sent.side_effect=recovered
+                finished=cold.run(goal=goal,route=route,decide=True)
+                self.assertEqual((finished["state"],finished["text"]),("completed","The measured answer is seven."))
+                self.assertEqual(sent.call_count,2)
+                self.assertEqual(Agent(self.path).run(goal=goal),finished)
+                self.assertEqual(sent.call_count,2)
+                with cold.store() as db:
+                    rows=db.execute("""SELECT r.state,r.cost,r.inputs,r.outputs,r.dispatches FROM agent_model_runs r
+                        JOIN agent_model_steps s USING(actor,usage_ref) WHERE s.goal=? ORDER BY r.rowid""",(goal,)).fetchall()
+                    self.assertEqual([tuple(r) for r in rows],[("failed",17,30,8,1),("completed",19,31,9,1)])
+
+    def test_actual_reflection_alone_completes_choice_and_iteration(self):
+        self.agent.memory(enabled=True)
+        for driver in ("choice","iterative"):
+            with self.subTest(driver=driver):
+                marker="Observed useful fact "+driver
+                options=dict(loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0)) if driver=="iterative" else {}
+                goal=self.agent.goal("Review evidence "+driver,text="Observed facts.",**options)
+                run=dict(decide=True,route=ROUTE) if driver=="choice" else {}
+                self.respond(lambda payload,functions:("",self.reflection(functions,"Evidence",marker)))
+                before=self.client.request.call_count
+                result=self.agent.run(goal=goal,**run)
+                self.assertEqual((result["state"],result["text"]),("completed",""),result)
+                cold=Agent(self.path)
+                self.assertIn(marker,str(cold.reflections()))
+                self.assertEqual(cold.run(goal=goal,**run),result)
+                self.assertEqual(self.client.request.call_count,before+1)
+
     def test_decide_natural_response_is_not_an_action_and_actual_help_is_explicit(self):
         goal=self.agent.goal("Check the initial evidence",text="One fact.")
         self.respond(lambda payload,functions:(NATURAL,None))

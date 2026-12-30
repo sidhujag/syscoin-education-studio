@@ -1180,6 +1180,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     unspent = False
     counts = None
     text, proposal, reflection = "", None, None
+    native_effect = False
     delay = 0
     try:
         def throttle(seconds):
@@ -1258,11 +1259,13 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
             if any(k in normalized for k in keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
+            from .agent_decisions import native_calls
+            actual,_ = native_calls(answer)
+            native_effect = bool(actual and actual["name"] != "prefer_next_model")
             if personal is not None:
                 answer,selection,reflection=personal.native_unpack(answer)
                 proposal=_json(selection)
             else:
-                from .agent_decisions import native_calls
                 call,reflection=native_calls(answer)
                 if call is not None:
                     raise ValueError("Only an optional private reflection was offered.")
@@ -1339,6 +1342,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+        # A completed provider turn is not necessarily a usable goal result.
+        # A valid offered operation can continue without prose; changing a
+        # preference alone cannot. An optional lesson must pass the current
+        # source validator before it can supply the otherwise absent result.
+        # Settle this known failure before making the cost receipt immutable.
+        if (state == "completed" and goal and functions and not text and not native_effect
+                and not (frame and frame.candidate(db, reflection).get("topic"))):
+            state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, "", None
         # A typed local private effect may retain its arguments only in the
         # original local slot. The portable model receipt keeps an opaque pin.
         if state=="completed" and personal is not None and hasattr(personal,"seal_result"):

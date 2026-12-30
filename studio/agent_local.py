@@ -73,6 +73,12 @@ def decision_usage(receipt):
             "estimate_micros", "elapsed_ms", "factors") if k in receipt}
 
 
+def require_completion(answer, reflected, *, effect=False):
+    """A settled model receipt is not itself evidence of completed work."""
+    if not (answer.strip() or reflected or effect):
+        raise _Wait("help", "No usable work result. Review the original response before continuing.")
+
+
 def _completed(db, row):
     """Build the same result from the committed plan on first delivery and replay."""
     result = dict(state="completed", goal=row["id"], text=row["result"])
@@ -431,7 +437,8 @@ class Personal:
                                 value if following == "done" else "", self.goal))
             if following == "done":
                 from . import agent_memory
-                agent_memory.commit(db, step.key, now())
+                reflected = agent_memory.commit(db, step.key, now())
+                require_completion(value, reflected)
             # Checkpoint the still-unused selection with the tool result.
             # A preceding model step already cleared its own override.
             if following == "summarize" and (self.route or self.effort) and not agent_discovery.exact(db, self.goal):

@@ -161,16 +161,19 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:person);
     updated();
   }
+  // Follow an actual text field visit or edit immediately. A later Tab
+  // release must not reverse a scroll, and either pending receipt owns its
+  // own return. Membership checkbox navigation remains unchanged.
+  function revealField({target,relatedTarget,isComposing,isTrusted}){
+    if(isTrusted&&!isComposing&&relatedTarget!==$("group-notice")&&(!panel||relatedTarget!==$("people-status"))&&
+       target===document.activeElement&&[title,search,person,email].includes(target)&&!elementPlacement(target)?.full)
+      target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  }
+  for(const form of [$("group-form"),panel])if(form){
+    form.addEventListener("focusin",revealField);
+    form.addEventListener("input",revealField);
+  }
   if(panel){
-    // Follow a new field or actual edit immediately. A later Tab release
-    // must not reverse a scroll, and a pending receipt owns its own return.
-    function revealField({target,relatedTarget,isComposing,isTrusted}){
-      if(isTrusted&&!isComposing&&relatedTarget!==$("people-status")&&target===document.activeElement&&
-         target.matches("input")&&!elementPlacement(target)?.full)
-        target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
-    }
-    panel.addEventListener("focusin",revealField);
-    panel.addEventListener("input",revealField);
     humans.onclick=openPeople;
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{

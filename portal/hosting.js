@@ -87,6 +87,8 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     const note=message.value.trim();
     // Match the server's Unicode character count, even for emoji.
     message.setCustomValidity([...note].length>240?"Use up to 240 characters.":
+      // Python isprintable() rejects separators other than ordinary space.
+      /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]/u.test(note)?"Use one line of printable text.":
       /[\p{C}\p{Zl}\p{Zp}<>@]|:\/\/|www\.|join1_/iu.test(note.normalize("NFKC"))?
       "Use plain text without addresses, links or codes.":"");
     const invalid=message.validity.customError;

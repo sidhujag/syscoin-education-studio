@@ -707,7 +707,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     const restoreCPU=kind==="pulse"?cpu.captureFocus():null;
     const reader=full&&!restore?ownedReader(refresh,{current:()=>call===generation&&active()}):null;
     const parking=reader&&panel.querySelector(":scope > summary");
-    let cpuScroll,cpuUnmoved=false;
+    let cpuScroll,cpuUnmoved=false,retiredInvitationReader=false;
     const sharedAction=kind==="assembly"&&body.action==="access";
     const emailAction=kind==="assembly"&&body.action.startsWith("email_");
     const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
@@ -746,7 +746,13 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
           host=hostView(h.value);
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
         }
-        if(checkTeam)observe(a);
+        if(checkTeam){
+          // Sample the actual reader before applying this pulse, including a
+          // newer focus on the region after the request began.
+          const focused=kind==="pulse"&&document.hasFocus()&&document.activeElement===invitations;
+          observe(a);
+          retiredInvitationReader=focused&&!invitations.getClientRects().length;
+        }
         if(checkHost&&!host)throw h.reason||Error("Hosting unavailable.");
         if(full)text("hosting-message","");
       }else{
@@ -814,6 +820,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       }
       const current=call===generation&&active();
       restore?.(current);restoreCPU?.(current,cpuUnmoved);
+      if(current&&retiredInvitationReader&&[invitations,document.body].includes(document.activeElement)){
+        // Refresh is unlocked now. Only the exact retired history reader
+        // needs a neutral destination; retained rows and newer focus stay put.
+        focusOn(!refresh.disabled&&refresh.getClientRects().length?refresh:panel.querySelector(":scope > summary"));
+      }
       if(reader){parking.removeEventListener("click",reader.close);reader.handoff(refresh);reader.close();}
     }
   }

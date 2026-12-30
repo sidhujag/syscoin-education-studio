@@ -240,6 +240,9 @@
 .ap-form>.ap-title+.ap-hint,.ap-box>.ap-title+.ap-hint{margin-top:-8px}
 :is(.ap-panel,.ap-card) .ap-field{display:block;margin:0;font-size:14px;font-weight:560}
 :is(.ap-panel,.ap-card) .ap-field :is(input,select){margin-top:6px;scroll-margin-block:12px}
+/* WebKit can count the full width of a closed option as scrollable ink
+   in the surrounding form. The readable value wraps outside the select. */
+:is(.ap-panel,.ap-card) .ap-field select{contain:paint}
 .ap-field small{margin-left:8px}
 .ap-field .ap-detail{display:block;margin:5px 0 0}
 .ap-field .ap-exact-choice{overflow-wrap:anywhere;unicode-bidi:plaintext}

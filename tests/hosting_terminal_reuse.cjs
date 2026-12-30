@@ -39,7 +39,7 @@ async function fixture(t,width,count,edges=false){
     const host={state:"off",slot:"",reader:false,revision:1,options:[]};
     window.panel=hostingPanel({api:async(op,body)=>{
       if(body){posts.push([op,body]);throw Error("Unexpected change");}
-      if(op==="assembly"){reads++;return structuredClone(board);}if(op==="meet-host")return structuredClone(host);
+      if(op==="assembly"){reads++;if(window.holdAssembly)await window.holdAssembly();return structuredClone(board);}if(op==="meet-host")return structuredClone(host);
       throw Error(op);
     },visible:()=>allowed,fresh:()=>freshRead,freshUntil:()=>freshRead?Date.now()+120000:0,settings:()=>({}),
     coordinator:()=>null,goalChanged:()=>{}});
@@ -140,4 +140,51 @@ test("Current terminal projection invalidation, selection, identity and batch fe
   await p.evaluate(()=>{freshRead=true;allowed=false;panel.suspend();document.getElementById("hosting").hidden=true;});
   assert.equal(await rows.count(),0);
   const retired=await p.evaluate(()=>reads);await p.clock.fastForward(32000);assert.equal(await p.evaluate(()=>reads),retired);
+});
+
+for(const width of [320,1180])for(const mode of ["failed","empty","newer focus","unchanged","late focus"])
+test("Passive invitation history focus retires only the current hidden reader "+width+" "+mode,async t=>{
+  const {p,list,rows,refresh,wait}=await fixture(t,width,20);
+  const outside=p.locator("#hosting > summary"),old=await rows.nth(2).elementHandle();
+  const focusReader=async()=>{
+    await list.scrollIntoViewIfNeeded();
+    await list.evaluate(e=>{e.scrollTop=80;e.focus({preventScroll:true});});
+    assert.ok(await list.evaluate(e=>e===document.activeElement&&e.getClientRects().length&&document.hasFocus()));
+  };
+  if(mode==="late focus")await outside.focus();else await focusReader();
+  const before=await p.evaluate(()=>reads);
+  await p.evaluate(()=>{window.holdAssembly=()=>new Promise((resolve,reject)=>{window.settlePoll=failed=>{
+    window.holdAssembly=null;failed?reject(Object.assign(Error("Synthetic unavailable"),{status:503})):resolve();
+  };});});
+  await p.clock.fastForward(15100);
+  await p.waitForFunction(()=>typeof settlePoll==="function"&&document.getElementById("hosting-refresh").disabled);
+  if(mode==="newer focus"){await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+  if(mode==="late focus")await focusReader();
+  const previousScroll=await list.evaluate(e=>e.scrollTop),previousOuter=await p.evaluate(()=>scrollY);
+  await p.evaluate(mode=>{
+    if(mode==="empty")board.email.invites=[];
+    settlePoll(["failed","newer focus","late focus"].includes(mode));
+  },mode);
+  await wait(before);
+  const focus=await p.evaluate(()=>({id:document.activeElement.id,tag:document.activeElement.tagName,outer:scrollY}));
+  console.log("INVITATION_RETIRED_READER",JSON.stringify({width,mode,focus,previousScroll,previousOuter}));
+  if(mode==="unchanged"){
+    assert.ok(await list.evaluate(e=>e===document.activeElement));
+    assert.ok(await old.evaluate(e=>e.isConnected));
+    assert.equal(await list.evaluate(e=>e.scrollTop),previousScroll);
+    assert.equal(await p.evaluate(()=>scrollY),previousOuter);
+    assert.equal(await rows.count(),21);
+  }else{
+    assert.ok(await list.isHidden());assert.equal(await rows.count(),0);assert.equal(await old.evaluate(e=>e.isConnected),false);
+    if(mode==="newer focus")assert.ok(await outside.evaluate(e=>e===document.activeElement));
+    else{
+      assert.ok(await refresh.evaluate(e=>e===document.activeElement&&!e.disabled));
+      await p.waitForFunction(async()=>{
+        const {elementPlacement}=await import("/ui.js"),e=document.getElementById("hosting-refresh"),r=elementPlacement(e)?.rect;
+        return !!r&&elementPlacement(e).full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+      });
+    }
+    assert.equal(await p.locator("#assembly-message").textContent(),mode==="empty"?"":"Couldn’t check shared work. Refresh.");
+  }
+  assert.deepEqual(await p.evaluate(()=>[posts,prompts]),[[],[]]);
 });

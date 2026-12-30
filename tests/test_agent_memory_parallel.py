@@ -18,8 +18,18 @@ NOTE = "Compare both staging archives before the production review."
 
 
 def answer():
-    value = dict(text="Linking", reflection=memory.lesson("Archive", "Check the linker first."))
-    return reply(response(value,usage=accounts.USAGE))
+    lesson = memory.lesson("Archive", "Check the linker first.")
+    return reply(response(usage=accounts.USAGE,output=[
+        dict(type="message",role="assistant",status="completed",phase="final_answer",
+             content=[dict(type="output_text",text="Linking")]),
+        dict(type="function_call",status="completed",call_id="archive",
+             name="remember_reflection",arguments=json.dumps(lesson))]))
+
+
+def bound(packet):
+    functions=packet["tools"]
+    assert [f["name"] for f in functions]==["remember_reflection"]
+    return len(ai._json([packet["input"],packet["instructions"],functions]).encode())+512
 
 
 class ParallelMemory(TestCase):
@@ -63,9 +73,7 @@ class ParallelMemory(TestCase):
         self.assertEqual(len({r.kwargs["body"] for r in records}),1)
         self.assertIn(memory.PROFILE,packet["input"])
         self.assertIn(NOTE,packet["input"])
-        fields = packet["text"]["format"]["schema"]
-        self.assertIn("reflection",fields["properties"])
-        size = len(ai._json([packet["input"],packet["instructions"],fields]).encode())+512
+        size = bound(packet)
         run, = self.runs()
         self.assertEqual((run["route"],run["payer"],run["cost"],run["dispatches"]),
                          (route,"builds",7,dispatches))
@@ -144,8 +152,7 @@ class ParallelMemory(TestCase):
         work, = json.loads(packet["input"])["your_memory"]["recent_observations"]
         self.assertEqual((work["source"],work["id"],work["audience"],work["text"]),
                          ("work",goal,"agent_private","Linking"))
-        fields = packet["text"]["format"]["schema"]
-        size = len(ai._json([packet["input"],packet["instructions"],fields]).encode())+512
+        size = bound(packet)
         with self.a.store() as db:
             prices = {r["route"]:ai._price(r,size,packet["max_output_tokens"])
                       for r in db.execute("SELECT * FROM agent_model_grants WHERE payer='builds'")}

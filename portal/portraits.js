@@ -251,11 +251,22 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     }
   }
   function show(p){
+    // A passive appearance change can retire the focused profile action
+    // itself, independently of any open portrait picker.
+    const owned=document.activeElement===change&&profile.dataset.id===p?.id;
+    const reveal=owned&&elementPlacement(change)?.full;
+    const retire=()=>{
+      const reader=$("person-more");
+      if(!owned||!owner()||![change,document.body].includes(document.activeElement)||!reader.getClientRects().length)return;
+      reader.focus({preventScroll:true});
+      if(reveal&&document.activeElement===reader&&!elementPlacement(reader)?.full)
+        reader.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    };
     profile.hidden=!(p?.appearance_managed||portraitImage(p?.portrait));
     if(profile.hidden){
       delete profile.dataset.id;
       name.textContent=agent.textContent=avatar.textContent="";
-      paintPortrait(avatar,null);return;
+      paintPortrait(avatar,null);retire();return;
     }
     profile.dataset.id=p.id;
     // Preserve a selected name or exact ID across an identical profile read.
@@ -265,6 +276,7 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     avatar.textContent=avatarInitials(p.name);
     paintPortrait(avatar,p.portrait);
     change.hidden=!owner()||!!p.appearance_managed;
+    if(change.hidden)retire();
   }
   return {update,show,close:picker.close};
 }

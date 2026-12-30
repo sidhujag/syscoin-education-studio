@@ -58879,3 +58879,42 @@ for(const [width,height,scale] of [[320,340,2],[1180,340,2],[1180,240,3]])for(co
  if(["wheel","wheel return"].includes(mode))assert.equal(after.y,chosen.y,JSON.stringify({chosen,after}));else if(mode!=="newer")assert.ok(after.full&&after.hit,JSON.stringify(after));
  assert.equal(await report.inputValue(),"study-A");assert.equal(reads.filter(x=>x==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+// Recent confirmation can expire while an unsaved Learning or permission
+// field owns the keyboard. Keep its exact draft and retire only that visible
+// reader; a new focus or deliberately parked old field keeps its position.
+for(const view of ["settings","activity"])for(const [width,mode] of [[320,"owned"],[1180,"owned"],[320,"newer"],[320,"offscreen"],[1180,"wheel"]])
+test("Learning recent confirmation · "+view+" "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,reads}=await learningPage(t,width,view,()=>{},{wheel:mode==="wheel"});await p.setViewportSize({width,height:340});
+ const box=view==="settings"?"permissions":"experiments";
+ if(view==="settings"){await inspect("New permission");await selectGrantMember(p,"eng");}
+ else{await inspect("Faster first transfer");await inspect("Stop experiment");}
+ const field=view==="settings"?p.locator('#service-permission [name="evidence"]'):p.locator('#experiments [data-study-id="7"]').getByRole("textbox",{name:"Reason for stopping",exact:true}),link=p.locator("#"+box+' a:has-text("Confirm with Google")');
+ await field.fill("Keep this unsaved exact draft");await field.focus();
+ await field.evaluate(el=>{el.setSelectionRange(3,10,"backward");el.scrollIntoView({block:"center",behavior:"instant"});});
+ const sample=()=>p.evaluate(async id=>{const {elementPlacement}=await import("/ui.js"),active=document.activeElement,link=document.querySelector("#"+id+' a[href*="confirm=1"]'),r=active.getBoundingClientRect();
+  return {tag:active.tagName,name:active.name||active.textContent.slice(0,60),full:elementPlacement(active)?.full,hit:active.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,linkFull:elementPlacement(link)?.full,linkFocus:link===active};},box);
+ const before=await sample();assert.ok(before.tag==="INPUT"&&before.full&&before.hit,JSON.stringify(before));
+ const neutral=p.locator("#"+box+">summary");
+ if(mode==="newer")await neutral.focus();
+ if(mode==="offscreen"){
+  await p.evaluate(()=>scrollTo({top:0,behavior:"instant"}));assert.ok(await field.evaluate(el=>el===document.activeElement));
+  assert.equal((await sample()).full,false);
+ }
+ if(mode==="wheel"){
+  await p.mouse.move(5,170);await p.mouse.wheel(0,-12);
+  await p.waitForFunction(y=>scrollY===y-12,before.y);await p.waitForTimeout(160);
+  const moved=await sample();assert.ok(moved.tag==="INPUT"&&moved.full&&moved.hit,JSON.stringify(moved));
+ }
+ const chosen=await sample(),count=reads.filter(x=>x==="learning").length;
+ await p.clock.fastForward(302000);await link.waitFor();await p.waitForFunction(id=>document.querySelector("#"+id+" form>fieldset").disabled,box);
+ const after=await sample();console.log("LEARNING_EXPIRY_FOCUS",JSON.stringify({view,width,mode,before,chosen,after}));
+ assert.equal(await field.inputValue(),"Keep this unsaved exact draft");assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[3,10,"backward"]);
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(x=>x==="learning").length,count);
+ if(mode==="owned")assert.ok(after.linkFocus&&after.linkFull&&after.hit,JSON.stringify(after));
+ else if(mode==="newer")assert.ok(await neutral.evaluate(el=>el===document.activeElement),JSON.stringify(after));
+ else {
+  assert.equal(after.linkFocus,false);
+  assert.equal(after.linkFull,false,"Do not yank a deliberately parked reader to confirmation");
+ }
+});

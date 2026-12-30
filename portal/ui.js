@@ -1331,7 +1331,7 @@ function linkEnd(raw){
   for(const c of raw)balance[c]=(balance[c]||0)+1;
   while(raw){
     const c=raw.at(-1),open=pairs[c];
-    if(!/[.,!?:;’”»'。，、！？]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
+    if(!/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
     balance[c]--;raw=raw.slice(0,-1);
   }
   return raw;

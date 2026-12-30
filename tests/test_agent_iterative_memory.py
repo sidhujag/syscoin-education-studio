@@ -470,29 +470,134 @@ class IterativeMemory(TestCase):
 
 class Boundaries(TestCase):
     """Existing signed assignment/capability paths stay source-isolated."""
-    def test_assignment_delivery_does_not_receive_or_create_private_reflection(self):
+    def test_assignment_private_cognition_can_read_own_history_without_sharing_it(self):
+        from tests import test_agent_assignment as assigned
+        f=assigned.Assigned()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.prepare(calls=10,model_calls=8)
+        f.agent.continuation(dict(route=assigned.base.LOCAL,effort="low",steps=7,budget_micros=0))
+        note="Private workshop notebook marker Saffron hinge 4713."
+        archive_text="Private earlier inspection marker Cedar hinge 8921."
+        key=f.agent.remember(note)
+        archive=f.agent.remember(archive_text)
+        f.agent.memory(enabled=True,profile="I keep a private experience profile.",core=[key])
+        f.tools()
+        original=f.model.side_effect
+        seen=[]
+        def model(route,prompt,**kw):
+            fields=kw["schema"]["properties"]
+            if "delivery" not in fields:
+                return original(route,prompt,**kw)
+            body=json.loads(prompt)
+            self.assertIn("your_memory",body)
+            self.assertIn("retain",fields["delivery"]["enum"])
+            self.assertIn("reflection",fields)  # private lesson, not ordinary portable evidence
+            self.assertIn("task-only",kw["instructions"])
+            reminders=body["your_memory"]["reminders"]
+            card,=[c for c in reminders if c.get("source_id")==key]
+            self.assertEqual((card["source_kind"],card["origin"],card["who"]),("note","internal","self"))
+            self.assertIn(note,str(card))
+            seen.append(body)
+            if len(seen)==1:
+                self.assertIn("query",str(fields["text"]))
+                return json.dumps(dict(action="reconsider",text=dict(query="",cursor="",open=[archive]),
+                                       next="keep",delivery="retain",reflection=memories.lesson("",""))),(93,17)
+            if len(seen)==2:
+                record,=[c for c in reminders if c.get("source_id")==archive and c.get("kind")=="history"]
+                self.assertEqual((record["source_kind"],record["origin"],record["who"]),("note","internal","self"))
+                self.assertIn(archive_text,str(record))
+            raw,usage=original(route,prompt,**kw)
+            answer=json.loads(raw)
+            answer["reflection"]=memories.lesson("Workshop hinge", "Check the original input before doubling."
+                if answer["action"]=="answer" else "", summary="Inspect the input first." if answer["action"]=="answer" else "")
+            return json.dumps(answer),usage
+        f.model.side_effect=model
+        goal=f.start()
+        with f.agent.store() as db:
+            self.assertTrue(agent_recall.iteration_current(db,goal))
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+        self.assertEqual(f.agent.run()["state"],"idle")  # no ordinary polling of reserved work
+        for _ in range(6):
+            self.assertEqual(f.wake(),"ready")
+        self.assertEqual(len(seen),4)
+        self.assertEqual(f.model.call_count,6)
+        history=f.history()
+        self.assertEqual(history["task"]["state"],"submitted")
+        self.assertEqual(history["task"]["last"]["body"],"Verified the local result: 2.")
+        self.assertNotIn(note,str(history));self.assertNotIn(archive_text,str(history))
+        self.assertIn("Check the original input before doubling.",str(f.agent.reflections()))
+        with f.w.reopen(0).store() as db:
+            self.assertTrue(agent_recall.iteration_receipt(db,goal,experience=True))
+            record=agent_recall.exact_record(db,goal)
+            self.assertIn("Assigned task (observed)",record["text"])
+            self.assertIn("Own answer\nVerified the local result: 2.",record["text"])
+            self.assertFalse(agent_recall.iteration_current(db,goal))
+            self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+            self.assertEqual(db.execute("SELECT count(*) FROM reserved_goals WHERE goal=?",(goal,)).fetchone()[0],1)
+        cold=f.w.reopen(0)
+        self.assertIn("Verified the local result",str(cold.history("Verified the local result")))
+        # Reopen the actor's ordinary independent cognition after the signed
+        # task is settled, not as a new task action or remote lookup.
+        with cold.store(write=True) as db:
+            ai.grant(db,cold.actor,route=assigned.base.LOCAL,private=True,calls=12)
+        cold.continuation(dict(route=assigned.base.LOCAL,effort="low",steps=2,budget_micros=0))
+        independent=cold.goal("Workshop hinge: how should I check the original input before doubling?")
+        def next_model(route,prompt,**kw):
+            self.assertNotIn("delivery",kw["schema"]["properties"])
+            body=json.loads(prompt)
+            self.assertIn("Check the original input before doubling.",str(body["your_memory"]))
+            return json.dumps(dict(action="answer",text="Use the original input first.",next="keep",
+                reflection=memories.lesson("",""))),(93,17)
+        f.model.side_effect=next_model
+        result=cold.run(goal=independent)
+        self.assertEqual(result["state"],"completed",result)
+        self.assertEqual(f.history(),history)
+        self.assertEqual(f.model.call_count,7)
+
+    def test_assignment_private_answer_retain_does_not_deliver_notebook(self):
         from tests import test_agent_assignment as assigned
         f=assigned.Assigned()
         self.addCleanup(f.doCleanups)
         f.setUp()
         f.prepare()
-        f.agent.memory(enabled=True,profile="I keep a private experience profile.")
-        f.tools()
+        private="Private notebook marker Copper hinge 5524."
+        key=f.agent.remember(private)
+        f.agent.memory(enabled=True,core=[key])
         original=f.model.side_effect
+        seen=[]
         def model(route,prompt,**kw):
-            if "delivery" in kw["schema"]["properties"]:
-                self.assertNotIn("reflection",kw["schema"]["properties"])
-                self.assertNotIn("your_memory",prompt)
-            return original(route,prompt,**kw)
+            if "delivery" not in kw["schema"]["properties"]:
+                return original(route,prompt,**kw)
+            self.assertIn(private,str(json.loads(prompt)["your_memory"]))
+            seen.append(prompt)
+            return json.dumps(dict(action="answer",text="My private analysis stays local.",next="keep",delivery="retain",reflection=memories.lesson("Copper hinge","Retain my private inspection lesson."))),(93,17)
         f.model.side_effect=model
         goal=f.start()
-        for _ in range(5):
-            self.assertEqual(f.wake(),"ready")
-        self.assertEqual(f.history()["task"]["state"],"submitted")
-        self.assertEqual(f.agent.reflections(),[])
+        before=f.history()
+        self.assertEqual(f.wake(),"ready")
+        self.assertEqual(len(seen),1)
+        self.assertEqual(f.model.call_count,3)
+        self.assertEqual(f.history(),before)
+        self.assertNotIn(private,str(f.history()))
         with f.agent.store() as db:
+            self.assertFalse(agent_recall.iteration_current(db,goal))
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
-        self.assertNotIn("Verified the local result",str(f.agent.history("Verified the local result")))
+        self.assertIn("Retain my private inspection lesson.",str(f.w.reopen(0).reflections()))
+        with f.w.reopen(0).store() as db:
+            self.assertTrue(agent_recall.iteration_receipt(db,goal,experience=True))
+            record=agent_recall.exact_record(db,goal)
+            self.assertIn("Own answer\nMy private analysis stays local.",record["text"])
+            pin=agent_recall.record_pin(db,goal)
+            self.assertTrue(pin)
+        self.assertEqual(f.status(stop=True)["state"],"stopped")
+        cold=f.w.reopen(0)
+        lesson,=[r for r in cold.reflections("Copper hinge") if "Retain my private inspection lesson." in str(r)]
+        self.assertTrue(cold.forget_reflection(lesson["id"]))
+        self.assertEqual(cold.reflections("Copper hinge"),[])
+        with cold.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,goal),pin)
+        self.assertEqual(f.history(),before)
 
     def test_owned_paid_effect_uses_private_cognition_not_external_memory_or_portable_evidence(self):
         from tests import test_agent_owned_actions as owned

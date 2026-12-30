@@ -539,7 +539,7 @@ def _valid(db, origins, memo=None):
             memo.notes[key] = expected
     work = origins.get("work", [])
     if work and db.execute(f"""WITH wanted AS (SELECT value AS goal FROM json_each(?))
-        SELECT goal FROM wanted EXCEPT SELECT goal FROM ({agent_recall._local_goals(db,within="SELECT goal FROM wanted")})
+        SELECT goal FROM wanted EXCEPT SELECT goal FROM ({agent_recall._local_goals(db,within="SELECT goal FROM wanted",include_assignments=True)})
         LIMIT 1""", (encode(work),)).fetchone():
         return False
     iterations = origins.get("iterations", {})
@@ -1640,14 +1640,18 @@ def context_current(db,data):
 
 
 def personal(db, goal, now):
-    """Only an original, private goal in this store. No evaluations or reserved turns."""
+    """An original private work goal, including current accepted assignments."""
     cfg = settings(db)
     if not cfg or not goal:
         return None
-    row = db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND context='private'
-        AND phase IN ('answer','iterate') AND memories='[]' AND g.id IN ({agent_recall._local_goals(db, exact=True)})""",
-                     (goal,)).fetchone()
-    if not row or row["phase"]=="iterate" and not agent_recall.iteration_current(db,goal):
+    iteration = agent_recall._iteration(db, goal)
+    if iteration and iteration[0]["phase"] == "iterate":
+        row = iteration[0]
+    else:
+        row = db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND context='private'
+            AND phase='answer' AND memories='[]' AND g.id IN ({agent_recall._local_goals(db, exact=True)})""",
+                         (goal,)).fetchone()
+    if not row:
         return None
     from . import agent_outcomes
     if agent_outcomes.installed(db) and db.execute(

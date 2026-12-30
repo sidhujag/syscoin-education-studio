@@ -7,6 +7,9 @@ const {readFileSync}=require("node:fs");
 const {chromium}=require("playwright-core");
 const {headers}=require("../vercel.json");
 const site="https://stage.example.invalid",shots=process.env.STUDIO_TEST_SHOTS;
+const owner=readFileSync(path.join(__dirname,"../portal/call-media.js"),"utf8");
+const ownerFocus=["refresh","options"].map(name=>owner.match(new RegExp("  function "+name+"\\([^\\n]*\\)\\{[\\s\\S]*?\\n  \\}"))?.[0]);
+assert.ok(ownerFocus.every(Boolean),"Exact production focus callbacks");
 const deck={title:"Your first project",steps:[
   {title:"Start with one goal",text:"Write a short goal. Invite a reviewer, then agree on a way to measure progress.",
     visual:"flow",items:["Choose a goal","Invite a reviewer","Agree on a test"]},
@@ -33,11 +36,13 @@ async function mount(t,width=390){
   });
   await p.route("**/*",route=>{
     const req=route.request(),u=new URL(req.url());
-    if(req.method()!=="GET"||u.origin!==site||!["/","/stage.js","/presence.js","/stage.css","/style.css"].includes(u.pathname)){
+    if(req.method()!=="GET"||u.origin!==site||!["/","/stage.js","/presence.js","/stage.css","/style.css","/owner-focus.js"].includes(u.pathname)){
       requests.push(req.url());return route.abort();
     }
     const policy=Object.fromEntries(headers.filter(r=>new RegExp("^"+r.source+"$").test(u.pathname))
       .flatMap(r=>r.headers.map(h=>[h.key,h.value])));
+    if(u.pathname==="/owner-focus.js")return route.fulfill({contentType:"text/javascript",headers:policy,body:
+      "export function bindFocus($,controls,more){\n"+ownerFocus.join("\n")+"\nreturn refresh;}"});
     if(u.pathname==="/")return route.fulfill({contentType:"text/html",headers:policy,body:'<!doctype html><meta charset="utf-8">'+
       '<link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/stage.css">'+
       '<div id="controls"></div><div id="stage" hidden></div><textarea aria-label="Draft"></textarea>'});
@@ -49,7 +54,7 @@ async function mount(t,width=390){
     window.parseDeck=parseDeck;window.drawStep=drawStep;
     window.changes=[];
     window.player=createStage(document.querySelector("#stage"),{
-      controls:document.querySelector("#controls"),name:"Mika",onChange:restore=>{changes.push(!document.querySelector("#stage").hidden);if(restore&&window.restoreStageControls)window.restoreStageControls();},
+      controls:document.querySelector("#controls"),name:"Mika",onChange:(restore,withdrawn)=>{changes.push(!document.querySelector("#stage").hidden);window.restoreStageControls?.(restore,withdrawn);},
       readScreen:(id,signal)=>window.read(id,signal)
     });
   });
@@ -521,7 +526,7 @@ for(const width of [320,1180])for(const mode of ["missing","expiry","refused","n
   const canvas=document.createElement("canvas");canvas.width=1280;canvas.height=720;const ctx=canvas.getContext("2d");ctx.fillStyle="#284137";ctx.fillRect(0,0,1280,720);
   window.frame=canvas.toDataURL("image/jpeg").split(",")[1];window.requests=[];window.readCount=0;window.restoreCount=0;
   window.read=()=>{readCount++;return new Promise((resolve,reject)=>requests.push({resolve,reject}));};
-  window.restoreStageControls=()=>{restoreCount++;document.querySelector("#controls").hidden=false;};player.offer({screen:true},"synthetic-preview");
+  window.restoreStageControls=restore=>{if(restore){restoreCount++;document.querySelector("#controls").hidden=false;}};player.offer({screen:true},"synthetic-preview");
  });
  await p.evaluate(()=>requests.shift().resolve({frame}));const zoom=button(p,"Enlarge Mika’s screen on this device"),toggle=button(p,"Hide Mika’s screen"),draft=p.getByLabel("Draft");await zoom.waitFor();
  await draft.fill("Keep this local unsent draft");await zoom.press("Enter");assert.ok(await zoom.evaluate(e=>e===document.activeElement));assert.equal(await zoom.getAttribute("aria-pressed"),"true");
@@ -713,22 +718,23 @@ for(const width of [320,390])for(const [language,strings,rtl] of [
 
 // The viewer does not own presentation offers. Retire only focus on the
 // previous presentation; an independently focused draft must remain intact.
-for(const width of [320,1180])for(const origin of ["zoom","retry"])for(const mode of ["replace","withdraw","newer focus","hidden controls"])
+for(const width of [320,1180])for(const origin of ["zoom","retry"])for(const mode of ["replace","withdraw","withdraw other","newer focus","newer focus other","hidden controls","hidden controls other"])
 test("Passive stage offer · "+origin+" · "+mode+" at "+width,async t=>{
  const p=await mount(t,width),draft=p.getByLabel("Draft"),toggle=p.locator(".stage-toggle");
  await draft.fill("Keep the fictional unsent draft");
- await p.evaluate(()=>{
-  const mute=document.createElement("button");mute.id="fixture-mute";mute.textContent="Mute";document.querySelector("#controls").before(mute);
+ await p.evaluate(async({other})=>{
+  const {bindFocus}=await import("./owner-focus.js");
+  const controls=document.querySelector("#controls"),mute=document.createElement("button"),more=document.createElement("button");
+  mute.id="fixture-mute";mute.textContent="Mute";more.id="fixture-more";more.textContent="More call options";controls.before(mute,more);
+  if(other){const camera=document.createElement("button");camera.textContent="Hide Example’s portrait";camera.addEventListener("focus",()=>window.cameraFocuses++);controls.prepend(camera);}
+  window.cameraFocuses=0;
   window.restoreCount=0;
-  // The actual call owner consumes this existing callback: on removal it
-  // focuses Mute when no option remains, otherwise opens the options.
-  window.restoreStageControls=()=>{
-   restoreCount++;
-   const controls=document.querySelector("#controls"),target=controls.querySelector("button:not([hidden])");
-   controls.hidden=!target;
-   (target||mute).focus({preventScroll:true});
+  const refresh=bindFocus(id=>{if(id!=="mute")throw Error("Unexpected focus target");return mute;},controls,more);
+  window.restoreStageControls=(restore,withdrawn)=>{
+   if(restore)restoreCount++;
+   refresh(restore,withdrawn);
   };
- });
+ },{other:mode.endsWith(" other")});
  let clipReads=0;
  const old=origin==="zoom"?button(p,"Enlarge Mika’s screen on this device"):button(p,"Retry screen");
  if(origin==="zoom"){
@@ -746,21 +752,26 @@ test("Passive stage offer · "+origin+" · "+mode+" at "+width,async t=>{
  await old.waitFor();await old.focus();
  assert.ok(await old.evaluate(el=>el===document.activeElement&&document.hasFocus()));
  const held=await old.elementHandle();
- if(mode==="newer focus"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
- if(mode==="hidden controls")await p.evaluate(()=>document.querySelector("#controls").hidden=true);
+ if(mode.startsWith("newer focus")){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
+ if(mode.startsWith("hidden controls"))await p.evaluate(()=>document.querySelector("#controls").hidden=true);
  const prior=await p.evaluate(()=>restoreCount);
- await p.evaluate(({mode,deck})=>player.offer(mode==="withdraw"?null:deck),{mode,deck});
+ await p.evaluate(({mode,deck})=>player.offer(mode.startsWith("withdraw")?null:deck),{mode,deck});
  assert.equal(await held.evaluate(el=>el.isConnected),false);
  assert.equal(await draft.inputValue(),"Keep the fictional unsent draft");
- const target=mode==="withdraw"?button(p,"Mute"):mode==="newer focus"?draft:toggle;
+ const target=mode==="withdraw"?button(p,"Mute"):mode==="withdraw other"?button(p,"More call options"):mode.startsWith("newer focus")?draft:toggle;
  const active=await target.evaluate(el=>{
   const r=el.getBoundingClientRect();
   return {focus:el===document.activeElement,hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
  });
- assert.ok(active.focus&&(mode==="newer focus"||active.hit),JSON.stringify({width,origin,mode,active}));
- if(mode==="newer focus")assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
- assert.equal(await p.evaluate(()=>restoreCount),prior+(["withdraw","hidden controls"].includes(mode)?1:0));
- if(mode==="withdraw")assert.equal(await p.locator(".stage-toggle").isVisible(),false);
+ assert.ok(active.focus&&(mode.startsWith("newer focus")||active.hit),JSON.stringify({width,origin,mode,active}));
+ if(mode.startsWith("newer focus"))assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
+ assert.equal(await p.evaluate(()=>restoreCount),prior+(mode.startsWith("withdraw")||mode.startsWith("hidden controls")?1:0));
+ if(mode.startsWith("withdraw")){
+  assert.equal(await p.locator(".stage-toggle").isVisible(),false);
+  assert.equal(await p.locator("#controls").isVisible(),false);
+  assert.equal(await p.locator("#fixture-more").isVisible(),mode==="withdraw other");
+  if(mode==="withdraw other"){assert.equal(await target.getAttribute("aria-expanded"),"false");assert.equal(await p.evaluate(()=>cameraFocuses),0);}
+ }
  else assert.ok(await p.locator(".stage-player").isVisible());
  // A delayed or stale old control cannot activate after the offer. No more
  // requests should originate from the previous presentation after teardown.

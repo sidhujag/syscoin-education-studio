@@ -16,7 +16,7 @@ test(`Stage current step ${width} ${scale}x ${variant} ${forcedColors} ${colorSc
   await page.setContent(`<!doctype html><html lang="en"><style>${css}\nbody{margin:8px}.studio-stage{max-width:520px}</style><body><section class="studio-stage"><div class="stage-player"><div class="stage-text"><small>Fictional example</small><strong>Reading sequence</strong><ol class="${variant}"><li id="step">Step: inspect the sample diagram.</li><li>Step: inspect the sample diagram.</li></ol></div></div></section></body></html>`);
   if(scale===2)await page.evaluate(()=>{const nodes=[...document.querySelectorAll('.stage-text,.stage-text *')];const sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.fontSize=sizes[i]*2+'px');});
   const step=page.locator('#step'),panel=page.locator('.stage-text');
-  const measure=()=>step.evaluate(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect(),range=new Range();range.selectNodeContents(e);const glyphs=[...range.getClientRects()].map(x=>x.toJSON());return {rect:r.toJSON(),glyphs,text:e.textContent,background:s.backgroundColor,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),outlineColor:s.outlineColor,ink:s.color,hit:glyphs.every(x=>x.left>=r.left-.5&&x.right<=r.right+.5&&e.contains(document.elementFromPoint(x.left+x.width/2,x.top+x.height/2)))};});
+  const measure=()=>step.evaluate(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect(),range=new Range();range.selectNodeContents(e);const glyphs=[...range.getClientRects()].map(x=>x.toJSON());return {rect:r.toJSON(),glyphs,text:e.textContent,background:s.backgroundColor,outline:s.outlineStyle,width:parseFloat(s.outlineWidth),outlineColor:s.outlineColor,ink:s.color,hit:glyphs.some(x=>x.width>0&&x.height>0)&&glyphs.every(x=>x.left>=r.left-.5&&x.right<=r.right+.5&&e.contains(document.elementFromPoint(x.left+x.width/2,x.top+x.height/2)))};});
   const baseline=await measure(),oldPixels=await panel.screenshot({animations:'disabled'});
   await step.evaluate(e=>e.classList.add('current'));
   const current=await measure(),markedPixels=await panel.screenshot({animations:'disabled'});
@@ -34,6 +34,13 @@ test(`Stage current step ${width} ${scale}x ${variant} ${forcedColors} ${colorSc
   await step.evaluate(e=>e.classList.remove('current'));
   assert.deepEqual(await measure(),baseline,'marker style and geometry clear when the current class is removed');
   restoredRaster(await rasterChange(page,oldPixels,await panel.screenshot({animations:'disabled'})));
+  if(width===320&&scale===1&&variant==='flow'&&forcedColors==='none'){
+    await step.evaluate(e=>{const hidden=document.createElement('span');hidden.style.display='none';hidden.textContent=e.textContent;e.replaceChildren(hidden);});
+    const hidden=await measure();
+    assert.equal(hidden.text,baseline.text,'negative control preserves authored text');
+    assert.equal(hidden.glyphs.length,0,'hidden text has no glyph geometry');
+    assert.equal(hidden.hit,false,'missing glyph geometry must fail reachability');
+  }
   assert.deepEqual(requests,[]);
 });
 

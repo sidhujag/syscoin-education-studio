@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from studio import agent_arrival as wire, agent_arrival_mail, agent_mail_outbox, agent_mailbox, agent_store
+from studio import agent_arrival as wire, agent_arrival_mail, agent_mail_outbox, agent_mailbox, agent_recall, agent_store
 from studio.agent import Agent
 from tests import test_agent_iterative_mail_open as mail, test_agent_owner_unified as owner
 from tests.borrowed_fixture import setup_fixture
@@ -82,6 +82,35 @@ class MailReferenceChoice(TestCase):
         self.box.agent.export(path)
         for secret in (self.box.body[:50],self.box.body[-45:],self.box.ident):
             self.assertNotIn(secret,path.read_text())
+
+    def test_learned_abstract_survives_interrupted_delivery_and_ordinary_mail_edit(self):
+        self.select()
+        topic="Delivery sequence"
+        learned="Check the scheduled handoff before making a commitment."
+        self.box.model.return_value=(json.dumps(dict(action="answer",text="I checked the schedule.",
+            reflection=mail.lesson(topic,learned))),(40,12))
+        with patch.object(agent_mail_outbox,"stage",side_effect=RuntimeError("interrupted after inference")):
+            with self.assertRaisesRegex(RuntimeError,"interrupted after inference"):
+                agent_arrival_mail.idle(Agent(self.box.slot),self.dm.send,mail_tools=True)
+        self.assertFalse(self.dm.delivered)
+        result=Agent(self.box.slot).reflections(topic)
+        self.assertEqual([row["insight"] for row in result],[learned])
+        with self.box.agent.store() as db:
+            reflection=agent_recall.exact_record(db,"reflection:"+result[0]["id"],self.box.agent)
+            self.assertIn(self.box.ident,[link["id"] for link in reflection["links"]])
+            self.assertIn("personal_mail",reflection["recalled_provenance"])
+        self.check_private()
+        # An ordinary provider edit blocks a fresh exact read, not the
+        # independent abstract experience already retained by the agent.
+        self.box.requests.clear()
+        self.box.native["text"]+=" A later ordinary change."
+        with self.assertRaises(ValueError):
+            self.box.agent.mailbox.open(self.box.ident,purpose=mail.PURPOSE)
+        self.assertEqual([row["insight"] for row in Agent(self.box.slot).reflections(topic)],[learned])
+        self.assertEqual(sum(p.endswith("/messages/original") for p in self.box.requests),1)
+        self.assertEqual(self.box.model.call_count,2)
+        self.assertFalse(self.dm.delivered)
+        self.check_private()
 
     def test_next_page_and_paid_replay_do_not_repeat_a_read(self):
         self.select()

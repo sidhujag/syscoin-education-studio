@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from xml.etree import ElementTree as ET
 
-from studio import (cloud_briefing,org_coordination,org_delivery,org_projects,
+from studio import (cloud_briefing,org_delivery,org_projects,
                     org_store as store,org_storyboard as media,org_work)
 from tests import seeded_roster
 
@@ -307,11 +307,8 @@ class Board(unittest.TestCase):
         self.assertRaises(store.Conflict,self.publish,old)
         with self.db() as db:
             db.execute("DELETE FROM org_simulated_work WHERE id=%s",(initial,))
-            key=archived.brief(db,NOW+3,dict(track="engineering",title="Held brief",
-                                                   body="Private instructions."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('work',%s,%s)",(initial,key))
-            org_coordination.owner_review(db,NOW+4,dict(project_id=key,
-                revision=org_coordination.brief(db,key)["revision"],decision="archive"))
+            _,source=archived.reviewed(db,NOW+3,"coordinator",work=[initial])
+            archived.withdraw_review(db,NOW+4,source)
         self.assertNotIn("work",self.details())
         self.assertRaises(store.Conflict,self.publish,old)
         self.assertRaises(store.Conflict,self.action,old,language="es")

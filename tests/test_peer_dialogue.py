@@ -108,8 +108,6 @@ class CoordinatorRead(Workspace):
             db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s",(guessed,))
             db.execute("INSERT INTO org_simulated_events VALUES(%s)",(mail("Practice."),))
             org_personal.isolate(db,mail("Private label."),{})
-            from studio import org_coordination
-            self.assertTrue(org_coordination.integrated(db))
             db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(mail("Expired study."),f.now+1))
         self.assertEqual([i["id"] for i in self.read(thread=PAIR)["items"]],[self.msg])
         self.assertNotIn("PRIVATE OWNER DM",str(self.read()))

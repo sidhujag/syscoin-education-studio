@@ -2,7 +2,7 @@
 
 from . import org_roster
 
-from . import org_coordination, org_delivery, org_lineage, org_store as store
+from . import org_delivery, org_lineage, org_store as store
 
 
 SCHEMA = """
@@ -36,9 +36,7 @@ def configure(db, now, data):
     db.execute("""INSERT INTO org_decision_policy VALUES(1,%s,1)
                   ON CONFLICT(id) DO UPDATE SET enabled=excluded.enabled, revision=org_decision_policy.revision+1""",(int(on),))
     db.execute("UPDATE org_control SET version=version+1")
-    if on:
-        org_coordination.delegate_local(db,now)
-    else:
+    if not on:
         # Old unanswered requests stay with the owner even if delegation is granted again.
         db.execute("DELETE FROM org_decision_queue WHERE action IS NULL")
     store.event(db,now,"owner","control","Routine decisions",
@@ -83,11 +81,9 @@ def _available(db,now,row,*,answered=False):
             AND (%s OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
             (work,row["member_id"],answered)).fetchone():
         return False
-    if not org_coordination.integrated(db):
-        return True
     inputs = org_lineage.Inputs()
     return not (inputs.filter(db,now,"event",[row["id"]]) or
-                (work and (inputs.filter(db,now,"work",[work]) or org_coordination.withheld(db,now,{work}))))
+                (work and inputs.filter(db,now,"work",[work])))
 
 
 def _eligible(db,now,row):
@@ -161,9 +157,8 @@ def _visible(db,now,rows,replies,*,work_versions=None):
     if not rows:
         return set()
     events={key for r in rows for key in (r["id"],r["answer_id"],replies.get(r["id"])) if key}
-    integrated=org_coordination.integrated(db)
     inputs=org_lineage.Inputs()
-    hidden=inputs.filter(db,now,"event",events) if integrated else set()
+    hidden=inputs.filter(db,now,"event",events)
     reviewed=set()
     if db.table_exists("org_decision_reviews"):
         reviewed={r[0] for r in db.execute("""SELECT event FROM org_decision_reviews
@@ -197,9 +192,7 @@ def _visible(db,now,rows,replies,*,work_versions=None):
               AND (q.answered OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
             tuple(list(values) for values in zip(*linked))).fetchall()
         ids={work for _,work,_ in valid}
-        held=inputs.filter(db,now,"work",ids) if integrated else set()
-        if integrated:
-            held.update(org_coordination.withheld(db,now,ids-held))
+        held=inputs.filter(db,now,"work",ids)
         current={question:version for question,work,version in valid if work not in held}
         work_versions.update(current)
         visible.update(current)
@@ -301,10 +294,6 @@ def owner_answer(db, now, data):
     db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,%s) ON CONFLICT(event_id) DO NOTHING",(ident,"dm:"+actor))
     answer=store.event(db,now,"owner","decision","Owner decision",body,peer=actor,notify=True,
                        work_id=work or None,reply_to=ident)
-    org_lineage.inherit(db,"event",revision,answer)
-    if work:
-        db.execute("""INSERT INTO org_brief_links
-            SELECT 'event',%s,project_id FROM org_brief_links WHERE family='work' AND ref=%s ON CONFLICT(family,ref,project_id) DO NOTHING""",(answer,work))
     return dict(event_id=answer,question_id=ident,member_id=actor)
 
 
@@ -354,11 +343,7 @@ decision and why. A completed local draft can stay private without an owner sign
     row = None if context["messages"] else pending(db,now)
     if not row:
         return guide
-    scope = set()
-    if org_coordination.integrated(db):
-        scope = {p[0] for p in db.execute("""SELECT project_id FROM org_brief_links
-                       WHERE family='event' AND ref=%s""",(row["id"],))}
-    context["projects"] = [p for p in context["projects"] if p["id"] in scope]
+    context["projects"] = []
     context["my_work"] = {"mine":[]}
     if row["work_id"]:
         context["my_work"]["inspect"] = org_delivery._item(db,org_roster.coordinator(db),row["work_id"])

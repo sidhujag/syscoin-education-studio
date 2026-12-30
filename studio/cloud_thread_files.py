@@ -4,7 +4,7 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-from . import cloud_briefing, cloud_media, org_chat, org_coordination, org_store as store
+from . import cloud_briefing, cloud_media, org_chat, org_store as store
 
 
 _FIELDS = {"media": "media", "files": "work", "links": "links"}
@@ -79,7 +79,7 @@ def read(swarm, now, thread, category, before=0):
         rows = [r for r in rows[:_SCAN] if not r["inferred"] and not r["simulated"]]
         ids = [r["id"] for r in rows]
         hidden = org_chat._held(db, now, ids)
-        if ids and org_coordination.integrated(db):
+        if ids:
             hidden.update(r[0] for r in db.execute("""SELECT event_id FROM org_held_events
                 WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(ids),)))
         eligible = []

@@ -260,21 +260,6 @@ class TaskThreads(TestCase):
         self.db.execute("INSERT INTO org_simulated_events VALUES(%s)",(assignment,))
         self.assertFalse(self.ids(key=task))
 
-    def test_joint_brief_tracks_both_roles_and_drops_returned_draft(self):
-        engineering,marketing = self.work(),self.work()
-        project = self.project(marketing)
-        task = f"project:{project}"
-        self.db.execute("""INSERT INTO org_briefs_workflow
-            (project_id,track,phase,engineering_work,marketing_work) VALUES(%s,'joint','owner',%s,%s)""",
-            (project,engineering,marketing))
-        first,second = self.send(work_id=engineering),self.send(work_id=marketing)
-        self.assertEqual(self.ids(key=task),[second,first])
-        self.db.execute("UPDATE org_briefs_workflow SET prior_marketing=marketing_work,marketing_work=NULL")
-        self.assertEqual(self.ids(key=task),[first])
-        self.assertEqual(self.keys([second]),{second:[f"work:{marketing}"]})
-        self.db.execute("UPDATE org_briefs_workflow SET phase='archived'")
-        self.assertFalse(self.ids(key=task))
-
     def test_confirmed_owner_decision_work_and_its_question(self):
         work = self.work()
         task = f"work:{work}"

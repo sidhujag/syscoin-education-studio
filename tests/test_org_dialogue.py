@@ -3,7 +3,7 @@
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
-from studio import org_chat as chat, org_coordination, org_dialogue, org_store as store
+from studio import org_chat as chat, org_dialogue, org_store as store
 from tests import historical_workspace_fixture as scripted
 
 
@@ -114,12 +114,11 @@ class Dialogue(TestCase):
         self.assertNotIn("Private campaign",str(self.rows(reader)))
 
     def test_lineage_held_and_work_material_never_enters_dialogue(self):
-        key = archived.brief(self.db,self.now,dict(track="engineering",title="Scope",
-                                                             body="Review a proposal."))["project_id"]
         linked = self.send("protocol","auxpow","Scoped brief.")
         held = self.send("protocol","auxpow","Deferred brief.")
         snapshot = self.rows("auxpow")
-        self.db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(linked,key))
+        _,source=archived.reviewed(self.db,self.now,"protocol",events=[linked])
+        archived.withdraw_review(self.db,self.now,source)
         self.db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,self.now+60))
         self.assertFalse(org_dialogue.current(self.db,"auxpow",snapshot,self.now))
         self.send("protocol","auxpow","An attachment.",work_id=1)

@@ -44,7 +44,6 @@ def _visible(db, now, ids, rooms, names, *, committed=False):
         WHERE e.id = ANY(%s::bigint[]) AND l.inferred=0 AND e.kind='group' AND e.work_id IS NULL AND e.peer_id IS NULL
           AND """+time_guard+"""
           AND NOT EXISTS(SELECT 1 FROM org_simulated_events WHERE id=e.id)
-          AND NOT EXISTS(SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
           AND NOT EXISTS(SELECT 1 FROM org_held_events WHERE event_id=e.id)"""+org_chat.replay_filter(db),
         arguments))
     rows = [r for r in rows if r["thread"] in rooms and r["id"] > rooms[r["thread"]].after]

@@ -862,9 +862,13 @@ export function createApps(host){
     if(previous){stack.push(...previous,view);paint(true);}
     else push(view);
   }
+  const waitingReaders=new WeakMap();
   function remember(){
     const v=current();
     if(!v)return;
+    // A newer authorization can replace an earlier one while the heading
+    // still owns focus. Keep the saved reader instead of saving the spinner.
+    if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
@@ -1372,6 +1376,7 @@ export function createApps(host){
     // or a real scroll (even back to the top) supersedes the saved view.
     const returnReader=returning&&document.activeElement?
       watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
+    if(returnReader&&document.activeElement===title)waitingReaders.set(loading,returnReader);
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};

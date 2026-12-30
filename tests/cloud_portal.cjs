@@ -57376,3 +57376,58 @@ for(const [width,height,scale] of [[320,240,3],[1180,240,3]])test("Shared Links 
   console.log("SHARED_DELAYED_TAB_ORDER",JSON.stringify({width,start,position,after}));
   assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.equal(state.first,count+1);assert.deepEqual(posts,[]);await kept();
 });
+
+for(const [width,height,scale] of [[320,180,2],[1180,241,3]])for(const dir of ["ltr","rtl"])test("New channel · immediate native title and member field "+[width,height,scale,dir].join(" "),async t=>{
+  const {p,start,posts}=await chatDesk(t,width,{wheel:true,nativeClock:true});await start();await p.locator("#rail-new").press("Enter");
+  const dialog=p.locator("#group-picker"),title=p.locator("#group-name"),find=p.locator("#group-find"),close=p.locator("#group-close");
+  await dialog.waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+  await p.setViewportSize({width,height});
+  await dialog.evaluate(async d=>{const {elementPlacement}=await import("/ui.js");
+    window.groupFieldSamples=[];d.addEventListener("input",e=>{
+      if(!e.isTrusted||!["group-name","group-find"].includes(e.target.id))return;
+      const el=e.target,g=elementPlacement(el),r=el.getBoundingClientRect();
+      groupFieldSamples.push({id:el.id,value:el.value,focus:el===document.activeElement,full:g?.full,
+        hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:g?.clip,outer:d.scrollTop});
+    });
+  });
+  const geometry=target=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();
+    return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,rect:r.toJSON(),clip:g?.clip,outer:e.closest("dialog").scrollTop};});
+  await close.focus();await p.keyboard.press("Tab");await p.keyboard.type("F");const name=await geometry(title);
+  await p.keyboard.press("Tab");await p.keyboard.type("S");const search=await geometry(find);
+  await p.waitForTimeout(180);const after=await geometry(find),samples=await p.evaluate(()=>groupFieldSamples);
+  console.log("GROUP_IMMEDIATE_FIELDS",JSON.stringify({width,height,scale,dir,name,search,after,samples}));
+  assert.deepEqual(samples.map(s=>[s.id,s.value]),[["group-name","F"],["group-find","S"]]);
+  assert.ok(name.focus&&name.full&&name.hit&&name.value==="F",JSON.stringify(name));
+  assert.ok(search.focus&&search.full&&search.hit&&search.value==="S",JSON.stringify(search));
+  assert.ok(samples.every(s=>s.focus&&s.full&&s.hit),JSON.stringify(samples));
+  assert.ok(after.focus&&after.full&&after.hit&&after.value==="S",JSON.stringify(after));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[1180,241,3,"rtl"]])test("New channel · held Tab preserves deliberately parked field "+[width,height,scale,dir].join(" "),async t=>{
+  const {p,start,posts}=await chatDesk(t,width,{wheel:true,nativeClock:true});await start();await p.locator("#rail-new").press("Enter");
+  const dialog=p.locator("#group-picker"),title=p.locator("#group-name");
+  await dialog.waitFor();
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+  await p.setViewportSize({width,height});
+  const geometry=()=>title.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();
+    return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,rect:r.toJSON(),outer:e.closest("dialog").scrollTop};});
+  await p.locator("#group-close").focus();await p.keyboard.down("Tab");await p.waitForFunction(()=>document.activeElement?.id==="group-name");await p.waitForTimeout(120);
+  const before=await geometry();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  await wheelReader(p,dialog,420);let parked=await geometry();
+  if(parked.full||parked.outer===before.outer){await wheelReader(p,dialog,-520);parked=await geometry();}
+  assert.ok(parked.focus&&!parked.full&&parked.outer!==before.outer,JSON.stringify({before,parked}));
+  await p.keyboard.up("Tab");await p.waitForTimeout(180);const released=await geometry();
+  assert.equal(released.outer,parked.outer);assert.ok(released.focus&&!released.full,JSON.stringify({parked,released}));
+  await dialog.evaluate(async d=>{const {elementPlacement}=await import("/ui.js");
+    window.groupParkedEdit=null;d.addEventListener("input",e=>{if(e.isTrusted&&e.target.id==="group-name"){
+      const a=e.target,r=a.getBoundingClientRect();groupParkedEdit={focus:a===document.activeElement,full:elementPlacement(a)?.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:a.value};
+    }});
+  });
+  await p.keyboard.type("F");const edited=await geometry(),actual=await p.evaluate(()=>groupParkedEdit);
+  console.log("GROUP_PARKED_FIELD",JSON.stringify({width,height,scale,dir,before,parked,released,edited,actual}));
+  assert.ok(edited.focus&&edited.full&&edited.hit&&edited.value==="F",JSON.stringify(edited));
+  assert.deepEqual(actual,{focus:true,full:true,hit:true,value:"F"});assert.deepEqual(posts,[]);
+});

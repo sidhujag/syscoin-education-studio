@@ -1371,6 +1371,9 @@ for(const width of [320,1180])for(const mode of ["removed clipped","removed offs
   if(mode==="removed clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
   if(mode==="removed offscreen"||mode==="duplicate visible anchor")await marker.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
   const before=await passiveProjectGeometry(target),markerBefore=await passiveProjectGeometry(marker);
+  const markerIdentity=()=>marker.evaluate(el=>{const r=el.getBoundingClientRect();return {text:el.textContent,top:r.top,bottom:r.bottom,full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const visibleMarker=mode==="removed offscreen"?await markerIdentity():null;
+  if(visibleMarker)assert.ok(visibleMarker.full&&visibleMarker.hit,JSON.stringify(visibleMarker));
   assert.ok(before.focus);
   if(mode==="removed clipped")assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));
   if(mode==="removed offscreen"||mode==="duplicate visible anchor")assert.ok(before.bottom<0&&markerBefore.top>=0&&markerBefore.bottom<=340,JSON.stringify({before,markerBefore}));
@@ -1389,7 +1392,12 @@ for(const width of [320,1180])for(const mode of ["removed clipped","removed offs
   }else{
     assert.equal(after.text,"Refresh projects");
     if(mode==="duplicate focused ID")assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));
-    else assert.equal(after.y,before.y,JSON.stringify({before,after}));
+    else if(mode==="removed offscreen"){
+      // The current visible project is the anchor when an earlier reader
+      // retires. Raw scroll must compensate for the removed row.
+      const retained=await markerIdentity();
+      assert.ok(retained.text===visibleMarker.text&&retained.full&&retained.hit&&Math.abs(retained.top-visibleMarker.top)<=1,JSON.stringify({before,after,visibleMarker,retained}));
+    }else assert.equal(after.y,before.y,JSON.stringify({before,after}));
   }
   assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
@@ -57075,4 +57083,144 @@ for(const width of [320,1180])test("Community active project · newly appearing 
  await p.clock.fastForward(23000);const second=p.locator('#community-panel > [data-project="second"] > summary');await second.waitFor();
  assert.equal(await first.count(),0);assert.ok(await second.evaluate(el=>el.parentElement.open),"A genuinely new sole project has its initial open default");
  assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["decline","resolve","reopen","withdraw","join","contribute","return","revision","removed-post","removed-project","wheel same","wheel retired","wheel rebound","wheel refocus","newer","newer-pending"])test("Community authorized viewer action passive update "+width+" "+mode,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width,wheel:mode.startsWith("wheel ")});user.community=true;
+ const invited=["decline","join"].includes(mode),a={id:901,revision:3,state:invited?"invited":"active",credit:"",first_action:mode==="return"?now-2*86400:now-60,posts:invited||mode==="return"?[]:[{id:71,ticket:51,kind:"question",body:"Fictional first question.",reply:"Fictional reply.",state:"replied",created:now-50}]};
+ const b={id:902,revision:4,state:"active",credit:"",first_action:now-50,posts:[{id:72,ticket:52,kind:"question",body:"Other fictional question.",state:"pending",created:now-40}]};
+ const project=(id,member)=>({id,label:"Project "+id,brief:"Fictional educational cohort.",kind:"general",start:now-100,initial_end:now+604700,end:now+1209500,members:[member]});
+ const projects=[project("first",a),project("second",b)];
+ if(mode==="return")Object.assign(projects[0],{start:now-604900,initial_end:now-100,end:now+604700});
+ const fresh=()=>({owner:false,can_invite:false,now,projects});
+ handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),first=panel.locator("[data-project=first]"),second=panel.locator("[data-project=second]"),summary=first.locator(":scope > summary");
+ await summary.click();await second.locator(":scope > summary").click();
+ const label=({decline:"Decline",withdraw:"Withdraw",reopen:"I still need help",join:"Join voluntarily",contribute:"Share with the owner",return:"I returned to this project"})[mode]||"That resolved it";
+ const prior=mode==="join"?first.locator("[name=credit]"):mode==="contribute"?first.locator("[name=source]"):mode==="return"?summary:
+   first.getByRole("button",{name:mode==="decline"?"Join voluntarily":mode==="withdraw"?"I still need help":mode==="reopen"?"That resolved it":"Share with the owner",exact:true});
+ const target=first.getByRole("button",{name:label,exact:true});
+ if(mode==="join")await prior.fill("Preserved optional credit");
+ if(mode==="contribute")await first.locator("[name=body]").fill("Preserved fictional draft");
+ await prior.focus();await p.keyboard.press("Tab");assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const old=await target.elementHandle(),measure=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return {text:e.tagName==="BODY"?"":e.textContent,id:e.id,tag:e.tagName,project:e.closest("[data-project]")?.dataset.project,focusVisible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,y:scrollY,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ let before=await measure();assert.equal(before.project,"first");assert.ok(before.hit);
+ if(mode.startsWith("wheel ")){
+   const initial=before.y,move=async delta=>{
+     await p.evaluate(()=>{window.communityActionWheel=[];window.communityActionEnd=[];window.addEventListener("wheel",e=>communityActionWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});document.addEventListener("scrollend",e=>communityActionEnd.push([e.isTrusted,scrollY]),{once:true});});
+     const y=(await measure()).y+delta;await p.mouse.move(5,170);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&communityActionEnd.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);
+     assert.deepEqual(await p.evaluate(()=>communityActionWheel),[[true,delta]]);
+   };
+   await move(20);
+   if(mode==="wheel rebound")await move(-20);
+   if(mode==="wheel refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await prior.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");}
+   before=await measure();assert.equal(before.project,"first");assert.equal(before.text,label);assert.ok(before.hit&&before.focusVisible);
+   if(mode==="wheel rebound")assert.equal(before.y,initial);
+ }
+ const n=reads.filter(op=>op==="community").length,outside=p.locator("#work-back");
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ const pending=mode==="newer-pending"?Promise.withResolvers():null,started=pending&&Promise.withResolvers();
+ let tick;
+ if(pending){handlers.community=()=>{started.resolve();return pending.promise;};tick=p.clock.fastForward(23000);await started.promise;await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ b.posts[0].state="replied";b.posts[0].reply="Second project newly received its own reply.";b.revision++;
+ if(["revision","wheel retired","wheel rebound","wheel refocus"].includes(mode))a.revision++;
+ if(mode==="removed-post"){a.posts[0].state="resolved";a.revision++;}
+ if(mode==="removed-project")projects.shift();
+ if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
+ await second.getByText(b.posts[0].reply,{exact:true}).waitFor();await p.waitForFunction(e=>!e.isConnected,old);
+ const after=await measure();console.log("COMMUNITY_AUTHORIZED_ACTION",JSON.stringify({width,mode,before,after}));
+ assert.equal(reads.filter(op=>op==="community").length,n+1);assert.deepEqual(posts,[]);
+ if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
+ else if(mode==="removed-project")assert.ok(await panel.getByRole("button",{name:"Refresh projects"}).evaluate(e=>e===document.activeElement));
+ else if(["revision","removed-post","wheel retired","wheel rebound","wheel refocus"].includes(mode))assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ else{assert.ok(await target.evaluate(e=>e===document.activeElement));assert.ok(after.hit&&after.focusVisible,JSON.stringify(after));}
+ if(["wheel same","wheel retired","wheel rebound"].includes(mode))assert.equal(after.y,before.y,JSON.stringify({before,after}));
+ else if(!mode.startsWith("newer"))assert.ok(after.hit,JSON.stringify(after));
+ if(mode==="join")assert.equal(await first.locator("[name=credit]").inputValue(),"Preserved optional credit");
+ if(mode==="contribute")assert.equal(await first.locator("[name=body]").inputValue(),"Preserved fictional draft");
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])test(`Community passive schedule projection · same-data ${change} ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,reads,posts}=await portal(t,{role:"viewer",width});
+ user.community=true;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const project={id:"reading-clock",label:"Fictional schedule",kind:"general",brief:"Fictional reading notes",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-clock"]'),summary=box.locator(":scope > summary");
+ await summary.waitFor();assert.ok(await box.evaluate(el=>el.open));
+ const schedule=()=>box.locator(":scope > small").allTextContents();
+ const expected=()=>p.evaluate(project=>{
+  const stamp=t=>new Date(t*1000).toLocaleString(),{locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();
+  return {locale,timeZone,labels:["Initial week · "+stamp(project.start)+" – "+stamp(project.initial_end),"Follow-up · "+stamp(project.initial_end)+" – "+stamp(project.end)]};
+ },project);
+ const before=await expected();assert.equal(before.locale,"en-US");assert.equal(before.timeZone,"UTC");assert.deepEqual(await schedule(),before.labels);
+ await panel.locator("[data-community-refresh]").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const original=await summary.elementHandle(),brief=box.locator(".answer"),selected=await brief.elementHandle();
+ const passage=await selected.evaluate(el=>{getSelection().setBaseAndExtent(el.firstChild,0,el.firstChild,el.textContent.length);return getSelection().toString();});assert.equal(passage,project.brief);
+ const prior=reads.filter(x=>x==="community").length;
+ await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+1);assert.deepEqual(await schedule(),before.labels);
+ assert.ok(await original.evaluate(el=>el===document.activeElement&&el.isConnected));
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notDeepEqual(after.labels,before.labels);
+ assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
+ await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
+ assert.ok(await original.evaluate(el=>el===document.activeElement&&el.isConnected));
+ assert.ok(await selected.evaluate((el,text)=>el.isConnected&&getSelection().anchorNode===el.firstChild&&getSelection().toString()===text,passage));
+ assert.ok(await box.evaluate(el=>el.open));assert.equal(await box.locator(".answer").innerText(),project.brief);
+ const current=await summary.elementHandle();await passiveCommunityPulse(p);
+ assert.deepEqual(await schedule(),after.labels);assert.ok(await current.evaluate(el=>el===document.activeElement&&el.isConnected));
+ assert.equal(reads.filter(x=>x==="community").length,prior+3);assert.deepEqual(posts,[]);assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])test(`Community owner cohort date projection · same-data ${change} ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.community=true;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const project={id:"clock-old",label:"Fictional baseline cohort",kind:"general",brief:"Fictional prior notes",start:now-1210000,initial_end:now-605200,end:now-400,members:[],evidence:[]};
+ handlers.community=()=>({owner:true,can_invite:true,now,projects:[project]});
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel");await panel.getByText("Start an opt-in project",{exact:true}).click();
+ const select=panel.locator('select[name="baseline"]'),context=panel.locator(".community-baseline-context"),draft=panel.locator('[name="label"]');
+ await draft.fill("Fictional unsent draft");await select.focus();await p.keyboard.press("ArrowDown");assert.equal(await select.inputValue(),project.id);
+ const expected=()=>p.evaluate(project=>{const {locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();return {locale,timeZone,option:project.label+" · "+new Date(project.start*1000).toLocaleString()};},project);
+ const verify=async option=>{assert.equal(await select.inputValue(),project.id);assert.equal(await select.evaluate(el=>el.selectedOptions[0].label),option);assert.equal(await context.textContent(),"Selected cohort · "+option);assert.equal(await draft.inputValue(),"Fictional unsent draft");assert.ok(await select.evaluate(el=>el===document.activeElement));};
+ const before=await expected();assert.equal(before.locale,"en-US");assert.equal(before.timeZone,"UTC");await verify(before.option);
+ const original=await select.elementHandle(),prior=reads.filter(x=>x==="community").length;await passiveCommunityPulse(p);await verify(before.option);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));assert.equal(reads.filter(x=>x==="community").length,prior+1);
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notEqual(after.option,before.option);assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
+ await passiveCommunityPulse(p);await verify(after.option);assert.equal(reads.filter(x=>x==="community").length,prior+2);
+ const current=await select.elementHandle();await passiveCommunityPulse(p);await verify(after.option);assert.ok(await current.evaluate(el=>el.isConnected&&el===document.activeElement));assert.equal(reads.filter(x=>x==="community").length,prior+3);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])test("Community authorized viewer action and current local schedule "+width+" "+change,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const member={id:901,revision:3,state:"active",credit:"",first_action:now-70,posts:[{id:71,ticket:51,kind:"question",body:"Fictional question.",reply:"Fictional reply.",state:"replied",created:now-50}]};
+ const project={id:"action-clock",label:"Fictional action schedule",brief:"Fictional cohort.",kind:"general",start:now-100,initial_end:now+604700,end:now+1209500,members:[member]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),box=panel.locator("[data-project=action-clock]"),share=box.getByRole("button",{name:"Share with the owner"}),target=box.getByRole("button",{name:"That resolved it"});
+ const expected=()=>p.evaluate(p=>{const d=t=>new Date(t*1000).toLocaleString();return ["Initial week · "+d(p.start)+" – "+d(p.initial_end),"Follow-up · "+d(p.initial_end)+" – "+d(p.end)];},project);
+ const schedule=()=>box.locator(":scope > small").allTextContents();
+ await box.locator("[name=body]").fill("Unsent fictional draft.");await share.focus();await p.keyboard.press("Tab");assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const before=await expected();assert.deepEqual(await schedule(),before);const original=await target.elementHandle(),n=reads.filter(op=>op==="community").length;
+ await passiveCommunityPulse(p);assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await schedule(),before);
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notDeepEqual(after,before);
+ await passiveCommunityPulse(p);assert.deepEqual(await schedule(),after);assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ assert.ok(await original.evaluate(e=>!e.isConnected));assert.equal(await box.locator("[name=body]").inputValue(),"Unsent fictional draft.");
+ const current=await target.elementHandle();await passiveCommunityPulse(p);assert.ok(await current.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await schedule(),after);
+ assert.equal(reads.filter(op=>op==="community").length,n+3);assert.deepEqual(posts,[]);
 });

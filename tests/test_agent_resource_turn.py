@@ -465,7 +465,12 @@ class Resources(TestCase):
         calls = self.model.call_count
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.model.call_count,calls)
+        self.assertEqual(self.answers(),["Request not submitted. Inputs exceeded 22,000 bytes."])
         self.assertEqual(self.answers(),[notice["text"]])
+        sent, = Agent(reopened.path).history("22,000")["personal"]["items"]
+        self.assertEqual((sent["source"],sent["direction"],sent["audience"]),
+                         ("studio_chat","outgoing","direct"))
+        self.assertEqual(sent["text"].splitlines()[-1],notice["text"])
         self.assertFalse([r for r in self.f.sent if r["data"].get("action")=="host_request"])
 
     def test_rejected_operation_without_words_does_not_invent_own_text(self):

@@ -150,7 +150,7 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     # local notice on a fresh decision or a replay without storing inputs.
     if receipt["state"]=="completed" and proposal.get("action")=="oversized":
         return dict(state="completed",proposal={"action":"answer"},
-                    text="I didn't submit the request. Its inputs exceeded 22,000 bytes. I can try a smaller batch.")
+                    text="Request not submitted. Inputs exceeded 22,000 bytes.")
     if receipt["state"]!="completed" or proposal.get("action")!="use":
         return receipt
 

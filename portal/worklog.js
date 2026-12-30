@@ -1567,9 +1567,13 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
       if(error.status===409||!retry&&error.status>=400&&error.status<500&&error.status!==408){
         pending=null;notice=error.message;
       }
+      // A delayed refusal can follow a move into the message reader.
+      // Return to the draft only while this composer still owns focus.
+      const refocus=error.code==="thread_unavailable"&&current()&&
+        [input,submit].includes(document.activeElement);
       controls();settled();
       if(error.status===409){
-        if(error.code==="thread_unavailable")input.focus();
+        if(refocus&&current()&&[input,submit,document.body].includes(document.activeElement))input.focus();
         changed();
       }
       return;

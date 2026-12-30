@@ -55859,3 +55859,36 @@ test("Team task loading status · "+width+" "+mode,async t=>{
  const target=mode==="hint outside"?outside:root.locator(".task-title");
  assert.ok(await target.evaluate(el=>el===document.activeElement));
 });
+
+for(const width of [320,1180])for(const mode of ["reader action","reader region","composer","noncontrol click"])
+test("Delayed Work discussion refusal preserves current focus · "+width+" "+mode,async t=>{
+ const {p,handlers,posts}=await linkedTaskThread(t,width,480,true);
+ const started=Promise.withResolvers(),result=Promise.withResolvers();
+ t.after(()=>result.resolve());
+ const warning="Start a new channel post to reach the tagged agents. This thread is unavailable to one or more of them.";
+ handlers["group-message"]=async body=>{started.resolve(body);await result.promise;return {error:warning,status:409,code:"thread_unavailable"};};
+ await p.locator(".discussion-list").getByRole("button",{name:"Back to latest",exact:true}).click();await p.waitForSelector('.discussion-list [data-message="12"]');
+ const input=p.locator("#discussion-draft"),log=p.locator(".discussion-list"),more=log.locator('[data-message="12"] .message-more');
+ const value="Fictional unsent thread reply";
+ await input.fill(value);await p.keyboard.press("Enter");
+ const sent=await within(started.promise,"Reply did not start");
+ assert.equal(sent.body,value);assert.ok(sent.reply_to);
+ if(mode==="reader action"){await nextAction(p,true);await more.and(p.locator(":focus")).waitFor();}
+ else if(mode==="reader region"){await log.focus();assert.ok(await log.evaluate(e=>e===document.activeElement));}
+ else if(mode==="noncontrol click"){await p.locator(".discussion-status").click();assert.ok(await p.evaluate(()=>!document.querySelector(".discussion-compose").contains(document.activeElement)));}
+ else assert.ok(await input.evaluate(e=>e===document.activeElement));
+ const prior=await p.evaluateHandle(()=>document.activeElement);
+ const geometry=()=>prior.evaluate(async e=>{const {elementPlacement}=await import("/ui.js");const at=elementPlacement(e),r=at?.rect;
+  return {tag:e.tagName,id:e.id,cls:e.className,active:e===document.activeElement,full:!!at?.full,
+   hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geometry();assert.ok(before.active);
+ if(mode!=="noncontrol click")assert.ok(before.full&&before.hit,JSON.stringify(before));
+ result.resolve();await p.locator(".discussion-status").getByText(warning,{exact:true}).waitFor();
+ const after=await geometry();console.log("WORK_DISCUSSION_REFUSAL",JSON.stringify({width,mode,before,after,
+  actual:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,cls:document.activeElement.className}))}));
+ assert.ok(after.active,JSON.stringify(after));
+ if(mode!=="noncontrol click")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await input.inputValue(),value);assert.equal(await input.getAttribute("readonly"),null);
+ assert.equal(posts.filter(r=>r.op==="group-message").length,1);
+ assert.equal(posts.filter(r=>r.op==="group-message")[0].body.body,value);
+});

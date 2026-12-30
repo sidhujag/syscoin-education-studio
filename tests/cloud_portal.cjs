@@ -53697,7 +53697,10 @@ test("Workspace freshness reflects only successful current snapshots "+width+" "
    await p.clock.fastForward(5200);await read;await p.waitForSelector("#alert[data-offline=true]");
    await p.clock.runFor(50);return p.textContent("#sync");
  };
- const first=await failed(),second=await failed();
+ const first=await failed(),stamp=p.locator("#sync"),stampText=await stamp.evaluateHandle(e=>e.firstChild);
+ assert.ok(await stampText.evaluate(node=>node?.nodeType===Node.TEXT_NODE));
+ const second=await failed();
+ assert.ok(await stamp.evaluate((e,node)=>e.childNodes.length===1&&e.firstChild===node&&node.isConnected,stampText));
  const failures=reads.filter(op=>op==="snapshot").length-n,notice=await p.innerText("#workspace-notice");
  console.log("WORKSPACE_FRESHNESS",JSON.stringify({width,route,initial,prior,first,second,notice,failures}));
  assert.equal(first,expected);assert.equal(second,expected);

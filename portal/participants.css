@@ -325,8 +325,8 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-selected{color:var(--mint);background:#234135}
 #participant-home .ph-side{--ph-gutter:18px}
 @media (max-width:1030px){
-  /* Keep only an owned heading until the separate breakpoint handoff. */
-  #participant-home .ph-main:not(:has(#ph-current:focus)):has(+ .ph-side:not([hidden])){display:none}
+  /* Keep an owned main control until the separate breakpoint handoff. */
+  #participant-home .ph-main:not(:focus-within):has(+ .ph-side:not([hidden])){display:none}
   #participant-home .ph-side{flex:1;border:0}
 }
 @media (max-width:750px){

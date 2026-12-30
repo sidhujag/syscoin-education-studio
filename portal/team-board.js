@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,identitySuffixes,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
+import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,identitySuffixes,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,visibleName,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -26,17 +26,19 @@ const localDay=now=>{
   return "&start="+start+"&end="+date.getTime()/1000;
 };
 // Angle brackets are reserved by the department name validator. Mark the
-// root consistently, and escape exact authored keys only for visible collisions.
+// root and visually normalized raw keys consistently across owner changes;
+// ordinary authored names only need exact marks when their labels collide.
 function departmentTitles(sectors){
   if(sectors.length<2)return sectors.map(departmentName);
   const root=departmentName("studio")+" <studio>";
   const authored=sectors.filter(id=>id!=="studio").sort().map(id=>({id}));
   const label=(item,mark)=>mark?item.id+" "+mark:item.id;
-  const marks=identitySuffixes(authored,item=>item.id,
-    item=>"<"+JSON.stringify(item.id).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+">",{
-      reserved:sectors.includes("studio")?[["studio",root]]:[],
-      labels:(item,mark)=>[label(item,mark)]
-    });
+  const exact=item=>"<"+JSON.stringify(item.id).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+">";
+  const initial=new Map(authored.filter(item=>visibleName(item.id)!==item.id).map(item=>[item.id,exact(item)]));
+  const marks=identitySuffixes(authored,item=>item.id,exact,{
+    initial,reserved:sectors.includes("studio")?[["studio",root]]:[],
+    labels:(item,mark)=>[label(item,mark)]
+  });
   return sectors.map(id=>id==="studio"?root:label({id},marks.get(id)));
 }
 function copy(tag,cls,value){
@@ -215,7 +217,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const who=id=>person(id)?contact(person(id),true):Object.hasOwn(names,id)?names[id]:"Former member";
     const assigned=item.assignees.filter(Boolean);
     const owners=assigned.map(who),total=item.assignee_count??owners.length;
-    const people=assigned.map(person).filter(Boolean);
+    const members=assigned.map(person),people=members.filter(Boolean);
     const place=assigned.length?people:[person(item.creator)].filter(Boolean);
     const sectors=[...new Set(place.map(p=>p.sector).filter(Boolean))];
     const departments=total>owners.length?item.department_count:sectors.length;
@@ -245,8 +247,17 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const meta=node("span","team-meta");
     if(location){
       const sector=copy("span","team-place",location);
-      sector.title=total>owners.length?location:(!assigned.length?"Created in ":"")+
-        departmentTitles(sectors).join(", ");
+      // Owner identities are already shown on this card. Newlines and @
+      // cannot occur within validated names, so each pair stays readable
+      // across assignment changes, including literal commas.
+      if(total>owners.length)sector.title=location;
+      else if(departments===1)sector.title=(!assigned.length?"Created in ":"")+location;
+      else{
+        const labels=departmentTitles(sectors),titles=new Map(sectors.map((key,i)=>[key,labels[i]]));
+        const rows=members.flatMap((member,i)=>titles.has(member?.sector)?
+          [owners[i]+" @ "+titles.get(member.sector)]:[]);
+        sector.title=[...new Set(rows)].join("\n");
+      }
       meta.append(sector);
     }
     // Clamped authored text can hide the only difference between two cards.

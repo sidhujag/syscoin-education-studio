@@ -38805,6 +38805,9 @@ test("Team tools & skills · one discoverable entry for an empty workspace at "+
   for(const group of [...data.lanes,data.decisions])Object.assign(group,{count:0,items:[],before:""});
   data.tool_reviews={count:0,items:[],before:""};data.approved_tools={count:0,items:[],before:""};
   await p.clock.fastForward(5200);await board.locator(".empty-board").waitFor();
+  const history=p.locator("#workspace-work");assert.ok(await history.isVisible());
+  assert.equal(await history.innerText(),"History");assert.equal(await history.getAttribute("aria-label"),"All work & history");
+  assert.match(await board.locator(".empty-board").innerText(),/Earlier work is in History\./);
   assert.equal(await about.getAttribute("aria-expanded"),"true");assert.equal(await board.locator(".board-retry").count(),0);
   await p.keyboard.press("Escape");await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
   assert.equal(await about.getAttribute("aria-expanded"),"false");

@@ -1706,6 +1706,18 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-shortcuts button:hover,#chat-rail .rail-link:hover,#chat-rail #rail-pages button:hover,
 #rail-retry:hover,#rail-contacts:hover,#rail-expand:hover{background:#ffffff0f;color:#edf6f1}
 #chat-rail .rail-link[aria-current],#rail-shortcuts button.current{background:#1c3029;color:#82ebbe}
+@media(forced-colors:active){
+ /* System colors can erase the selected fill. Keep a logical inset
+    marker separate from the native keyboard focus outline. */
+ #chat-rail .rail-link[aria-current=true],#rail-shortcuts button.current{position:relative}
+ #chat-rail .rail-link[aria-current=true]::before,#rail-shortcuts button.current::before{
+  content:"";position:absolute;inset-block:9px;inset-inline-start:4px;border-inline-start:3px solid ButtonText;pointer-events:none
+ }
+ @media(min-height:501px),(min-width:860px) and (max-width:960px){
+  /* Compact and taller shortcut layouts have at most 4px of padding. */
+  #rail-shortcuts button.current::before{inset-inline-start:0}
+ }
+}
 .rail-link:has(.count) .rail-name{font-weight:650}
 .rail-name{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .rail-contact-name{display:grid;flex:1;min-width:0;gap:2px;padding:4px 0}

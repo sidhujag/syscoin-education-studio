@@ -1438,6 +1438,60 @@ for(const [width,height] of [[320,340],[1180,340]])for(const kind of ["first ret
  assert.deepEqual((await calls(p,"updates")).map(d=>d.after??0),[0,kind==="more"?2:0,...(mode==="failure then recovery"?[kind==="more"?2:0]:[])]);
  assert.deepEqual(await calls(p,"call"),[]);assert.deepEqual(await calls(p,"changes"),[]);assert.deepEqual(await calls(p,"acknowledge"),[]);
 });
+
+for(const width of [320,1180])for(const mode of ["continuation","terminal","newer focus"])
+test("Updates keyboard · filtered page "+mode+" at "+width,async t=>{
+  const p=await mount(t,width,340);
+  await p.evaluate(terminal=>{
+    const card=(event,summary)=>({event,summary,name:"Planning",mode:"snapshot",author:"Finn",audience:"Studio"});
+    fx.hook=d=>{
+      if(d.action!=="updates")return;
+      if(!d.after)return {items:[card(1,"Earlier release"),card(2,"Unrelated notes")],following:false,more:true,after:2};
+      if(d.after===2)return new Promise(resolve=>fx.finish=()=>resolve({
+        items:[card(3,"Warehouse inventory")],following:false,more:!terminal,after:3
+      }));
+      if(d.after===3)return {items:[card(4,"Current release")],following:false,more:false};
+      throw Error("Unexpected page");
+    };fx.panel.open();
+  },mode==="terminal");
+  await click(p,"Updates");
+  const filter=p.getByLabel("Filter shared updates"),more=button(p,"Show more");
+  await more.waitFor();await filter.fill("release");
+  assert.deepEqual(await p.locator(".ap-list .ap-row:visible strong").allTextContents(),["Earlier release"]);
+  await more.evaluate(el=>{el.scrollIntoView({block:"nearest",behavior:"instant"});el.focus({preventScroll:true});});
+  const visible=target=>target.evaluate(el=>{
+    const r=el.getBoundingClientRect(),pane=el.closest(".ap-scroll").getBoundingClientRect();
+    return {focused:el===document.activeElement,active:document.activeElement.className||document.activeElement.tagName,
+      within:r.top>=pane.top-.5&&r.bottom<=pane.bottom+.5,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const assertFocus=async target=>{const state=await visible(target);assert.ok(state.focused&&state.within&&state.hit,JSON.stringify(state));};
+  await assertFocus(more);await p.keyboard.press("Enter");
+  await p.waitForFunction(()=>typeof fx.finish==="function");
+  const parked=p.locator(".ap-content > [role=status]").filter({hasText:/Loading|Still loading/});
+  await parked.waitFor();await assertFocus(parked);
+  const refresh=button(p,"Refresh");
+  if(mode==="newer focus")await refresh.focus();
+  await p.evaluate(()=>fx.finish());
+  await p.waitForFunction(()=>document.querySelector(".ap-list").children.length===3&&!document.querySelector(".ap-more").disabled);
+  assert.ok(await text(p,"Warehouse inventory").isHidden());
+  assert.deepEqual(await p.locator(".ap-list .ap-row:visible strong").allTextContents(),["Earlier release"]);
+  assert.equal(await filter.inputValue(),"release");
+  if(mode==="terminal"){
+    assert.ok(await more.isHidden());await assertFocus(filter);
+  }else if(mode==="newer focus"){
+    assert.ok(await more.isVisible());await assertFocus(refresh);
+  }else{
+    assert.ok(await more.isVisible());await assertFocus(more);
+    // No extra Tab or pointer move: the next real keyboard press reads
+    // precisely the next raw page and reaches its first visible match.
+    await p.keyboard.press("Enter");
+    const row=p.locator(".ap-list .ap-row").filter({hasText:"Current release"});
+    await row.waitFor();await assertFocus(row);assert.ok(await more.isHidden());
+  }
+  assert.deepEqual((await calls(p,"updates")).map(d=>d.after),[0,2,...(mode==="continuation"?[3]:[])]);
+  assert.ok((await p.evaluate(()=>fx.calls)).every(d=>["catalog","updates"].includes(d.action)));
+});
+
 // An outward wheel at the end can keep moving for several frames after
 // the results arrive, even if the first frame had perfect focus placement.
 async function settledUpdateVisible(current){

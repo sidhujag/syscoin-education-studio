@@ -73,12 +73,15 @@ function confirmation(area,name,title){
   box.name=name;box.type="checkbox";wrap.append(box,title);area.append(wrap);
   return box;
 }
-function editor(title,save,commit,build){
+const timedEditors=new WeakMap();
+function editor(title,save,commit,build,period){
   const box=detail(title),form=node("form"),area=node("fieldset"),submit=node("button","primary",save);
   form.autocomplete="off";
-  const collect=build(area);
+  const collect=build(area,submit);
   function valid(){
-    submit.disabled=!collect();
+    const request=collect();
+    submit.disabled=!request;
+    return request;
   }
   form.oninput=form.onchange=valid;
   let composingEnter=null;
@@ -94,10 +97,11 @@ function editor(title,save,commit,build){
   form.onpointerdown=()=>{composingEnter=null;};
   form.onsubmit=e=>{
     e.preventDefault();
-    if(composingEnter)return;
-    const request=collect();
-    if(request&&e.submitter===submit&&!submit.disabled)commit(request[0],request[1],request[2],form);
+    if(composingEnter||e.submitter!==submit||submit.disabled)return;
+    const request=valid();
+    if(request)commit(request[0],request[1],request[2],form);
   };
+  if(period)timedEditors.set(form,{start:period.start,end:period.end,valid});
   area.append(submit);form.append(area);box.append(form);valid();
   return box;
 }
@@ -105,31 +109,29 @@ function editor(title,save,commit,build){
 // counts Unicode code points; native maxlength counts UTF-16 units and
 // can silently truncate a valid reference into a different one.
 const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
-let referenceHintId=0;
-function aggregateField(area,name,title,required=true){
-  const input=field(area,name,title),hint=note("");
-  input.required=required;input.removeAttribute("maxlength");
-  hint.id="learning-reference-hint-"+(++referenceHintId);hint.hidden=true;
+let hintId=0;
+function fieldFeedback(area,input){
+  const hint=note("");
+  hint.id="learning-field-hint-"+(++hintId);hint.hidden=true;
   hint.setAttribute("role","status");input.setAttribute("aria-describedby",hint.id);area.append(hint);
-  let previous,parsed;
-  function value(){
-    const raw=input.value;
-    if(raw===previous)return parsed;
-    previous=raw;
-    const value=raw.trim(),valid=validReference(value);
-    // Preserve the exact draft and existing validation. An empty optional
-    // reference stays quiet; an invalid nonempty one explains the remedy.
-    const error=valid||(!value&&(!required||!raw))?"":value.includes("://")?
-      "Use an aggregate reference, not a link.":!/^.{2,100}$/u.test(value)?"Use 2–100 characters.":
-      "Start with a letter, number or underscore. Use letters, numbers, spaces or _ . : / # -.";
+  return error=>{
+    if(hint.textContent===error)return;
     input.setCustomValidity(error);
     if(error)input.setAttribute("aria-invalid","true");else input.removeAttribute("aria-invalid");
-    hint.hidden=!error;if(hint.textContent!==error)hint.textContent=error;
-    return parsed=valid?value:value?null:"";
+    hint.hidden=!error;hint.textContent=error;
+  };
+}
+function aggregateField(area,name,title,required=true){
+  const input=field(area,name,title),explain=fieldFeedback(area,input);
+  input.required=required;input.removeAttribute("maxlength");
+  function value(missing=""){
+    const raw=input.value,value=raw.trim(),valid=validReference(value);
+    const error=!value&&missing?missing:valid||(!value&&(!required||!raw))?"":value.includes("://")?
+      "Use an aggregate reference, not a link.":!/^.{2,100}$/u.test(value)?"Use 2–100 characters.":
+      "Start with a letter, number or underscore. Use letters, numbers, spaces or _ . : / # -.";
+    explain(error);
+    return valid?value:value?null:"";
   }
-  // A form can be blocked for another reason (such as a closed observation
-  // window). Keep field feedback current even if collection stops early.
-  input.addEventListener("input",value);input.addEventListener("change",value);value();
   return {input,value};
 }
 function referenceField(area,name="source_ref"){
@@ -141,15 +143,21 @@ function expenseFields(area){
   const shared=detail("Shared invoice or allocation");
   const ref=aggregateField(shared,"expense_ref","Invoice reference (optional)",false);
   const share=field(shared,"allocation","This study’s share in USD (optional)","usd");share.required=false;
+  const explain=fieldFeedback(shared,share);
   shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
     "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
     "If Studio already recorded the charge, enter usage: followed by the usage reference, e.g. usage:turn:12."));
   area.append(shared);
   return amount=>{
-    const expense_ref=ref.value(),allocation_micros=micros(share);
-    if(expense_ref===""&&allocation_micros==null)return {};
-    if(!expense_ref||
-       (allocation_micros!=null&&(!Number.isSafeInteger(allocation_micros)||amount==null||allocation_micros>amount)))return;
+    const allocation_micros=micros(share),split=allocation_micros!=null;
+    const expense_ref=ref.value(split?"Enter the invoice reference for this share.":"");
+    const error=!split?"":
+      !Number.isSafeInteger(allocation_micros)?"Enter a dollar amount with up to six decimal places.":
+      !Number.isSafeInteger(amount)?"Enter the full invoice cost above.":
+      allocation_micros>amount?"The share cannot exceed the full invoice cost.":"";
+    explain(error);
+    if(expense_ref===""&&!split)return {};
+    if(!expense_ref||error)return;
     return allocation_micros==null?{expense_ref}:{expense_ref,allocation_micros};
   };
 }
@@ -176,7 +184,7 @@ function finalCost(item,commit){
   });
 }
 function observe(item,commit,now){
-  return editor("Add observation","Record observation",commit,area=>{
+  return editor("Add observation","Record observation",commit,(area,submit)=>{
     area.append(note("One aggregate report for "+item.subject+". Use a unique reference. Leave out names, links and raw records."));
     const pair=node("div","learn-fields");area.append(pair);
     const n=field(pair,"numerator","Matching outcomes","number"),d=field(pair,"denominator","Total observed","number");
@@ -184,21 +192,26 @@ function observe(item,commit,now){
     const reference=referenceField(area);
     const cost=field(area,"cost","Cost in USD (optional)","usd");cost.required=false;cost.placeholder="Unknown";
     const invoice=expenseFields(area);
-    const warning=note("");area.append(warning);
+    const warning=note("");warning.setAttribute("role","status");warning.tabIndex=-1;area.append(warning);
     return ()=>{
-      if(now()<item.start||now()>=item.end){
-        warning.textContent="Outside the observation window. Refresh to check this experiment.";
-        return;
-      }
       const numerator=n.valueAsNumber,denominator=d.valueAsNumber,source_ref=reference(),cost_micros=micros(cost);
       n.setCustomValidity(numerator>denominator?"Outcomes cannot exceed the total.":"");
-      const fields=invoice(cost_micros);
+      const fields=invoice(cost_micros),time=now();
+      if(time<item.start||time>=item.end){
+        if(!warning.textContent){
+          const owned=document.activeElement===submit,reveal=owned&&elementPlacement(submit)?.full;
+          warning.textContent="Outside the observation window. Refresh to check this experiment.";
+          if(owned)warning.focus({preventScroll:!reveal});
+        }
+        return;
+      }
+      if(warning.textContent)warning.textContent="";
       if(!source_ref||!n.validity.valid||!d.validity.valid||Number.isNaN(cost_micros)||!fields)return;
       return [{action:"observe",id:item.id,revision:item.revision,numerator,denominator,source_ref,cost_micros,...fields},
         "Record "+numerator+" of "+denominator+" for #"+item.id+" · "+item.title+"?\n"+
         item.subject+" · "+item.metric+"\nReport "+source_ref+" · Cost "+dollars(cost_micros)+allocationText(fields)];
     };
-  });
+  },item);
 }
 function study(item,people,ask,commit,now){
   const active=["proposed","running","review"].includes(item.status);
@@ -580,38 +593,6 @@ function grantTargets(data,people){
     (!t.operator||people.has(t.operator)&&!people.get(t.operator).simulated));
 }
 
-function correspondence(body,mail,people,commit,now){
-  if(!mail)return;
-  const {contacts,items}=mail;
-  if(!contacts.length&&!items.length)return;
-  const box=detail("Historical email contacts and receipts");
-  box.id="correspondence";
-  box.append(note("Central email is retired. Old permissions can be withdrawn; agents manage their own mail."));
-  for(const c of contacts){
-    const status=c.status==="active"&&c.expires_at<=now()?"expired":c.status;
-    const who=identity(people,c.actor),row=detail(c.name+" · "+label(status),who);
-    row.append(facts([["Address",c.address],["Purpose",c.purpose],["Inquiry","#"+c.source],
-      ["Confirmed",c.confirmed_at?date(c.confirmed_at):null],["Consent ends",date(c.expires_at)],
-      ["Withdrawn",c.withdrawn?date(c.withdrawn):null]]));
-    if(status!=="withdrawn")row.append(button("Withdraw consent",()=>commit({action:"mail_withdraw",id:c.id},
-      "Withdraw consent for "+c.name+" ("+c.address+")?\n"+who+" · "+c.purpose+
-      "\nThis cancels unsent mail for this inquiry. A message already sent cannot be recalled."),"learn-change"));
-    box.append(row);
-  }
-  for(const item of items){
-    const who=identity(people,item.actor),type=item.action==="meeting"?"Calendar reply":operations[item.action]||label(item.action);
-    const status={accepted:"provider accepted",unknown:"delivery unconfirmed"}[item.status]||label(item.status);
-    const row=detail("Email #"+item.id+" · "+status,who+" · "+type);
-    row.append(facts([["Created",date(item.created)],["Finished",item.finished?date(item.finished):null],
-      ["Cost limit",dollars(item.max_micros)],["Receipt",item.receipt],["Note",item.issue]]));
-    if(["queued","checking"].includes(item.status)&&!item.finished)
-      row.append(button("Cancel unsent email",()=>commit({action:"mail_cancel",id:item.id},
-        "Cancel email #"+item.id+" before sending?\n"+who+" · "+type+" · "+date(item.created)),"learn-change"));
-    box.append(row);
-  }
-  body.append(box);
-}
-
 function serviceReviews(body,rows,people,commit){
   if(!rows?.length)return;
   const box=detail("Unconfirmed service requests");
@@ -705,7 +686,6 @@ function permissions(body,data,people,commit,now){
   }else if(!offered.length)body.append(node("p","","No shared services are available."));
   if(offered.length)body.append(node("p","sharing-needed"));
   serviceReviews(body,data.service_reviews,people,commit);
-  correspondence(body,data.mail,people,commit,now);
 }
 
 function matchesGrant(grant,intent){
@@ -716,15 +696,6 @@ function matchesGrant(grant,intent){
     JSON.stringify([...grant.members].sort())===JSON.stringify(intent.ids);
 }
 
-function mailReceipt(data,intent){
-  const b=intent.body,r=data.result,cancel=b.action==="mail_cancel";
-  const expected={mail_withdraw:"withdrawn",mail_cancel:"cancelled"}[b.action];
-  if(!expected||r.status!==expected||!data.mail)throw Error();
-  const row=(cancel?data.mail.items:data.mail.contacts).find(item=>item.id===r.id);
-  if(!row)return "Receipt #"+r.id+" recorded. Refresh to review recent email activity.";
-  if(row.status!==expected)throw Error();
-  return cancel?"Email #"+r.id+" cancelled before sending.":"Consent withdrawn for contact #"+r.id+".";
-}
 function receipt(data,intent){
   const b=intent.body,r=data.result,study=b.action==="observe"||b.action==="stop_study";
   if(data.request_id!==b.request_id)throw Error();
@@ -741,7 +712,6 @@ function receipt(data,intent){
     if(r.status!=="reviewed"||r.observation!==b.observation||r.evidence!==b.evidence)throw Error();
     return "Local observation saved for request #"+r.id+". No resend or change to billing.";
   }
-  if(b.action.startsWith("mail_"))return mailReceipt(data,intent);
   if(!Number.isSafeInteger(r.revision)||r.revision<1)throw Error();
   const row=(study?data.studies:data.grants).find(item=>item.id===r.id);
   const costOnly=b.action==="observe"&&!("numerator" in b);
@@ -794,8 +764,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     typeof data.scope==="string"&&data.scope.length&&Array.isArray(data.roster)&&
     data.roster.every(p=>p.id&&p.name&&typeof p.simulated==="boolean")&&
     Array.isArray(data.grants)&&data.grants.every(g=>Array.isArray(g.members))&&
-    Array.isArray(data.actions)&&Array.isArray(data.targets)&&
-    (!data.mail||["contacts","items"].every(key=>Array.isArray(data.mail[key])));
+    Array.isArray(data.actions)&&Array.isArray(data.targets);
   function sameScope(intent){
     const b=intent.body;
     if(b.action!=="grant")return true;
@@ -885,8 +854,19 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   function controls(){
     clearTimeout(timer);
     if(!here())return;
-    const remaining=expires()-Date.now();
-    if(remaining>0)timer=setTimeout(controls,remaining+1);
+    const time=Date.now(),remaining=expires()-time;
+    // One section timer for confirmation expiry and observation windows.
+    let next=remaining>0?remaining:Infinity;
+    for(const form of body.querySelectorAll("form")){
+      const period=timedEditors.get(form);
+      if(!period)continue;
+      period.valid();
+      for(const at of [period.start,period.end]){
+        const delay=at*1000-offset-time;
+        if(delay>0)next=Math.min(next,delay);
+      }
+    }
+    if(Number.isFinite(next))timer=setTimeout(controls,Math.min(next+1,2147483647));
     auth.hidden=remaining>0;
     let retiring;
     if(team&&team!==signature(members())&&!loading&&!stale){
@@ -973,7 +953,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const people=roster(data);
     team=signature(people);offset=data.now*1000-Date.now();
     asOf.textContent="Updated "+date(data.now);
-    const mailOpen=body.querySelector("#correspondence")?.open;
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
     const reading=!saved&&box.id==="experiments";
@@ -1069,7 +1048,6 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         if(node.tagName==="DETAILS")node.open=true;
       }
     }
-    if(mailOpen&&$("correspondence"))$("correspondence").open=true;
   }
   // Clearing the temporary read status can shrink the page above an already
   // selected passage. Only compensate an exact visible text range that this

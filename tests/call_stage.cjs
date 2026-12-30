@@ -565,3 +565,31 @@ test("A stalled or overlong clip cannot persist or overwrite a newer screen",asy
   await p.clock.fastForward(9000);
   assert.equal(await p.locator("article strong").textContent(),deck.steps[1].title);
 });
+
+for(const width of [320,1180])test("Stage visibility is an expanded disclosure, not a contradictory pressed command "+width,async t=>{
+ const p=await mount(t,width);
+ await p.evaluate(d=>player.offer(d),deck);
+ const hide=p.getByRole("button",{name:"Hide Mika’s screen",exact:true});
+ await hide.waitFor();
+ const check=async(visible)=>{
+  const action=visible?"Hide Mika’s screen":"Show Mika’s screen";
+  const control=p.getByRole("button",{name:action,exact:true});
+  assert.equal(await p.locator("#stage").isVisible(),visible);
+  assert.equal(await control.getAttribute("aria-pressed"),null,"A changing Show/Hide command is not a pressed toggle");
+  assert.equal(await control.getAttribute("aria-controls"),"stage");
+  assert.equal(await control.getAttribute("aria-expanded"),String(visible));
+  assert.equal(await p.getByRole("button",{name:action,exact:true,expanded:visible}).count(),1);
+  assert.equal(await p.getByRole("button",{name:action,exact:true,pressed:true}).count(),0);
+  assert.doesNotMatch(await control.ariaSnapshot(),/\[pressed(?:=[^\]]+)?\]/);
+  return control;
+ };
+ let toggle=await check(true);
+ await toggle.press("Enter");
+ toggle=await check(false);
+ assert.ok(await toggle.evaluate(e=>e===document.activeElement));
+ await toggle.press("Space");
+ toggle=await check(true);
+ assert.ok(await toggle.evaluate(e=>e===document.activeElement));
+ await p.evaluate(()=>player.offer(null));
+ assert.equal(await p.getByRole("button",{name:/Mika’s screen/}).count(),0);
+});

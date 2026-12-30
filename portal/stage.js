@@ -220,6 +220,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
   }
   const toggle=element("button","stage-toggle");
   toggle.type="button";
+  if(container.id)toggle.setAttribute("aria-controls",container.id);
   toggle.hidden=container.hidden=true;
   controls.append(toggle);
   container.classList.add("studio-stage");
@@ -231,7 +232,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     toggle.hidden=!current;
     container.hidden=!current||hidden;
     toggle.textContent=(hidden?"Show ":"Hide ")+name+"’s screen";
-    toggle.setAttribute("aria-pressed",String(!container.hidden));
+    toggle.setAttribute("aria-expanded",String(!container.hidden));
     onChange(restore);
   }
   function render(){

@@ -8,9 +8,9 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 
-async function mount(t,width=390,height=844,guest=false,controlledClock=false){
+async function mount(t,width=390,height=844,guest=false,controlledClock=false,timeout=3000){
   const p=await browser.newPage({viewport:{width,height},hasTouch:width<600,offline:true,serviceWorkers:"block"});
-  p.setDefaultTimeout(3000);
+  p.setDefaultTimeout(timeout);
   const calls=[],errors=[],now=Math.floor(Date.now()/1000);
   if(controlledClock)await p.clock.install({time:new Date(now*1000)});
   const members=[{id:"coordinator",rank:"coordinator",name:"Aster",role:"Coordinator",sector:"studio"},
@@ -2308,4 +2308,139 @@ for(const width of [320,1180])for(const mode of ["direct","source"])test("Indepe
  await p.locator('#branches [data-member="sam"]').click();await p.waitForSelector("#messages article");
  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep my private draft.");
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
+});
+
+for(const [width,height] of [[390,844],[1180,820]])test("Find submit · Enter joins the same pending first page at "+width,async t=>{
+ const {p,panel,directory,search,pick,state,calls}=await mount(t,width,height,false,false,15000);
+ const first=Promise.withResolvers(),duplicate=Promise.withResolvers(),arrived=Promise.withResolvers();
+ let observed=0;
+ t.after(()=>{first.resolve();duplicate.resolve();});
+ state.hook=async data=>{
+   if(data.action!=="discover"||data.query!=="release")return;
+   observed++;if(observed===1){arrived.resolve();await first.promise;}else await duplicate.promise;
+ };
+ await directory();await pick("Release calendar").waitFor();
+ await search.fill("release");await arrived.promise;
+ await search.press("Enter");
+ // The first current reply is already in flight when the explicit search
+ // key is pressed. It should still be able to populate this exact search.
+ try{
+   const firstResponse=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="discover");
+   first.resolve();await (await firstResponse).finished();
+   if(observed===1)await pick("Sam Ray").waitFor({timeout:2500});
+   const during={observed,visible:await pick("Sam Ray").isVisible(),text:await panel.innerText(),focus:await search.evaluate(e=>e===document.activeElement)};
+   console.log("FIND_PENDING_SUBMIT",JSON.stringify({width,during,calls:calls.filter(d=>d.action==="discover")}));
+   assert.equal(during.observed,1,"Enter must not redeliver the identical already-pending query");
+   assert.ok(during.visible&&during.focus,"The first matching reply should populate the current search without waiting for duplicate");
+ }finally{duplicate.resolve();}
+ // A subsequent deliberate Enter after completion is a fresh read.
+ await search.press("Enter");await pick("Sam Ray").waitFor();
+ assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>[d.query,d.cursor]),[["release",0],["release",0]]);
+});
+
+for(const width of [390,1180])test("Find submit · Enter before debounce cancels the timer at "+width,async t=>{
+ const {p,directory,search,pick,calls}=await mount(t,width,760,false,true,15000);
+ await directory();await pick("Release calendar").waitFor();await search.focus();
+ await search.evaluate(input=>{
+   window.findSubmitEvents=[];
+   input.addEventListener("input",e=>window.findSubmitEvents.push(["input",e.isTrusted,Date.now()]));
+   input.form.addEventListener("submit",e=>window.findSubmitEvents.push(["submit",e.isTrusted,Date.now()]));
+ });
+ // Hold the page clock so native input and Enter really precede the debounce.
+ await p.clock.pauseAt(new Date(await p.evaluate(()=>Date.now())+1000));
+ await p.keyboard.insertText("release");await p.keyboard.press("Enter");
+ await pick("Sam Ray").waitFor();
+ await p.clock.runFor(350);
+ const events=await p.evaluate(()=>window.findSubmitEvents);
+ assert.deepEqual(events.map(e=>e.slice(0,2)),[["input",true],["submit",true]]);
+ assert.ok(events[1][2]-events[0][2]<250,JSON.stringify(events));
+ assert.deepEqual(calls.filter(d=>d.action==="discover"),[{action:"discover",query:"release",cursor:0}]);
+});
+
+for(const width of [390,1180])for(const mode of ["query","filter"])
+test("Find submit · changed "+mode+" supersedes a pending page at "+width,async t=>{
+ const {p,panel,directory,search,pick,state,calls}=await mount(t,width,760,false,false,15000);
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),nextPage=Promise.withResolvers();
+ t.after(()=>{held.resolve();nextPage.resolve();});
+ state.hook=async data=>{
+   if(data.action==="discover"&&data.query==="release"&&!data.kinds){started.resolve();await held.promise;}
+   if(data.action==="discover"&&data.query==="method:2")await nextPage.promise;
+ };
+ await directory();await pick("Release calendar").waitFor();
+ await search.fill("release");await started.promise;
+ const title=mode==="query"?"Verify release files":"The first release",row=pick(title);
+ try{
+   if(mode==="query"){await search.fill("method:2");await search.press("Enter");nextPage.resolve();}
+   else await panel.getByLabel("Filter results").selectOption("reports");
+   await row.waitFor();await row.focus();const same=await row.elementHandle();
+   const old=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="discover"&&
+     r.request().postDataJSON().query==="release"&&!r.request().postDataJSON().kinds);
+   held.resolve();await (await old).finished();
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.ok(await same.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.equal(await panel.locator(".ap-row").count(),1);
+   assert.deepEqual(calls.filter(d=>d.action==="discover"),[
+     {action:"discover",query:"release",cursor:0},
+     mode==="query"?{action:"discover",query:"method:2",cursor:0}:{action:"discover",query:"release",cursor:0,kinds:["solution"]}
+   ]);
+ }finally{held.resolve();nextPage.resolve();}
+});
+
+for(const width of [390,1180])test("Find submit · failed query can be deliberately submitted again at "+width,async t=>{
+ const {p,directory,search,pick,button,calls,state}=await mount(t,width,760,false,false,15000);
+ let failing=true;
+ state.hook=data=>data.action==="discover"&&failing?{syntheticReadFailure:true}:null;
+ await directory();await search.fill("release");
+ await button("Try again").waitFor();
+ failing=false;await search.focus();await search.press("Enter");await pick("Sam Ray").waitFor();
+ assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","release"]);
+ assert.ok(await search.evaluate(e=>e===document.activeElement));
+});
+
+test("Find submit · Enter retires pending continuation rather than joining it",async t=>{
+ const {p,panel,directory,search,pick,button,rows,calls,state}=await mount(t,390,844,false,false,15000);
+ const held=Promise.withResolvers(),started=Promise.withResolvers();
+ t.after(()=>held.resolve({items:[],next:null}));
+ state.hook=data=>{
+   if(data.action!=="discover"||data.query!=="release")return;
+   if(data.cursor===1){started.resolve();return held.promise;}
+   return {items:[rows[0]],next:1};
+ };
+ await directory();await search.fill("release");await search.press("Enter");await pick("Sam Ray").waitFor();
+ await button("Show more").press("Enter");await started.promise;
+ try{
+   await search.focus();await search.press("Enter");
+   const row=pick("Sam Ray");await row.waitFor();const same=await row.elementHandle();
+   const old=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="discover"&&r.request().postDataJSON().cursor===1);
+   held.resolve({items:[rows[1]],next:null});await (await old).finished();
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.ok(await same.evaluate(e=>e.isConnected));
+   assert.ok(await search.evaluate(e=>e===document.activeElement));
+   assert.equal(await pick("Verify release files").count(),0);
+   assert.equal(await panel.locator(".ap-row").count(),1);
+   assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.cursor),[0,1,0]);
+ }finally{held.resolve({items:[],next:null});}
+});
+
+test("Find submit · a closed search cannot claim a new directory visit",async t=>{
+ const {p,panel,directory,search,pick,button,state,calls}=await mount(t,390,844,false,false,15000);
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),nextPage=Promise.withResolvers();
+ t.after(()=>{held.resolve();nextPage.resolve();});
+ state.hook=async data=>{
+   if(data.action==="discover"&&data.query==="release"){started.resolve();await held.promise;}
+   if(data.action==="discover"&&data.query==="method:2")await nextPage.promise;
+ };
+ await directory();await pick("Release calendar").waitFor();await search.fill("release");await started.promise;
+ try{
+   await button("Close Apps").press("Enter");await panel.waitFor({state:"hidden"});
+   await directory();await pick("Release calendar").waitFor();
+   await search.fill("method:2");await search.press("Enter");nextPage.resolve();
+   const row=pick("Verify release files");await row.waitFor();await row.focus();const same=await row.elementHandle();
+   const old=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="discover"&&r.request().postDataJSON().query==="release");
+   held.resolve();await (await old).finished();
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.ok(await same.evaluate(e=>e.isConnected&&e===document.activeElement));
+   assert.equal(await panel.locator(".ap-row").count(),1);
+   assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","method:2"]);
+ }finally{held.resolve();nextPage.resolve();}
 });

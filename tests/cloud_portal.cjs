@@ -16177,7 +16177,7 @@ for(const width of [320,1180])for(const mode of ["final","continues","previous e
   }finally{for(const gate of gates)gate.response.resolve(result(1));}
 });
 
-async function independentCPU(t,{width=390,fresh=300,existing=false}={}){
+async function independentCPU(t,{width=390,fresh=300,existing=false,wheel=false}={}){
   const actor={actor:"external-one",name:"Ren",scope:"a".repeat(64)};
   const server={slot:"worker",label:"Build lab",revision:9,available:true,cores:4,load100:125,
     ram_available_mib:2048,ram_total_mib:8192};
@@ -16192,7 +16192,7 @@ async function independentCPU(t,{width=390,fresh=300,existing=false}={}){
   const compute={enabled:true,max_jobs:8,max_minutes:60,cpu_seconds:90,memory_mib:512,
     actors:[actor],hosts:[server,{slot:"unready",label:"Offline lab",revision:5,available:false}],
     grants:existing?[grant]:[],jobs:existing?[job]:[]};
-  const f=await assemblyPage(t,{width,fresh,status:{...activeAssembly,compute}});
+  const f=await assemblyPage(t,{width,fresh,wheel,status:{...activeAssembly,compute}});
   const box=f.p.locator("#peer-compute");
   await box.locator(":scope > summary").click();
   const pick=async()=>{
@@ -16423,6 +16423,47 @@ for(const width of [320,1180]){
     await box.getByText(/#24 .*revoked/).waitFor();
     assert.ok(await outside.evaluate(el=>el===document.activeElement));
     assert.deepEqual(posts.map(x=>[x.body.action,x.body.id]),[["compute_revoke",24],["compute_revoke",24]]);
+  });
+  for(const change of ["Grant","Revoke","Shared goal"])test("Settings keyboard · "+change+" reaches confirmation when authentication expires at "+width,async t=>{
+    const goal=change==="Shared goal";
+    const f=goal?await assemblyPage(t,{width,status:{...activeAssembly,access:{...accessView,goal:"Original direction"}}}):
+      await independentCPU(t,{width,existing:change==="Revoke"});
+    const {p,box,user,posts}=f;
+    if(goal)await p.fill("#shared-goal","New direction");
+    if(change==="Grant")await f.pick();
+    const started=Promise.withResolvers(),held=Promise.withResolvers();
+    f.submit=()=>{started.resolve();return held.promise;};
+    p.once("dialog",d=>d.accept());
+    const trigger=goal?p.locator("#shared-save"):box.getByText(change==="Grant"?"Grant CPU access":"Revoke",{exact:true});
+    await trigger.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+    assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");await started.promise;
+    user.fresh_until=now-1;held.resolve({status:428,error:"Confirm again."});
+    await p.waitForSelector("#reauth a:focus");
+    assert.ok(await p.locator("#reauth a").evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el.matches(":focus-visible")&&r.top>=0&&r.bottom<=innerHeight;
+    }));
+    assert.equal(await p.locator("#hosting").evaluate(el=>el.open),false);
+    assert.equal(posts.length,1);
+  });
+  for(const back of [false,true])test("Active CPU keyboard · permission response respects wheel "+(back?"return":"away")+" at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true,wheel:true}),{p,box,team,grant,posts}=f;
+    const started=Promise.withResolvers(),held=Promise.withResolvers();
+    f.submit=()=>{started.resolve();return held.promise;};
+    p.once("dialog",d=>d.accept());
+    const revoke=box.getByText("Revoke",{exact:true});
+    await revoke.evaluate(el=>{el.focus();el.scrollIntoView({block:"center",behavior:"instant"});});
+    await p.keyboard.press("Enter");await started.promise;
+    await p.mouse.move(18,400);await boardWheel(p,-260);
+    if(back)await boardWheel(p,260);
+    const position=()=>box.locator("form").evaluate(el=>el.getBoundingClientRect().top);
+    const y=await position();
+    grant.state="revoked";held.resolve(team);
+    await box.getByText(/#24 .*revoked/).waitFor();
+    assert.ok(Math.abs(await position()-y)<2);
+    assert.ok(await box.locator(":scope > summary").evaluate(el=>el===document.activeElement));
+    assert.deepEqual(posts.map(x=>x.body.action),["compute_revoke"]);
   });
   test("Active CPU keyboard · Hide details returns to same explicit Inspect at "+width,async t=>{
     const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;

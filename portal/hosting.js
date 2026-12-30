@@ -34,6 +34,9 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   const panel=$("hosting"), pick=$("meet-pick"), toggle=$("meet-toggle");
   let generation=0, inFlight=false, host=null, timer, setupEntry="";
   const active=()=>panel.open&&visible()&&!document.hidden;
+  // Closing the panel retires its contents. The summary itself remains usable.
+  const inside=el=>panel.contains(el)&&el!==panel.querySelector(":scope > summary");
+  let pendingFocus;
   const selected=()=>host?.options.find(option=>option.slot===pick.value);
   const invite=$("invite-agent"), value=$("invitation-value"), invitation=$("invitation"), reveal=$("invitation-reveal"), copy=$("invitation-copy");
   const heading=$("assembly-heading"), assembly=$("assembly"), refresh=$("hosting-refresh");
@@ -566,6 +569,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   };
   function reset(){
     generation++;
+    pendingFocus?.();pendingFocus=null;
     clearTimeout(timer);
     inFlight=false;
     host=null;
@@ -604,7 +608,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     lock();
   }
   function focusOn(target,section=target){
-    if(!active()||target.disabled||!target.getClientRects().length)return;
+    if(active())revealTarget(target,section);
+  }
+  function revealTarget(target,section=target){
+    if(target.disabled||!target.getClientRects().length)return;
     target.focus({preventScroll:true});section.scrollIntoView({block:section===target?"center":"start"});
     if(section!==target)target.scrollIntoView({block:"nearest"});
     // Nearest can leave a fractional edge clipped in a short viewport.
@@ -726,26 +733,26 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     // Inspect owns its result. Grant and Revoke use the same focus handoff
     // as a poll when the current action is replaced or retired.
     const restoreCPU=kind==="pulse"||cpuAction&&!beforeInspect?cpu.captureFocus():null;
+    const beforeCPU=beforeInspect||restoreCPU?.beforeApply;
     const reader=full&&!restore?ownedReader(refresh,{current:()=>call===generation&&active()}):null;
     const parking=reader&&panel.querySelector(":scope > summary");
-    let cpuScroll,cpuUnmoved=false,retiredInvitationReader=false;
+    let retiredInvitationReader=false;
     const sharedAction=kind==="assembly"&&body.action==="access";
     const emailAction=kind==="assembly"&&body.action.startsWith("email_");
-    // Sample before rendering. Scroll anchoring from a new receipt is not
-    // a deliberate move by the reader.
-    const sampleCPU=()=>{if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;};
+    // Disabling a focused field can put focus on the document. Keep the
+    // origin only while the user has not navigated elsewhere.
+    const prior=document.activeElement;
+    const pending=!restoreCPU&&!beforeInspect&&inside(prior)?followFocus(prior):null;
+    pendingFocus=pending;
     const begin=()=>{
       // Polls lock every action but keep a current inspection open. Inspect
       // itself already cleared the old view before capturing its request ID.
       if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
       inFlight=true;clearTimeout(timer);lock();
-      if(cpuAction)say(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
+      if(cpuAction)cpu.busy(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
       else if(sharedAction){checking=body;text("shared-notice","Saving…");}
       else if(kind==="assembly")say("Updating invitations…");
       else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
-      // The busy message can change the height above the CPU controls.
-      // Start measuring reader movement after that layout has settled.
-      if(restoreCPU)cpuScroll=scrollY;
     };
     if(reader){
       const tab=parking.getAttribute("tabindex");
@@ -764,7 +771,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         ]);
         if(call!==generation||!active())return;
         reader?.beforeApply();
-        sampleCPU();
+        beforeCPU?.();
         if(checkHost){
           host=hostView(h.value);
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
@@ -782,11 +789,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         const result=await api(kind,body);
         if(call!==generation||!active())return;
         if(cpuAction){
-          sampleCPU();
+          beforeCPU?.();
           const {inspection,...updated}=result||{};
           if(!recent()||!settings()||updated.state!=="active"||updated.batch!==body.batch||
              !updated.compute||body.action==="compute_inspect"&&!inspection)throw Error();
-          if(body.action==="compute_inspect")beforeInspect?.();
           showTeam(updated);
           return inspection;
         }else if(body?.founder||body?.action.startsWith("succession_")){
@@ -813,8 +819,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }catch(err){
       if(call!==generation||!active())return;
       reader?.beforeApply();
-      sampleCPU();
-      if(cpuAction&&body.action==="compute_inspect")beforeInspect?.();
+      beforeCPU?.();
       if(sharedAction){
         text("shared-notice",err.status===409?"Shared work changed. Refresh to review it.":
           "No confirmation received. Refresh before trying again.");
@@ -838,13 +843,14 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       }
       text("hosting-message",err.status?err.message:"No confirmation received. Refresh before trying again.");
     }finally{
+      if(pendingFocus===pending){pending?.();pendingFocus=null;}
       if(call===generation){
         inFlight=false;draw(last);
         if(full)setupEntry="";
         if(active()&&(host?.slot||watching()))timer=setTimeout(()=>request("pulse"),15000);
       }
       const current=call===generation&&active();
-      restore?.(current);restoreCPU?.(current,cpuUnmoved);
+      restore?.(current);restoreCPU?.restore(current);
       if(current&&retiredInvitationReader&&[invitations,document.body].includes(document.activeElement)){
         // Refresh is unlocked now. Only the exact retired history reader
         // needs a neutral destination; retained rows and newer focus stay put.
@@ -871,11 +877,15 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   return {
     hasDraft,goalState,reviewGoal,
     hideInvitation(){hideInvitation();clearDraft();cpu.clear();},
-    suspend(){
+    suspend(destination){
+      const prior=document.activeElement;
+      const handoff=destination&&active()&&(inside(prior)||
+        prior===document.body&&(pendingFocus?.owns()||cpu.ownsFocus()));
       // Keep only the shared goal in memory across a tab switch. A fresh read
       // reconciles the last write without retaining any approval or secret.
       setupEntry="";preserveGoal();
       panel.open=false;reset();
+      if(handoff&&[prior,document.body].includes(document.activeElement))revealTarget(destination);
     },
     reset(){setupEntry="";latest=suspended=unavailableAt=settingsAccess=null;panel.open=false;reset();overview();},
     update(){

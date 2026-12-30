@@ -40,7 +40,12 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   form.append(fields);
   detail.id="peer-inspection";detail.tabIndex=-1;
   const summary=node("summary","","Independent CPU jobs");
-  box.append(summary,description,form,list,detail);
+  // Put transient progress below the controls. A message above them would
+  // displace the current reading row when it appears and disappears.
+  const progress=node("p");
+  progress.setAttribute("role","status");
+  function busy(message=""){progress.textContent=message;progress.hidden=!message;}
+  box.append(summary,description,form,list,detail,progress);
   const actions=new WeakMap();
   function actionKey(kind,item){
     const permission=kind==="inspect"?data?.grants.find(g=>g.id===item.grant_id):item;
@@ -80,21 +85,43 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   let pendingFocus;
   function trackFocus(prior){
     const stayed=followFocus(prior);
-    const ownsOrigin=()=>stayed.owns()&&document.activeElement===prior;
+    const ownsOrigin=()=>stayed.owns()&&owns(prior);
     pendingFocus=ownsOrigin;
-    return Object.assign(()=>{
+    // Count actual travel even if the reader returns to the starting offset.
+    // Stop before the response changes layout or removes the control.
+    const position=()=>({y:scrollY,w:innerWidth,h:innerHeight,top:prior.getBoundingClientRect().top});
+    let last=position(),observing=true,moved=false;
+    const start=last.y;
+    const sample=()=>{
+      const next=position();
+      if(next.w===last.w&&next.h===last.h&&next.y!==last.y&&Math.abs(next.top-last.top)>.5)moved=true;
+      last=next;
+    };
+    const reader=watchReaderScroll({events:document,scrollEvents:window,
+      focused:()=>ownsOrigin()?prior:null,position:()=>scrollY,
+      limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),sampled:sample});
+    window.addEventListener("resize",sample);
+    function beforeApply(){
+      if(!observing)return;
+      observing=false;
+      if(reader.snapshot()||Math.abs(scrollY-start)>=2)moved=true;
+      sample();reader.close();window.removeEventListener("resize",sample);
+    }
+    function finish(){
+      beforeApply();
       if(pendingFocus===ownsOrigin)pendingFocus=null;
-      return stayed();
-    },{owns:stayed.owns});
+      return stayed()&&owns(prior);
+    }
+    return {beforeApply,finish,unmoved:()=>!moved};
   }
   function captureFocus(){
     const prior=document.activeElement,key=actions.get(prior);
     const field=form.contains(prior)&&prior.matches("input,select,button");
     if(!key&&!field)return null;
-    const bounds=prior.getBoundingClientRect(),at=field&&selectedField(prior),stayed=trackFocus(prior);
-    return (current,unchangedScroll)=>{
-      if(!stayed()||!current||!owns(prior))return;
-      const reveal=inView(bounds)&&unchangedScroll;
+    const bounds=prior.getBoundingClientRect(),at=field&&selectedField(prior),reader=trackFocus(prior);
+    function restore(current){
+      if(!reader.finish()||!current)return;
+      const reveal=inView(bounds)&&reader.unmoved();
       // Freshness may expire while the control is disabled. Hand off only
       // to safe visible navigation, never an action that lost authority.
       if(!canView()){fallback($("hosting-confirm").querySelector("a"),reveal);return;}
@@ -102,7 +129,8 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
       // actual reviewed actor/host selection. Don't follow that stale field.
       const target=field?(at===selectedField(prior)?prior:null):findAction(key);
       fallback(target,reveal);
-    };
+    }
+    return {beforeApply:reader.beforeApply,restore};
   }
   let data,batch,serial=0,expiry,shown,readouts=new Map();
   const scope=()=>JSON.stringify([batch,settings()?.version,settings()?.key?.revision,freshUntil(),data?.enabled,agent.value,machine.value,
@@ -144,37 +172,12 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   };
   async function inspect(job){
     clear();
-    const key=serial,at=scope(),action=actionKey("inspect",job),prior=document.activeElement,y=scrollY,stayed=trackFocus(prior);
-    let item,follow,readerMoved=false,finishReader=()=>{};
-    try{
-      const pending=send({action:"compute_inspect",id:job.id},()=>finishReader());
-      // Busy feedback can reflow the page. Start after that setup and sample
-      // before the response replaces the list, keeping actual reader travel
-      // even when it returns to the same offset.
-      const position=()=>({y:scrollY,w:innerWidth,h:innerHeight,top:prior.getBoundingClientRect().top});
-      let last=position(),observing=true;
-      const sample=()=>{
-        const next=position();
-        if(next.w===last.w&&next.h===last.h&&next.y!==last.y&&Math.abs(next.top-last.top)>.5)readerMoved=true;
-        last=next;
-      };
-      const reader=watchReaderScroll({events:document,scrollEvents:window,
-        focused:()=>stayed.owns()&&owns(prior)?prior:null,position:()=>scrollY,
-        limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),sampled:sample});
-      window.addEventListener("resize",sample);
-      finishReader=()=>{
-        if(!observing)return;
-        observing=false;
-        if(reader.snapshot())readerMoved=true;
-        sample();reader.close();window.removeEventListener("resize",sample);
-      };
-      item=await pending;
-    }
-    finally{
-      finishReader();follow=stayed()&&owns(prior);
-    }
-    // Preserve native layout anchoring, not an old forced reveal.
-    const reveal=!readerMoved&&Math.abs(scrollY-y)<2;
+    const key=serial,at=scope(),action=actionKey("inspect",job),y=scrollY;
+    const reader=trackFocus(document.activeElement);
+    let item,follow;
+    try{item=await send({action:"compute_inspect",id:job.id},reader.beforeApply);}
+    finally{follow=reader.finish();}
+    const reveal=reader.unmoved()&&Math.abs(scrollY-y)<2;
     if(key!==serial||!allowed()||!item){
       if(follow)fallback(box.isConnected?findAction(action):$("hosting-refresh"),reveal);
       return;
@@ -211,6 +214,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     if(follow)focusTarget(detail,reveal);
   }
   function draw(team){
+    busy();
     if(!shown&&detail.hasChildNodes())clear();
     const next=team?.state==="active"&&team.batch?team.compute:null;
     const previous=batch===team?.batch&&data;
@@ -294,5 +298,5 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     readouts=canView()?nextReadouts:new Map();
     lock();
   }
-  return {draw,lock,clear,captureFocus};
+  return {draw,lock,clear,captureFocus,busy,ownsFocus:()=>pendingFocus?.()};
 }

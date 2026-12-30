@@ -4301,7 +4301,7 @@ for(const [width,height,scale,forced] of [[320,340,1,false],[568,320,1,false],[1
     if(process.env.STUDIO_PASS54_CAPTURE&&i===0)await row.screenshot({path:"/tmp/studio-perf-pass54-fixed-"+width+"-"+height+"-text"+scale+"-"+forced+".png"});
   }
   if(process.env.STUDIO_PASS54_CAPTURE)console.log("PASS54 channel labels "+JSON.stringify({width,height,scale,forced,evidence}));
-  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.every(Boolean))),JSON.stringify(evidence));
+  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.length>0&&f.hit.every(Boolean))),JSON.stringify(evidence));
   assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
 });
 
@@ -5756,6 +5756,47 @@ for(const status of [401,403])test("Participant terminal authorization notice is
  assert.ok(result.positive===27&&result.full===27&&result.hit===27&&result.inner===0&&result.scroll<=result.client+1&&result.doc<=320,JSON.stringify(result));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
  assert.equal(await p.locator("#participant-home button").count(),0);
+});
+
+for(const width of [320,900,1180])for(const change of ["removed","readded","pending","refused"])test("People return after membership change · "+change+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480});
+ const side=p.locator(".ph-side"),people=p.locator(".ph-main .ph-people");
+ await people.press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ await p.evaluate(change=>{
+   fixture.calls.length=0;
+   fixture.groupMembers=["kai"];
+   fixture.info.channels[0].revision++;
+   if(change==="readded"){fixture.groupMembers.push("ana");fixture.info.channels[0].revision++;}
+   fixture.wait=change==="pending";
+   if(change==="refused")fixture.channelError=403;
+   fixture.refreshing=home.refresh();
+ },change);
+ if(change==="pending")await p.waitForFunction(()=>fixture.release);
+ else await p.evaluate(()=>fixture.refreshing);
+ assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await back.press("Enter");
+ if(change==="pending"||change==="refused"){
+   assert.ok(await side.isHidden());
+   assert.ok(await p.locator("#ph-current").evaluate(el=>el===document.activeElement));
+   assert.equal(await people.count(),0);
+   if(change==="pending"){
+     await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+   }else{
+     await p.getByText("This conversation is no longer available.",{exact:true}).waitFor();
+     await p.evaluate(async()=>{fixture.channelError=0;await home.refresh();});
+   }
+   await people.press("Enter");
+ }else{
+   const target=change==="removed"?side.locator("h2"):side.locator('[data-anchor="member:ana"]');
+   assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list","channel-read"]);
+ }
+ assert.equal(await side.locator("h2").innerText(),"People");
+ const members=await side.locator("button.ph-member").evaluateAll(rows=>rows.map(r=>r.dataset.anchor));
+ assert.deepEqual(members,change==="readded"?["member:kai","member:ana"]:["member:kai"]);
+ await noParticipantWrites(p);
 });
 
 for(const width of [320,1180])for(const [surface,mode] of [["task","same"],["task","reordered"],["task","removed"],["people","same"]])test("Nested member Back restores invoking row · "+[surface,mode,width].join(" "),async t=>{

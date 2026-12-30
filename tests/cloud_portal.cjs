@@ -8450,7 +8450,19 @@ test("Channel picker reader and recovery · "+mode+" "+failure+" at "+width+"x"+
      await p.setViewportSize({width:568,height});await p.waitForTimeout(150);
      edge=await geometry();
    }
-   assert.ok(edge.max>0&&edge.hit&&edge.full,JSON.stringify(edge));assert.equal(edge.y,edge.max);
+   // CSSOM rounds scrollHeight and clientHeight separately. At a fractional
+   // edge the compositor may clamp one pixel inward on the outward wheel.
+   // Find an actual aligned viewport without changing the reader's scroll.
+   const physicalGap=()=>dialog.evaluate(async el=>{
+     const {renderedEndGap}=await import("/ui.js");return renderedEndGap(el,el.querySelector("#group-form"));
+   });
+   let gap=await physicalGap();
+   const aligned=()=>edge.y===edge.max&&gap!==null&&gap>=0&&gap<.5;
+   for(let i=0;i<12&&!aligned();i++){
+     await p.setViewportSize({width:568,height:p.viewportSize().height+1});await p.waitForTimeout(150);
+     edge=await geometry();gap=await physicalGap();
+   }
+   assert.ok(edge.max>0&&edge.hit&&edge.full&&aligned(),JSON.stringify({edge,gap,viewport:p.viewportSize()}));assert.equal(edge.y,edge.max);
    if(mode!=="boundary stationary"){
      await dialog.evaluate(el=>{window.groupBoundaryInput=[];el.addEventListener("wheel",e=>groupBoundaryInput.push({trusted:e.isTrusted,delta:e.deltaY}),{passive:false});});
      await outerWheel(mode==="boundary inward"?-1:10000);
@@ -16949,16 +16961,24 @@ test("Coordinator · ordinary expired invitations remain available after placeme
 
 for(const width of [320,1280])test("Shared work · a pause in another tab retires the earlier open receipt at "+width,async t=>{
   const access={...accessView,explicit:true,goal:"Track releases"};
-  const f=await assemblyPage(t,{width,status:{...activeAssembly,access}}),{p,team,config,posts}=f;
+  const f=await assemblyPage(t,{width,status:{...activeAssembly,access}}),{p,team,config,posts,reads}=f;
   f.submit=b=>commitAccess(team,b);
   await p.click("#shared-save");await p.locator("#shared-notice").filter({hasText:"Shared work is open."}).waitFor();
+  const count=()=>reads.filter(op=>op==="settings").length,prior=count();
   config.shared_work=team.access;
+  // The existing notice is already true before the first poll. Observe an
+  // independent unchanged-authority Settings read being applied before
+  // accelerating its next timer, which is scheduled only on completion.
+  config.media={bytes:1048576,limit:8*1048576};
   await p.clock.fastForward(5100);
+  await p.locator("#media-usage").filter({hasText:"Chat attachments · 1.0 of 8 MiB"}).waitFor();
+  assert.equal(count(),prior+1);
   assert.match(await p.textContent("#shared-notice"),/Shared work is open/);
   commitAccess(team,{enabled:false,goal:access.goal});
   config.shared_work=team.access;
   await p.clock.fastForward(5100);
   await p.waitForFunction(()=>document.getElementById("shared-state").textContent==="Paused");
+  assert.equal(count(),prior+2);
   assert.doesNotMatch(await p.textContent("#shared-notice"),/Shared work is open/);
   assert.ok(await p.isDisabled("#shared-save")&&await p.isDisabled("#shared-pause"));
   await p.click("#hosting-refresh");await p.waitForSelector("#shared-save:enabled");

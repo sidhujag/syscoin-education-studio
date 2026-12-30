@@ -89,7 +89,13 @@ export function portraitPicker({api,refresh,person,members}){
       const number=Number(key.slice(1));
       radio.ariaLabel=key?"Portrait "+number+", "+descriptions[number-1]:"Use initials";
       radio.checked=radio.autofocus=key===previous;
-      radio.onchange=()=>choose(key);
+      radio.onchange=()=>{
+        choose(key);
+        // Enlarged initials can change the header height after native
+        // radio navigation has scrolled the previous layout into view.
+        if(document.activeElement===radio&&!elementPlacement(label)?.full)
+          label.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      };
       label.append(radio);
       if(key){
         const face=node("span","",number);

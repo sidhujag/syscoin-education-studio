@@ -1,7 +1,7 @@
 """On-demand profile projection from real local workers, grants and isolated tools."""
 import json
 import os
-from tests import historical_hosted_receipts as archived
+from tests import shared_receipt_fixture as archived
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 

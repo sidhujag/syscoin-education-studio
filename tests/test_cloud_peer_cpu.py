@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 if not find_spec("psycopg") or not find_spec("cryptography"):
     raise SkipTest("Hosted worker dependencies required.")
 
-from studio import cloud_servers as servers, cloud_ssh as ssh, org_compute, org_fleet
+from studio import cloud_servers as servers, cloud_ssh as ssh, org_fleet
 from studio import org_peer_compute as jobs, org_shared_work, org_store as store
 from tests import test_peer_compute as fixture
 from tests import seeded_roster
@@ -111,12 +111,12 @@ class Dispatch(TestCase):
 
     def test_stopped_only_authorized_task_reaches_the_fixed_runner(self):
         self.submit()
-        with patch.object(org_compute,"exchange") as sponsored:
-            args=self.claim()
-            servers._execute(self.service,*args)
-            servers._execute(self.service,*args)
-            servers.tick(self.service,self.runners)
-            sponsored.assert_not_called()
+        args=self.claim()
+        servers._execute(self.service,*args)
+        servers._execute(self.service,*args)
+        servers.tick(self.service,self.runners)
+        with store.database(self.path) as db:
+            self.assertFalse(db.table_exists("org_compute"))
         self.runners.submit.assert_not_called()
         monitor=dict(unit=self.info["unit"],jobs=True)
         self.assertEqual(self.log,[(ssh.COMMAND,p) for p in
@@ -130,13 +130,13 @@ class Dispatch(TestCase):
         self.assertEqual([receipt["proof"][k] for k in ("cores","memory_mib","cpu_seconds")],[1,512,90])
 
     def test_monitor_is_read_only_and_stopped_unshared_has_no_job(self):
-        with patch.object(org_compute,"exchange") as sponsored:
-            servers.tick(self.service,self.runners)
-            self.runners.submit.assert_not_called()
-            self.submit()
-            self.assertEqual(servers.refresh(self.service)["refreshed"],1)
-            self.assertTrue(self.claim())
-            sponsored.assert_not_called()
+        servers.tick(self.service,self.runners)
+        self.runners.submit.assert_not_called()
+        self.submit()
+        self.assertEqual(servers.refresh(self.service)["refreshed"],1)
+        self.assertTrue(self.claim())
+        with store.database(self.path) as db:
+            self.assertFalse(db.table_exists("org_compute"))
         self.assertFalse(any("program" in payload for _,payload in self.log))
 
     def test_pause_before_open_cancels_without_job_connection(self):
@@ -292,30 +292,21 @@ class Dispatch(TestCase):
         self.swarm.org_deployment="fixture"
         self.assertTrue(self.claim())
 
-    def test_retired_sponsored_queue_never_dispatches_over_signed_peer(self):
+    def test_only_signed_peer_dispatch_even_with_enabled_work(self):
         self.submit()
         self.swarm.model_provider="api"
         self.swarm.org_api_model="fixture"
         self.swarm.org_api_request=Mock()
         with store.database(self.path,write=True) as db:
             db.execute("UPDATE org_control SET enabled=1,budget=32")
-            # Current native shared schema retains public historic compute
-            # receipts for owner inspection. Seed only the retained queue
-            # record: no obsolete hosted startup or model/job admission.
-            old=db.execute("""INSERT INTO org_compute
-                (actor,turn,epoch,policy,created,device,purpose,program,fingerprint,state)
-                SELECT 'operations',1,epoch,0,%s,'cpu',%s,%s,%s,'queued' FROM org_control
-                RETURNING id""",(self.now,"Check a numeric example","print(42)",
-                sha256(b"cpu:print(42)").hexdigest())).fetchone()[0]
-            historical=db.execute("SELECT * FROM org_compute WHERE id=%s",(old,)).fetchone()
         servers.tick(self.service,self.runners)
         self.runners.submit.assert_called_once()
         args=self.runners.submit.call_args.args[2:]
         self.assertEqual(args[-1]["program"],fixture.PROGRAM)
         self.assertTrue(args[-1].get("peer"))
         with store.database(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM org_compute WHERE state='running'").fetchone()[0],0)
-            self.assertEqual(db.execute("SELECT * FROM org_compute WHERE id=%s",(old,)).fetchone(),historical)
+            self.assertFalse(db.table_exists("org_compute"))
+            self.assertFalse(db.table_exists("org_compute_policy"))
         servers._execute(self.service,*args)
         self.assertEqual(len(self.log),2)
         self.swarm.org_api_request.assert_not_called()

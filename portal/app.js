@@ -1,6 +1,5 @@
 import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
-import { researchPanel } from "./research.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
 import { messageEdits, messageAt } from "./message-edits.js";
@@ -185,8 +184,6 @@ function closeChannels(){
 const expires=()=>session?.fresh_until*1000;
 const decisions=decisionPrompt({api,refresh,notice:decisionNotice,version:()=>state.version,
   memberName:id=>roster.has(id)?memberDisplayName(rosterContact(roster.get(id),true)):null,
-  ready:()=>owner()&&!busy&&!retired});
-const research=researchPanel({api,refresh,memberName:memberCaption,version:()=>state.version,
   ready:()=>owner()&&!busy&&!retired});
 const community=communityPanel(api);
 const memberContact={
@@ -1714,7 +1711,7 @@ function resetThread(){
   text("chat-label","Private messages");text("chat-badge","Owner only");
 }
 function clearBriefing(){
-  research.clear();resetThread();briefing=null;returningWork=undefined;
+  resetThread();briefing=null;returningWork=undefined;
   maxWork=maxChats=6;chatPage=1;filterRemote=revealChats=false;
   projectPage=1;revealProjects=false;
   decisionWait(null);
@@ -2572,8 +2569,8 @@ function prepareWork(){
   returningWork??=expandedWork();
   briefing=null;
   $("work-attention").hidden=true;
-  for(const id of ["initiatives","conversations","timeline","jobs","owner-wait","research-scopes"])$(id).replaceChildren();
-  for(const id of ["owner-wait","research-scopes","project-back","show-more","chat-back","chat-more",
+  for(const id of ["initiatives","conversations","timeline","jobs","owner-wait"])$(id).replaceChildren();
+  for(const id of ["owner-wait","project-back","show-more","chat-back","chat-more",
     "stale-filter","archived-filter"])$(id).hidden=true;
   showWorkspace(session);
   workSections();
@@ -2609,18 +2606,16 @@ function drawBriefing(next){
     reconcileWorkContacts(id=>roster.has(id));
     const visible=cards.slice(0,maxWork);
     // Only the displayed Work cards and their current labels/actions can
-    // invalidate this reading surface. Conversation history, owner waits and
-    // research use separate renderers with their own current projections.
-    const projection=JSON.stringify([projectPage,visible,next.measurements,head,coordinator,
-      visible.map(item=>[memberName(item.lead_id),roster.has(item.lead_id),
-        item.research_scope?.reviewer&&memberName(item.research_scope.reviewer)])]);
-    research.draw(next.research,next.benchmarks,next.measurements);
+    // invalidate this reading surface. Conversation history and
+    // owner waits have their own current projections.
+    const projection=JSON.stringify([projectPage,visible,head,coordinator,
+      visible.map(item=>[memberName(item.lead_id),roster.has(item.lead_id)])]);
     if(prior&&workProjection===projection&&$("initiatives").childNodes.length){
       refreshWorkTimes(elapsed);
     }else{
       text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
       drawWork(visible,{
-        measurements:next.measurements,memberName:memberCaption, elapsed, available:id=>roster.has(id),coordinator:head,
+        memberName:memberCaption, elapsed, available:id=>roster.has(id),coordinator:head,
         decide:openDecision,
         storyboard:body=>api("storyboard",body),
         details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
@@ -2717,7 +2712,17 @@ function drawBriefing(next){
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
     current?.focus({preventScroll:true});
-    if(current&&top>=0&&top<innerHeight)$("chat-history").scrollTop+=current.getBoundingClientRect().top-top;
+    if(current&&top>=0&&top<innerHeight)dialog.scrollTop+=current.getBoundingClientRect().top-top;
+    // A surviving focused row can grow after an otherwise stationary read.
+    // Preserve a deliberately clipped row, but reveal one previously visible.
+    if(current&&focused.dataset.thread&&visible&&document.activeElement===current){
+      const innerTop=bounds.top+dialog.clientTop,clipTop=Math.max(0,innerTop),clipBottom=Math.min(innerHeight,innerTop+dialog.clientHeight);
+      const fresh=current.getBoundingClientRect();
+      if(rect.top>=clipTop&&rect.bottom<=clipBottom&&fresh.height>0&&fresh.height<=clipBottom-clipTop){
+        const delta=fresh.top<clipTop?Math.floor(fresh.top-clipTop):fresh.bottom>clipBottom?Math.ceil(fresh.bottom-clipBottom):0;
+        if(delta)dialog.scrollTop+=delta;
+      }
+    }
     if(!current&&focused.dataset.thread)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
   }
   if(revealChats){

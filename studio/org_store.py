@@ -126,7 +126,7 @@ def install(db, now=None):
     from . import org_app_forms, org_apps, org_app_chat, org_app_results, app_native, app_directory
     from . import org_chat, org_decisions, org_guide_catalog, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_inboxes
-    from . import org_lineage, org_cases, org_improve
+    from . import org_cases, org_improve
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_storyboard
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
     from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
@@ -136,14 +136,14 @@ def install(db, now=None):
     from . import org_groups, org_coord_events, org_agent_chat, org_arrival_mail, org_arrival_media
     from . import org_chat_cleanup, org_chat_sources, org_arrival_context, org_people_chat, org_replies
     from . import org_presence, org_email_invites, org_team_plan, org_appearance, org_appearance_render, org_recruitment
-    from . import org_portraits, cloud_presence, org_compute, org_fleet, cloud_servers, org_meet_chat, org_community, org_channel_media, org_invited, org_attendance, org_voice_access, cloud_ice, org_role_briefs, org_pods, org_personal, cloud_meet, call_media
+    from . import org_portraits, cloud_presence, org_fleet, cloud_servers, org_meet_chat, org_community, org_channel_media, org_invited, org_attendance, org_voice_access, cloud_ice, org_role_briefs, org_pods, org_personal, cloud_meet, call_media
     install_core(db)
     # Each native SCHEMA is executed as DDL in the same transaction (never
     # executescript, which previously committed a SQLite transaction).
     for schema in (knowledge.SCHEMA, org_readers.SCHEMA, org_projects.SCHEMA,
                    org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
                    org_agenda.SCHEMA, org_inboxes.SCHEMA,
-                   org_chat.SCHEMA, org_decisions.SCHEMA, org_lineage.SCHEMA,
+                   org_chat.SCHEMA, org_decisions.SCHEMA,
                    org_cases.SCHEMA,
                    org_improve.SCHEMA):
         db.execute(schema)
@@ -186,7 +186,6 @@ def install(db, now=None):
     org_peer_services.install(db)
     org_peer_resources.install(db)
     org_peer_compute.install(db)
-    org_compute.install(db)
     org_fleet.install(db)
     cloud_servers.install(db)
     org_peer_cpu_alerts.install(db)
@@ -282,9 +281,6 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
         from . import org_projects
         org_projects.pin(db,"handoff",key,work_id)
     if notify:
-        if kind in ("project","handoff","decision"):
-            from . import org_lineage
-            org_lineage.remember_wake(db,peer,now)
         db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s", (now, peer))
     return key
 
@@ -365,10 +361,8 @@ def retirement_effects(db, now, key):
     for room, in db.execute("SELECT group_id FROM org_chat_members WHERE member_id=%s",(key,)):
         org_chat.membership(db,now,room,key,"left",[key])
     interrupt(db, now, key)
-    from . import org_compute, org_dispatch, org_sessions
+    from . import org_dispatch
     org_dispatch.retire(db, key)
-    org_sessions.retired(db,key,now)
-    org_compute.retired(db,key,now)
 
 
 def retire(db, now, target, reason, replace, *, owner=False):
@@ -382,10 +376,7 @@ def retire(db, now, target, reason, replace, *, owner=False):
         # a review. The new manager must examine each report personally.
         due=0
         if reports:
-            from . import org_reviews
-            cycle=(db.execute("SELECT due FROM org_review_cycles WHERE manager=%s",(key,)).fetchone()
-                   if org_reviews.installed(db) else None)
-            due=cycle[0] if cycle else member(db,key,active=False)["review_at"]
+            due=member(db,key,active=False)["review_at"]
         db.execute("INSERT INTO org_minds(id,review_at) VALUES(%s,%s)", (replacement,due))
     # Team decisions outlive a manager. A successor never inherits their private memories.
     custody = replacement or manager["id"]

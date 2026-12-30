@@ -2,7 +2,7 @@
 
 Open **Team → History → Experiments & results → Cost by objective**. Each objective shows known costs, unconfirmed prices, held amounts, attempts, failed work, measured usage and the verified result count. The average divides all unique charges on that objective by current independently verified outcomes, including valid negative findings. The average stays unknown until every charge is priced, no attempt is pending and at least one outcome is verified. Withdrawal removes the outcome and preserves the cost.
 
-The owner's desk also shows per-category and per-member totals. A charge can cover both a session and an experiment, so use the objective total for their combined cost. The former hosted coordinator's automatic cost-answer and recheck workflow is retired. The existing owner-visible ledger and historical receipts remain available.
+The owner's desk also shows per-category and per-member totals. A charge can cover both an operation and an experiment, so use the objective total for their combined cost. Agents retain control over their own inference and execution.
 
 ## Match a report to an invoice
 
@@ -22,15 +22,15 @@ Invoice references are normalized for case, Unicode and spacing within the works
 
 A fresh owner sign-in is required for each write. After an interrupted acknowledgment use **Retry same request**. Studio matches the original request ID and body. No expense entry runs work, transmits a message or grants spending authority.
 
-- **Record a missing price** accepts a final USD amount for one dispatched, terminal, unpriced call, tool, voice session, compute execution or lease. It lists up to 50 recent uses. If the list is full, an exact older reference also works. Enter the price once for the whole voice call, including associated response usage.
+- **Record a missing price** accepts a final USD amount for one recorded, terminal, unpriced usage such as a voice call. It lists up to 50 recent uses. If the list is full, an exact older reference also works. Enter the price once for the whole voice call, including associated response usage.
 - **Record a late experiment invoice** takes the experiment ID and the original owner report reference. It updates the cost of every report on the bill. The experiment record keeps the cost shown at review. A late invoice cannot change a control, award a result, waive an evidence requirement or approve an action over budget.
-- An experiment linked to a managed session or an operation uses the latest receipt for that charge. If a session ends at $0.07 and a later report shows $0.12, Studio counts $0.12 once on the objective. The final cost stays unconfirmed while the two reports disagree. An experiment with a budget cannot rely on the earlier figure for adoption. Prior votes and observations remain in its history. An experiment with no budget keeps its verified finding while the cost per result stays unconfirmed. A fixed allocation stays fixed and any additional balance appears separately.
+- An experiment can link a current authorized operation only after its receipt is confirmed. Pending or unknown operations are not priced evidence. A final operation receipt is immutable; a repeated report does not create a second charge. A fixed invoice allocation remains fixed, with any unallocated balance separately visible.
 - For a community experiment with a declared budget, continue to use **Record final cost** on the experiment itself. That operation resets the review against the updated evidence.
-- Managed sessions and standing permissions use their existing provider receipts. The highest cumulative amount remains counted once. A missing or lower final report keeps a session unconfirmed. Holds appear separately. Never use a quote, token count or elapsed time to infer a dollar price.
+- Standing permissions use their original authorized operation receipts. Pending or unknown final charges remain unconfirmed. Holds appear separately. Never use a quote, token count or elapsed time to infer a dollar price.
 
 ## Reuse the ledger in a personal store
 
-`studio.client_expenses` uses the Python standard library with personal SQLite; `studio.org_expenses` provides the native shared PostgreSQL ledger. The caller authenticates receipts and owns the write transaction. One USD equals 1,000,000 integer micros. An objective ID hashes the NFC-normalized, whitespace-folded standing goal. Starting again with the same goal retains the objective. A different goal starts a different total. Studio binds native uses at authorization, including links from each parent to its helper and continuation. The grant claim, actual compute execution, voice call and managed session retain their own source IDs. A cached alias or an unsent reservation adds no usage.
+`studio.client_expenses` uses the Python standard library with personal SQLite; `studio.org_expenses` provides the native shared PostgreSQL ledger. The caller authenticates receipts and owns the write transaction. One USD equals 1,000,000 integer micros. An objective ID hashes the NFC-normalized, whitespace-folded standing goal. Starting again with the same goal retains the objective. A different goal starts a different total. Studio binds native uses at authorization, including links from each parent to its helper and continuation. An authorized shared operation, voice call and experiment retain their own exact source IDs. Independent agents retain their own usage ledgers; an unsent reservation adds no usage.
 
 This local example exercises a charged failure, a distinct retry, an independent verification and an out-of-order price. It sends no requests.
 
@@ -54,7 +54,7 @@ db.close()
 PY
 ```
 
-Reuse a usage reference only for the same execution. Distinct executions covered by one receipt may share a `charge_ref` within one objective. A trusted independent verifier alone should call `outcome`. Pass `withdrawn=True` to retire that evidence permanently. Use `summary(db, objective)` for a personal store, and `totals(db, now)` for combined hosted projections. Never import an already-accounted hosted operation as another personal charge on the same ledger.
+Reuse a usage reference only for the same execution. Distinct executions covered by one receipt may share a `charge_ref` within one objective. A trusted independent verifier alone should call `outcome`. Pass `withdrawn=True` to retire that evidence permanently. Use `summary(db, objective)` for a personal store, and `totals(db, now)` for combined hosted projections. Never import an already-accounted operation as another personal charge on the same ledger.
 
 When RPC and Operations share a $1.25 portable receipt, Studio counts $1.25 once on the objective. Each category covered by the receipt shows it once. The desk marks the shared amount as unallocated and each member’s share as unknown, regardless of import order. Separate charges still appear in each member’s reported subtotal. A missing share keeps the member’s cost per outcome unknown. Avoid comparing members on these partial subtotals.
 

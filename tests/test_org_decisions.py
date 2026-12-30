@@ -5,7 +5,7 @@ through their ledger APIs; exercise only today's read and owner-answer paths.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
-from tests import historical_hosted_receipts as archived
+from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -34,7 +34,7 @@ class Decisions(TestCase):
     def work(self):
         return [i for i in cloud_briefing.read(self.f.swarm,self.f.now)["items"] if i["category"]=="Decision"]
 
-    def request(self,actor="engineering",*,draft=False,direct=False,body=QUESTION,job=None):
+    def request(self,actor="engineering",*,draft=False,direct=False,body=QUESTION):
         f=self.f
         f.now+=5
         with store.database(f.path,write=True) as db:
@@ -46,11 +46,9 @@ class Decisions(TestCase):
                 archived.direct(db,f.now,event)
             else:
                 org_decisions.queue(db,f.now,event)
-            if job is not None:
-                org_decisions.bind_review(db,event,job)
             return event
 
-    def recommend(self,event,body=RECOMMEND,*,action="escalate",job=None):
+    def recommend(self,event,body=RECOMMEND,*,action="escalate"):
         f=self.f
         f.now+=5
         with store.database(f.path,write=True) as db:
@@ -58,7 +56,7 @@ class Decisions(TestCase):
             schema={"properties":{"signal":{"enum":[]}},"required":[]}
             org_decisions.attach(db,store.member(db,"coordinator"),context,schema,f.now)
             self.assertEqual(context["decision_request"]["event_id"],event)
-            org_decisions.answer(db,f.now,context,dict(team_decision=dict(action=action,body=body)),review_job=job)
+            org_decisions.answer(db,f.now,context,dict(team_decision=dict(action=action,body=body)))
             return db.execute("SELECT answer_id FROM org_decision_queue WHERE event_id=%s",(event,)).fetchone()[0]
 
     def escalate(self,actor="engineering",**options):
@@ -189,18 +187,18 @@ class Decisions(TestCase):
                 self.answer(dict(self.payload(item),member_id=target))
 
 
-    def test_archived_source_on_question_work_or_recommendation_is_withheld(self):
+    def test_simulated_question_work_or_recommendation_cannot_authorize_a_decision(self):
         f=self.f
         item=self.escalate(draft=True)
         for family,ref in (("event",item["id"]),("work",item["work_id"]),("event",item["revision"])):
             with store.database(f.path,write=True) as db:
-                job,source=archived.reviewed(db,f.now,"engineering",**({"work":[ref]} if family=="work" else {"events":[ref]}))
-                archived.withdraw_review(db,f.now,source)
+                table="org_simulated_work" if family=="work" else "org_simulated_events"
+                db.execute(f"INSERT INTO {table} VALUES(%s)",(ref,))
             self.assertEqual(self.inbox()["unread"],0)
             self.assertFalse(self.work())
             with self.assertRaises(store.Conflict):
                 cloud_briefing.details(f.swarm,"decision:"+str(item["id"]),f.now)
             with self.assertRaises(store.Conflict):
                 self.answer(self.payload(item))
-            f.update("DELETE FROM org_review_events WHERE job=%s",job)
+            f.update(f"DELETE FROM {table} WHERE id=%s",ref)
         self.assertEqual(self.work(),[item])

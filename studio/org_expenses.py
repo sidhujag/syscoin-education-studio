@@ -43,7 +43,7 @@ def settle(db, now, charge_ref, cost_micros):
         "SELECT state FROM org_cost_usage WHERE charge_ref=%s", (_id(charge_ref),)).fetchone()
     if not source:
         raise ValueError("No usage is linked to that charge.")
-    if source[0] == "native" and charge_ref.startswith(("study:", "session:", "operation:")):
+    if source[0] == "native" and charge_ref.startswith(("study:", "operation:")):
         raise ValueError("Use the original receipt mechanism for this charge.")
     return _price(db, now, charge_ref, cost_micros)
 
@@ -146,7 +146,7 @@ def bind(db, now, usage_ref, kind, actor, *, parent_ref=""):
     """Pin a native source to the direction at authorization, never at receipt.
 
     Native state and measurements remain in their authoritative source rows.
-    Do not create a second copy of a managed session's cumulative reports.
+    Do not create a second copy of an authoritative operation receipt.
     """
     parent = parent_ref and db.execute(
         "SELECT objective FROM org_cost_usage WHERE usage_ref=%s", (parent_ref,)).fetchone()

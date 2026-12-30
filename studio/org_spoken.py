@@ -7,7 +7,7 @@ from hashlib import sha256
 import json
 import time
 
-from . import org_chat, org_lineage, org_readers, org_store as store
+from . import org_chat, org_readers, org_store as store
 from .client_live import KEY, voice_draft
 
 # A private reply takes a snapshot of participant speech and the member's
@@ -273,10 +273,9 @@ def history(db, actor, now, *, include_text=True, limit=10, before=None, own_not
             ORDER BY c.start DESC,c.id DESC,s.start_ms DESC,n.id DESC LIMIT %s""",
             (actor,actor,who["sector"],own_notes,own_notes,limit*2+len(replaced_notes))))
         lines=[r for r in lines if r["id"] not in replaced_notes]
-        hidden=org_lineage.Inputs().filter(db,now,"note",[row["id"] for row in lines])
         names=display_names(db,[r["id"] for r in lines if r["channel"]=="Meet" and r["speaker"]=="user"])
         bodies=compose(db,{r["id"]:r["body"] for r in lines
-                           if r["id"] not in hidden and org_readers.visible(who,r["body"])})
+                           if org_readers.visible(who,r["body"])})
         views=excerpts(db,bodies,names)
         for line in reversed(lines):
             for body,name,elapsed in views.get(line["id"],()):
@@ -316,8 +315,7 @@ def _pending(db, actor, now):
         AND n.superseded_by IS NULL ORDER BY requested DESC,n.id""",(actor,))
     visible=[]
     while len(visible)<3 and (rows:=cursor.fetchmany(12)):
-        held=org_lineage.Inputs().filter(db,now,"note",[r["id"] for r in rows])
-        visible.extend(r for r in rows if r["id"] not in held and org_readers.visible(who,r["body"]))
+        visible.extend(r for r in rows if org_readers.visible(who,r["body"]))
     return visible[:3]
 
 

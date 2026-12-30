@@ -15,14 +15,14 @@ MAX_PROJECTS = 6
 
 
 def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
-    from studio import org_chat, org_projects, org_review_links
+    from studio import org_chat, org_projects
 
     rows = db.execute(f"""SELECT e.id,e.member_id AS sender,e.kind,e.title,e.body,e.created_at,e.work_id,
                 e.reply_to,e.id IN (SELECT id FROM org_simulated_events) AS simulated,
                 COALESCE(d.position,0) AS position,d.takeaway
           FROM org_events e LEFT JOIN org_members m ON e.member_id=m.id
           LEFT JOIN org_delivery d ON d.event_id=e.id
-          WHERE e.peer_id=%s AND e.unread=1 AND NOT {org_review_links.unavailable(db)}
+          WHERE e.peer_id=%s AND e.unread=1
             AND (%s::bigint IS NULL OR e.id=(SELECT assignment_id FROM org_projects WHERE id=%s))
           ORDER BY CASE WHEN e.member_id='owner' AND e.kind IN ('message','decision')
                                 AND (SELECT reserve FROM org_control)>0 THEN 0
@@ -121,16 +121,6 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                 if length <= remaining:
                     items[key] = item
                     remaining -= length
-    held=org_review_links.hidden(db,org_review_links.work_events(db,set(items)))
-    works=org_review_links.work_events(db,set(items))
-    held={works[event] for event in held}
-    for key in held:
-        del items[key]
-    if held:
-        mine=[w for w in mine if w["id"] not in held]
-        for msg in messages:
-            if msg.get("work_id") in held:
-                msg.update(title="Source on hold",body="This work needs a new source review.",work_id=None)
     # Match a brief to an exact version. An old handoff can still be useful
     # for comparison, but readers must be able to tell which one is current.
     linked = {}
@@ -157,20 +147,9 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
     return messages, work, projects
 
 
-def acknowledge(db, actor, context, report, *, decision=None, now=None, held=False):
-    """Keep a rejected assignment and unanswered owner mail available for correction."""
-    retry = None
+def acknowledge(db, actor, context, report):
+    """Acknowledge the actual delivered material and keep any remainder."""
     for msg in context["messages"]:
-        if held and not msg.get("held_event") and msg.get("sender")=="owner" and msg["kind"] in ("message","decision","project"):
-            if retry is None:
-                retry=msg["id"]
-            continue
-        if msg.get("held_event") and now is not None:
-            # Defer the exact unread material and its batch cursor. Recording
-            # the redaction as a delivery would permanently lose this reply.
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s) ON CONFLICT(event_id) DO UPDATE SET recheck_at=excluded.recheck_at", (msg["id"],now+15))
-            db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s", (msg["id"],actor))
-            continue
         batch = msg.get("batch")
         if batch and batch["through"] < batch["total"]:
             db.execute("""INSERT INTO org_delivery(event_id,position,takeaway) VALUES(%s,%s,%s)
@@ -179,7 +158,6 @@ def acknowledge(db, actor, context, report, *, decision=None, now=None, held=Fal
             continue
         db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s", (msg["id"],actor))
         db.execute("DELETE FROM org_delivery WHERE event_id=%s", (msg["id"],))
-    return retry
 
 
 def recent(db, actor, *, standup=False):
@@ -195,13 +173,9 @@ def recent(db, actor, *, standup=False):
               "kind,CASE WHEN kind='group' THEN coalesce(c.thread,'Group message') ELSE title END AS title,"
               "substr(body,1,400) AS body,peer_id,created_at")
     kinds = "kind IN ('progress','blocked','reading','waiting','owner')" if standup else "kind!='standup'"
-    exclude = ""
-    from studio import org_review_links
-    if org_review_links.installed(db):
-        exclude+=" AND NOT EXISTS (SELECT 1 FROM org_review_events WHERE event=e.id)"
     return [dict(r) for r in db.execute(f"""SELECT {fields} FROM org_events e
             LEFT JOIN org_chat_log c ON c.event_id=e.id
-            WHERE e.member_id=%s AND {kinds} {exclude} {org_chat.replay_filter(db)}
+            WHERE e.member_id=%s AND {kinds} {org_chat.replay_filter(db)}
             AND (c.thread IS NULL OR c.thread NOT LIKE 'trash:%%')
             AND e.id NOT IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
             ORDER BY e.id DESC LIMIT %s""",

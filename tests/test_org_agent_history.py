@@ -3,7 +3,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_history, agent_messages, agent_arrival_mail as mail, org_agent_history as history, org_arrival_context
-from studio import org_chat, org_knowledge, org_personal, org_review_links, org_store as store
+from studio import org_chat, org_knowledge, org_personal, org_store as store
 from studio.agent_store import encode
 from tests.borrowed_fixture import setup_fixture
 from tests import test_arrival_context as context
@@ -190,23 +190,6 @@ class History(TestCase):
         self.assertEqual(signed(group=str(room)), [late])
         self.assertEqual(signed(group="Private release room"), [late])
 
-    def test_group_heading_tracks_its_own_withdrawal(self):
-        room = self.room("Poppy release")
-        original = self.post(room, "Old plan.")
-        later = self.post(room, "Revised plan.")
-        with self.p.db() as db:
-            job, note = self.f.evidence(db)
-            org_review_links.bind(db, original, {job})
-            db.execute("CREATE TABLE org_group_titles(room INTEGER,event INTEGER,job INTEGER)")
-            db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)", (room, original, job))
-        self.assertEqual(self.ids(group="Poppy release"), [later, original])
-        with self.p.db() as db:
-            org_knowledge.withdraw(db, note, now=self.p.now+1)
-        self.p.now += 2
-        self.assertEqual(self.ids(group="Poppy release"), [])
-        self.assertEqual(self.ids("Poppy"), [])
-        self.assertEqual(self.ids(group=str(room)), [later])
-        self.assertNotIn("Poppy", str(self.page()))
 
     def test_signed_group_observations_share_the_current_heading(self):
         room = self.room("Cedar release")
@@ -216,10 +199,6 @@ class History(TestCase):
         with self.p.db() as db:
             separate = org_chat.post(db, self.p.now, dict(group_id=room, revision=1,
                 body="Check the other route.", mentions=[self.bob]), subject="Independent plan")["event_id"]
-            job, note = self.f.evidence(db)
-            org_review_links.bind(db, original, {job})
-            db.execute("CREATE TABLE org_group_titles(room INTEGER,event INTEGER,job INTEGER)")
-            db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)", (room, original, job))
 
         def check(heading):
             messages = mail.poll(self.f.bob.agent, self.p.exchange)["result"]["messages"]
@@ -232,14 +211,10 @@ class History(TestCase):
                     self.assertNotIn("event_subject", by_id[question])
                     self.assertEqual(by_id[separate]["title"], heading)
                     self.assertEqual(by_id[separate]["event_subject"], "Independent plan")
-                    if heading != "Cedar release":
-                        self.assertNotIn("Cedar", str(rows))
 
         check("Cedar release")
-        with self.p.db() as db:
-            org_knowledge.withdraw(db, note, now=self.p.now+1)
-        self.p.now += 2
-        check(f"Group #{room} · source on hold")
+        self.f.restart()
+        check("Cedar release")
 
     def test_isolated_owner_request_and_old_account_lookup_do_not_return(self):
         safe = self.dm("Show the work summary.")
@@ -254,13 +229,12 @@ class History(TestCase):
             org_chat.answer(db, self.bob, account, [dict(id=older, body="Which handle did I save?")])
         self.assertEqual(self.ids(), [safe])
 
-    def test_isolation_sensitive_inferred_held_and_simulated_content(self):
+    def test_isolation_sensitive_inferred_and_simulated_content(self):
         public = self.dm("Ordinary planning.")
         with self.p.db() as db:
             def add(text, title="Timeline"):
                 return store.event(db, self.p.now, self.ada, "handoff", title, text, peer=self.bob)
             db.execute("INSERT INTO org_simulated_events VALUES(%s)", (add("Exercise."),))
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (add("Waiting."), self.p.now+300))
             db.execute("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s", (add("Guessed."),))
             org_personal.isolate(db, add("Directory lookup."), {})
             add("Unremarkable body.", "Confidential release")
@@ -271,24 +245,6 @@ class History(TestCase):
         self.assertEqual(self.ids(), [public])
         self.assertEqual(self.ids("Directory"), [])
 
-    def test_read_is_bound_to_the_original_event_even_after_evidence_withdrawal(self):
-        with self.p.db() as db:
-            event = store.event(db, self.p.now, self.ada, "handoff", "Review", "Packaging passed.", peer=self.bob)
-            job, note = self.f.evidence(db)
-            org_review_links.bind(db, event, {job})
-        current = self.dm("What did Ada say?")
-        page = self.page("Ada", exclude=current)
-        self.assertEqual([r["id"] for r in page["items"]], [event])
-        with self.p.db() as db:
-            sent = store.event(db, self.p.now, self.bob, "progress", "Reply", "Looks good.", reply_to=current)
-            msg = dict(id=current, sender="owner", kind="message", body="What did Ada say?")
-            org_chat.answer(db, self.bob, sent, [msg])
-            org_arrival_context.isolate(db, store.member(db, self.bob), msg,
-                                        dict(action="conversations"), page, sent)
-            org_knowledge.withdraw(db, note, now=self.p.now+1)
-            self.assertIn(sent, org_review_links.hidden(db, [sent]))
-        self.p.now += 2
-        self.assertEqual(self.ids(), [])
 
     def test_paused_blind_departed_and_hosted_have_no_history(self):
         self.dm("Reminder.")

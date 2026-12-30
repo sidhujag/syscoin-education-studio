@@ -6,13 +6,12 @@ not a member's permission to read another person's assignments.
 
 import re
 
-from . import org_lineage, org_project_sources, org_projects, org_quality
-from . import org_research, org_sessions, org_store as store
+from . import org_projects, org_store as store
 
 
 _MAX = 2**63 - 1
 _HISTORY = 12
-_KEY = re.compile(r"(project|session|case|research|work):([1-9][0-9]{0,18})")
+_KEY = re.compile(r"(project|case|work):([1-9][0-9]{0,18})")
 
 
 def _member(db, key):
@@ -47,35 +46,11 @@ def _result(key, title, state, closed, updated, creator, supervisor, person, sum
 
 
 def _timeline(db, key, before):
-    # Current-field redaction alone would replay a withdrawn quotation from
-    # an older update. Check the specific saved body, never its current title.
-    visible = "TRUE"
-    if org_project_sources._installed(db):
-        visible = f"""NOT EXISTS (SELECT 1 FROM org_project_sources r
-            WHERE r.entry=u.id AND r.part='body' AND NOT {org_project_sources._visible(db)} OFFSET 0)"""
-    cutoff,remaining = before - 1 if before else _MAX, _HISTORY + 1
-    # Keep the ordered raw native seek bounded before any source checks. The
-    # public cursor and lookahead still count only visible rows; rejected
-    # history advances the internal cursor, never the caller's page boundary.
-    while remaining and cutoff >= 0:
-        rows = db.execute(f"""WITH raw AS MATERIALIZED (
-            SELECT id,member_id,created_at,kind,body,status FROM org_project_updates
-            WHERE project_id=%s AND id<=%s ORDER BY id DESC LIMIT %s)
-            SELECT u.*, {visible} AS usable FROM raw u ORDER BY u.id DESC""",
-            (key, cutoff, _HISTORY + 1)).fetchall()
-        if not rows:
-            break
-        for row in rows:
-            if not row["usable"]:
-                continue
-            actor = row["member_id"]
-            yield _event(row["id"], actor, row["created_at"], row["kind"], row["body"])
-            remaining -= 1
-            if not remaining:
-                return
-        if len(rows) < _HISTORY + 1:
-            break
-        cutoff = rows[-1]["id"] - 1
+    rows = db.execute("""SELECT id,member_id,created_at,kind,body FROM org_project_updates
+        WHERE project_id=%s AND id<=%s ORDER BY id DESC LIMIT %s""",
+        (key, before - 1 if before else _MAX, _HISTORY + 1))
+    for row in rows:
+        yield _event(row["id"], row["member_id"], row["created_at"], row["kind"], row["body"])
 
 
 def _project(db, now, key, before):
@@ -90,11 +65,7 @@ def _project(db, now, key, before):
         (key,)).fetchone()
     if not row:
         return
-    inputs = org_lineage.Inputs()
-    visible = inputs.projects(db, now, [dict(row)])
-    if not visible or inputs.filter(db, now, "work", [row["work_id"]]):
-        return
-    project = visible[0]
+    project = row
     state = project["status"]
     return _result(f"project:{key}", project["title"], state, state == "done",
                    project["updated_at"], project["proposer_id"],
@@ -108,9 +79,7 @@ def _work(db, now, key, before):
         WHERE id=%s AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)
         AND id NOT IN (SELECT id FROM org_simulated_work)
         AND member_id NOT IN (SELECT member_id FROM org_reading)""", (key,)).fetchone()
-    inputs = org_lineage.Inputs()
-    if (not row or inputs.filter(db, now, "work", [key]) or
-            row["kind"] == "storyboard" and org_storyboard.review_flags(db, key).get("media_review") == "held"):
+    if (not row or row["kind"] == "storyboard" and org_storyboard.review_flags(db, key).get("media_review") == "held"):
         return
     # Saving to the author's gallery by itself isn't a submission.
     submitted = any(org_projects.confirmed(db, p[0], key) and _project(db, now, p[0], None)
@@ -120,55 +89,12 @@ def _work(db, now, key, before):
             JOIN org_events e ON e.id=u.message JOIN org_chat_log l ON l.event_id=e.id
             WHERE u.work_id=%s AND e.member_id=%s AND l.thread='dm:'||e.member_id
             AND e.id NOT IN (SELECT id FROM org_simulated_events)""", (key, row["member_id"]))
-        submitted = any(not inputs.filter(db, now, "event", [e[0]]) for e in events)
+        submitted = events.fetchone() is not None
     if submitted:
         actor = row["member_id"]
         state = "failed" if row["ok"] == 0 else "submitted"
         return _result(f"work:{key}", row["title"], state, True, row["created_at"], actor, "", actor,
                        row["body"], [_event(key, actor, row["created_at"], "created", row["body"])], before)
-
-
-def _session_updated(db):
-    return ("greatest(updated,coalesce((SELECT reviewed FROM org_quality WHERE job=org_sessions.id),0))"
-            if org_quality.installed(db) else "updated")
-
-
-def _session(db, now, key, before):
-    if not org_sessions.policy(db):
-        return
-    job = db.execute(f"""SELECT id,actor,kind,title,brief,created,updated,state,event_id,session,answer,verify,note,
-        {_session_updated(db)} AS touched
-        FROM org_sessions WHERE id=%s AND {org_sessions.visible_sql(db)}
-        AND actor NOT IN (SELECT member_id FROM org_reading)
-        AND event_id NOT IN (SELECT id FROM org_simulated_events)""", (key,)).fetchone()
-    if not job:
-        return
-    inputs = org_lineage.Inputs()
-    # A pending job can carry an older brief even before it has an output
-    # note. Respect the same withdrawal checks as the result release path.
-    if _installed(db, "org_session_lookups") and _installed(db, "org_steers"):
-        if not org_sessions.sources_current(db, job, now, inputs):
-            return
-    elif inputs.filter(db, now, "event", [job["event_id"]]):
-        return
-    actor, state = job["actor"], job["state"]
-    item = dict(job, lead_id=actor, status=state)
-    org_quality.details(db, [item])
-    review = item.get("quality", {})
-    supervisor = review.get("reviewer") or (item.get("research_scope") or {}).get("reviewer")
-    creator = actor
-    if scope := item.get("research_scope"):
-        creator = db.execute("SELECT origin FROM org_research_scopes WHERE id=%s", (scope["scope_id"],)).fetchone()[0]
-    events = [_event(1, actor, job["created"], "requested", job["brief"])]
-    if state != "queued":
-        answer = job["answer"] if state == "completed" and job["note"] else ""
-        events.insert(0, _event(2, actor, job["updated"], state, answer))
-    if review.get("reviewed") and review["status"] not in ("archived", "pending"):
-        events.insert(0, _event(3, supervisor, review["reviewed"], "review", review["status"]))
-    closed = state in ("completed", "failed", "rejected", "cancelled", "allowance", "limit")
-    return _result(f"session:{key}", job["title"], state, closed, job["touched"],
-                   creator, supervisor, actor,
-                   job["brief"], events, before)
 
 
 def _case(db, now, key, before):
@@ -194,20 +120,7 @@ def _case(db, now, key, before):
                    creator, "", row["lead_id"], row["criteria"] + "\n" + row["next_action"], events, before)
 
 
-def _research(db, now, key, before):
-    if not org_research.scopes_installed(db):
-        return
-    row = db.execute(org_research._OPEN + " AND a.id=%s", (key,)).fetchone()
-    if (not row or not org_research._live(db, row)
-            or db.execute("SELECT 1 FROM org_reading WHERE member_id=%s", (row["actor"],)).fetchone()):
-        return
-    reviewer = row["parent_id"] if row["decision"] == "propose" else row["reviewer"]
-    event = _event(row["revision"], row["reviewer"], row["decided"], row["decision"], row["reason"])
-    return _result(f"research:{key}", row["title"], row["decision"], False, row["decided"], row["origin"],
-                   reviewer, row["actor"], row["brief"] + "\n" + row["criterion"], [event], before)
-
-
-_TYPES = dict(project=_project, work=_work, session=_session, case=_case, research=_research)
+_TYPES = dict(project=_project, work=_work, case=_case)
 
 
 def _lookup(db, now, key, before):
@@ -245,27 +158,6 @@ def _sources(db, *, titles=False):
     if _installed(db, "org_chat_update_work"):
         attachments += " UNION SELECT work_id FROM org_chat_update_work"
     yield f"SELECT 'work:'||id,created_at{title('title')} FROM org_work WHERE id IN ({attachments}) AND (%(who)s='' OR member_id=%(who)s)"
-    if org_sessions.policy(db):
-        involved = "%(who)s='' OR actor=%(who)s"
-        if org_quality.installed(db):
-            # Pending reviews can move to a replacement supervisor. Resolve
-            # that short list against the current roster in org_quality.
-            involved += """ OR EXISTS (SELECT 1 FROM org_quality WHERE job=org_sessions.id
-                AND (reviewer=%(who)s OR status IN ('pending','revise')))"""
-        if org_research.installed(db):
-            involved += """ OR EXISTS (SELECT 1 FROM org_research_tasks t
-                JOIN org_research_scopes a ON a.id=t.scope
-                JOIN org_research_versions v ON v.scope=t.scope AND v.revision=t.revision
-                WHERE t.job=org_sessions.id AND %(who)s IN (a.origin,v.reviewer))"""
-        yield f"""SELECT 'session:'||id,{_session_updated(db)}{title('title')} FROM org_sessions
-            WHERE ({involved}) AND {org_sessions.visible_sql(db)}"""
-    if org_research.scopes_installed(db):
-        yield f"""SELECT 'research:'||a.id,v.decided{title('v.title')} FROM org_research_scopes a
-            JOIN org_research_versions v ON v.scope=a.id AND v.revision=a.revision
-            JOIN org_members m ON a.actor=m.id WHERE a.open=1
-            AND (%(who)s='' OR %(who)s IN (a.actor,a.origin,v.reviewer)
-                 OR (v.decision='propose' AND m.parent_id=%(who)s))"""
-
 
 def cards(db, now, member="", *, before=None, limit=20, search=""):
     if member != "":
@@ -293,8 +185,7 @@ def cards(db, now, member="", *, before=None, limit=20, search=""):
     with db.stream(f'SELECT {columns} FROM ({query}) AS source {cursor} ORDER BY updated DESC,key COLLATE "C" DESC', params) as rows:
         for row in rows:
             key = row[0]
-            if search and needle not in title_key(row[2]) and not (
-                    key.startswith("project:") and needle in title_key("Project #"+key[8:])):
+            if search and needle not in title_key(row[2]):
                 continue
             item = card(db, now, key)
             if item and (not member or member in (item["creator"], item["supervisor"], *item["assignees"])) and (not search or title_matches(item,search)):

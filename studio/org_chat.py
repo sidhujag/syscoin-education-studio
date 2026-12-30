@@ -223,7 +223,7 @@ def inbox(db,now):
                               kind="dm" if key.startswith("dm:") else "reply" if mention is None else "mention")
         threads[key]["count"]+=1
     # Sort only the newest visible event per thread and load at most 64 titles.
-    from . import org_decisions, org_group_sources
+    from . import org_decisions
     heads=sorted(threads.values(),key=lambda row:row["id"],reverse=True)[:64]
     groups={int(r["thread"][6:]):r for r in heads if r["thread"].startswith("group:")}
     if groups:
@@ -231,7 +231,6 @@ def inbox(db,now):
                WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(groups)),)):
             if title:
                 groups[group]["title"]=title
-        org_group_sources.mask(db,groups)
     # An escalation has its own identity and stays actionable even after the
     # owner reads the chat. Never merge two decisions into a DM read cursor.
     decisions=[dict(kind="decision",thread="decision:"+str(item["id"]),id=item["revision"],
@@ -258,10 +257,8 @@ def seen(db, data):
 
 
 def _held(db, now, ids):
-    from . import org_lineage, org_voice_followup
-    ids = tuple(ids)
-    held = org_lineage.Inputs().filter(db,now,"event",ids)
-    return held | org_voice_followup.hidden(db, now, ids)
+    from . import org_voice_followup
+    return org_voice_followup.hidden(db, now, tuple(ids))
 
 
 def index(db, now, *, kind="", page=1):

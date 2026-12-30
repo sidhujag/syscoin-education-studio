@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import cloud, org_chat, org_discussions, org_store as store
-from tests import test_agent_chat, test_org_group_sources
+from tests import test_agent_chat
 from tests.native_signed_checks import drop_discussion_triggers, measured, relations, schema, assert_read_only
 
 
@@ -177,26 +177,3 @@ class DirtyNavigation(TestCase):
 
     def test_dirty_archive_does_not_scan_current_room_history(self):
         self.exercise()
-
-    def source(self):
-        fixture = test_org_group_sources.GroupSources()
-        self.addCleanup(fixture.doCleanups)
-        fixture.setUp()
-        fixture.launch(test_org_group_sources.room())
-        path = fixture.f.path
-        service = _owner(path)
-        self.assertEqual(len(json.loads(_read(service, dict(search="Result"))[0])["channels"]), 1)
-        from studio import org_knowledge
-        with store.database(path, write=True) as db:
-            org_knowledge.supersede(db, fixture.source, now=fixture.f.now+1, title="Correction",
-                                    body="Red v12 failed verification.", source="Second trial")
-            db.execute("""UPDATE org_events SET created_at=created_at+1
-                WHERE id IN (SELECT event FROM org_group_titles WHERE room=1)""")
-        with store.database(path) as db:
-            self.assertFalse(org_discussions.indexed(db))
-        self.assertEqual(json.loads(_read(service, dict(search="Result"))[0])["channels"], [])
-        item, = json.loads(_read(service, dict(search="source on hold"))[0])["channels"]
-        self.assertEqual(item["title"], "Group #1 · source on hold")
-
-    def test_dirty_retained_source_title_still_masked(self):
-        self.source()

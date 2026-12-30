@@ -1,7 +1,7 @@
 """Granted calls to provisioned services. Only a worker may dispatch a queued plan."""
 from hashlib import sha256
 
-from . import cloud_services, org_chat, org_grants, org_readers, org_reference_sources, org_store as store, org_work
+from . import cloud_services, org_chat, org_grants, org_readers, org_store as store, org_work
 
 
 def installed(db):
@@ -88,14 +88,8 @@ def discover(db,actor,now,target=None,*,seat_grant=None):
     return choices
 
 
-def source_current(db,request):
-    # Inputs are immutable for a request, even once the plan has been cleared.
-    return not org_reference_sources.hidden(db,"service",dict(id=request,revision=1))
-
-
 SERVICE_FIELDS = ("target", "connection", "action", "grant_id", "revision", "remaining",
                   "available_micros", "expires_at", "evidence", "remedy")
-
 
 def prepare(selected,name,args):
     """Match the exact offered operation and price."""

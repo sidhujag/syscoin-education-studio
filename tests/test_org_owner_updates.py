@@ -1,6 +1,6 @@
 """Historical owner update receipt and current read permissions, without model execution."""
 import json
-from tests import historical_hosted_receipts as archived
+from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 
 from tests import historical_delivery_fixture as archived_delivery

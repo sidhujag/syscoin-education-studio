@@ -252,7 +252,7 @@ class Queue(TestCase):
             self.assertEqual(proof["output_sha256"],sha256(b"[10,4]").hexdigest())
             self.assertEqual(result["output"],"[10,4]")
             self.assertEqual(cpu.owner(db,NOW+6)["grants"][0]["used"],1)
-            self.assertFalse(db.execute("SELECT 1 FROM org_compute").fetchone())
+            self.assertFalse(db.table_exists("org_compute"))
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
     def test_two_signed_operations_compete_for_one_slot_then_reopen_and_replay(self):

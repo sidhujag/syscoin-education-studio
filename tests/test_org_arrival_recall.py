@@ -4,7 +4,7 @@ from unittest.mock import call, patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_history
 from studio import org_agent_history, org_chat, org_knowledge, org_meet_chat, org_personal
-from studio import org_review_links, org_store as store
+from studio import org_store as store
 from studio.agent import Agent
 from studio.agent_store import digest
 from tests.borrowed_fixture import setup_fixture
@@ -130,7 +130,7 @@ class Recall(TestCase):
         self.assertRaises(ValueError, self.deliver, dict(reply, memory="Local thoughts."))
         self.deliver(reply)
 
-    def test_other_participants_isolated_sensitive_and_held_events_are_omitted(self):
+    def test_other_participants_isolated_sensitive_and_simulated_events_are_omitted(self):
         f = self.f
         other = f.ask(f.dan, "Different recipient.")["event"]
         earlier = self.ask("Show the saved label.")
@@ -139,11 +139,11 @@ class Recall(TestCase):
             org_chat.answer(db, f.b, answer, [dict(id=earlier["event"], body="Show the saved label.")])
             def post(text):
                 return store.event(db, self.p.now, f.b, "handoff", "Build", text, peer=f.d)
-            isolated, held, sensitive = post("Hidden."), post("Waiting."), post("Email me@example.test.")
+            isolated, simulated, sensitive = post("Hidden."), post("Exercise."), post("Email me@example.test.")
             org_personal.isolate(db, isolated, {})
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (held, self.p.now+60))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)", (simulated,))
         source = self.ask()
-        hidden = [other, earlier["event"], answer, isolated, held, sensitive]
+        hidden = [other, earlier["event"], answer, isolated, simulated, sensitive]
         self.assertEqual(self.recall(source, hidden)[0], [])
         self.assertEqual(self.recall(source, [*hidden, source["event"]])[0],
                          self.recall(source, [source["event"]])[0])
@@ -199,29 +199,6 @@ class Recall(TestCase):
             self.assertRaises(ValueError, self.deliver, reply)
         self.assertEqual(f.request(self.bob, source["event"]), source)
 
-    def test_withdrawal_holds_only_the_dependent_reply_and_rejects_a_pending_send(self):
-        _, event = self.f.pair()
-        with self.p.db() as db:
-            job, note = self.f.evidence(db)
-            org_review_links.bind(db, event, {job})
-        source = self.ask()
-        _, reply = self.recall(source, [event])
-        answer = self.deliver(reply)
-        self.assertEqual(self.receipt(reply), answer)
-        follow = self.ask("What do you recommend?")
-        _, pending = self.recall(follow, [event, source["event"]])
-        with self.p.db() as db:
-            org_knowledge.withdraw(db, note, now=self.p.now+1)
-        self.p.now += 2
-        self.f.restart()
-        self.assertEqual(self.receipt(reply), 0)
-        for data in (reply, pending):
-            self.assertRaises(ValueError, self.deliver, data)
-        items, _ = self.recall(follow, [event, source["event"], answer])
-        self.assertEqual([item["id"] for item in items], [source["event"]])
-        with self.p.db() as db:
-            self.assertIn(answer, org_review_links.hidden(db, [answer]))
-            self.assertNotIn(reply["body"], str(org_chat.history(db, self.p.now, "dm:"+self.f.b, owner=True)))
 
     def test_stale_source_and_actual_credentials_never_close_a_different_question(self):
         _, event = self.f.pair()
@@ -238,24 +215,6 @@ class Recall(TestCase):
         _, fresh=self.recall(other,[event])
         self.deliver(dict(fresh,body="See Work #3. Try bob@example.test."))
 
-    def test_group_title_withdrawal_reaches_the_reply_even_with_a_separate_worklog_lookup(self):
-        f = self.f
-        room = f.owner("create_group", title="Orchid release", members=[f.b, f.d])["group_id"]
-        first, later = [f.owner("group_message", group_id=room, revision=1, body=text)["event_id"]
-                        for text in ("Review the bundle.", "All checks passed.")]
-        with self.p.db() as db:
-            job, note = f.evidence(db)
-            org_review_links.bind(db, first, {job})
-            db.execute("CREATE TABLE org_group_titles(room BIGINT,event BIGINT,job BIGINT)")
-            db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)", (room, first, job))
-        source = self.ask()
-        items, reply = self.recall(source, [later])
-        self.assertEqual(items[0]["title"], "Orchid release")
-        _, work = f.read(self.bob, source, context.WORK)
-        event = self.deliver({**reply, **work})
-        with self.p.db() as db:
-            org_knowledge.withdraw(db, note, now=self.p.now+1)
-            self.assertIn(event, org_review_links.hidden(db, [event]))
 
     def test_paused_blind_or_departed_seat_cannot_read_or_complete(self):
         source = self.ask()

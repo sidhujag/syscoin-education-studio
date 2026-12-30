@@ -899,6 +899,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const old=previous.get(row.dataset.anchor);
         return row.dataset.anchor&&old?.isEqualNode(row)?old:row;
       });
+      // Keep the exact reading rows when a surviving focused task was
+      // deliberately outside its pane. A prepend or reorder above those
+      // rows must not reveal the old keyboard target or lose the passage.
+      // Removed/replaced targets and a reader at the top keep the existing
+      // position/focus fallback.
+      const anchors=new Map(),retained=new Set(rows);
+      if(owned&&!visibleFocus&&offset>0&&retained.has(active)){
+        const top=Math.max(0,b.top+current.clientTop),bottom=Math.min(innerHeight,b.top+current.clientTop+current.clientHeight);
+        for(const row of current.children){
+          const rect=row.getBoundingClientRect();
+          if(rect.top>=bottom)break;
+          if(retained.has(row)&&rect.bottom>top)anchors.set(row,rect.top);
+        }
+      }
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
       if(paged){
@@ -906,6 +920,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
       }else pager?.remove();
       current.scrollTop=offset||0;
+      if(anchors.size){
+        const moves=[...anchors].map(([row,top])=>row.getBoundingClientRect().top-top).sort((a,b)=>a-b);
+        current.scrollTop+=moves[Math.floor(moves.length/2)];
+      }
       if(owned&&[active,document.body].includes(document.activeElement)){
         const target=rows.find(row=>row.dataset.anchor===active.dataset.anchor)||el.querySelector("#ph-current");
         if(!target.matches("button"))target.tabIndex=-1;

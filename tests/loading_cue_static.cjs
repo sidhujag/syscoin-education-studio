@@ -37,7 +37,7 @@ for(const [forcedColors,colorScheme,reducedMotion] of [
   const second=await shot();
   const diff=await rasterChange(p,first,second,{left:0,top:0,right:Math.ceil(info.textLeft),bottom:Math.ceil(info.box.height)});
   assert.ok(diff.sameSize&&diff.outsideMaxRGB<=2,JSON.stringify(diff));
-  if(target)assert.ok(diff.changed>info.ringWidth&&diff.insideMaxRGB>=64,JSON.stringify(diff));
+  if(target)assert.ok(diff.insideChanged>info.ringWidth&&diff.insideMaxRGB>=64,JSON.stringify(diff));
   if(target){
     // The document's color scheme and the system palette can differ from
     // the emulated preference. Sample the same system colors independently.
@@ -54,7 +54,7 @@ for(const [forcedColors,colorScheme,reducedMotion] of [
   }
   if(reducedMotion==="reduce")assert.ok(diff.changed<=3&&diff.maxRGB<=2,JSON.stringify(diff));
   const region={left:0,top:0,right:Math.ceil(info.textLeft),bottom:Math.ceil(info.box.height)};
-  const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>3&&c.insideMaxRGB>=32&&c.outsideMaxRGB<=2;
+  const painted=c=>c.sameSize&&!c.alphaChanged&&c.insideChanged>3&&c.insideMaxRGB>=32&&c.outsideMaxRGB<=2;
   await label.evaluate(e=>e.dataset.hideRing="");const hidden=await shot();
   const ring=await rasterChange(p,second,hidden,region);
   assert.ok(painted(ring),"Visible loading ring: "+JSON.stringify(ring));

@@ -34,7 +34,7 @@ for(const [width,height,scale] of [[320,340,2],[900,340,1],[1180,340,1],[320,640
   const stripeLeft=chosen.rect[0]+x;if(chosen.icon[2]>0)assert.ok(dir==="ltr"?stripeLeft+3<=chosen.icon[0]+1:stripeLeft>=chosen.icon[1]-1,"Marker does not cover icon");
   if(height>500||kind==="thread")assert.ok(dir==="ltr"?stripeLeft+3<=chosen.label[0]+1:stripeLeft>=chosen.label[0]+chosen.label[2]-1,"Marker does not cover label");
   const stripe=await rasterChange(p,bare,chosenImage,{left:Math.floor(x)-1,top:8,right:Math.ceil(x)+4,bottom:Math.ceil(chosen.rect[3])-8});
-  assert.ok(stripe.sameSize&&stripe.changed>3&&stripe.insideMaxRGB>2&&stripe.outsideMaxRGB<=2,"Visible inset marker: "+JSON.stringify(stripe));
+  assert.ok(stripe.sameSize&&stripe.insideChanged>3&&stripe.insideMaxRGB>2&&stripe.outsideMaxRGB<=2,"Visible inset marker: "+JSON.stringify(stripe));
  }else assert.notEqual(chosen.bg,idle.bg);
  await p.keyboard.press("Tab");
  const currentFocused=await target.evaluate(details);assert.ok(currentFocused.focus&&currentFocused.outline==="solid"&&parseFloat(currentFocused.outlineWidth)>=2);assert.equal(currentFocused.marker,chosen.marker);

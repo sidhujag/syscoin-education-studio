@@ -317,7 +317,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     const ctx=canvas.getContext("2d");
     // Keep the active line readable when the keyboard shortens the view.
     // Move only this pane, without changing focus or following every redraw.
-    let index=-1,line,painted=false;
+    let index=-1,line,painted=false,finalPaint;
     function reveal(){
       if(!line?.offsetHeight)return;
       const pane=container.getBoundingClientRect(),row=line.getBoundingClientRect();
@@ -332,6 +332,10 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     });
     size.observe(container);
     size.observe(canvas);
+    function paint(i,progress){
+      painted=!!canvas.getClientRects().length;
+      if(painted)drawStep(ctx,source,i,progress);
+    }
     function draw(){
       const time=elapsed()/STEP_SECONDS;
       const i=Math.min(Math.floor(time),source.steps.length-1);
@@ -356,12 +360,22 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         line.classList.add("current");
         reveal();
       }
-      painted=!!canvas.getClientRects().length;
-      if(painted)drawStep(ctx,source,i,progress);
-      if(time>=source.steps.length)clearInterval(timer);
+      paint(i,progress);
+      if(time>=source.steps.length){
+        clearInterval(timer);
+        // A hide and reveal around the last tick can leave the observed
+        // size unchanged. Check once before the next visible frame.
+        if(!painted)finalPaint=requestAnimationFrame(()=>{
+          finalPaint=null;
+          if(!painted)paint(i,progress);
+        });
+      }
     }
     const timer=setInterval(draw,100);
-    release=()=>{size.disconnect();clearInterval(timer);};
+    release=()=>{
+      size.disconnect();clearInterval(timer);
+      if(finalPaint!=null)cancelAnimationFrame(finalPaint);
+    };
     draw();
   }
   toggle.onclick=()=>{

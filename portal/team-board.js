@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,watchReaderScroll,identitySuffixes} from "./ui.js";
+import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -234,7 +234,12 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       sector.title=total>owners.length?location:(!assigned.length?"Created in ":"")+sectors.join(", ");
       meta.append(sector);
     }
-    meta.append(showWhen(node("time","team-updated"),item.updated,elapsed,item.closed?"Completed":"Updated",distinct));
+    // Clamped authored text can hide the only difference between two cards.
+    // Keep the exact task reference with existing metadata, not a layout scan.
+    const stamp=node("span","team-stamp");
+    stamp.append(showWhen(node("time","team-updated"),item.updated,elapsed,item.closed?"Completed":"Updated",distinct),
+      copy("small","team-task-identity",item.key));
+    meta.append(stamp);
     b.append(title,summary,worker,meta);
     return b;
   }
@@ -529,26 +534,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       }
       if(columns.querySelector(".empty-board"))columns.replaceChildren();
       const order=stacked.matches?["attention","working","review","ready","done"]:Object.keys(lanes);
-      const sections=order.map(id=>section(id,overview,extra.get(id)));
-      const cards=sections.flatMap(section=>[...section.querySelectorAll(".team-card")]).map(card=>{
-        const heading=card.querySelector(".team-objective");
-        const context=[".team-update",".team-owner b",".team-meta"].map(sel=>card.querySelector(sel).textContent);
-        return {id:card.dataset.taskKey,heading,title:heading.textContent,context};
-      });
-      // Compare the card's complete authored presentation across every
-      // rendered lane and continuation, not its title in isolation.
-      const marks=identitySuffixes(cards,item=>item.title,item=>item.id,{labels:(item,mark)=>[
-        line(item.title,mark,...item.context)
-      ]});
-      for(const item of cards){
-        const mark=marks.get(item.id);
-        if(!mark)continue;
-        item.heading.classList.add("team-objective-marked");
-        item.heading.replaceChildren(copy("span","team-objective-text",item.title),
-          copy("small","team-task-identity",mark));
-      }
-      for(const [i,next] of sections.entries()){
-        const old=columns.children[i];
+      for(const [i,id] of order.entries()){
+        const next=section(id,overview,extra.get(id)),old=columns.children[i];
         if(!old)columns.append(next);
         else if(!old.isEqualNode(next))old.replaceWith(next);
       }

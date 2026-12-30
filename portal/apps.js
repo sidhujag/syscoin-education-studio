@@ -732,7 +732,99 @@ export function createApps(host){
     if(footerFrame!==undefined||!main.querySelector(".ap-settings,:scope>.ap-reading"))return;
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
-  const formSizes=new ResizeObserver(scheduleFormLayout);
+  const formSizes=new ResizeObserver(()=>{scheduleFormLayout();followDirectoryReader();});
+  let directoryLayout,directoryReader,directorySearchReader,directoryPendingReader;
+  const directoryView=v=>v&&!v.author&&["directory","shared","updates"].includes(v.kind);
+  const directorySearch=()=>main.querySelector(".ap-search input");
+  const directoryTabHeight=()=>tabs.parentElement===body?tabs.offsetHeight:0;
+  const directorySizeKey=()=>[frame.clientWidth,frame.clientHeight,top.offsetHeight,tabs.offsetHeight,
+    bar.offsetHeight,directorySearch()?.offsetHeight,tabs.parentElement===body].join("/");
+  function sampleDirectoryReader(){
+    if(!directoryView(current())||directoryLayout!==directorySizeKey()||movingFocus)return;
+    const active=document.activeElement;
+    directoryReader={element:tabs.contains(active)||body.contains(active)?active:null,
+      full:!!elementPlacement(active)?.full,scroll:body.scrollTop,tabHeight:directoryTabHeight()};
+  }
+  function trackDirectorySearch(input,editing=false){
+    directorySearchReader?.reader.close();
+    directorySearchReader={input,editing,reader:watchReaderScroll({events:body,
+      focused:()=>document.activeElement===input&&directoryView(current())?input:null,
+      position:()=>body.scrollTop,limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)})};
+  }
+  frame.addEventListener("focusin",e=>{
+    if(directoryView(current())&&e.target.matches(".ap-search input:focus-visible")&&e.target!==restoredOffscreen&&e.target!==movingFocus){
+      const input=e.target;
+      // Keyboard focus can arrive before ResizeObserver sees larger text.
+      // Place the tabs in the right pane before exposing the editor.
+      followDirectoryReader();
+      if(!elementPlacement(input)?.full)revealInPane(input,body);
+      trackDirectorySearch(input);
+    }
+    sampleDirectoryReader();
+  });
+  frame.addEventListener("focusout",e=>{
+    if(e.target===directorySearchReader?.input){
+      directorySearchReader.reader.close();directorySearchReader=null;
+    }
+  });
+  frame.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.key!=="Tab"||e.target!==directorySearchReader?.input||directorySearchReader.editing)return;
+    const {input,reader}=directorySearchReader;
+    directorySearchReader=null;
+    const moved=reader.snapshot();reader.close();
+    // Native Tab can finish its own scroll after focusin. Recheck only
+    // this keyboard focus, never a reader who deliberately scrolled away.
+    if(!moved&&document.activeElement===input&&directoryView(current())&&!elementPlacement(input)?.full)
+      revealInPane(input,body);
+  });
+  frame.addEventListener("input",e=>{
+    if(directoryView(current())&&e.target.matches(".ap-search input")&&e.target===document.activeElement&&!elementPlacement(e.target)?.full)
+      revealInPane(e.target,body);
+  });
+  frame.addEventListener("scroll",sampleDirectoryReader,{capture:true,passive:true});
+  function revealDirectoryTab(target){
+    const nav=target?.parentElement;
+    if(!nav?.matches(".ap-segments")||nav.scrollWidth<=nav.clientWidth)return;
+    const r=target.getBoundingClientRect(),box=nav.getBoundingClientRect();
+    const left=box.left+nav.clientLeft,right=left+nav.clientWidth;
+    const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
+    if(delta)nav.scrollLeft+=delta;
+  }
+  function placeDirectoryTabs(v){
+    if(tabs.parentElement!==frame)frame.insertBefore(tabs,body);
+    directoryReader=null;directoryLayout=null;
+    if(directoryView(v))formSizes.observe(frame);
+  }
+  function followDirectoryReader(){
+    if(!directoryView(current())||!frame.clientHeight||!tabs.childElementCount)return;
+    const key=directorySizeKey(),input=directorySearch();
+    if(directoryLayout===key)return;
+    // Choose from the actual available editing aperture, not a fixed screen
+    // height. Keep the existing body as the only vertical reader regardless.
+    const required=input?.offsetHeight||Math.ceil(parseFloat(getComputedStyle(frame).lineHeight)*1.4);
+    const inside=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight<required+2;
+    const active=document.activeElement,prior=directoryReader;
+    const focused=tabs.contains(active)||body.contains(active)?active:null;
+    const visible=focused&&(prior?.element===focused?prior.full:elementPlacement(focused)?.full);
+    const before=movingFocus;
+    movingFocus=focused;
+    try{
+      if(tabs.parentElement!==(inside?body:frame)){
+        const navigation=tabs.querySelector(".ap-segments"),horizontal=navigation?.scrollLeft||0;
+        const position=prior?.scroll||0,oldHeight=prior?.tabHeight||0;
+        if(inside)body.prepend(tabs);else frame.insertBefore(tabs,body);
+        if(navigation)navigation.scrollLeft=horizontal;
+        // A fresh directory starts at its tabs. Only a previously scrolled
+        // reader keeps a content-relative offset across a layout change.
+        body.scrollTop=position>0?Math.max(0,position+directoryTabHeight()-oldHeight):0;
+      }
+      if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});
+      if(visible&&document.activeElement===focused&&!elementPlacement(focused)?.full){
+        if(body.contains(focused))revealInPane(focused,body);
+        if(focused.matches(".ap-segment"))revealDirectoryTab(focused);
+      }
+    }finally{movingFocus=before;directoryLayout=directorySizeKey();sampleDirectoryReader();}
+  }
   const formOpen=new MutationObserver(placeFormActions);
   // Reparenting a button during a key press would discard its focus.
   bar.addEventListener("focusout",scheduleFormLayout);
@@ -758,6 +850,8 @@ export function createApps(host){
   // A failed access check can replace an open form without navigating.
   // End its observers and pending frame whenever its content is retired.
   function replaceContent(...children){
+    directorySearchReader?.reader.close();directorySearchReader=null;
+    directoryPendingReader?.close();directoryPendingReader=null;
     stopSettingsReader();
     referenceSize.disconnect();
     body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
@@ -887,6 +981,7 @@ export function createApps(host){
     // still owns focus. Keep the saved reader instead of saving the spinner.
     if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
+    if(directoryView(v)){v.tabScroll=tabs.querySelector(".ap-segments")?.scrollLeft||0;v.directoryTabHeight=directoryTabHeight();}
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
@@ -897,7 +992,7 @@ export function createApps(host){
   function push(view,replace=false,focus){
     if(replace)dropResponse(stack.pop());
     else remember();
-    stack.push(view);paint(Boolean(view.scroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
+    stack.push(view);paint(Boolean(view.scroll||view.tabScroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
   }
   function back(){
     if(!canDiscard())return;
@@ -1354,7 +1449,7 @@ export function createApps(host){
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
     const followRefusal=focus&&refusal&&refusal.contains(document.activeElement)&&elementPlacement(refusal)?.full;
-    clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();placeDirectoryTabs(v);body.scrollTop=0;
     if(bar.parentElement!==frame)frame.append(bar);
     const title=node("h2","ap-heading");
     title.tabIndex=-1;setPanelHeading(title,v);
@@ -1424,14 +1519,18 @@ export function createApps(host){
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
-        body.scrollTop=v.scroll||0;
+        const navigation=directoryView(v)&&tabs.querySelector(".ap-segments");
+        // A saved top position includes the tabs, even if they changed parent.
+        body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll>0?directoryTabHeight()-(v.directoryTabHeight||0):0));
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
           // A resized pane or reordered results can move a visible control
           // past its old offset. Keep a deliberately offscreen focus parked.
-          if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full)
+          if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full){
             revealInPane(control,control.closest(".ap-scroll,.ap-bar"));
+            if(navigation?.contains(control))revealDirectoryTab(control);
+          }
           if(v.focusVisible===false)restoredOffscreen=control;
           try{control.focus({preventScroll:true});}
           finally{restoredOffscreen=null;}
@@ -1492,6 +1591,11 @@ export function createApps(host){
       seq++;
       out.replaceChildren();more.hidden=true;notice.replaceChildren();
       v.pages=1;
+      // The result reset can temporarily take away the scroll range needed
+      // to expose the editing field. Keep this actual edit's reader until
+      // the matching query has supplied its new extent.
+      if(e.isTrusted&&directoryView(v)&&document.activeElement===input)
+        trackDirectorySearch(input,true);
       if(e.isComposing)return;
       timer=setTimeout(reset,250);
     };
@@ -1527,10 +1631,37 @@ export function createApps(host){
     function releasePark(park){park?.reader.close();park?.guard.abort();}
     async function load(append=false,park=null){
       clearTimeout(timer);
+      const initial=seq===0&&!append&&!park&&directoryView(v);
       const number=++seq;
+      directoryPendingReader?.close();directoryPendingReader=null;
+      const pending=initial?watchReaderScroll({events:frame,scrollEvents:body,
+        focused:()=>live(token)&&number===seq&&frame.contains(document.activeElement)?document.activeElement:null,
+        position:()=>body.scrollTop,limit:()=>Math.max(0,body.scrollHeight-body.clientHeight),
+        accepts:e=>body.contains(e.target)}):null;
+      if(pending)directoryPendingReader=pending;
+      const editor=!append&&!park&&directorySearchReader?.editing&&directorySearchReader.input===input?directorySearchReader:null;
+      const editing=()=>editor&&directorySearchReader===editor&&document.activeElement===input;
+      // Loading copy and result rows can have different heights. Capture
+      // actual current reader motion before each synchronous replacement,
+      // not the saved directory offset or an offset from an earlier read.
+      const preservePending=()=>{
+        const ownsEdit=editing(),owner=pending?.snapshot()||(ownsEdit&&editor.reader.snapshot());
+        if((!owner&&!ownsEdit)||tabs.parentElement!==body)return ()=>{};
+        const offset=owner?body.scrollTop:0;
+        return ()=>{
+          if(!live(token)||number!==seq||tabs.parentElement!==body)return;
+          if(owner){
+            if((pending&&directoryPendingReader===pending||ownsEdit&&editing())&&
+               document.activeElement===owner&&body.scrollTop!==offset)body.scrollTop=offset;
+          }else if(ownsEdit&&editing()&&!editor.reader.focused()&&!elementPlacement(input)?.full)
+            revealInPane(input,body);
+        };
+      };
       if(!append){out.replaceChildren();next=0;loaded=0;more.hidden=true;}
       if(!local&&Array.from(v.query||"").length>160){
-        notice.textContent="Use up to 160 characters.";releasePark(park);return;
+        notice.textContent="Use up to 160 characters.";releasePark(park);
+        if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
+        if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}return;
       }
       more.disabled=true;
       const paneLayout=()=>[innerWidth,innerHeight,body.clientWidth,body.clientHeight].join(":");
@@ -1556,10 +1687,12 @@ export function createApps(host){
         if(!park.reveal&&(moved||scroll!==park.pending))park.scroll=scroll;
         park.pending=scroll;park.layout=layout;park.limit=limit;
       };
+      const restoreLoading=preservePending();
       progressInStatus(notice,"Loading…","Still loading results…",update=>{
-        rememberScroll();update();placeProgress();
+        const restore=preservePending();
+        rememberScroll();update();placeProgress();restore();
       });
-      placeProgress();
+      placeProgress();restoreLoading();
       if(park){
         const options={passive:true,signal:park.guard.signal};
         window.addEventListener("resize",()=>{
@@ -1576,51 +1709,60 @@ export function createApps(host){
         do{
           const page=await read(next);
           if(!live(token)||number!==seq)return;
-          rememberScroll();
-          if(filter)filters(filter,input);
-          if(page.restart){
-            out.replaceChildren();more.hidden=true;
-            notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
-            return;
-          }
-          // A later page can be slow or fail. Never flash unrelated rows
-          // while rebuilding already loaded pages after a live update.
-          const term=local&&filterText();
-          for(const data of page.items){
-            const el=item(data);
-            el.dataset.returnKey||=String(data.id??data.event??data.request_id??data.name);
-            if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
-            out.append(el);
-          }
-          next=local?(page.more?page.after:null):page.next;
-          loaded++;
-          // A focused retry rebuilding several pages must retain its visible
-          // loading status until the terminal page or a newer focus choice.
-          const rebuilding=park&&!park.moved&&document.activeElement===notice&&!append&&next!=null&&loaded<(v.pages||1);
-          if(rebuilding)placeProgress();
-          else{
-            if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
-            if(page.warming||page.partial){
-              const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
-              notice.replaceChildren(page.warming?"Text results only while more matches load. ":
-                "Some matches by meaning are still unavailable. ",retry);
+          const restore=preservePending();
+          try{
+            rememberScroll();
+            if(filter)filters(filter,input);
+            if(page.restart){
+              out.replaceChildren();more.hidden=true;
+              notice.replaceChildren("Search order changed. ",button("Start from the first page",event=>{v.pages=1;retryRead(false,event);},"ap-link"));
+              return;
             }
-          }
+            // A later page can be slow or fail. Never flash unrelated rows
+            // while rebuilding already loaded pages after a live update.
+            const term=local&&filterText();
+            for(const data of page.items){
+              const el=item(data);
+              el.dataset.returnKey||=String(data.id??data.event??data.request_id??data.name);
+              if(term)el.hidden=!el.textContent.toLocaleLowerCase().includes(term);
+              out.append(el);
+            }
+            next=local?(page.more?page.after:null):page.next;
+            loaded++;
+            // A focused retry rebuilding several pages must retain its visible
+            // loading status until the terminal page or a newer focus choice.
+            const rebuilding=park&&!park.moved&&document.activeElement===notice&&!append&&next!=null&&loaded<(v.pages||1);
+            if(rebuilding)placeProgress();
+            else{
+              if(!local)notice.textContent=page.truncated&&page.next==null?"Try a more specific search for other matches.":page.prompt||"";
+              if(page.warming||page.partial){
+                const retry=button("Search again",()=>{input.focus();reset();},"ap-link");
+                notice.replaceChildren(page.warming?"Text results only while more matches load. ":
+                  "Some matches by meaning are still unavailable. ",retry);
+              }
+            }
+          }finally{restore();}
         }while(!append&&next!=null&&loaded<(v.pages||1));
+        const restore=preservePending();
         v.pages=loaded;
         more.hidden=next==null;
         if(!out.childElementCount&&!notice.textContent)notice.textContent=v.query?"No matches. Try a different search.":empty;
         if(local)filterRows(true);
+        restore();
         if(move&&[more,document.body].includes(document.activeElement)){
           const first=Array.from(out.children).slice(prior).find(el=>!el.hidden);
           (first?.querySelector("button")||first||(more.hidden?input:more)).focus();
         }
       }catch(e){
         if(!live(token)||number!==seq)return;
+        const restore=preservePending();
         rememberScroll();
         if(filter&&definite(e)){out.replaceChildren();more.hidden=true;v.pages=1;append=false;}
         notice.replaceChildren(message(e)+" ",button("Try again",event=>retryRead(append,event),"ap-link"));
+        restore();
       }finally{
+        if(directoryPendingReader===pending){pending?.close();directoryPendingReader=null;}
+        if(number===seq&&editor&&directorySearchReader===editor){editor.reader.close();directorySearchReader=null;}
         if(number===seq)more.disabled=false;
         if(park){
           releasePark(park);
@@ -1727,23 +1869,31 @@ export function createApps(host){
       return browse(v,token);
     }
     const nav=div("segments");
+    nav.addEventListener("focusin",e=>{
+      if(e.target!==movingFocus&&e.target!==restoredOffscreen&&e.target.matches(".ap-segment"))revealDirectoryTab(e.target);
+    });
     const pages=[["directory","Browse"],["updates","Updates"]];
     if(origin.destination)pages.splice(1,0,["shared","Shared"]);
     for(const [key,title] of pages)nav.append(segment(title,key,v.kind,()=>{
       if(v.kind===key)return;
       const views=v.views||{};
-      views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop};
-      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,...views[key]},true);
+      views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop,tabScroll:nav.scrollLeft,directoryTabHeight:directoryTabHeight()};
+      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,tabScroll:nav.scrollLeft,...views[key],tabSwitch:true},true);
     }));
     tabs.append(nav);
-    if(v.kind==="directory")return browse(v,token);
+    // Restore the strip before starting the read; later reader motion owns
+    // its position even if a result is still loading.
+    nav.scrollLeft=v.tabScroll||0;
+    if(v.tabSwitch){delete v.tabSwitch;revealDirectoryTab(nav.querySelector('[aria-pressed="true"]'));}
+    const follow=ready=>{for(const el of [frame,top,tabs,bar,directorySearch()].filter(Boolean))formSizes.observe(el);followDirectoryReader();return ready;};
+    if(v.kind==="directory")return follow(browse(v,token));
     const updates=v.kind==="updates";
     let readUpdates;
     if(updates){
       readUpdates=nativeUpdates(token);
       main.append(div("between",hint("Shared changes from apps you follow."),button("Refresh",()=>paint(),"ap-link")));
     }else main.append(hint(line("Shared in this chat",origin.label)));
-    return list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
+    return follow(list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
       read:updates?readUpdates.read:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
       item:c=>{
         const kind=c.mode==="interactive"?"Interactive":c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot";
@@ -1751,7 +1901,7 @@ export function createApps(host){
         if(appSource(c))entry.querySelector(".ap-copy").prepend(node("span","ap-kind",appSource(c)));
         return entry;
       },
-      empty:updates?"No shared updates yet.":"No app results have been shared here."}).then(()=>readUpdates?.ready);
+      empty:updates?"No shared updates yet.":"No app results have been shared here."})).then(()=>readUpdates?.ready);
   }
 
   // Keep only typed identities on the stack. A search hit, a Back action

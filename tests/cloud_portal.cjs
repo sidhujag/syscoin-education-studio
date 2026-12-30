@@ -15798,6 +15798,31 @@ for(const width of [320,1180])test("Agent hosting offers the signed operator Mee
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
 
+for(const width of [320,1180])test("Meet choices distinguish colliding final names by slot at "+width,async t=>{
+  const {p,open,handlers,posts}=await portal(t,{width}),{host}=hostingFixture(handlers);
+  const labels=["East","East\u115f","East\u1160","East\u3164","East\uffa0","New   West","New West",
+    "Agent operator · Paired server","Agent operator · Paired server","Choose a Meet host","East · server-0000000000000001","South"];
+  host.options=labels.map((label,i)=>({label,slot:"server-"+(i+1).toString(16).padStart(16,"0"),proof:"check-"+i}));
+  handlers["set-meet-host"]=body=>Object.assign(host,{slot:body.slot,revision:1,state:"waiting"});
+  await open("/#settings");await p.locator("#hosting > summary").press("Enter");await p.waitForSelector("#meet-pick:enabled");
+  const pick=p.locator("#meet-pick"),summary=p.locator("#host-summary"),toggle=p.locator("#meet-toggle");
+  const options=await pick.locator("option").allTextContents();
+  assert.equal(options[0],"Choose a Meet host");assert.equal(options.at(-1),"South");
+  for(const [i,{label,slot}] of host.options.slice(0,-1).entries())assert.equal(options[i+1],label+" · "+slot);
+  const item=host.options[1],caption=options[2];
+  await pick.selectOption(item.slot);assert.equal(await summary.textContent(),"Selected host: "+caption+" · Not connected.");
+  let prompt;
+  p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await toggle.press("Enter");
+  assert.ok(prompt.startsWith("Connect Meet on "+caption+"?"));assert.deepEqual(posts,[]);
+  host.options.reverse();await p.locator("#hosting-refresh").press("Enter");await p.waitForSelector("#meet-pick:enabled");
+  assert.equal(await pick.inputValue(),item.slot);assert.equal(await summary.textContent(),"Selected host: "+caption+" · Not connected.");
+  p.once("dialog",d=>{prompt=d.message();return d.accept();});await toggle.press("Enter");
+  await p.waitForSelector('#meet-toggle:has-text("Disconnect Meet")');
+  assert.ok(prompt.startsWith("Connect Meet on "+caption+"?"));assert.ok((await summary.textContent()).startsWith(caption+" · "));
+  assert.deepEqual(posts,[{op:"set-meet-host",body:{action:"auto",slot:item.slot,revision:0,proof:item.proof}}]);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+});
+
 for(const width of [320,1180])test("Agent hosting requires explicit Meet confirmation, never central profile creation at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{width});
   hostingFixture(handlers);
@@ -53020,10 +53045,10 @@ for(const width of [320,1180])test("Team Work · exact visible card identity at 
  const seen=await cards.evaluateAll(els=>els.map(e=>({id:e.dataset.taskKey,text:e.innerText,title:e.querySelector(".team-objective").title,mark:e.querySelector(".team-task-identity")?.innerText||""})));
  assert.deepEqual(seen.map(v=>v.id),[key,secondKey,thirdKey,uniqueKey]);
  assert.deepEqual(seen.map(v=>v.title),[title,title,title+" · "+key,title]);
- assert.deepEqual(seen.map(v=>v.mark),[key,secondKey,thirdKey,""]);
+ assert.deepEqual(seen.map(v=>v.mark),[key,secondKey,thirdKey,uniqueKey]);
  const ax=await Promise.all([0,1,2,3].map(i=>cards.nth(i).ariaSnapshot()));
  assert.equal(new Set(ax).size,4);
- for(let i=0;i<3;i++){
+ for(let i=0;i<4;i++){
    const mark=cards.nth(i).locator(".team-task-identity");await mark.scrollIntoViewIfNeeded();
    assert.ok(await mark.evaluate(e=>{
      const b=e.getBoundingClientRect(),card=e.closest("button"),c=card.getBoundingClientRect(),r=document.createRange();r.selectNodeContents(e);
@@ -53035,8 +53060,31 @@ for(const width of [320,1180])test("Team Work · exact visible card identity at 
  await cards.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));
  first.update="A new distinct progress report.";
  await p.clock.fastForward(9200);
- await p.waitForFunction(key=>!document.querySelector('[data-task-key="'+key+'"] .team-task-identity'),secondKey);
+ await p.waitForFunction(key=>document.querySelector('[data-task-key="'+key+'"] .team-progress')?.textContent==="A new distinct progress report.",key);
+ assert.equal(await cards.nth(1).locator(".team-task-identity").textContent(),secondKey);
  assert.equal(await cards.nth(1).getAttribute("data-task-key"),secondKey);
  assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));
  assert.ok(!reads.includes("worklog"));assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});
+
+for(const width of [320,1180])for(const field of ["title","update"])test("Team Work · clipped exact tuple QA "+width+" "+field,async t=>{
+ const {p,board,ready,data,posts,handlers,reads}=await boardDesk(t,width);
+ const lane=data.lanes.find(g=>g.id==="working"),first=lane.items[0],second=lane.items[1],secondKey=second.key;
+ first.title="Morgan Bay";first.update="Review these records.";
+ Object.assign(second,first,{key:secondKey});
+ const prefix="Review these records. ".repeat(9);first[field]=prefix+"A";second[field]=prefix+"B";
+ const exact=[],worklog=handlers.worklog;handlers.worklog=(...args)=>{const key=args[3]?.get("item");if(key)exact.push(key);return worklog(...args);};
+ await ready();const cards=board.locator('[data-lane="working"] .team-card');await cards.nth(1).waitFor();
+ const seen=await cards.evaluateAll((rows,field)=>rows.map(card=>{
+  const e=card.querySelector(field==="title"?".team-objective":".team-progress"),r=e.getBoundingClientRect(),text=e.firstChild;
+  const range=new Range();range.setStart(text,text.length-1);range.setEnd(text,text.length);const g=range.getBoundingClientRect();
+  return {key:card.dataset.taskKey,end:text.data.slice(-1),suffixBelow:g.top>=r.bottom-.5,rect:[r.top,r.bottom],glyph:[g.top,g.bottom],mark:card.querySelector(".team-task-identity")?.textContent||""};
+ }),field);
+ assert.deepEqual(seen.map(x=>x.end),["A","B"]);assert.ok(seen.every(x=>x.suffixBelow),JSON.stringify(seen));
+ for(const card of await cards.all()){
+  const mark=card.locator(".team-task-identity");await mark.scrollIntoViewIfNeeded();
+  assert.ok(await mark.evaluate(e=>{const b=e.getBoundingClientRect(),c=e.closest("button"),r=new Range();r.selectNodeContents(e);const glyphs=[...r.getClientRects()];return b.width>0&&b.height>0&&glyphs.length>0&&glyphs.every(g=>g.width>0&&g.height>0&&g.left>=b.left-.5&&g.right<=b.right+.5&&g.top>=b.top-.5&&g.bottom<=b.bottom+.5)&&c.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));}));
+ }
+ await cards.nth(1).locator(".team-task-identity").click();await p.waitForSelector("#team-task[open]");assert.deepEqual(exact,[secondKey]);assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+ assert.deepEqual(seen.map(x=>x.mark),seen.map(x=>x.key));
 });

@@ -171,6 +171,7 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
    messages. Keep room for the 44px button and a pixel above and below it. */
 #participant-home .ph-chat:has(.ph-shortcut){overflow:auto}
 #participant-home .ph-feed:has(.ph-shortcut){min-height:46px;padding-top:0}
+#participant-home .ph-feed:has(.ph-skip:focus){min-height:calc(var(--ph-skip-height,44px) + 2px)}
 #participant-home .ph-shortcut{position:sticky;top:0;z-index:1;height:4px;margin-inline:calc(-1 * var(--ph-gutter));pointer-events:none}
 #participant-home .ph-skip{
   position:absolute;inset:1px 8px auto;margin-inline:auto;width:fit-content;max-width:calc(100% - 16px);
@@ -375,7 +376,6 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   #participant-home .ph-chat>.ph-notice>button{
     flex:none;min-width:44px;min-height:44px;max-width:50%;scroll-margin-block:1lh;
   }
-  #participant-home .ph-feed:has(.ph-skip:focus){min-height:calc(var(--ph-skip-height,44px) + 2px)}
   #participant-home .ph-box .ph-control{min-width:44px;min-height:44px}
   #participant-home .ph-box textarea{--field-height:44px;min-width:44px}
 }

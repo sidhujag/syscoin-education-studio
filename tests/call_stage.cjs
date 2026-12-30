@@ -710,3 +710,61 @@ for(const width of [320,390])for(const [language,strings,rtl] of [
   assert.ok(measured.every(r=>r.singleLine&&r.contained),JSON.stringify(measured));
   assert.deepEqual(measured.map((r,i)=>rtl[i]?r.left:r.right),[true,true,true,true],JSON.stringify({width,language,measured}));
 });
+
+// The viewer does not own presentation offers. Retire only focus on the
+// previous presentation; an independently focused draft must remain intact.
+for(const width of [320,1180])for(const origin of ["zoom","retry"])for(const mode of ["replace","withdraw","newer focus","hidden controls"])
+test("Passive stage offer · "+origin+" · "+mode+" at "+width,async t=>{
+ const p=await mount(t,width),draft=p.getByLabel("Draft"),toggle=p.locator(".stage-toggle");
+ await draft.fill("Keep the fictional unsent draft");
+ await p.evaluate(()=>{
+  const mute=document.createElement("button");mute.id="fixture-mute";mute.textContent="Mute";document.querySelector("#controls").before(mute);
+  window.restoreCount=0;
+  // The actual call owner consumes this existing callback: on removal it
+  // focuses Mute when no option remains, otherwise opens the options.
+  window.restoreStageControls=()=>{
+   restoreCount++;
+   const controls=document.querySelector("#controls"),target=controls.querySelector("button:not([hidden])");
+   controls.hidden=!target;
+   (target||mute).focus({preventScroll:true});
+  };
+ });
+ let clipReads=0;
+ const old=origin==="zoom"?button(p,"Enlarge Mika’s screen on this device"):button(p,"Retry screen");
+ if(origin==="zoom"){
+  await p.evaluate(()=>{
+   const c=document.createElement("canvas");c.width=1280;c.height=720;
+   const ctx=c.getContext("2d");ctx.fillStyle="#5483a0";ctx.fillRect(0,0,1280,720);
+   window.frame=c.toDataURL("image/jpeg").split(",")[1];window.screenReads=0;
+   window.read=()=>{screenReads++;return Promise.resolve({frame});};
+   player.offer({screen:true},"fictional-old-screen");
+  });
+ }else{
+  await p.route(site+"/clips/paper.webm",route=>{clipReads++;return route.fulfill({status:503,body:"Fictional unavailable clip"});});
+  await p.evaluate(()=>player.offer({clip:"paper"}));
+ }
+ await old.waitFor();await old.focus();
+ assert.ok(await old.evaluate(el=>el===document.activeElement&&document.hasFocus()));
+ const held=await old.elementHandle();
+ if(mode==="newer focus"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
+ if(mode==="hidden controls")await p.evaluate(()=>document.querySelector("#controls").hidden=true);
+ const prior=await p.evaluate(()=>restoreCount);
+ await p.evaluate(({mode,deck})=>player.offer(mode==="withdraw"?null:deck),{mode,deck});
+ assert.equal(await held.evaluate(el=>el.isConnected),false);
+ assert.equal(await draft.inputValue(),"Keep the fictional unsent draft");
+ const target=mode==="withdraw"?button(p,"Mute"):mode==="newer focus"?draft:toggle;
+ const active=await target.evaluate(el=>{
+  const r=el.getBoundingClientRect();
+  return {focus:el===document.activeElement,hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ assert.ok(active.focus&&(mode==="newer focus"||active.hit),JSON.stringify({width,origin,mode,active}));
+ if(mode==="newer focus")assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
+ assert.equal(await p.evaluate(()=>restoreCount),prior+(["withdraw","hidden controls"].includes(mode)?1:0));
+ if(mode==="withdraw")assert.equal(await p.locator(".stage-toggle").isVisible(),false);
+ else assert.ok(await p.locator(".stage-player").isVisible());
+ // A delayed or stale old control cannot activate after the offer. No more
+ // requests should originate from the previous presentation after teardown.
+ const reads=origin==="zoom"?await p.evaluate(()=>screenReads):clipReads;
+ await p.waitForTimeout(250);
+ assert.equal(origin==="zoom"?await p.evaluate(()=>screenReads):clipReads,reads);
+});

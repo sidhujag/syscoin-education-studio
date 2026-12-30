@@ -593,7 +593,7 @@ class SignedServices(TestCase):
                 self.assertTrue(self.tick())
             with self.w.db() as db:
                 self.assertFalse(org_store.settings(db)["enabled"])
-                self.assertEqual(org_requests.discover(db,self.actor,self.w.now),[])
+                self.assertEqual(org_requests.discover(db,self.actor,self.w.now,seat_grant=lambda _:False),[])
             service, = self.menu()["services"]
             self.assertEqual((service["remaining"],service["available_micros"]),(2,available))
             self.assertEqual(self.menu(1)["services"],[])
@@ -629,11 +629,84 @@ class SignedServices(TestCase):
         self.connection(member=account)
         records = org_private_records.Records(AESGCM(AESGCM.generate_key(bit_length=256)), namespace="local")
         with self.w.db(write=True) as db:
-            records.put_credential(db, self.actor, "personal", 0, "Test", ("example","abc"), b"opaque-example-q23K")
+            from studio import cloud_services
+            target,=cloud_services.catalogue()
+            records.put_credential(db,self.actor,"personal",0,"Test",
+                cloud_services.member_binding(target),b"opaque-example-q23K")
+            self.assertIn(target,cloud_services.catalogue(db,self.actor))
+            self.assertNotIn(target,cloud_services.catalogue(db,""))
         self.approve()
         self.assertFalse(self.menu()["services"])
         self.assertFalse(self.tick())
         self.transport.assert_not_called()
+
+    def test_current_receipt_and_unknown_hold_survive_switch_to_dedicated_connection(self):
+        from studio import cloud_services, org_service_receipts
+        self.prepare()
+        queued=self.call(self.request)
+        self.transport.side_effect=PowerLoss
+        with self.assertRaises(PowerLoss):
+            self.tick()
+        self.w.now+=121
+        self.assertTrue(self.tick())
+        unknown=self.call(self.lookup)
+        self.assertEqual((unknown["id"],unknown["state"]),(queued["id"],"unknown"))
+        self.assertEqual(self.usage(),(0,80,1))
+        # Even a valid encrypted dedicated account and owner permission do not
+        # become a centrally dispatched signed service.
+        self.connection(member=dict(actor=self.actor,slot="personal",revision=1,account="a"*32))
+        target,=cloud_services.catalogue()
+        records=org_private_records.Records(AESGCM(AESGCM.generate_key(bit_length=256)),namespace="local")
+        with self.w.db(write=True) as db:
+            records.put_credential(db,self.actor,"personal",0,"Test",
+                cloud_services.member_binding(target),b"opaque-example-q23K")
+        self.approve()
+        self.assertFalse(self.menu()["services"])
+        self.assertEqual(self.call(self.lookup),unknown)
+        self.denied(dict(self.request,operation="not-a-new-attempt"))
+        self.assertFalse(self.tick())
+        with self.w.db() as db:
+            review,=org_service_receipts.reviews(db)
+            self.assertEqual((review["id"],review["state"],review["spent_micros"]),(queued["id"],"unknown",None))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_service_requests").fetchone()[0],1)
+            self.assertEqual(org_grants._usage(db,self.w.now,unknown["grant_id"]),(0,80,1))
+        self.assertEqual(self.usage(),(0,0,0))
+        self.transport.assert_called_once()
+
+    def test_confirmed_shared_result_keeps_charge_but_not_private_body_after_dedicated_switch(self):
+        from studio import cloud_services
+        self.prepare()
+        queued=self.call(self.request)
+        self.assertTrue(self.tick())
+        known=self.call(self.lookup)
+        self.assertEqual((known["id"],known["state"],known["response"],known["spent_micros"]),
+            (queued["id"],"succeeded",{"state":"worker-only"},25))
+        # No automatic owner answer: current signed receipt and its separate
+        # proof/notice are the only service-produced records.
+        with self.w.db() as db:
+            work,notice=db.execute("SELECT work,notice FROM org_service_requests WHERE id=%s",(queued["id"],)).fetchone()
+            self.assertTrue(work and notice)
+            proof=db.execute("SELECT body FROM org_work WHERE id=%s",(work,)).fetchone()[0]
+            self.assertIn(known["receipt"],proof)
+            self.assertNotIn("worker-only",proof)
+            self.assertFalse(db.execute("SELECT 1 FROM org_events WHERE kind='owner' AND reply_to IS NOT NULL").fetchone())
+
+        self.connection(member=dict(actor=self.actor,slot="personal",revision=1,account="a"*32))
+        target,=cloud_services.catalogue()
+        records=org_private_records.Records(AESGCM(AESGCM.generate_key(bit_length=256)),namespace="local")
+        with self.w.db(write=True) as db:
+            records.put_credential(db,self.actor,"personal",0,"Test",
+                cloud_services.member_binding(target),b"opaque-example-q23K")
+        self.approve()
+        self.assertFalse(self.menu()["services"])
+        current=self.call(self.lookup)
+        self.assertEqual(current,{k:v for k,v in known.items() if k!="response"})
+        with self.w.db() as db:
+            self.assertEqual(org_grants._usage(db,self.w.now,known["grant_id"]),(25,0,1))
+        self.assertEqual(self.usage(),(0,0,0))
+        self.denied(dict(self.request,operation="not-a-new-attempt"))
+        self.assertFalse(self.tick())
+        self.transport.assert_called_once()
 
     def test_service_members_require_open_sharing_and_a_direct_connection(self):
         def offered(deployment=self.deployment):

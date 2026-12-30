@@ -7,8 +7,10 @@ This draft records an earlier port. Its references to personal PostgreSQL images
 unconverted domain SQL and test scaffolding. Local milestones are not a whole
 gate. There is no second shared production storage mode or SQLite-to-PG data
 migration; a new Studio initializes its native schema on PostgreSQL. Self-host
-uses the same contract. Reject any unsupported shared format rather than
-silently importing or starting another workspace.
+uses the same contract. Native format 6 is required after removal of retired
+hosted scheduling and service fields. Reject an unsupported shared format
+before identity, vault or workspace initialization; never silently migrate or
+start another workspace.
 
 ## Contract
 

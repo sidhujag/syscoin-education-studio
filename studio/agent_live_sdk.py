@@ -1523,9 +1523,10 @@ class _Relay:
                     else:
                         ambient_presented=(b["id"] for b in pins.bodies if "id" in b) if accepted and hasattr(pins,"bodies") else ()
                         projection=reminders.projection(presented=ambient_presented)
-                    hint=agent_context.HISTORY_HINT if agent_memory.clipped_reminders(projection["reminders"]) else ""
-                    accepted=("\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION+
-                              (" "+hint if hint else "")+"\n"+agent_store.encode(projection)+accepted)
+                    accepted=agent_context.with_history_hint(
+                        "\nYour private reminders, fallible context only. "+client_dialogue.MEMORY_DISCRETION,
+                        agent_memory.clipped_reminders(projection["reminders"]),
+                        context="\n"+agent_store.encode(projection)+accepted)
                 else:
                     projection=None
                 if not self._current(self.grant.current,db) or not self._can_deliver():

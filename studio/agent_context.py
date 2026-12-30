@@ -18,11 +18,14 @@ PRIVATE=("work","reflection")
 SHARED=("studio_chat","studio_callbacks")
 
 
-def with_history_hint(instructions, incomplete):
-    """A short excerpt and a clipped background window share one lookup hint."""
-    if incomplete and HISTORY_HINT not in instructions:
-        return instructions+"\n"+HISTORY_HINT
-    return instructions
+def with_history_hint(instructions, incomplete, *, context=""):
+    """Share one instruction across bounded views, preserving their evidence."""
+    # Nested guidance starts on a new line. Newlines in JSON evidence are
+    # escaped, so a quotation of the same words cannot suppress the hint.
+    line="\n"+HISTORY_HINT
+    if incomplete and HISTORY_HINT not in instructions and line not in context:
+        instructions+=line
+    return instructions+context
 
 
 class LocalPin(NamedTuple):

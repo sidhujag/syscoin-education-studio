@@ -25,6 +25,22 @@ class AgentContextTests(TestCase):
         self.sources=["studio_chat","meet_calls","studio_callbacks"]
         self.rows=self.enterContext(patch.object(attention,"observations"))
 
+    def test_call_hint_tracks_retained_excerpts_and_independent_window_gaps(self):
+        excerpt,full=observation(1,excerpt=True)["body"],observation(2)["body"]
+        pins=agent_call_memory.ContextPins({excerpt["id"]:"one",full["id"]:"two"})
+        pins.bodies=(excerpt,full)
+        for gap in (False,True):
+            pins.omitted=gap
+            cached="".join(part for part,_,_ in pins.native_parts(""))
+            self.assertEqual(cached.count(agent_context.HISTORY_HINT),1)
+            kept,_,_,_=pins.renderer_view(cached,exclude={full["id"]})
+            self.assertEqual(kept.count(agent_context.HISTORY_HINT),1)
+            final,_,_,_=pins.renderer_view(cached,current=lambda row:row is full)
+            self.assertIn(full["id"],final)
+            self.assertNotIn(excerpt["id"],final)
+            self.assertEqual(final.count(agent_context.HISTORY_HINT),int(gap))
+            self.assertEqual(pins.renderer_view(cached,current=lambda row:False)[0],"")
+
     def test_limit_counts_admitted_rows_and_preserves_source_text(self):
         stop=dict(text="Pickup cancelled.")
         unbroken=[(i,dict(text="é"*2000)) for i in range(8)]

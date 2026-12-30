@@ -788,6 +788,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     const previousContent=el.querySelector(":scope > .ph-content"),activeBefore=document.activeElement;
     const focusedReader=previousContent===activeBefore;
+    const readerPlacement=focusedReader&&elementPlacement(previousContent);
+    const revealReader=readerPlacement?.visible&&readerPlacement.full;
     const focusedRow=previousContent?.contains(activeBefore)&&activeBefore.dataset.anchor;
     const focusedPager=el.querySelector(":scope > .ph-pages")?.contains(activeBefore)&&activeBefore.matches("button");
     const focusedHeading=el.querySelector(".ph-heading h2")===activeBefore;
@@ -847,7 +849,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
       // A passive update may replace the exact reader with a shorter
       // record or new actions. Preserve its focus, not a neighboring action.
-      content.tabIndex=-1;content.focus({preventScroll:true});
+      content.tabIndex=-1;focusNavigation(content,!!revealReader);
       fitInfoReader(content);
     }else if(focusedRow&&[activeBefore,document.body].includes(document.activeElement)){
       const row=[...content.children].find(row=>row.dataset.anchor===focusedRow);

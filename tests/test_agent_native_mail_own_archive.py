@@ -158,7 +158,7 @@ class OwnArchive(TestCase):
     def test_identical_private_words_and_later_outward_words_are_distinct_records(self):
         self.resource(same=True)
 
-    def test_signed_app_keeps_actual_private_words_not_old_calls_or_final_duplicate(self):
+    def app(self, final=FINAL, *, lost=False, no_commit=False):
         from studio import agent_app_tools,agent_app_turn
         f=self.fixture();f.begin_tool("apps")
         app=dict(id="forge",revision=1,native=False,provider="QA App",name="Forge")
@@ -178,7 +178,7 @@ class OwnArchive(TestCase):
             if "receipt" in task:
                 self.assertIn(f.provider_body,prompt)
                 self.assertEqual(task["previous_action_text"]["text"],later)
-                return agent_models.NativeTurn(FINAL),(30,10)
+                return agent_models.NativeTurn(final),(30,10)
             return agent_models.NativeTurn(earlier,dict(id="select",name="select_app_operation",arguments=dict(choice="inspect:1",query=""))),(30,10)
         f.model.side_effect=model
         with patch.object(agent_app_turn.Turn,"_find",find),patch.object(agent_app_turn.Turn,"_form",form):
@@ -186,11 +186,28 @@ class OwnArchive(TestCase):
             self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True,apps=True),"ready")
             # The final natural answer is committed through the synthetic signed owner outbox.
             cold=Agent(f.agent.path)
-            self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,apps=True),"completed")
+            if lost:
+                def sender(packet):
+                    deliver=wire._verify(packet["public_key"],b"request",packet)["action"]=="deliver"
+                    if deliver and no_commit:
+                        raise OSError("Lost before external receipt")
+                    response=f.send(packet)
+                    if deliver:
+                        raise OSError("Lost after external commit")
+                    return response
+                try:
+                    agent_arrival_mail.idle(cold,sender,mail_tools=True,apps=True)
+                except OSError:
+                    pass
+            else:
+                self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,apps=True),"completed")
         self.assertEqual(len(f.app_calls),1)
-        self.assertEqual([r["text"] for r in f.delivered],[FINAL])
+        self.assertEqual([r["text"] for r in f.delivered],[] if no_commit else [final])
         self.assertEqual(f.model.call_count,4)
-        cold=Agent(cold.path)
+        return f,Agent(cold.path),earlier,later
+
+    def test_signed_app_keeps_actual_private_words_not_old_calls_or_final_duplicate(self):
+        f,cold,earlier,later=self.app()
         identities={}
         for marker,words in (("ALDER-87331",earlier),("BIRCH-67321",later)):
             item,=cold.history(marker)["personal"]["items"]
@@ -234,3 +251,330 @@ class OwnArchive(TestCase):
         with patch.object(agent_models,"complete",side_effect=reopen) as model:
             self.assertEqual(cold.run(goal=goal,steps=3)["state"],"completed")
             self.assertEqual(model.call_count,2)
+
+    def final_alias(self, *, event_first=False, discard_before_ack=False):
+        final="CYPRESS-1182: The signed build report was considered."
+        f,cold,_,_=self.app(final,lost=True)
+        item,=cold.history("CYPRESS-1182")["personal"]["items"]
+        self.assertEqual(item["source_kind"],"authored_text")
+        key=item["id"]
+        with cold.store() as db:
+            pin=agent_recall.record_pin(db,key,cold,current_work=True)
+        self.assertTrue(pin)
+        lesson="Another independent observation derived from the exact app report."
+        pages=[]
+        def learn(route,prompt,**kw):
+            pages.append(prompt)
+            if len(pages)==1:
+                return agent_models.NativeTurn("",dict(id="recall",name="local_recall",
+                    arguments=dict(query="",cursor="",open=[key]))),(30,10)
+            self.assertIn(final,prompt)
+            fields=dict(topic="Signed build follow-up",insight=lesson,summary="",importance="high",
+                        feeling="",performance=None,used=[],replaces=0)
+            props=next(t for t in kw["functions"] if t["name"]=="remember_reflection")["parameters"]["properties"]
+            return agent_models.NativeTurn("I considered the earlier exact report.",dict(id="reflect",name="remember_reflection",
+                      arguments={k:fields[k] for k in props})),(30,10)
+        goal=cold.goal("Independent follow-up",text="Examine the earlier record.",loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
+        with patch.object(agent_models,"complete",side_effect=learn):
+            self.assertEqual(cold.run(goal=goal,steps=3)["state"],"completed")
+        self.assertIn(lesson,str(cold.reflections("Signed build follow-up")))
+        if event_first:
+            with cold.store() as db:
+                outbox=db.execute("SELECT checksum,reply FROM arrival_outgoing").fetchone()
+                self.assertIsNone(outbox["reply"])
+            # Actual signed event feed carries the existing exact reply
+            # operation digest. No outbox acknowledgement has returned.
+            f.rows[-1]["reply_checksum"]=outbox["checksum"]
+            self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+            with cold.store() as db:
+                self.assertIsNone(db.execute("SELECT reply FROM arrival_outgoing").fetchone()[0])
+                self.assertEqual(agent_recall.record_pin(db,key,cold,current_work=True),pin)
+                payload,=db.execute("SELECT payload FROM arrival_observations WHERE event=?",(f.rows[-1]["id"],)).fetchone()
+            canonical,=cold.history("CYPRESS-1182")["personal"]["items"]
+            self.assertEqual(canonical["direction"],"outgoing")
+            self.assertNotIn("reply_checksum",json.loads(payload))
+            if discard_before_ack:
+                cold.consume_observations([canonical["id"]],retain=False)
+                with cold.store() as db:
+                    self.assertIsNone(agent_recall.record_pin(db,key,cold,current_work=True))
+                self.assertNotIn(lesson,str(cold.reflections("Signed build follow-up")))
+        calls=f.model.call_count
+        self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,apps=True),"idle")
+        self.assertEqual(f.model.call_count,calls)
+        self.assertEqual(len(f.app_calls),1)
+        cold=Agent(cold.path)
+        if discard_before_ack:
+            self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+            self.assertNotIn(lesson,str(cold.reflections("Signed build follow-up")))
+            self.assertNotIn(final,str(cold.history("CYPRESS-1182")))
+            with cold.store() as db:
+                self.assertIsNone(agent_recall.record_pin(db,key,cold,current_work=True))
+            return
+        # A lost ACK can settle before the actual event is in the local feed.
+        # The own words and source pin are available in either order.
+        with cold.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,key,cold,current_work=True),pin)
+        self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+        self.assertIn(lesson,str(cold.reflections("Signed build follow-up")))
+        canonical,=cold.history("CYPRESS-1182")["personal"]["items"]
+        self.assertEqual(canonical["direction"],"outgoing")
+        with cold.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,key,cold,current_work=True),pin)
+            self.assertIn(final,agent_recall.exact_record(db,key,cold,current_work=True)["text"])
+            row=db.execute("SELECT text,proposed FROM agent_model_runs WHERE request_id=?",(key.removeprefix("model:"),)).fetchone()
+            self.assertEqual(row["text"],"")
+            self.assertEqual(json.loads(row["proposed"])["own_reply"]["id"],canonical["id"])
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn("Independent thought."),(30,10))) as model:
+            self.assertEqual(cold.run(goal=cold.goal("Unrelated worksheet",text="Consider previous evidence."),route=ROUTE)["state"],"completed")
+        self.assertEqual(model.call_args.args[1].count(final),1)
+        cold.consume_observations([canonical["id"]],retain=False)
+        with cold.store() as db:
+            self.assertIsNone(agent_recall.record_pin(db,key,cold,current_work=True))
+        self.assertNotIn(lesson,str(cold.reflections("Signed build follow-up")))
+        self.assertNotIn(final,str(cold.history("CYPRESS-1182")))
+
+    def test_final_own_source_pin_survives_signed_alias_and_explicit_discard(self):
+        self.final_alias()
+
+    def test_event_first_signed_alias_deduplicates_before_outbox_receipt(self):
+        self.final_alias(event_first=True)
+
+    def test_event_first_explicit_discard_retires_derived_lesson_before_ack(self):
+        self.final_alias(event_first=True,discard_before_ack=True)
+
+    def test_missing_external_reply_does_not_hide_or_manufacture_actual_own_words(self):
+        final="LILAC-75201: A private recorded final response."
+        f,cold,_,_=self.app(final,lost=True,no_commit=True)
+        item,=cold.history("LILAC-75201")["personal"]["items"]
+        self.assertEqual(item["source_kind"],"authored_text")
+        self.assertIn(final,item["text"])
+        with cold.store() as db:
+            row=db.execute("SELECT text,proposed FROM agent_model_runs WHERE request_id=?",(item["id"].removeprefix("model:"),)).fetchone()
+            self.assertEqual(row["text"],final)
+            proposal=json.loads(row["proposed"])
+            self.assertNotIn("id",proposal["own_reply"])
+            self.assertNotIn("mail_compacted",proposal)
+            self.assertIsNone(db.execute("SELECT reply FROM arrival_outgoing").fetchone()[0])
+            objective,=db.execute("SELECT objective FROM agent_model_runs LIMIT 1").fetchone()
+            before,=list(agent_outcomes.attempts(db,cold.actor,objective))
+            self.assertFalse(before[1].delivered)
+        self.assertFalse(f.delivered)
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"portable"
+            cold.export(path)
+            self.assertNotIn(final,path.read_text())
+            restored=Agent.restore(Path(folder)/"restored",path)
+            with restored.store() as db:
+                after,=list(agent_outcomes.attempts(db,restored.actor,objective))
+                self.assertFalse(after[1].delivered)
+                self.assertEqual(len(after[1].costs),len(before[1].costs))
+
+    def test_actual_resource_natural_answer_alias_uses_the_same_exact_source(self):
+        f=self.fixture();f.begin_tool("resources")
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        final="ELM-57690: There is no need to run that operation."
+        f.model.side_effect=None;f.model.return_value=(agent_models.NativeTurn(final),(30,10))
+        def lost(packet):
+            answer=f.send(packet)
+            if wire._verify(packet["public_key"],b"request",packet)["action"]=="deliver":
+                raise OSError("Lost after actual resource-lane answer")
+            return answer
+        with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"use") as use:
+            try:
+                agent_arrival_mail.idle(f.agent,lost,mail_tools=True,resources=True)
+            except OSError:
+                pass
+            use.assert_not_called()
+        item,=f.agent.history("ELM-57690")["personal"]["items"]
+        self.assertEqual(item["source_kind"],"authored_text")
+        with f.agent.store() as db:
+            pin=agent_recall.record_pin(db,item["id"],f.agent,current_work=True)
+        cold=Agent(f.agent.path)
+        self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,resources=True),"idle")
+        self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+        self.assertEqual(f.model.call_count,2)
+        canonical,=cold.history("ELM-57690")["personal"]["items"]
+        self.assertEqual(canonical["direction"],"outgoing")
+        with cold.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,item["id"],cold,current_work=True),pin)
+            row=db.execute("SELECT text,proposed FROM agent_model_runs WHERE request_id=?",(item["id"].removeprefix("model:"),)).fetchone()
+            self.assertEqual(row["text"],"")
+            self.assertEqual(json.loads(row["proposed"])["own_reply"]["id"],canonical["id"])
+
+    def test_signed_mail_local_read_preserves_actual_words(self):
+        f=self.fixture()
+        private="MULBERRY-1893: I will check the local record first."
+        final="PLUM-6271: The relevant prior source is available."
+        prompts=[]
+        def model(route,prompt,**kw):
+            prompts.append(prompt)
+            if len(prompts)==1:
+                return agent_models.NativeTurn(private,dict(id="recall",name="local_recall",
+                    arguments=dict(query="Juniper warehouse",cursor="",open=[]))),(30,10)
+            self.assertEqual(prompt.count(private),1)
+            self.assertIn("Juniper warehouse batches",prompt)
+            return agent_models.NativeTurn(final),(30,10)
+        f.model.side_effect=model
+        self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),"ready")
+        cold=Agent(f.agent.path)
+        item,=cold.history("MULBERRY-1893")["personal"]["items"]
+        self.assertEqual(item["source_kind"],"authored_text")
+        key=item["id"]
+        with cold.store() as db:
+            pin=agent_recall.record_pin(db,key,cold,current_work=True)
+        self.assertTrue(pin)
+        self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True),"completed")
+        self.assertEqual(f.model.call_count,2)
+        self.assertEqual([r["text"] for r in f.delivered],[final])
+        cold=Agent(cold.path)
+        item,=cold.history("MULBERRY-1893")["personal"]["items"]
+        self.assertEqual(item["id"],key)
+        canonical,=cold.history("PLUM-6271")["personal"]["items"]
+        self.assertEqual(canonical["direction"],"outgoing")
+        with cold.store() as db:
+            self.assertEqual(agent_recall.record_pin(db,key,cold,current_work=True),pin)
+            row=db.execute("SELECT text,proposed FROM agent_model_runs WHERE request_id=?",(key.removeprefix("model:"),)).fetchone()
+            self.assertEqual(row["text"],private)
+            self.assertEqual(set(json.loads(row["proposed"])),{"own_context","mail_compacted"})
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn("New thought."),(30,10))) as model:
+            self.assertEqual(cold.run(goal=cold.goal("Unrelated new question",text="Consider previous experience."),route=ROUTE)["state"],"completed")
+        self.assertEqual([model.call_args.args[1].count(x) for x in (private,final)],[1,1])
+
+    def test_signed_mail_meet_typed_body_is_not_own_private_words(self):
+        f=self.fixture()
+        private="WILLOW-3421: This private narration must not be forwarded."
+        public="POPLAR-1683: The release is proceeding."
+        audience=dict(channel="Meet",reference="f"*20)
+        f.msg.update(reply_audience=audience)
+        f.model.side_effect=None
+        f.model.return_value=(agent_models.NativeTurn(private,dict(id="meet",name="reply_meet",
+            arguments=dict(text=public))),(30,10))
+        self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),"completed")
+        self.assertEqual(f.model.call_count,1)
+        self.assertEqual([r["text"] for r in f.delivered],[public])
+        sent,=[r["data"] for r in f.requests if r["action"]=="deliver"]
+        self.assertEqual(sent["delivery"],audience)
+        self.assertEqual(sent["body"],public)
+        self.assertNotIn(private,str(sent))
+        cold=Agent(f.agent.path)
+        item,=cold.history("WILLOW-3421")["personal"]["items"]
+        self.assertEqual(item["source_kind"],"authored_text")
+        canonical,=cold.history("POPLAR-1683")["personal"]["items"]
+        self.assertEqual(canonical["direction"],"outgoing")
+        self.assertNotEqual(item["id"],canonical["id"])
+        with cold.store() as db:
+            row,=db.execute("SELECT text,proposed FROM agent_model_runs").fetchall()
+            self.assertEqual(row[0],private)
+            self.assertEqual(set(json.loads(row[1])),{"own_context","mail_compacted"})
+
+
+    def test_first_native_resource_listing_words_survive_shared_operation_and_final(self):
+        f=self.fixture()
+        initial="LARCH-5327: I want to inspect the actual list of resources."
+        selected="SPRUCE-1563: I can run the authorized calibration check."
+        final="YEW-1427: The check has completed."
+        entry,_=agent_shared._offer("calibrate","Calibration check",dict(kind="host"),server="Lab")
+        prompts=[]
+        def model(route,prompt,**kw):
+            prompts.append(prompt)
+            if len(prompts)==1:
+                return agent_models.NativeTurn(initial,dict(id="resources",name="list_resources",arguments={})),(30,10)
+            if len(prompts)==2:
+                self.assertEqual(prompt.count(initial),1)
+                return agent_models.NativeTurn(selected,dict(id="resource",name="use_resource",
+                    arguments=dict(choice=entry["key"],purpose="Calibration check",arguments_json="{}"))),(30,10)
+            self.assertEqual(prompt.count(selected),1)
+            return agent_models.NativeTurn(final),(30,10)
+        f.model.side_effect=model
+        with patch.object(agent_shared,"menu",return_value=[entry]),patch.object(agent_shared,"use",
+                  return_value=dict(state="succeeded",data=dict(body=RAW))) as use:
+            self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True,resources=True),"ready")
+            cold=Agent(f.agent.path)
+            item,=cold.history("LARCH-5327")["personal"]["items"]
+            self.assertEqual(item["source_kind"],"authored_text")
+            self.assertEqual(agent_arrival_mail.idle(cold,f.send,mail_tools=True,resources=True),"ready")
+            self.assertEqual(agent_arrival_mail.idle(Agent(cold.path),f.send,mail_tools=True,resources=True),"completed")
+            # Reopen the same exact service operation after a cold turn.
+            self.assertEqual(len({call.args[5] for call in use.call_args_list}),1)
+        cold=Agent(cold.path)
+        self.assertEqual(f.model.call_count,3)
+        for marker in ("LARCH-5327","SPRUCE-1563"):
+            item,=cold.history(marker)["personal"]["items"]
+            self.assertEqual(item["source_kind"],"authored_text")
+        item,=cold.history("YEW-1427")["personal"]["items"]
+        self.assertEqual(item["direction"],"outgoing")
+        self.assertEqual([r["text"] for r in f.delivered],[final])
+
+    def test_equal_words_with_different_signed_reply_identity_stay_distinct(self):
+        final="ASH-1018: Independent repeated text."
+        f,cold,_,_=self.app(final,lost=True)
+        # Another actual signed event with the same actor, parent and prose
+        # must not stand in for the pending reply without its exact checksum.
+        actual=f.rows[-1]
+        f.rows[-1]=dict(actual,reply_checksum="a"*64)
+        self.assertEqual(agent_messages.catch_up(cold,f.send),"caught_up")
+        items=cold.history("ASH-1018")["personal"]["items"]
+        self.assertEqual(len(items),2)
+        self.assertCountEqual([item.get("direction") or item.get("source_kind") for item in items],
+                              ["outgoing","authored_text"])
+        with cold.store() as db:
+            outbox=db.execute("SELECT reply,checksum FROM arrival_outgoing").fetchone()
+            self.assertIsNone(outbox["reply"])
+            own=next(item for item in items if item.get("source_kind")=="authored_text")
+            raw,=db.execute("SELECT proposed FROM agent_model_runs WHERE request_id=?",(own["id"].removeprefix("model:"),)).fetchone()
+            self.assertNotIn("id",json.loads(raw)["own_reply"])
+
+    def test_actual_status_only_app_reply_keeps_first_own_words_without_scoring_success(self):
+        from studio import agent_app_tools,agent_app_turn
+        f=self.fixture()
+        initial="ACACIA-6327: I will inspect the app before deciding."
+        app=dict(id="forge",revision=1,native=False,provider="QA App",name="Forge")
+        tool=dict(name="build_status",version="b"*64,approval="a"*64,title="Build status",description="Check a build",
+                  inputSchema=dict(type="object",properties=dict(probe=dict(type="string")),required=["probe"],additionalProperties=False))
+        selected=dict(action="describe",app=app,tool=tool)
+        def find(*args):
+            return dict(choices={"inspect:1":dict(title="Build status")},more=False),agent_app_tools.offer("Select the offered read.",{"inspect:1":selected})
+        def form(*args):
+            return agent_app_tools.form(app,tool)
+        def model(route,prompt,**kw):
+            if "search_apps" in {x["name"] for x in kw["functions"]}:
+                return agent_models.NativeTurn(initial,dict(id="search",name="search_apps",arguments=dict(query=""))),(30,10)
+            if "operation" in json.loads(prompt):
+                return agent_models.NativeTurn("",dict(id="call",name="call_app",arguments=dict(arguments_json=json.dumps(dict(probe=INPUT))))),(30,10)
+            self.assertEqual(prompt.count(initial),1)
+            return agent_models.NativeTurn("",dict(id="select",name="select_app_operation",arguments=dict(choice="inspect:1",query=""))),(30,10)
+        def failed(packet):
+            request=wire._verify(packet["public_key"],b"request",packet)
+            response=f.send(packet)
+            if request["action"]=="apps" and request["data"]["action"]=="call":
+                body=wire._verify(f.scope[0],b"reply",response)
+                body["result"]={"item":{"state":"failed"}}
+                return wire._signed(f.signer,b"reply",body)
+            return response
+        f.model.side_effect=model
+        with patch.object(agent_app_turn.Turn,"_find",find),patch.object(agent_app_turn.Turn,"_form",form):
+            self.assertEqual(agent_arrival_mail.idle(f.agent,failed,mail_tools=True,apps=True),"ready")
+            self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),failed,mail_tools=True,apps=True),"ready")
+            self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),failed,mail_tools=True,apps=True),"ready")
+            self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),failed,mail_tools=True,apps=True),"completed")
+        self.assertEqual(len(f.app_calls),1);self.assertEqual(f.model.call_count,3)
+        self.assertEqual([r["text"] for r in f.delivered],[agent_app_turn._OUTCOMES["failed"]])
+        cold=Agent(f.agent.path)
+        item,=cold.history("ACACIA-6327")["personal"]["items"]
+        self.assertEqual(item["source_kind"],"authored_text")
+        with cold.store() as db:
+            first=db.execute("SELECT objective,text,proposed FROM agent_model_runs ORDER BY rowid LIMIT 1").fetchone()
+            self.assertEqual(first["text"],initial)
+            self.assertTrue(json.loads(first["proposed"])["status_only"])
+            attempt,=list(agent_outcomes.attempts(db,cold.actor,first["objective"]))
+            self.assertTrue(attempt[1].delivered)
+            self.assertFalse(attempt[1].eligible)
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/"portable"
+            cold.export(path)
+            restored=Agent.restore(Path(folder)/"restored",path)
+            self.assertNotIn(initial,path.read_text())
+            with restored.store() as db:
+                attempt,=list(agent_outcomes.attempts(db,restored.actor,first["objective"]))
+                self.assertTrue(attempt[1].delivered)
+                self.assertFalse(attempt[1].eligible)

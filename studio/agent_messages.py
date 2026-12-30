@@ -583,6 +583,14 @@ def _store_observations(db,scope,items,*,replay=False):
             raise ValueError("Check the local event observation.")
         agent_store._check(item)
         coordination(item)
+        # The signed replay may carry its exact existing reply operation
+        # identity. It is transport metadata, not part of remembered text.
+        reply_checksum=item.get("reply_checksum")
+        if "reply_checksum" in item:
+            if (not _own_authored_replay(scope,item) or type(item.get("reply_to")) is not int
+                    or not 0<item["reply_to"]<key or not agent_arrival._hex(reply_checksum,64)):
+                raise ValueError("Check the exact authored reply source.")
+            item={k:v for k,v in item.items() if k!="reply_checksum"}
         item=_amend_observation(db,scope,item)
         # A signed exact replay is enough to attribute authored experience,
         # not to invent an operation receipt. The original ACK remains
@@ -620,6 +628,9 @@ def _store_observations(db,scope,items,*,replay=False):
             if merged!=old or own and prior["pending"]:
                 db.execute("""UPDATE arrival_observations SET payload=?,pending=? WHERE workspace=? AND reference=?
                     AND member=? AND event=?""",(agent_store.encode(merged),0 if own else prior["pending"],*scope,key))
+            if merged.get("sender")==scope[2] and merged.get("reply_to"):
+                from . import agent_mail_archive
+                agent_mail_archive.settle_words(db,scope,merged,checksum=reply_checksum)
             continue
         # An already confirmed own reply is evidence of consideration, not
         # another unprocessed input just because the history feed sees it.
@@ -628,6 +639,9 @@ def _store_observations(db,scope,items,*,replay=False):
                 AND member=? AND event=?""",(*scope,key)).fetchone() and item.get("sender")==scope[2])
         db.execute("INSERT INTO arrival_observations VALUES(?,?,?,?,?,?,?)",
                    (*scope,key,agent_store.encode(item),now,int(not known)))
+        if item.get("sender")==scope[2] and item.get("reply_to"):
+            from . import agent_mail_archive
+            agent_mail_archive.settle_words(db,scope,item,checksum=reply_checksum)
 
 
 def _has_quiet_intents(db):
@@ -850,7 +864,7 @@ def observe_reply(db,reference,event,reply,item,*,body=None,attachment=None,chec
             or body is not None and mail_text(body,1200)!=item["text"]):
         raise ValueError("Check the original authored reply text.")
     _reply_receipt(db,scope,reply,parent=event,checksum=checksum)
-    _store_observations(db,scope,[item])
+    _store_observations(db,scope,[dict(item,reply_checksum=checksum)])
 
 
 def observe_post(db,reference,data,result,*,channel):

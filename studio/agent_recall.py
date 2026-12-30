@@ -565,7 +565,8 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone():
         return
     args=[current.actor]
-    where="""actor=? AND state='completed' AND text!='' AND kind='ordinary' AND scope='private'
+    material="text!=''" if only is None else "(text!='' OR json_type(proposed,'$.own_reply.id')='text')"
+    where=f"""actor=? AND state='completed' AND {material} AND kind='ordinary' AND scope='private'
         AND NOT delegate AND check_id IS NULL AND plan_digest IS NULL
         AND json_type(proposed,'$.own_context')='object' AND coalesce(json_extract(proposed,'$.own_retired'),0)=0"""
     if only is not None:
@@ -577,17 +578,25 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
     # Expose only the committed own text and its original private source
     # references, not the operation's arguments or other inference metadata.
     sql=("SELECT rowid,request_id,objective,started,text,"
-         "json_extract(proposed,'$.own_context') AS source FROM agent_model_runs WHERE "+where)
+         "json_extract(proposed,'$.own_context') AS source,json_extract(proposed,'$.own_reply') AS reply "
+         "FROM agent_model_runs WHERE "+where)
     if recent is not None:
         sql+=" ORDER BY started DESC,rowid DESC"
     count=0
     for row in db.execute(sql,args):
         source=json.loads(row["source"])
         leaves={k:v for k,v in source.items() if k not in ("parents","recent")}
-        if not _safe(row["request_id"],row["objective"],row["text"]) or not agent_memory._valid(db,leaves,memo):
+        text=row["text"]
+        if row["reply"]:
+            from .agent_mail_archive import reply_words
+            if words:=reply_words(db,current,json.loads(row["reply"])):
+                if not words[1] or only is None:
+                    continue  # The canonical outgoing chat is already in the normal timeline.
+                text=words[0]
+        if not text or not _safe(row["request_id"],row["objective"],text) or not agent_memory._valid(db,leaves,memo):
             continue
         yield ("model:"+row["request_id"],"work",row["started"],row["rowid"],
-               (row["objective"],"",row["text"]),dict(audience="agent_private",source_kind="authored_text"))
+               (row["objective"],"",text),dict(audience="agent_private",source_kind="authored_text"))
         count+=1
         if recent is not None and count>=recent:
             return

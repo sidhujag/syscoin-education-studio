@@ -12,6 +12,7 @@ from .client_dialogue import _TASK, _THREAD, mail_text as _text, task_key, reply
 @dataclass(frozen=True)
 class _Mail(Choices):
     conversation = True
+    remember_own_text = True
     media: bool = False
     channel: bool = False
     can_acknowledge: bool = False
@@ -132,11 +133,11 @@ class _Mail(Choices):
         else:
             action,value={"list_resources":"resources","read_app_updates":"app_updates","listen":"read"}[name],""
         answer,proposal=self.unpack(dict(action=action,text=value))
-        # Actual accompanying natural text belongs to private reasoning for
-        # an intermediate read, not an outward reply or a made-up status.
-        if name not in ("reply_card","reply_meet"):
-            answer=_text(turn.text,1200,optional=True)
-        return answer,proposal,reflection
+        # Actual accompanying natural words stay private. The typed Meet
+        # delivery supplies its own body; a card has its existing display body.
+        if name=="reply_meet":
+            proposal["delivery_text"]=answer
+        return _text(turn.text,1200,optional=True),proposal,reflection
 
     def unpack(self, value):
         action, text = value["action"], value["text"]
@@ -541,7 +542,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                                                   mail_route=mail_route,records=None if receipt else records)
                 prior=ai.receipt(db,agent.actor,previous[0])
                 if prior and prior["text"] and not receipt:
-                    prompt["previous_action_text"]=dict(origin="internal",who="self",text=prior["text"])
+                    prompt["previous_action_text"]=dict(speaker="you",basis="your past words only",text=prior["text"],source_id="model:"+previous[0])
                 # Delivery compacts the page selectors before ordinary cleanup.
                 # Bind every intermediate page to the same exact receipt now.
                 substeps+=tuple(item for item in previous if item!=initial)
@@ -562,7 +563,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return result("held",block=True)
         query["lookup"] = lookup
         if first["text"] and not receipt:
-            prompt["previous_action_text"]=dict(origin="internal",who="self",text=first["text"])
+            prompt["previous_action_text"]=dict(speaker="you",basis="your past words only",text=first["text"],source_id="model:mail-choose:"+key)
         try:
             observed = page(query)
         except agent_arrival.Superseded:
@@ -689,10 +690,15 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         return result("held",block=True)
     proposal = receipt["proposal"] or {}
     delivery = proposal.get("delivery")
+    body = receipt["text"]
     if delivery is not None:
         if delivery != msg.get("reply_audience") or not delivery or proposal.get("action")!="answer":
             return result("held",block=True)
-        proposal={k:v for k,v in proposal.items() if k!="delivery"}
+        try:
+            body=_text(proposal.get("delivery_text"),1200)
+        except ValueError:
+            return result("held",block=True)
+        proposal={k:v for k,v in proposal.items() if k not in ("delivery","delivery_text")}
     attachment=proposal.get("attachment")
     card_offer=proposal.get("reply_card")
     if attachment is not None or card_offer is not None:
@@ -700,15 +706,17 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         if (attachment is None or not card_choice or card_offer!=card_choice
                 or delivery is not None
                 or not channel and (msg["kind"]!="message" or msg["sender"]!="owner")
-                or proposal.get("action")!="answer" or receipt["text"]!=client_cards.BODY):
+                or proposal.get("action")!="answer"):
             return result("held",block=True)
         try:
             (client_cards.read_only if channel else client_cards.reply_attachment)(attachment,"self",0)
         except (ValueError,TypeError):
             return result("held",block=True)
         proposal={k:v for k,v in proposal.items() if k not in ("attachment","reply_card")}
+        body=client_cards.BODY
     silent = channel and msg.get("can_acknowledge") and proposal == {"action": "read"}
-    body = "" if silent else receipt["text"]
+    if silent:
+        body=""
     if lookup_local:=proposal.get("local_history"):
         from . import agent_recall
         if (check and not local_check or proposal.get("history_parent")!=(check if local_check else "")):
@@ -787,7 +795,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         with agent.store(write=True) as db:
             if not current(db) or not substeps_current(db):
                 return result("held")
-            agent_mail_outbox.stage(db, turn["reference"], data)
+            agent_mail_outbox.stage(db, turn["reference"], data, model_ref=receipt.get("usage_ref"))
             if not channel:
                 recall.sending(db,initial,data,related=(*substeps,request))
     except agent_mail_outbox.DeliveryConflict:

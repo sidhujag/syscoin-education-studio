@@ -400,7 +400,15 @@ class LocalHistoryAccounting(TestCase):
             rows=list(db.execute("SELECT request_id,mail_turn,text,proposed FROM agent_model_runs ORDER BY rowid"))
             stamp=rows[0]["request_id"].partition(":")[2]
             self.assertEqual([r["mail_turn"] for r in rows],[None,stamp,stamp])
-            self.assertTrue(all(not r["text"] and not r["proposed"] for r in rows))
+            self.assertEqual([(r["text"],r["proposed"]) for r in rows[:2]],[("",None)]*2)
+            # This transport acknowledged only the outgoing ID, not the
+            # canonical signed event body. Preserve actual own words until
+            # the canonical observation exists, without reopening the page.
+            self.assertEqual(rows[-1]["text"],"Checked.")
+            saved=json.loads(rows[-1]["proposed"])
+            self.assertEqual(set(saved),{"own_context","own_reply","mail_compacted"})
+            self.assertIs(saved["mail_compacted"],True)
+            self.assertTrue(saved["own_reply"]["id"].startswith("studio_chat:"))
         self.assertEqual((len(self.calls),len(self.delivered)),(3,1))
 
 

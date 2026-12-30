@@ -282,7 +282,7 @@ class Turn:
             return self._acknowledge(selected)
         if selected.get("evidence"):
             self.evidence = selected["evidence"]
-            return _answer(result["text"])
+            return dict(result,proposal=dict(action="answer"))  # Keep the actual final model request identity.
         if selected.get("action") not in ("resolve", "describe", "shared_form"):
             return result
         result = self._decide("form", lambda: self._form(selected))

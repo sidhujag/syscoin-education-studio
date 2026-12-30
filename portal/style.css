@@ -86,6 +86,9 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .roster-toolbar{gap:8px;flex-wrap:wrap}
 .roster-toolbar .search{flex:1;max-width:440px;min-width:min(100%,165px)}
 #directory .roster-mode{margin:0;flex-wrap:nowrap;padding:3px;border:1px solid var(--hair);border-radius:24px}
+/* The inactive board has only Hierarchy and People; wrap complete controls
+   rather than splitting their names at enlarged text sizes. */
+#directory:not(.team-operating) .roster-mode{flex-wrap:wrap;max-width:100%}
 .roster-mode button,.directory-results button{padding:7px 10px;min-height:40px}
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct
@@ -1470,9 +1473,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  background:var(--bg);border-color:#344f45;border-radius:13px}
 .task-card>strong{font-size:15px;font-weight:550;line-height:1.35;flex:1}
 /* Keep authored task punctuation with its own paragraph direction without moving the heading or card layout. */
-.task-title,.task-card>strong{unicode-bidi:plaintext}
-.task-title:dir(ltr){text-align:left}
-.task-title:dir(rtl){text-align:right}
+.task-title,.task-card>strong{unicode-bidi:plaintext;text-align:start}
 .task-card :is(strong,.task-byline span){scroll-margin-block:4px}
 .task-card .task-state,.task-state{font-size:12px;color:#bcf8d8;padding:3px 8px;border-radius:12px;background:#24493b}
 .task-state.closed{color:#c5c9c3;background:#293832}
@@ -1766,6 +1767,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
+/* Bound oversized fallback graphemes without changing ordinary portraits. */
+#chat-rail .rail-face:not([data-portrait]){max-width:min(8rem,max(3em,25%));overflow-x:clip}
+#chat-rail .rail-link:has(>.rail-face:not([data-portrait])):has(>.count){
+ flex-wrap:wrap;
+ &>:is(.rail-name,.rail-contact-name){flex:1 1 min(100%,1.5em)}
+ &>.rail-name{text-align:start}
+}
 :is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
 :is(.rail-face,.avatar)[data-hue="2"]{background:#504024;color:#ffdc99}
 :is(.rail-face,.avatar)[data-hue="3"]{background:#233f51;color:#add8ff}

@@ -53629,3 +53629,51 @@ for(const width of [320,568,1180])for(const scale of [1,2,3])for(const dir of ["
  const s=await b.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),p=document.getElementById("person-more").getBoundingClientRect();const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];while(walker.nextNode()){const t=walker.currentNode,r=document.createRange();r.selectNodeContents(t);if(t.parentElement.getClientRects().length)glyphs.push(...[...r.getClientRects()].map(a=>a.toJSON()));}return {focus:document.activeElement.id,visible:pos.full,rect:r.toJSON(),clip:pos.clip,pane:p.toJSON(),glyphs,label:e.innerText,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  console.log("MARKER_CAL",JSON.stringify({width,scale,dir,s}));assert.ok(s.visible&&s.hit&&s.glyphs.length&&s.glyphs.every(r=>r.width>0&&r.height>0&&r.top>=s.clip.top-1&&r.bottom<=s.clip.bottom+1&&r.left>=s.clip.left-1&&r.right<=s.clip.right+1),JSON.stringify(s));assert.equal(await p.getByRole("button",{name:"Copy Calendar tag",exact:true}).count(),1);assert.ok("Copy Calendar tag".startsWith(s.label));if(scale===1)assert.equal(s.label,"Copy Calendar tag");assert.deepEqual(posts,[]);
 });
+
+
+for(const width of [320,1180])test("Knowledge exact identity · matching notes across pages at "+width,async t=>{
+ const {p,posts,handlers,item}=await libraryDesk(t,width);await p.setViewportSize({width,height:420});
+ const title="Fictional comparable reference",first={...item,key:"note:71",kind:"note",title,scope:"Studio",summary:"Identical visible reference summary.",body:"First fictional body.",task_key:"",source:""},second={...first,key:"note:72",body:"Second fictional body."},unique={...first,key:"note:73",title:"Different fictional reference"};
+ const rows=[first,unique,second],queries=[];handlers.knowledge=(_a,_b,_c,q)=>{queries.push([q.get("item"),q.get("before")]);return q.has("item")?{item:rows.find(r=>r.key===q.get("item"))}:q.get("before")?{items:[second],before:"",total:3,disputed:0}:{items:[first,unique],before:"next:note:71",total:3,disputed:0};};
+ await p.click("#top-knowledge");const cards=p.locator("#knowledge-list .kb-card");await cards.nth(1).waitFor();
+ const observe=()=>cards.evaluateAll(es=>es.map(e=>({key:e.dataset.item,text:e.innerText,actions:[...e.parentElement.querySelectorAll(".kb-row button")].map(b=>b.ariaLabel||b.textContent)})));
+ const initial=await observe();assert.ok(initial.every(e=>!e.text.includes(e.key)));
+ const firstCard=await cards.nth(0).elementHandle();await p.locator("#knowledge-more").press("Enter");await cards.nth(2).waitFor();
+ const after=await observe(),ax=await Promise.all((await cards.all()).map(e=>e.ariaSnapshot()));console.log("KNOWLEDGE_MATCHING_KEYS",JSON.stringify({width,after,ax}));
+ assert.equal(new Set(ax).size,3);assert.ok(after[0].text.includes(first.key)&&after[2].text.includes(second.key));assert.ok(!after[1].text.includes(unique.key));
+ assert.ok(after[0].actions.every(n=>n.includes(first.key))&&after[2].actions.every(n=>n.includes(second.key))&&after[1].actions.every(n=>!n.includes(unique.key)));
+ assert.ok(await firstCard.evaluate(e=>e.isConnected));const target=cards.nth(2),action=target.locator("..").locator(".kb-row button").first();await target.focus();await p.keyboard.press("Tab");assert.ok(await action.evaluate(e=>e===document.activeElement));
+ assert.ok(await p.locator('[data-item="note:72"] .kb-identity').evaluate(async e=>{const {rect:r,clip}=(await import("/ui.js")).elementPlacement(e),b=e.closest("button").getBoundingClientRect(),q=new Range();q.selectNodeContents(e);const g=[...q.getClientRects()].filter(v=>v.width>0&&v.height>0);return g.length>0&&g.every(v=>v.left>=Math.max(r.left,clip.left)-.5&&v.right<=Math.min(r.right,clip.right)+.5&&v.top>=Math.max(b.top,clip.top)-.5&&v.bottom<=Math.min(b.bottom,clip.bottom)+.5&&e.closest("button").contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2)));}));
+ second.title="Changed unique reference";await action.press("Enter");await cards.nth(2).getByText(second.title,{exact:true}).waitFor();
+ const changed=await observe();assert.ok(changed.every(e=>!e.text.includes(e.key)&&e.actions.every(n=>!n.includes(e.key))));assert.ok(await action.evaluate(e=>e===document.activeElement));assert.ok(await firstCard.evaluate(e=>e.isConnected));
+ assert.deepEqual(queries,[[null,null],[null,"next:note:71"],["note:72",null]]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,390])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])test("Team inactive board modes retain entire readable labels "+width+" "+scale+" "+dir,async t=>{
+ const {p,open,posts}=await portal(t,{width});await open();await p.waitForSelector("#team-hierarchy");await pauseAfterSetup(p);
+ await p.setViewportSize({width,height:640});await p.evaluate(d=>document.documentElement.dir=d,dir);
+ const mode=p.locator(".roster-mode");
+ await mode.evaluate((e,s)=>{const nodes=[e,...e.querySelectorAll("*")],sizes=nodes.map(x=>parseFloat(getComputedStyle(x).fontSize));nodes.forEach((x,i)=>x.style.setProperty("font-size",sizes[i]*s+"px","important"));},scale);
+ assert.ok(!await mode.evaluate(e=>e.closest(".team-operating")));
+ const measure=()=>mode.evaluate(e=>{
+   const controls=[...e.querySelectorAll("button")].filter(b=>b.getClientRects().length);
+   return {body:document.documentElement.scrollWidth,view:innerWidth,row:e.getBoundingClientRect().toJSON(),visible:controls.map(b=>{
+     const rect=b.getBoundingClientRect(),range=new Range();range.selectNodeContents(b);
+     const glyphs=[...range.getClientRects()].filter(x=>x.width>0&&x.height>0);
+     const hit=x=>b.contains(document.elementFromPoint(x.x+x.width/2,x.y+x.height/2));
+     return {id:b.id,text:b.innerText,rect:rect.toJSON(),hit:hit(rect),focused:document.activeElement===b,ring:b.matches(":focus-visible"),
+       glyphs:glyphs.map(x=>x.toJSON()),full:glyphs.length>0&&glyphs.every(x=>x.left>=Math.max(0,rect.left)-1&&x.right<=Math.min(innerWidth,rect.right)+1&&x.top>=rect.top-1&&x.bottom<=rect.bottom+1&&hit(x))};
+   })};
+ });
+ await p.locator("#find").focus();
+ const results=[];
+ for(const id of ["team-hierarchy","team-people"]){
+   await p.keyboard.press("Tab");await p.clock.runFor(20);
+   const s=await measure(),focus=s.visible.find(b=>b.id===id);results.push(s);
+   assert.ok(focus.focused&&focus.ring&&focus.hit&&focus.full,JSON.stringify({id,s}));
+ }
+ console.log("TEAM_MODE_LABEL",JSON.stringify({width,scale,dir,results}));
+ assert.deepEqual(results[1].visible.map(b=>b.text),["Hierarchy","People"]);
+ assert.ok(results.every(s=>s.body<=s.view&&s.visible.every(b=>b.full&&b.hit&&b.glyphs.length===1)),JSON.stringify(results));
+ assert.deepEqual(posts,[]);
+});

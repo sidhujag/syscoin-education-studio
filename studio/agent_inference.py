@@ -739,7 +739,7 @@ def operation_proposal(proposal):
     if isinstance(proposal,dict):
         # Actor-local source lineage and archive settlement are not operation
         # arguments. Dispatch, replay and compaction use this same projection.
-        return {k:v for k,v in proposal.items() if k not in ("own_context","own_retired","mail_compacted")}
+        return {k:v for k,v in proposal.items() if k not in ("own_context","own_retired","mail_compacted","own_reply")}
     return proposal
 
 
@@ -1359,7 +1359,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if (state == "completed" and goal and functions and not text and not native_effect
                 and not (frame and frame.candidate(db, reflection).get("topic"))):
             state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, "", None
-        if state=="completed" and native_mode and getattr(personal,"remember_own_text",False):
+        if (state=="completed" and native_mode and getattr(personal,"remember_own_text",False)
+                and (text or reflection is not None)):
             # The existing paid model receipt is the canonical own text.
             # Store only exact bounded source references, never another body.
             cards=(*frame.cards,dict(origins=json.loads(frame.source))) if frame and frame.source else frame.cards if frame else ()
@@ -1469,10 +1470,16 @@ def export_state(db, actor):
                     # including their authored text and source pins. The exact
                     # accounting receipt travels; the full original SQLite
                     # backup, not this export, moves the local brain.
-                    compacted=operation_proposal(proposal)
+                    public=operation_proposal(proposal)
                     row["text"]=""
-                    row["proposed"]=(_json(compacted) if proposal.get("mail_compacted") is True and
-                        agent_outcomes.mail_operation_pointer(row["request_id"],compacted) else None)
+                    request=row["request_id"]
+                    if proposal.get("mail_compacted") is True:
+                        row["proposed"]=_json(public) if (agent_outcomes.mail_operation_pointer(request,public)
+                            or request.startswith("mail-choose:") and public=={"status_only":True}) else None
+                    else:
+                        # A private own body is intentionally absent from a
+                        # portable export. Its absence is not a signed reply.
+                        row["proposed"]=_json({"mail_compacted":False}) if request.startswith("mail-") else None
         if "id" in columns:
             for row in data[table]:
                 del row["id"]

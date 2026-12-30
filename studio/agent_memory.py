@@ -457,7 +457,10 @@ def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
             WHERE actor=(SELECT actor FROM person) AND state='completed'
             AND json_type(proposed,'$.own_context')='object'"""):
             ident="model:"+request
-            source=json.loads(raw)["own_context"]
+            proposal=json.loads(raw)
+            source=proposal["own_context"]
+            if reply:=proposal.get("own_reply",{}).get("id"):
+                reverse[reply].add(ident)  # Explicit discard retires the original aliased model source.
             model_runs.add(ident)
             reflection_refs(source)
             reverse[ident].add(digest(["reflection",request]))

@@ -270,7 +270,13 @@ class Conversations(TestCase):
         with f.agent.store() as db:
             # Both native selector-only and sent text are retired from the
             # delivery ledger; canonical outgoing and learned source remain.
-            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE text!='' OR proposed IS NOT NULL").fetchone())
+            rows=db.execute("SELECT text,proposed FROM agent_model_runs ORDER BY rowid").fetchall()
+            self.assertEqual([r["text"] for r in rows],["",""])
+            self.assertIsNone(rows[0]["proposed"])
+            alias=json.loads(rows[1]["proposed"])
+            self.assertEqual(set(alias),{"own_context","own_reply","mail_compacted"})
+            self.assertIs(alias["mail_compacted"],True)
+            self.assertTrue(alias["own_reply"]["id"].startswith("studio_chat:"))
         self.assertIn(f.lesson,str(f.agent.reflections()))
 
     def test_native_owner_reflection_only_does_not_invent_a_reply(self):

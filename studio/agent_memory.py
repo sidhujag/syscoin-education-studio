@@ -63,6 +63,7 @@ def bind_progress(db, goal):
     if settings(db) and (scope := owner(db)):
         db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_scope(
             goal TEXT PRIMARY KEY REFERENCES goals(id),scope TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS agent_goal_scope_current ON agent_goal_scope(scope,goal)")
         db.execute("INSERT INTO agent_goal_scope VALUES(?,?)", (goal, scope))
 
 

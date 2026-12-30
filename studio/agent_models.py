@@ -171,9 +171,9 @@ def native_turn(text, call, functions):
     if not valid and not text.strip():
         raise ValueError("No usable model turn.")
     result=valid[0] if len(valid)==1 else tuple(valid) if valid else None
-    raw=_json([text,result]);raw.encode("utf-8")
-    if "<think>" in raw.casefold() or "</think>" in raw.casefold():
-        raise ValueError("Unexpected inline reasoning.")
+    # Adapters exclude provider-typed reasoning before normalizing this
+    # authored text and these explicit calls. Literal markup is just data.
+    _json([text,result]).encode("utf-8")
     return NativeTurn(text,result)
 
 
@@ -254,6 +254,9 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
             data["tool_choice"]=dict(type="auto",disable_parallel_tool_use=not _parallel_functions(functions))
         path = claude._PATH
     elif provider == "llama" and effort == "low" and not key and type(port) is int and 1 <= port <= 65535:
+        # Request llama.cpp's separate reasoning_content output. This
+        # changes presentation only, not the operator model's reasoning effort.
+        data["reasoning_format"] = "deepseek"
         if instructions:
             messages.insert(0, dict(role="system", content=instructions))
         if schema:
@@ -346,8 +349,7 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
                     or msg.get("tool_calls") or msg.get("refusal")):
                 raise ValueError
             text = msg["content"]
-        if (not isinstance(text, str) or not text.strip() or key and key in text or
-                "<think>" in text.casefold() or "</think>" in text.casefold()):
+        if not isinstance(text, str) or not text.strip() or key and key in text:
             raise ValueError
         text.encode()
     except (KeyError, TypeError, ValueError, RecursionError):

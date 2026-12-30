@@ -3785,7 +3785,10 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     if(view==="settings")waitForSettings();
     if($("sync").firstElementChild)text("sync","Reconnecting…");
     const retryFocus=takeWorkRetry();
-    $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
+    $("alert").dataset.offline="true";
+    const reconnect="Connection interrupted. The last update may be stale. Reconnecting…",copy=$("workspace-notice");
+    if(copy.childNodes.length!==1||copy.firstChild.nodeType!==Node.TEXT_NODE||copy.firstChild.data!==reconnect)notice(reconnect);
+    else updateNotices();
     if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){
       expireRosterActivity();
       render();

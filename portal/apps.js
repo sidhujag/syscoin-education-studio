@@ -1193,7 +1193,7 @@ export function createApps(host){
   // each press to the action shown on that particular control.
   function showPin(pin,app){
     setButtonDestination(pin,!!app.pinned);
-    pin.ariaPressed=String(app.pinned);
+    // The changing command name already identifies the available action.
     pin.title=pin.ariaLabel=app.pinned?"Unpin app":"Pin app";
     pin.dataset.panelControl=app.pinned?"unpin":"pin";
   }
@@ -1280,7 +1280,7 @@ export function createApps(host){
       };
     }
     if(pin){
-      if(pin.ariaPressed!==String(app.pinned))refreshNotice(pin,app.pinned?"Pinned.":"Unpinned.");
+      if(pin.dataset.panelControl!==(app.pinned?"unpin":"pin"))refreshNotice(pin,app.pinned?"Pinned.":"Unpinned.");
       showPin(pin,app);
     }
     if(follow){

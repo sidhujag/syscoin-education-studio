@@ -10,6 +10,7 @@ from studio import agent_models, agent_recall as recall, agent_store as store
 from studio import agent_context, agent_local, agent_observation_turn as attention
 from studio.agent import Agent
 from tests import test_agent_practice_history_provenance as practice
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 IDENTITY=("sender","thread","name","kind")
@@ -76,7 +77,7 @@ class ConversationIdentity(TestCase):
             if len(packets)==1:
                 return practice.response("reconsider",dict(query="",cursor="",open=[first]))
             return practice.response("answer","Checked.")
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
             result=Agent(self.agent.path).run(goal=goal)
             self.assertEqual(result["state"],"completed")
@@ -116,7 +117,7 @@ class ConversationIdentity(TestCase):
             item,=self.agent.observations()["items"]
             self.linked_report([item["id"]])
             goal=self.agent.goal("Inspect the crate")
-            with patch.object(agent_models,"complete",return_value=practice.response("answer","Checked.")) as model:
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=practice.response("answer","Checked.")) as model:
                 result=self.agent.run(goal=goal,route=practice.ROUTE,decide=True)
                 self.assertEqual(result["state"],"completed")
             packet=json.loads(model.call_args.args[1])["your_memory"]
@@ -320,7 +321,7 @@ class ConversationIdentity(TestCase):
         for ident,prior,thread,text in cases:
             with self.subTest(thread=thread):
                 goal=self.agent.goal(text)
-                with patch.object(agent_models,"complete",return_value=practice.response("answer","Checked.")) as model:
+                with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=practice.response("answer","Checked.")) as model:
                     self.assertEqual(Agent(self.agent.path).run(goal=goal,route=practice.ROUTE,decide=True)["state"],"completed")
                     model.assert_called_once()
                 memory=json.loads(model.call_args.args[1])["your_memory"]
@@ -368,7 +369,7 @@ class ConversationIdentity(TestCase):
             agent_inference.grant(db,self.agent.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
         selector=dict(query="crate",cursor="",open=[])
         goal=practice.selected_goal(self.agent,selector)
-        with patch.object(agent_models,"complete",return_value=practice.response("answer","Checked.")) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=practice.response("answer","Checked.")) as model:
             self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"completed")
             model.assert_called_once()
             cards=json.loads(model.call_args.args[1])["your_memory"]["reminders"]

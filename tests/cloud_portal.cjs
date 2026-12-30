@@ -57132,9 +57132,19 @@ test(`Meet passive lost visit · parked warning reader ${width} ${dir}`,async t=
   const candidates=steps.map(delta=>Math.max(-y,Math.min(max-y,delta))).filter(delta=>Math.abs(delta)>=2&&r.top-delta<clip.bottom&&r.bottom-delta>clip.top&&(r.top-delta<clip.top-.5||r.bottom-delta>clip.bottom+.5));
   return {delta:candidates[0],x:(Math.max(r.left,clip.left)+Math.min(r.right,clip.right))/2,y:(Math.max(r.top,clip.top)+Math.min(r.bottom,clip.bottom))/2};});
  assert.ok(plan.delta,JSON.stringify({initial,plan}));
- await p.locator("#detail").evaluate(d=>{window.parkedMeetWheel=[];window.parkedMeetEnd=null;d.addEventListener("wheel",e=>window.parkedMeetWheel.push({trusted:e.isTrusted,delta:e.deltaY}),{once:true,capture:true,passive:true});d.addEventListener("scrollend",e=>{if(e.isTrusted)window.parkedMeetEnd=d.scrollTop;},{once:true});});
+ await p.locator("#detail").evaluate(d=>{
+  window.parkedMeetWheel=[];window.parkedMeetEnd=null;
+  d.addEventListener("wheel",e=>{
+   window.parkedMeetWheel.push({trusted:e.isTrusted,delta:e.deltaY});
+   if(e.isTrusted)d.addEventListener("scrollend",function settled(event){
+    if(event.isTrusted&&d.scrollHeight-d.clientHeight-d.scrollTop<=1){
+     window.parkedMeetEnd=d.scrollTop;d.removeEventListener("scrollend",settled);
+    }
+   });
+  },{once:true,capture:true,passive:true});
+ });
  await p.mouse.move(plan.x,plan.y);await p.mouse.wheel(0,plan.delta);
- await p.waitForFunction(y=>window.parkedMeetEnd!==null&&Math.abs(document.getElementById("detail").scrollTop-y)>1,initial.scroll);
+ await p.waitForFunction(y=>{const d=document.getElementById("detail");return window.parkedMeetEnd!==null&&Math.abs(d.scrollTop-y)>1&&d.scrollHeight-d.clientHeight-d.scrollTop<=1;},initial.scroll);
  const chosen=await sample(leave);assert.ok(chosen.focused&&chosen.visible&&!chosen.full&&chosen.scroll!==initial.scroll&&chosen.max-chosen.scroll<=1,JSON.stringify({initial,plan,chosen}));
  assert.deepEqual(await p.evaluate(()=>window.parkedMeetWheel),[{trusted:true,delta:plan.delta}]);
  meet=null;const n=reads.filter(op=>op==="messages").length;await p.clock.fastForward(5100);await warning.waitFor();await p.locator("#meet-bar").waitFor({state:"hidden"});
@@ -57170,3 +57180,52 @@ test(`Meet passive lost visit · parked warning reader ${width} ${dir}`,async t=
  assert.ok(await dismiss.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(posts.length,1);
 });
+
+// A stationary warning remains readable when the native viewport shrinks.
+for(const [width,height] of [[320,180],[390,180],[390,160]])for(const dir of ["ltr","rtl"])
+test(`Meet passive lost visit · natural warning rotation ${width}x${height} ${dir}`,async t=>{
+ const {p,user,handlers,posts,open,reads}=await portal(t,{width,wheel:true});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
+ handlers.voice=()=>"drop";
+ await open();await p.click('[data-member="coordinator"]');await p.setViewportSize({width,height:340});
+ const leave=p.locator("#meet-leave"),warning=p.locator("#meet-warning"),draft=p.locator("#draft"),dismiss=p.locator("#meet-dismiss");
+ await draft.fill("Keep this fictional private draft.");await leave.press("Enter");
+ await p.waitForSelector('#meet-status:has-text("Leave unconfirmed")');await leave.waitFor();
+ await p.waitForSelector("#meet-leave:enabled");assert.ok(await warning.isHidden());
+ await leave.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await leave.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");return el===document.activeElement&&el.matches(":focus-visible")&&elementPlacement(el)?.full;}));
+ meet=null;const n=reads.filter(op=>op==="messages").length;
+ await p.clock.fastForward(5100);await warning.waitFor();await p.locator("#meet-bar").waitFor({state:"hidden"});
+ assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");
+ assert.ok(reads.filter(op=>op==="messages").length>n);
+ assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
+ assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"c".repeat(20)}]);
+ assert.ok(await warning.evaluate(el=>el===document.activeElement&&el.tabIndex===-1));
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(()=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ // Natural resize: neither refocus nor assign scrollTop.
+ await p.setViewportSize({width,height});
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const observe=()=>warning.evaluate(el=>{const d=el.closest("dialog"),dr=d.getBoundingClientRect(),er=el.getBoundingClientRect(),n=el.firstChild,r=new Range(),chars=[];const clip={left:Math.max(0,dr.left+d.clientLeft),right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth),top:Math.max(0,dr.top+d.clientTop),bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight)};let first;
+ for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const b=r.getBoundingClientRect();first??=b.toJSON();if(b.width>0&&b.height>0&&b.top>=clip.top-.5&&b.bottom<=clip.bottom+.5&&b.left>=clip.left-.5&&b.right<=clip.right+.5&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))chars.push(m.index);}
+ return {focus:document.activeElement===el,chars,count:[...n.data.matchAll(/\S/gu)].length,scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,clip,first,warning:er.toJSON()};});
+ let state=await observe(),first=state,seen=new Set(state.chars);
+ const oversized=first.warning.height>first.clip.bottom-first.clip.top;
+ console.log("MEET_NATURAL_WARNING_START",JSON.stringify({width,height,dir,oversized,first}));assert.ok(first.focus&&first.chars.includes(0),JSON.stringify(first));
+ if(!oversized)assert.equal(seen.size,first.count,JSON.stringify(first));
+ for(let i=0;i<80&&seen.size<state.count&&state.scroll<state.max-.5;i++){
+  const x=Math.max(state.clip.left+4,Math.min(state.clip.right-4,state.warning.left+state.warning.width/2)),y=Math.max(state.clip.top+4,Math.min(state.clip.bottom-4,state.warning.top+Math.min(state.warning.height,60)/2));
+  const old=state.scroll;await p.mouse.move(x,y);await p.mouse.wheel(0,Math.min(42,Math.max(18,(state.clip.bottom-state.clip.top)/4)));
+  try{await p.waitForFunction(old=>document.getElementById("detail").scrollTop>old+.5,old,{timeout:1000});}catch{break;}
+  state=await observe();state.chars.forEach(i=>seen.add(i));
+ }
+ assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));
+ if(oversized)assert.ok(state.scroll>first.scroll+1&&state.focus,JSON.stringify({first,state}));
+ await p.waitForTimeout(300);const settled=await observe();assert.equal(settled.scroll,state.scroll,JSON.stringify({state,settled}));
+ await p.keyboard.press("Tab");assert.ok(await dismiss.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");const r=el.getBoundingClientRect();return el===document.activeElement&&elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.equal(posts.length,1,"No extra meeting request or Dismiss activation");
+});
+

@@ -121,7 +121,13 @@ export function threadFiles({root,api,name,jump}){
   const keys=Object.keys(categories);
   let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),readerFocus;
   const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
-  const viewer=mediaViewer(request,null,{root:null,readOnly:true});
+  const viewer=mediaViewer(request,null,{root:null,readOnly:true,retirePhoto(control){
+    // Only an exact modal source being retired calls this. Reuse the
+    // shelf's normal reader parking and respect a newer focus during read.
+    if(!entryControl(control))return;
+    if(document.activeElement!==control)control.focus({preventScroll:true});
+    parkReaderFocus(control);
+  }});
   tabs.setAttribute("role","tablist");tabs.ariaLabel="Conversation attachments";
   panel.id=(root.id||"thread-files")+"-page";panel.setAttribute("role","tabpanel");
   status.setAttribute("role","status");
@@ -408,7 +414,7 @@ export function threadFiles({root,api,name,jump}){
     const anchor=readingAnchor(rows);
     const top=anchor&&anchor.getBoundingClientRect().top;
     for(const row of markers){row.back.textContent=row.day+" · "+row.filename.slice("attachment-".length);row.marked=true;}
-    for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
+    for(const [id,row] of entries)if(!rows.has(id)){row.release?.(true);row.remove();}
     entries=rows;
     let i=0;
     for(const row of rows.values()){
@@ -506,7 +512,7 @@ export function threadFiles({root,api,name,jump}){
           // just as a passive refresh does, without acquiring newer focus.
           const active=document.activeElement;
           if(row.contains(active)&&entryControl(active))parkReaderFocus(active);
-          row.release();row.remove();entries.delete(key);
+          row.release(true);row.remove();entries.delete(key);
         }
       }
       // Discard a read started before deletion and refill the page.

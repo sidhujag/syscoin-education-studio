@@ -53682,6 +53682,36 @@ test(`Community passive viewport · restored replacement ${mode} at ${width}`,as
   assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,"ltr","none","dark","renew"],[320,180,2,"rtl","active","dark","renew"],[320,240,2,"ltr","active","light","renew"],[320,180,3,"ltr","none","dark","add"],[320,180,3,"rtl","active","dark","add"],[1180,340,1,"ltr","none","dark","renew"]])test("Channel People · oversized keyboard button focus paint "+[width,height,scale,dir,forcedColors,mode].join(" "),async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,enter,user,posts}=await channelFixture(t,width);
+ if(mode==="renew")user.fresh_until=now-1;
+ await enter();
+ if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").press("Enter");
+ const dialog=p.locator("#group-picker");await dialog.waitFor();
+ await p.emulateMedia({forcedColors,colorScheme});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale>1)await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await p.setViewportSize({width,height});
+ await p.locator("#group-humans").press("Enter");await p.locator("#people-form").waitFor();
+ const target=p.locator(mode==="renew"?"#people-confirm":"#people-add");
+ if(mode==="add"){await p.locator("#people-email").focus();await p.keyboard.press("Tab");}
+ await target.waitFor();await p.waitForFunction(id=>document.activeElement.id===id,mode==="renew"?"people-confirm":"people-add");
+ // Native focus can align an oversized row at its bottom; a reader may scroll it to the center.
+ await target.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+ const measure=()=>target.evaluate(e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e),p=e.closest("form"),b=p.getBoundingClientRect(),top=Math.max(b.top+p.clientTop,r.top),bottom=Math.min(b.top+p.clientTop+p.clientHeight,r.bottom);return {focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),style:s.outlineStyle,width:parseFloat(s.outlineWidth),offset:parseFloat(s.outlineOffset),rect:[r.x,r.y,r.width,r.height],pane:[b.x,b.y,b.width,p.clientHeight],y:p.scrollTop,hit:e.contains(document.elementFromPoint(r.x+r.width/2,(top+bottom)/2))};});
+ const before=await measure();assert.ok(before.focus&&before.focusVisible&&before.hit&&before.style==="solid",JSON.stringify(before));
+ const marked=await p.screenshot({animations:"disabled"});
+ await target.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+ const bare=await p.screenshot({animations:"disabled"});
+ await target.evaluate(e=>e.style.removeProperty("outline-style"));
+ const ring=await rasterChange(p,bare,marked);console.log("PEOPLE_RING",JSON.stringify({mode,width,height,scale,dir,forcedColors,before,ring}));
+ const after=await measure();assert.deepEqual(after.rect,before.rect);assert.deepEqual(after.pane,before.pane);assert.equal(after.y,before.y);assert.ok(after.focus);
+ assert.ok(ring.sameSize&&ring.changed>=2*Math.min(before.rect[3],before.pane[3])&&ring.maxRGB>2,"Keyboard focus must paint through the People scrollport: "+JSON.stringify({before,ring}));
+ assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scale,mode] of [[390,240,2,"stationary"],[390,240,2,"wheel"],[390,240,2,"refocus"],[390,240,2,"clipped"],[390,240,2,"newer focus"],[320,240,2,"unchanged height"],[1180,340,1,"unchanged height"]])
 test(`Work decision report · passive label growth respects ${mode} at ${width}`,async t=>{
   const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;

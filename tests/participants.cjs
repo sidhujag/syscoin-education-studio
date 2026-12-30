@@ -6445,3 +6445,52 @@ test("Participant terminal workspace · passive focus "+mode+" "+status+" at "+w
  assert.equal(await p.locator("#participant-home button").count(),0);
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
 });
+
+for(const width of [320,1180])for(const status of [401,403])for(const mode of ["owned","newer denial","newer recovery","prior retry"])
+test("Participant terminal workspace · retry focus "+mode+" "+status+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:340,passiveDirectory:true});
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),outside=button(p,"Sign out"),notice=p.locator("#participant-home > .ph-notice");
+ const heading=p.locator(".ph-main .ph-heading h2");
+ const focused=locator=>locator.evaluate(e=>e===document.activeElement);
+ await search.focus();await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ assert.ok(await focused(search));
+ async function begin(error){
+   await p.evaluate(error=>{
+     fixture.calls.length=0;delete fixture.releaseDirectory;
+     if(error)fixture.directoryError=error;else delete fixture.directoryError;
+     fixture.holdDirectory=true;fixture.pendingTerminal=home.refresh();
+   },error);
+   await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ }
+ async function finish(){
+   await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingTerminal;});
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+ }
+ if(mode==="prior retry"){
+   await begin(500);await finish();
+   assert.ok(await focused(search));assert.ok(await button(p,"Try again").isEnabled());
+ }
+ await begin(status);await finish();
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.ok(await focused(notice));assert.equal(await notice.getAttribute("tabindex"),"-1");
+ const original=await notice.elementHandle();
+ await begin(status);
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+ if(mode==="newer denial"){await outside.focus();assert.ok(await focused(outside));}
+ await finish();
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.ok(await focused(mode==="newer denial"?outside:notice));
+ assert.equal(await notice.getAttribute("tabindex"),mode==="newer denial"?null:"-1");
+ assert.equal(await p.locator("#participant-home > *").count(),1);
+ assert.equal(await p.locator("#participant-home button").count(),0);
+ await begin(null);
+ assert.ok(await focused(mode==="newer denial"?outside:notice));
+ if(mode==="newer recovery"){await outside.focus();assert.ok(await focused(outside));}
+ await finish();
+ assert.equal(await heading.innerText(),"Tasks");
+ assert.equal(await notice.getAttribute("tabindex"),null);
+ const landing=mode==="owned"||mode==="prior retry"?heading:outside;
+ assert.ok(await focused(landing));
+ assert.ok(await landing.evaluate(async e=>{const {elementPlacement}=await import("/ui.js");return elementPlacement(e)?.full;}));
+});

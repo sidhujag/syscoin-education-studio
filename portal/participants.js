@@ -1842,7 +1842,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){
-      root.append(notice,space,viewport);
+      // A retry may already own the neutral status. Do not detach it.
+      if(!notice.isConnected)root.append(notice);
+      root.append(space,viewport);
       showProgress(notice,"Loading workspace…","Still loading workspace…");space.hidden=true;
       compact.addEventListener("change",layout);
       detailOnly.addEventListener("change",handoffDetailFocus);
@@ -1865,6 +1867,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const active=document.activeElement,owned=root.contains(active),reveal=owned&&elementPlacement(active)?.full;
       closePreview();
       if([401,403].includes(error.status)){
+        retryPane=null;
         clear();root.append(notice);notice.textContent="This workspace is unavailable.";
         // Only the retired workspace's current keyboard stop belongs to
         // this terminal notice. A newer outside focus remains current.
@@ -1886,7 +1889,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(overview&&next.id!==overview.id){clear();return refresh();}
     const retryFocused=notice.contains(document.activeElement);
     const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
-    notice.replaceChildren();space.hidden=false;
+    notice.replaceChildren();notice.removeAttribute("tabindex");space.hidden=false;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
     // Keep exact identity across filtered directory and member-specific task
@@ -1922,7 +1925,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const pending=layout();
     // The successful read retires Try again. Return only its own focus
     // to a safe place in the original pane, or a visible one after rotation.
-    if(retryFocused&&document.activeElement===document.body){
+    if(retryFocused&&[document.body,notice].includes(document.activeElement)){
       const pane=[retryPane,side,base,sidebar].find(el=>el?.getClientRects().length);
       focusNavigation(pane===sidebar?input:pane?.querySelector(".ph-heading h2"),!!revealRetry);
     }

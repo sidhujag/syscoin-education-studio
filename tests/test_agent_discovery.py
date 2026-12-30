@@ -114,14 +114,41 @@ class Contacts(Connected):
     def test_exact_mode_rejects_unverified_direct_answers(self):
         self.h.reply("answer", body="A model guess.")
         goal = self.goal()
-        self.assertEqual(self.decision(goal)["state"], "failed")
-        self.assertFalse(self.agent.inspect()["goals"][0]["result"])
+        decision = self.decision(goal)
+        # Prose alone pauses an exact goal. Its inference receipt cannot
+        # stand in for an observation, even after the worker restarts.
+        self.assertEqual((decision["action"], decision["state"]), ("clarify", "help"))
+        self.assertNotIn("delivery", decision["receipt"])
+        self.reopen()
+        stored, = self.agent.inspect()["goals"]
+        self.assertEqual((stored["state"], stored["phase"], stored["result"]), ("help", "plan", ""))
+        self.assertFalse(self.agent.outbox())
+        self.assertEqual(self.agent.run(decide=True)["state"], "idle")
+        self.h.llama.request.assert_called_once()
         with self.assertRaises(ValueError):
             self.agent.goal(NAME, exact=True)
 
 
 @skipUnless(find_spec("wasmtime"), "Install the optional local tool runtime.")
 class Methods(Connected):
+    def test_exact_goal_can_resume_after_prose_with_a_verified_observation(self):
+        goal = self.goal()
+        self.h.reply("answer", body="A model guess.")
+        prior = self.decision(goal)
+        self.assertEqual(prior["state"], "help")
+        self.reopen()
+        self.assertEqual(self.decision(goal), prior)
+        self.h.llama.request.assert_called_once()
+        tool = self.agent.synthesize(NAME, fixture.CASES, purpose="Read a crate name", objective=NAME)
+        self.agent.replan(goal, tool="auto")
+        self.h.reply("use:1")
+        self.assertEqual(self.decision(goal)["tool"]["id"], tool["id"])
+        with patch.object(agent_models, "complete", side_effect=AssertionError("No summary inference")):
+            result = self.agent.run(goal=goal, steps=2)
+        self.assertEqual((result["state"], result["text"], result["receipt"]["delivery"]),
+                         ("completed", "driver", "exact"))
+        self.assertFalse(self.agent.outbox())
+
     def test_selection_precedes_truncation_and_excludes_wrong_type(self):
         tool = self.agent.synthesize(NAME, fixture.CASES, purpose="Read a crate name", objective=NAME)
         for i in range(7):

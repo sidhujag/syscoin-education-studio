@@ -244,15 +244,27 @@ function compactTools(modal){
 }
 
 export function sizeChat({resize}){
-  const modal=$("detail"),side=$("chat-side"),body=$("chat-body");
+  const modal=$("detail"),side=$("chat-side"),body=$("chat-body"),main=$("chat-main");
   compactTools(modal);
-  // A tall status can make the dialog itself scroll. Reveal a new keyboard
-  // target before the next key without moving readers inside a visible pane.
-  modal.addEventListener("focusin",({target})=>{
-    if(!target.matches(":focus-visible")||modal.scrollHeight<=modal.clientHeight||getComputedStyle(modal).overflowY!=="auto")return;
-    const frame=modal.getBoundingClientRect(),box=target.getBoundingClientRect();
-    if(box.top<frame.top+modal.clientTop||box.bottom>frame.top+modal.clientTop+modal.clientHeight)
+  // Status changes can push the focused composer past the dialog edge.
+  // Follow the keyboard through reflow until the reader scrolls away.
+  const focused=()=>modal.contains(document.activeElement)?document.activeElement:null;
+  const motion=watchReaderScroll({events:modal,focused,position:()=>modal.scrollTop,
+    limit:()=>Math.max(0,modal.scrollHeight-modal.clientHeight)});
+  function revealFocus(){
+    const target=focused();
+    if(!target?.matches(":focus-visible")||modal.scrollHeight<=modal.clientHeight||motion.focused())return;
+    // Shared and Work own their reading position, including focus restored
+    // without scrolling after an update. Only follow the active chat.
+    if(!main.contains(target)&&target!==$("close"))return;
+    if(!main.querySelector(":scope > .row:not([hidden])")||getComputedStyle(modal).overflowY!=="auto")return;
+    const top=modal.getBoundingClientRect().top+modal.clientTop,box=target.getBoundingClientRect();
+    if(box.top<top||box.bottom>top+modal.clientHeight)
       target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  }
+  modal.addEventListener("focusin",revealFocus);
+  modal.addEventListener("input",e=>{
+    if(e.target===focused()){motion.reset();revealFocus();}
   });
   // Use the same Close thread button in both layouts, directly before
   // the thread reader in the tab order. Leave notices with the reader.
@@ -278,7 +290,6 @@ export function sizeChat({resize}){
   // WebKit can deliver focus before resize. Put the exit in its
   // current header before the browser scrolls to the focused control.
   $("side-discussion").addEventListener("focusin",placeExit,true);
-  const main=$("chat-main");
   main.addEventListener("focusout",e=>{
     if(e.relatedTarget||modal.dataset.side!=="discussion")return;
     queueMicrotask(()=>{
@@ -384,10 +395,15 @@ export function sizeChat({resize}){
       bar.ariaValueNow=String(side.offsetWidth);
       bar.ariaValueText=side.offsetWidth+" pixels";
     }
-    const next=$("chat-main").clientWidth;
+    const next=main.clientWidth;
     if(next&&next!==width){width=next;resize();}
+    revealFocus();
   });
-  for(const part of [modal,side,body,$("chat-main")])observer.observe(part);
+  for(const part of [modal,side,body,main])observer.observe(part);
+  // Toggling a row can shift an unchanged chat pane without resizing its
+  // container. Measure after the synchronous update, before the next key.
+  const rows=new MutationObserver(revealFocus);
+  for(const row of main.children)rows.observe(row,{attributeFilter:["hidden"]});
 
   // On some phones a software keyboard changes only the visual viewport.
   const view=window.visualViewport;

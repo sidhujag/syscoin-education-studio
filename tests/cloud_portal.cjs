@@ -53078,6 +53078,39 @@ for(const [width,height,scale,dir,nextMeet] of [
  assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
 });
 
+for(const [width,height,dir,draft] of [[320,180,"ltr",""],[1180,220,"rtl","Private draft"]])
+test("Meet arrival · focused DM survives incoming status at "+width,async t=>{
+ const {p,user,handlers,posts,open}=await portal(t,{width,wheel:true});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet=null;
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
+ await open();await p.click('[data-member="coordinator"]');await p.waitForSelector("#draft");
+ await p.setViewportSize({width,height});
+ await p.evaluate(dir=>{
+  document.documentElement.dir=dir;
+  const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+  const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ },dir);
+ const input=p.locator("#draft");
+ await input.focus();if(draft)await p.keyboard.type(draft);
+ const read=()=>input.evaluate(e=>{
+  const r=e.getBoundingClientRect(),d=e.closest("dialog"),top=d.getBoundingClientRect().top+d.clientTop;
+  return {focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+   full:r.top>=top-.5&&r.bottom<=top+d.clientHeight+.5,scroll:d.scrollTop,caret:e.selectionStart,value:e.value};
+ });
+ await p.clock.runFor(370);const before=await read();assert.ok(before.focused&&before.hit,JSON.stringify(before));
+ meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
+ await p.clock.fastForward(5000);await p.waitForSelector("#meet-leave:enabled");
+ await p.clock.runFor(370);const after=await read();
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(after.caret,before.caret);assert.equal(after.value,draft);
+ assert.equal(await input.getAttribute("aria-describedby"),draft?null:"meet-guidance");
+ await p.keyboard.type("q");await p.clock.runFor(260);
+ const edited=await read();assert.ok(edited.focused&&edited.full&&edited.hit,JSON.stringify(edited));assert.equal(edited.value,draft+"q");
+ assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[320,180,2,"ltr"],[1180,180,3,"rtl"]])test("Meet warning · former recipient Dismiss returns to Close "+[width,height,scale,dir].join(" "),async t=>{
  const {p,user,handlers,posts,open}=await portal(t,{width});user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
  let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};

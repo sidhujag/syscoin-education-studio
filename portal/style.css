@@ -563,19 +563,16 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 @media(any-pointer:coarse){#detail #meet-dismiss{min-width:44px;min-height:44px}}
 #meet-warning{min-width:0;overflow-wrap:anywhere}
 #meet-warning,#former-note{color:#eccb85}
-/* An unresolved Meet receipt must remain readable even beside an enlarged chat. */
-#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-notice:not([hidden])){
+/* Keep status and the composer reachable together, including when delivery
+   guidance replaces a dismissed warning. */
+#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(:is(#meet-notice,#meet-bar):not([hidden])){
  overflow-y:auto;overscroll-behavior-y:contain
 }
 @container chat (width < 16em) and (height < 11em){
  #detail #meet-notice{flex-wrap:wrap}
  #meet-warning{flex:1 0 100%}
 }
-@container chat (height < 9em){
- #detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-notice:not([hidden])) #chat{
-  min-height:max(44px,1lh)
- }
-}
+#detail :is(#meet-notice,#meet-bar):not([hidden])~#chat{min-height:max(60px,calc(1lh + 22px))}
 #detail.former :is(#send button,#emoji-tray,#mentions,.reply-action,.correction-action){display:none}
 #detail.former #draft{grid-column:1/-1}
 #meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}

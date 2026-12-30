@@ -246,6 +246,14 @@ function compactTools(modal){
 export function sizeChat({resize}){
   const modal=$("detail"),side=$("chat-side"),body=$("chat-body");
   compactTools(modal);
+  // A tall status can make the dialog itself scroll. Reveal a new keyboard
+  // target before the next key without moving readers inside a visible pane.
+  modal.addEventListener("focusin",({target})=>{
+    if(!target.matches(":focus-visible")||modal.scrollHeight<=modal.clientHeight||getComputedStyle(modal).overflowY!=="auto")return;
+    const frame=modal.getBoundingClientRect(),box=target.getBoundingClientRect();
+    if(box.top<frame.top+modal.clientTop||box.bottom>frame.top+modal.clientTop+modal.clientHeight)
+      target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+  });
   // Use the same Close thread button in both layouts, directly before
   // the thread reader in the tab order. Leave notices with the reader.
   const context=$("thread-context"),header=context.closest(".chat-head");

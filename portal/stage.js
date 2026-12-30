@@ -252,7 +252,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     container.hidden=!current||hidden;
     toggle.textContent=(hidden?"Show ":"Hide ")+name+"’s screen";
     toggle.setAttribute("aria-expanded",String(!container.hidden));
-    onChange(restore||restoreReader&&(!current||!toggle.getClientRects().length));
+    onChange(restore||restoreReader&&(!current||!toggle.getClientRects().length),!current);
     if(restoreReader&&current&&toggle.getClientRects().length)toggle.focus({preventScroll:true});
   }
   function render(restoreReader=false){

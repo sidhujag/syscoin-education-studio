@@ -423,11 +423,17 @@ export function callMedia(call,readScreen){
   controls.append(camera);
   const seen=new Map();
   const recorded=(id,kind,value)=>seen.get(id)===JSON.stringify([kind,value]);
-  function refresh(restore=false){
+  function refresh(restore=false,withdrawnScreen=false){
     const empty=!controls.querySelector("button:not([hidden])");
     if(empty){
       if(restore||controls.contains(document.activeElement)||document.activeElement===more)$("mute").focus({preventScroll:true});
       options(false);
+    }else if(restore&&withdrawnScreen){
+      // The retired screen has no replacement action. Keep a neutral
+      // launcher instead of choosing the surviving portrait/video option.
+      more.hidden=false;
+      options(false);
+      more.focus({preventScroll:true});
     }else if(restore)options(true);
     more.hidden=empty;
   }

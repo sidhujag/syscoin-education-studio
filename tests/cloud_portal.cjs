@@ -54859,3 +54859,34 @@ test("Calendar manual tag keyboard selection · "+width+"x"+height+" "+scale+"x 
  }
  assert.deepEqual(await p.evaluate(()=>manualCopies),[first]);assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mode of ["unchanged","managed","removed","newer focus"])
+test("Direct Profile portrait control retirement preserves neutral focus · "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});p.setDefaultTimeout(10000);
+ let changed=false;const original=handlers.snapshot(),managed=mode==="managed"||mode==="newer focus";
+ handlers.snapshot=()=>({...original,owner_portrait:"p01",members:original.members.map(m=>({...m,
+   portrait:changed?mode==="removed"?"":"p03":"p02",appearance_managed:changed&&managed}))});
+ await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+ const person=await p.locator("#person").innerText();await p.fill("#draft","Keep this unrelated draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const pane=p.locator("#person-more"),opener=pane.locator(".portrait-profile button"),close=p.locator("#side-close");
+ await opener.waitFor();await p.setViewportSize({width,height:340});
+ await close.focus();for(let i=0;i<20&&!await opener.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;return {active:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),tag:e.tagName,id:e.id};});
+ const before=await geo(opener);assert.ok(before.active&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const exact=await opener.elementHandle();
+ assert.equal(await p.locator(".portrait-picker").count(),0,"No modal was opened in this direct control fixture");
+ if(mode==="newer focus")await close.focus();
+ changed=true;await p.clock.fastForward(16500);
+ if(mode==="unchanged")await p.waitForFunction(()=>document.querySelector(".portrait-profile .avatar").dataset.portrait==="p03");
+ else await opener.waitFor({state:"hidden"});
+ const target=mode==="newer focus"?close:mode==="unchanged"?opener:pane,after=await geo(target);
+ console.log("DIRECT_PROFILE_PORTRAIT_RETIRE",JSON.stringify({width,mode,before,after,actualFocus:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,className:document.activeElement.className}))}));
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.querySelector(".portrait-profile button")));
+ assert.ok(after.active&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await p.locator("#person").innerText(),person);assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+ if(mode==="managed"||mode==="removed"){
+  await p.keyboard.press("Enter");assert.ok(await pane.evaluate(e=>e===document.activeElement));
+  assert.equal(await p.locator(".portrait-picker").count(),0);
+ }
+ assert.deepEqual(posts,[]);
+});

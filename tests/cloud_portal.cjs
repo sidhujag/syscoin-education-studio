@@ -55608,3 +55608,95 @@ for(const [width,scale,dir] of [[320,1,"ltr"],[1180,1,"ltr"],[320,3,"ltr"],[320,
  assert.deepEqual(lookups,[],"No release detail or other operation was activated");
  assert.ok(posts.every(({op,body})=>op==="apps"&&body.action==="catalog"));
 });
+
+for(const width of [320,1180])test("Community selected distinct cohort · keyboard, failed refresh and exact retry at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.community=true;
+ const ids=["ad04ae41865f4c9c83ad5c3b4bbc27f8","bf28612b3ffc42949ad35a4ab231df0c"];
+ let projects=ids.map((id,i)=>({id,label:"W".repeat(79)+(i?"Y":"X"),kind:"general",brief:"Ordinary feedback.",
+  start:now-1210000,initial_end:now-605200,end:now-400,members:[],evidence:[]}));
+ const fresh=()=>({owner:true,can_invite:true,now,projects});handlers.community=fresh;
+ await open("/#activity");await p.click("#community > summary");const panel=p.locator("#community-panel");
+ await panel.getByText("Start an opt-in project",{exact:true}).click();
+ const select=panel.locator('select[name="baseline"]'),context=panel.locator(".community-baseline-context"),
+  draft=panel.locator('[name="label"]'),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ await draft.fill("Fictional unsent draft");await select.focus();
+ const state=async(id)=>{
+  assert.equal(await select.inputValue(),id);
+  if(!id){assert.ok(await context.isHidden());assert.equal(await context.textContent(),"");assert.equal(await select.getAttribute("aria-describedby"),null);return;}
+  const option=await select.evaluate(e=>e.selectedOptions[0].label);
+  assert.ok(option.startsWith(projects.find(row=>row.id===id).label));
+  assert.equal(await context.textContent(),"Selected cohort · "+option);
+  assert.ok(await context.isVisible());assert.equal(await select.getAttribute("aria-describedby"),"community-baseline-context");
+  assert.equal(await draft.inputValue(),"Fictional unsent draft");
+ };
+ await state("");
+ await p.keyboard.press("ArrowDown");await state(ids[0]);
+ await p.keyboard.press("ArrowDown");await state(ids[1]);
+ assert.ok(await select.evaluate(el=>el===document.activeElement));
+ handlers.community=()=>({status:503,error:"Unavailable"});
+ await refresh.focus();await p.keyboard.press("Enter");
+ await panel.getByText(/Could not refresh projects/).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ await state(ids[1]);
+ handlers.community=fresh;projects=projects.slice().reverse();
+ const old=await select.elementHandle();await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForFunction(el=>!el.isConnected,old);
+ await state(ids[1]);assert.deepEqual(await select.locator("option").evaluateAll(es=>es.map(e=>e.value)),["",...ids.slice().reverse()]);
+ projects=projects.filter(row=>row.id!==ids[1]);const retired=await select.elementHandle();await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForFunction(el=>!el.isConnected,retired);await state("");
+ assert.equal(await draft.inputValue(),"Fictional unsent draft");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["unchanged","managed","removed"])for(const method of ["Escape","Cancel"])test("Agent1 Profile portrait picker return "+width+" "+mode+" "+method,async t=>{
+ const f=await portal(t,{width}),{p,open,handlers,posts}=f;let changed=false;const retired=mode!=="unchanged";
+ const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,owner_portrait:"p01",members:snapshot.members.map(m=>({...m,portrait:changed&&mode==="removed"?"":"p02",appearance_managed:changed&&mode==="managed"}))});
+ await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Keep this unrelated draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const pane=p.locator("#person-more"),opener=pane.locator(".portrait-profile button");
+ await opener.waitFor();await p.setViewportSize({width,height:340});await opener.press("Enter");
+ const dialog=p.locator(".portrait-picker");await dialog.waitFor();assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p02");
+ await p.keyboard.press("ArrowRight");assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p03");
+ if(retired){changed=true;await p.clock.fastForward(16500);await opener.waitFor({state:"hidden"});}
+ assert.ok(await dialog.isVisible());
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const state=await p.evaluate(async()=>{const e=document.activeElement,g=(await import("/ui.js")).elementPlacement(e);return {tag:e.tagName,id:e.id,cls:e.className,aria:e.getAttribute("aria-label"),full:g?.full,text:e.textContent.slice(0,80),pane:document.querySelector("#person-more").hidden};});
+ console.log("PROFILE_PORTRAIT_RETURN",JSON.stringify({width,mode,method,state}));
+ assert.ok(!state.pane);
+ assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");assert.deepEqual(posts,[]);
+ if(retired)assert.ok(await pane.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+ else assert.ok(await opener.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+});
+for(const width of [320,1180])for(const mode of ["unchanged","managed","removed","newer focus"])
+test("Direct Profile portrait control retirement preserves neutral focus · "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});p.setDefaultTimeout(10000);
+ let changed=false;const original=handlers.snapshot(),managed=mode==="managed"||mode==="newer focus";
+ handlers.snapshot=()=>({...original,owner_portrait:"p01",members:original.members.map(m=>({...m,
+   portrait:changed?mode==="removed"?"":"p03":"p02",appearance_managed:changed&&managed}))});
+ await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+ const person=await p.locator("#person").innerText();await p.fill("#draft","Keep this unrelated draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const pane=p.locator("#person-more"),opener=pane.locator(".portrait-profile button"),close=p.locator("#side-close");
+ await opener.waitFor();await p.setViewportSize({width,height:340});
+ await close.focus();for(let i=0;i<20&&!await opener.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;return {active:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),tag:e.tagName,id:e.id};});
+ const before=await geo(opener);assert.ok(before.active&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const exact=await opener.elementHandle();
+ assert.equal(await p.locator(".portrait-picker").count(),0,"No modal was opened in this direct control fixture");
+ if(mode==="newer focus")await close.focus();
+ changed=true;await p.clock.fastForward(16500);
+ if(mode==="unchanged")await p.waitForFunction(()=>document.querySelector(".portrait-profile .avatar").dataset.portrait==="p03");
+ else await opener.waitFor({state:"hidden"});
+ const target=mode==="newer focus"?close:mode==="unchanged"?opener:pane,after=await geo(target);
+ console.log("DIRECT_PROFILE_PORTRAIT_RETIRE",JSON.stringify({width,mode,before,after,actualFocus:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,className:document.activeElement.className}))}));
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.querySelector(".portrait-profile button")));
+ assert.ok(after.active&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await p.locator("#person").innerText(),person);assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+ if(mode==="managed"||mode==="removed"){
+  await p.keyboard.press("Enter");assert.ok(await pane.evaluate(e=>e===document.activeElement));
+  assert.equal(await p.locator(".portrait-picker").count(),0);
+ }
+ assert.deepEqual(posts,[]);
+});

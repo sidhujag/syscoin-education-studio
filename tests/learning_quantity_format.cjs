@@ -5,7 +5,7 @@ const source=fs.readFileSync(path.join(__dirname,"../portal/learning.js"),"utf8"
 const displaySource=source.slice(source.indexOf("function quantityFormatter("),source.indexOf("function micros("));
 const make=new Function("Intl",displaySource+"\nreturn quantityFormatter;");
 const drawSource=source.slice(source.indexOf("  const current=[],history=[],quantity=quantityFormatter();",source.indexOf("function studies(")),source.indexOf("  let index=0;",source.indexOf("function studies(")));
-assert.match(drawSource,/study\(item,people,ask,commit,now,quantity\)/);
+assert.match(drawSource,/study\(item,people,ask,commit,now,quantity(?:,coordinator)?\)/);
 assert.match(source,/quantity\(item\.baseline\)/);
 assert.match(source,/quantity\(item\.observed\)/);
 // Extract only the synchronous presentation loop, using a pure study stub.
@@ -38,19 +38,20 @@ for(const locale of locales)test("Quantity display parity and one formatter per 
   for(const data of [null,{},counts[2]])assert.equal(first(data),"No sample");
   assert.equal(constructions,0,"No real sample should allocate a formatter");
   const draw=makeDraw(quantityFormatter,(item,_people,_ask,_commit,_now,quantity)=>[quantity(item.baseline),quantity(item.observed)]);
-  assert.deepEqual(draw({studies:[]},null,null,null,null),{current:[],history:[]});
-  const empty=draw({studies:[{status:"running",baseline:null,observed:{denominator:0}}]},null,null,null,null);
+  const people=new Map();
+  assert.deepEqual(draw({studies:[]},people,null,null,null),{current:[],history:[]});
+  const empty=draw({studies:[{status:"running",baseline:null,observed:{denominator:0}}]},people,null,null,null);
   assert.deepEqual(empty.current,[["No sample","No sample"]]);
   assert.equal(constructions,0,"Empty and no-sample draws construct no formatter");
   const studies=Array.from({length:100},(_,i)=>({status:i%2?"complete":"running",baseline:counts[2*i],observed:counts[2*i+1]}));
-  const page=draw({studies},null,null,null,null);
+  const page=draw({studies},people,null,null,null);
   const labels=items=>items.map(item=>[oldLabel(item.baseline,locale),oldLabel(item.observed,locale)]);
   assert.deepEqual(page.current,labels(studies.filter(item=>item.status==="running")));
   assert.deepEqual(page.history,labels(studies.filter(item=>item.status==="complete")));
   assert.equal(constructions,1,"At most one number formatter serves 200 displayed quantities");
   activeLocale="de-DE";
   const nextPair={numerator:1,denominator:3};
-  const second=draw({studies:[{status:"running",baseline:nextPair,observed:nextPair}]},null,null,null,null);
+  const second=draw({studies:[{status:"running",baseline:nextPair,observed:nextPair}]},people,null,null,null);
   assert.deepEqual(second.current,[[oldLabel(nextPair,activeLocale),oldLabel(nextPair,activeLocale)]]);
   assert.equal(constructions,2,"A fresh draw obtains its own locale");
 });

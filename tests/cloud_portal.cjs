@@ -53588,3 +53588,22 @@ for(const width of [320,1180])test("Draft attachments · blank authored names pr
  await thumbs.nth(1).getByRole("button",{name:labels[2],exact:true}).press("Enter");await thumbs.nth(1).waitFor({state:"detached"});const survivor=await observe();assert.deepEqual(survivor.map(r=>[r.name,r.alt,r.title,r.src]),[[labels[0],"Attachment 1",labels[0],before[0].src]]);
  assert.deepEqual(await p.evaluate(()=>stagedOriginalFiles),files.map(f=>({name:f.name,type:f.mimeType,size:f.buffer.length})));assert.equal(await p.inputValue("#draft"),"Keep this exact draft");assert.deepEqual(posts,[]);
 });
+
+for(const width of [860,960])for(const dir of ["ltr","rtl"])test("Chats · single rail home keeps its readable wordmark "+width+" "+dir,async t=>{
+  const {p,start,posts}=await chatDesk(t,width);
+  await start();
+  await p.locator("#detail").evaluate((el,dir)=>el.dir=dir,dir);
+  assert.equal(await p.locator(".rail-head #rail-close").count(),0);
+  assert.equal(await p.locator("#rail-start #rail-close").count(),1);
+  const home=p.getByRole("button",{name:"Studio · Back to Team",exact:true});
+  await home.focus();
+  await chatTargets(p,["#rail-home","#rail-close"]);
+  const label=await home.locator("span").evaluate(el=>{
+    if(getComputedStyle(el).display==="none")return false;
+    const button=el.parentElement.getBoundingClientRect(),rail=el.closest("#chat-rail").getBoundingClientRect();
+    const range=new Range();range.selectNodeContents(el);const r=range.getBoundingClientRect();
+    return r.width>0&&r.height>0&&r.left>=Math.max(button.left,rail.left)-.5&&r.right<=Math.min(button.right,rail.right)+.5&&r.top>=button.top-.5&&r.bottom<=button.bottom+.5&&el.parentElement.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  });
+  assert.ok(label,"single Home must retain its visible, hit-testable Studio wordmark");
+  assert.deepEqual(posts,[]);
+});

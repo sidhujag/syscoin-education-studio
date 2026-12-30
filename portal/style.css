@@ -1843,6 +1843,18 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #rail-home{width:44px;min-height:44px;justify-content:center}
  #rail-home span{display:none}
 }
+/* Reserve room for the exit only when it shares the rail header. */
+@container chat-list (width < 11lh){
+ .rail-head:has(> #rail-close) #rail-title{flex:none}
+ .rail-head:has(> #rail-close) #rail-home{width:44px;justify-content:center}
+ .rail-head:has(> #rail-close) #rail-home span{display:none}
+ #detail .rail-head #rail-close{margin-inline-start:auto}
+}
+/* If the exit label cannot fit beside the named home icon, use its icon. */
+@container chat-list (width < 5.5lh){
+ #detail .rail-head #rail-close{width:44px;justify-content:center}
+ #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
 @media(max-width:859px){
  #detail[open].rail-only{height:min(94dvh,850px);width:min(96vw,680px)}
  #detail.rail-only>.chat-head,#detail.rail-only>#chat-body,#detail.rail-only>#rail-start{display:none}
@@ -1850,17 +1862,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     row. Keep the logo when both full header labels cannot fit. */
  #chat-rail{flex:1;border:0;scroll-padding-block:1px}
  @container chat-list (width < 11lh){
-  #rail-title{flex:none}
-  #rail-home{width:44px;justify-content:center}
-  #rail-home span{display:none}
-  #detail .rail-head #rail-close{margin-inline-start:auto}
   #rail-search{height:1lh;line-height:1.2}
  }
- /* If even the exit label would wrap, keep the named icon and
-    give the search field room for enlarged text. */
+ /* Give the compact search field room for enlarged text. */
  @container chat-list (width < 5.5lh){
-  #detail .rail-head #rail-close{width:44px;justify-content:center}
-  #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
   #rail-search::placeholder{font-size:min(36px,12cqi);text-size-adjust:100%}
  }
  #detail .rail-head{min-height:60px;margin-bottom:0}

@@ -79,6 +79,101 @@ test("Shared renderer accepts bounded steps and sends no data, markup or actions
     animated:true,caption:"<img src='/never'>",executable:0});
 });
 
+for(const script of ["Latin","CJK"])test("Visible text-only presentation reuses measured paragraphs until layout changes · "+script,async t=>{
+  const p=await mount(t,1040),start=Date.UTC(2026,0,1);
+  await p.clock.install({time:start});await p.clock.pauseAt(start+1000);
+  const text=script==="CJK"?"觀察現象並比較結果。記錄每一個細節，然後用清楚的語句解釋所得到的資料。".repeat(5):
+    "A clear account shows how each observation contributes to the question. Each step describes a practical test and a result. Revisit the evidence, explain the uncertainty, and name the next observation. Compare all outcomes in the final notes.";
+  const data={title:"Fictional educational workshop",steps:[
+    {title:script==="CJK"?"觀察與說明：把不同的材料和有用的結果連結起來":"A carefully structured introduction to evidence and explanation",
+      text:[...text].slice(0,240).join(""),visual:"flow",items:["Observe","Compare","Explain"]},
+    {title:"Review the observations",text:"Keep the observations and explanation together.",visual:"steps",items:[]}
+  ]};
+  await p.getByLabel("Draft").fill("Keep this lesson question");
+  await p.evaluate(async data=>{
+    await document.fonts.ready;
+    if(!parseDeck(data))throw Error("Invalid educational fixture");
+    document.querySelector("#stage").style.width="540px";
+    window.glyphMeasures=0;window.frameTimes=[];
+    const context=CanvasRenderingContext2D.prototype,measure=context.measureText,fill=context.fillRect;
+    context.measureText=function(...args){if(this.canvas.closest(".stage-player"))glyphMeasures++;return measure.apply(this,args);};
+    context.fillRect=function(...args){if(this.canvas.closest(".stage-player"))frameTimes.push(performance.now());return fill.apply(this,args);};
+    window.offeredAt=performance.now();player.offer(data);
+  },data);
+  const canvas=p.locator("#stage canvas");
+  const counts=()=>p.evaluate(()=>({paints:frameTimes.length,measures:glyphMeasures}));
+  const layout=()=>p.evaluate(()=>new Promise(resolve=>{
+    const observer=new ResizeObserver(()=>{observer.disconnect();resolve();});observer.observe(document.querySelector("#stage canvas"));
+  }));
+  const exact=()=>p.evaluate(data=>{
+    const actual=document.querySelector("#stage canvas"),reference=document.createElement("canvas");
+    reference.width=actual.width;reference.height=actual.height;
+    reference.style.cssText="display:none;direction:"+getComputedStyle(actual).direction;
+    reference.lang=actual.closest("[lang]")?.lang||"";document.body.append(reference);
+    const a=actual.getContext("2d"),b=reference.getContext("2d");
+    for(const key of ["direction","lang","fontKerning","fontStretch","fontVariantCaps","letterSpacing","wordSpacing","textRendering"])
+      if(a[key]!==undefined)b[key]=a[key];
+    const time=(frameTimes.at(-1)-offeredAt)/8000,i=Math.min(Math.floor(time),data.steps.length-1);
+    drawStep(b,data,i,Math.min(1,time-i));
+    const matched=actual.toDataURL()===reference.toDataURL();reference.remove();return matched;
+  },data);
+  async function stationary(){
+    const before=await counts();await p.clock.runFor(300);const after=await counts();
+    assert.equal(after.paints-before.paints,3);assert.equal(after.measures,before.measures,JSON.stringify({script,before,after}));
+    assert.ok(await exact());
+  }
+  async function invalidated(before){
+    await p.clock.runFor(100);const after=await counts();
+    assert.ok(after.paints>before.paints&&after.measures>before.measures,JSON.stringify({script,before,after}));
+    assert.ok(await exact());await stationary();
+  }
+  await layout();await p.clock.runFor(100);
+  assert.ok(await canvas.isVisible()&&await exact());await stationary();
+
+  // The native text shaping context changes while the same step is visible.
+  let before=await counts();
+  await canvas.evaluate(el=>{el.dir="rtl";el.lang="ja";const ctx=el.getContext("2d");ctx.letterSpacing="1px";});
+  await invalidated(before);
+
+  // Real size observations retire the old layout, even if the tile's
+  // internal drawing coordinates are unchanged.
+  before=await counts();await p.locator("#stage").evaluate(el=>el.style.width="600px");
+  await layout();await invalidated(before);
+
+  // Exercise deterministic invalidation from the browser's font and
+  // context-restoration notifications without depending on installed fonts.
+  before=await counts();await p.evaluate(()=>document.fonts.dispatchEvent(new Event("loadingdone")));
+  await invalidated(before);
+  before=await counts();await canvas.evaluate(el=>el.dispatchEvent(new Event("contextrestored")));
+  await invalidated(before);
+
+  // Adding/removing an unloaded document face need not send font loading
+  // events. The system-font cache must not survive a nonempty face set.
+  before=await counts();
+  await p.evaluate(()=>{window.fixtureFace=new FontFace("Fictional fixture","local('No fixture font')");document.fonts.add(fixtureFace);});
+  await p.clock.runFor(100);const one=await counts();
+  await p.clock.runFor(100);const two=await counts();
+  assert.ok(one.measures>before.measures&&two.measures>one.measures&&await exact());
+  await p.evaluate(()=>document.fonts.delete(fixtureFace));await invalidated(two);
+
+  // A hidden compact reader does no measurement/raster work. On return,
+  // the new visible layout is measured once and the timeline stays current.
+  await p.locator("#stage").evaluate(el=>el.style.width="539px");await layout();
+  before=await counts();await p.clock.runFor(300);assert.deepEqual(await counts(),before);
+  await p.locator("#stage").evaluate(el=>el.style.width="540px");await layout();
+  assert.ok(await canvas.isVisible()&&await exact());
+  assert.ok((await counts()).measures>before.measures);await stationary();
+
+  before=await counts();
+  const elapsed=await p.evaluate(()=>performance.now()-offeredAt);
+  await p.clock.fastForward(8100-elapsed);await p.locator(".stage-text strong").getByText(data.steps[1].title).waitFor({state:"attached"});
+  assert.ok((await counts()).measures>before.measures&&await exact());await stationary();
+  assert.equal(await p.getByLabel("Draft").inputValue(),"Keep this lesson question");
+  assert.equal(await p.evaluate(()=>document.activeElement.tagName),"TEXTAREA");
+  await p.evaluate(()=>player.offer(null));before=await counts();await p.clock.runFor(300);
+  assert.deepEqual(await counts(),before);
+});
+
 for(const width of [320,1040])test("Text-only presentation skips hidden canvas paint, then reveals the exact frame "+width,async t=>{
   const p=await mount(t,width),start=Date.UTC(2026,0,1);
   await p.clock.install({time:start});

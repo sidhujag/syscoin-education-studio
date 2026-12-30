@@ -1210,6 +1210,14 @@ export function createApps(host){
         // Pin and Follow can finish independently. Keep a live private
         // answer and an open confirmation in place only under the same grant.
         if(sameAccess&&main.childElementCount&&!(v.fromCard&&!app.enabled)){
+          // A transient lookup failure may still own the neutral overview
+          // notice. A successful current read makes that explanation stale,
+          // but does not reopen the app or restore any previous controls.
+          const recovered=v.kind==="app"&&main.querySelector('[data-app-lookup-failed="pending"]');
+          if(recovered){
+            recovered.dataset.appLookupFailed="recovered";
+            recovered.textContent="App lookup is available again. Browse apps to reopen it.";
+          }
           syncPreferences(app);
           if(v.kind==="app"||v.kind==="tool"||v.viewStamp)return;
         }
@@ -1235,6 +1243,8 @@ export function createApps(host){
         const request=app.native&&(submission||v.kind==="result");
         const notice=status(request&&!definite(e)?
           "Couldn’t check this request. Open My receipts in the app before trying it again.":message(e));
+        if(v.kind==="app"&&!v.fromCard&&!definite(e)&&
+           main.querySelector(".ap-list,[data-app-lookup-failed]"))notice.dataset.appLookupFailed="pending";
         if(submission?.refusal)notice.textContent=declined;
         if(submission?.pending)submission.resume=error=>{
           if(error&&live(token))notice.textContent=declined;

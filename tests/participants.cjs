@@ -4301,7 +4301,7 @@ for(const [width,height,scale,forced] of [[320,340,1,false],[568,320,1,false],[1
     if(process.env.STUDIO_PASS54_CAPTURE&&i===0)await row.screenshot({path:"/tmp/studio-perf-pass54-fixed-"+width+"-"+height+"-text"+scale+"-"+forced+".png"});
   }
   if(process.env.STUDIO_PASS54_CAPTURE)console.log("PASS54 channel labels "+JSON.stringify({width,height,scale,forced,evidence}));
-  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.every(Boolean))),JSON.stringify(evidence));
+  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.length>0&&f.hit.every(Boolean))),JSON.stringify(evidence));
   assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
 });
 

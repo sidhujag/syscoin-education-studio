@@ -105,9 +105,67 @@ test("Nested records and raw data stay inert, even in the sharing preview",async
 test("Large replies have a bounded preview and retain the complete data",async t=>{
   const data={points:Array.from({length:400},(_,i)=>[i,false])};
   const p=await mount(t,390,{summary:"Samples",data});
+  assert.deepEqual(await p.locator(".ap-result>.ap-values>dt").allTextContents(),["Points"]);
+  assert.deepEqual(await p.locator(".ap-result>.ap-values>dd").allTextContents(),["See JSON for details"]);
   assert.ok(await p.locator(".ap-result *").count()<50);
+  const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+  const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>3&&c.maxRGB>32;
+  for(const selector of [".ap-result>.ap-values>dt",".ap-result>.ap-values>dd"]){
+    const label=p.locator(selector);assert.equal(await label.count(),1);
+    assert.ok(await label.isVisible(),selector+" preview must be visible");
+    await label.scrollIntoViewIfNeeded();
+    const complete=()=>label.evaluate(el=>{
+      const clip={left:0,top:0,right:innerWidth,bottom:innerHeight};
+      for(let box=el;box;box=box.parentElement){
+        const b=box.getBoundingClientRect(),s=getComputedStyle(box);
+        if(box===el||s.overflowX!=="visible"){
+          clip.left=Math.max(clip.left,b.left+box.clientLeft);
+          clip.right=Math.min(clip.right,b.left+box.clientLeft+box.clientWidth);
+        }
+        if(box===el||s.overflowY!=="visible"){
+          clip.top=Math.max(clip.top,b.top+box.clientTop);
+          clip.bottom=Math.min(clip.bottom,b.top+box.clientTop+box.clientHeight);
+        }
+      }
+      const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=document.createRange();
+      let seen=0;
+      for(let n=walk.nextNode();n;n=walk.nextNode()){
+        for(const m of n.data.matchAll(/\S/gu)){
+          range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);
+          const b=range.getBoundingClientRect();
+          if(!b.width||!b.height||b.left<clip.left-.5||b.top<clip.top-.5||
+             b.right>clip.right+.5||b.bottom>clip.bottom+.5||
+             !el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))return false;
+          seen++;
+        }
+      }
+      return seen>0;
+    });
+    assert.ok(await complete(),selector+" preview text must fit the visible area");
+    const parent=p.locator(".ap-result>.ap-values"),original=await parent.evaluate(el=>el.style.cssText);
+    try{
+      for(const h of [0,8]){
+        await parent.evaluate((el,height)=>el.style.cssText="min-height:0;height:"+height+"px;overflow:hidden",h);
+        assert.equal(await complete(),false,"Collapsed or partly clipped preview must fail");
+      }
+    }finally{await parent.evaluate((el,style)=>el.style.cssText=style,original);}
+    assert.ok(await complete(),selector+" preview text must recover");
+    const shot=()=>label.screenshot({animations:"disabled",scale:"css"});
+    const ink=async()=>{
+      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("opacity","0","important");return old;});
+      try{return await rasterChange(p,before,await shot());}
+      finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
+    };
+    const before=await shot(),change=await ink();assert.ok(painted(change),JSON.stringify({selector,change}));
+    restoredRaster(await rasterChange(p,before,await shot()));
+    const prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("opacity","0","important");return old;});
+    try{const absent=await ink();assert.ok(!painted(absent),"Invisible preview must fail the paint oracle");restoredRaster(absent);}
+    finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
+    restoredRaster(await rasterChange(p,before,await shot()));
+  }
   await p.locator(".ap-json summary").click();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
 });
 test("A summary alone needs no record or extra controls",async t=>{
   const p=await mount(t,320,{summary:"Done"});
@@ -849,4 +907,173 @@ for(const width of [320,1180])for(const kind of ["blank","collision"])for(const 
  assert.ok(await labels.evaluateAll(els=>els.every(el=>{const r=document.createRange();r.selectNodeContents(el);return [...r.getClientRects()].some(b=>b.width>0&&b.height>0);})));
  await page.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await page.textContent(".ap-json pre")),data);
  assert.deepEqual(await page.evaluate(()=>actions),["shared","catalog"]);
+});
+
+for(const width of [320,1180])for(const [dir,rtl,value] of [["rtl",false,"Result 5!"],["ltr",true,"مرحبا 12.5!"],["ltr",true,"שלום 10.2!"]])for(const shape of ["facts","list","table"])
+ test("Factual scalar punctuation direction "+[width,dir,value,shape].join(" "),async t=>{
+  const data=shape==="facts"?{observation:value,nested:{count:5}}:shape==="list"?[value,"neutral"]:{columns:["Finding","Count"],rows:[[value,5]]},p=await mount(t,width,{summary:"Fictional measurements",data});
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const field=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td").first();await field.scrollIntoViewIfNeeded();
+  const geometry=await field.evaluate(el=>{const n=el.firstChild,rx=i=>{const r=new Range();r.setStart(n,i);r.setEnd(n,i+1);const a=r.getBoundingClientRect();return {x:a.x,width:a.width,top:a.top,height:a.height,hit:el.contains(document.elementFromPoint(a.x+a.width/2,a.y+a.height/2))}};return {value:el.textContent,first:rx(0),last:rx(n.length-1),bidi:getComputedStyle(el).unicodeBidi,align:getComputedStyle(el).textAlign,dir:getComputedStyle(el.closest("tr")||el).direction,textDir:getComputedStyle(el).direction}});
+  assert.equal(geometry.value,value);assert.equal(geometry.dir,dir);
+  if(shape==="table")assert.equal(geometry.textDir,rtl?"rtl":"ltr");
+  assert.equal(geometry.align,shape==="table"&&dir==="rtl"?"right":"left");
+  assert.ok(geometry.first.width>0&&geometry.last.width>0&&geometry.first.height>0&&geometry.last.height>0&&geometry.first.hit&&geometry.last.hit&&Math.abs(geometry.first.top-geometry.last.top)<1,JSON.stringify(geometry));
+  assert.ok(rtl?geometry.last.x<geometry.first.x:geometry.last.x>geometry.first.x,JSON.stringify(geometry));
+  if(shape==="facts"){const nested=p.locator(".ap-result>.ap-values>dd").nth(1);assert.notEqual(await nested.evaluate(el=>getComputedStyle(el).unicodeBidi),"plaintext");}
+  await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+ });
+
+for(const [dir,rtl,value] of [["rtl",false,"Result 5!"],["ltr",true,"مرحبا 12.5!"],["ltr",true,"שלום 10.2!"]])for(const shape of ["facts","list","table"])
+test("Scalar result physical alignment · "+[dir,value,shape].join(" "),async t=>{
+ const width=1180,data=shape==="facts"?{observation:value,nested:{count:5}}:shape==="list"?[value,"neutral"]:{columns:["Finding","Count"],rows:[[value,5],["Longer comparison measurement in a separate row",6]]};
+ const p=await mount(t,width,{summary:"Fictional measurements",data});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const field=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td").first();
+ await field.scrollIntoViewIfNeeded();
+ const observed=await field.evaluate(el=>{
+  const n=el.firstChild;
+  function read(){const b=el.getBoundingClientRect(),style=getComputedStyle(el),glyphs=[];
+   for(let i=0;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(r=>r.width>0&&r.height>0);if(rs.length!==1)throw Error("Missing glyph");glyphs.push(rs[0]);}
+   const first=glyphs[0],last=glyphs.at(-1),left=Math.min(...glyphs.map(r=>r.left))-b.left-parseFloat(style.paddingLeft)-parseFloat(style.borderLeftWidth),right=b.right-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth)-Math.max(...glyphs.map(r=>r.right));
+   return {left,right,align:style.textAlign,bidi:style.unicodeBidi,first:first.left,last:last.left,one:glyphs.every(g=>Math.abs(g.top-first.top)<1),hit:glyphs.every(g=>el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))};
+  }
+  const actual=read(),previous=el.getAttribute("dir");el.removeAttribute("dir");el.style.unicodeBidi="normal";const old=read();if(previous!==null)el.dir=previous;el.style.removeProperty("unicode-bidi");return {actual,old,restored:read()};
+ });
+ console.log("SCALAR_HOST_ALIGNMENT",JSON.stringify({shape,dir,value,observed}));
+ assert.ok(observed.actual.one&&observed.actual.hit&&observed.old.one&&observed.old.hit,JSON.stringify(observed));
+ assert.ok(rtl?observed.actual.last<observed.actual.first:observed.actual.last>observed.actual.first,JSON.stringify(observed));
+ assert.ok(["left","right","first","last"].every(k=>Math.abs(observed.restored[k]-observed.actual[k])<=.05)&&["align","bidi","one","hit"].every(k=>observed.restored[k]===observed.actual[k]),JSON.stringify(observed));
+ const edge=shape==="table"&&dir==="rtl"?"right":"left";
+ assert.ok(Math.abs(observed.old[edge])<=1&&Math.abs(observed.actual[edge]-observed.old[edge])<=1,JSON.stringify({edge,observed}));
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});
+
+for(const shape of ["facts","list","table"])test("Scalar result exact signed and opaque display · "+shape,async t=>{
+ const values=[-42.5,"-42.50","SYS-42.50/v2","/synthetic/path/a-7","123-45"];
+ const data=shape==="facts"?Object.fromEntries(values.map((v,i)=>["value"+i,v])):shape==="list"?values:{columns:["Value","Count"],rows:values.map(v=>[v,1])};
+ const p=await mount(t,1180,{summary:"Fictional signed values",data});
+ await p.evaluate(()=>document.documentElement.dir="rtl");
+ const fields=p.locator(shape==="facts"?".ap-result>.ap-values>dd":shape==="list"?".ap-result>.ap-items>li":".ap-result tbody td:first-child");
+ assert.equal(await fields.count(),values.length);
+ for(let i=0;i<values.length;i++){
+  const field=fields.nth(i);await field.scrollIntoViewIfNeeded();
+  const observed=await field.evaluate(el=>{
+   const n=el.firstChild;
+   function order(){const glyphs=[];for(let i=0;i<n.length;i++){const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(r=>r.width>0&&r.height>0);if(rs.length!==1)throw Error("Missing glyph");glyphs.push({i,x:rs[0].x,y:rs[0].y});}
+    if(!glyphs.every(g=>Math.abs(g.y-glyphs[0].y)<1))throw Error("Unexpected wrap");
+    return glyphs.sort((a,b)=>a.x-b.x).map(g=>n.data[g.i]).join("");
+   }
+   const actual=order(),previous=el.getAttribute("dir");el.removeAttribute("dir");el.style.unicodeBidi="normal";const old=order();el.dir="ltr";const reference=order();
+   if(previous===null)el.removeAttribute("dir");else el.dir=previous;
+   el.style.removeProperty("unicode-bidi");
+   return {text:n.data,actual,old,reference,restored:order()};
+  });
+  console.log("SCALAR_SIGNED_OPAQUE",JSON.stringify({shape,value:values[i],observed}));
+  assert.equal(observed.text,String(values[i]));assert.equal(observed.actual,observed.reference);assert.equal(observed.restored,observed.actual);
+ }
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});
+
+for(const [dir,rtl,value] of [["rtl",false,"The recorded measurement contains an explicitly authored longer explanation 123.5!"],["ltr",true,"دليل تعليمي يشرح الملاحظات ومقارنة النتائج ومناقشة القراءات المسجلة 12.5!"],["ltr",true,"מדריך לימודי מסביר תצפיות והשוואת תוצאות וקריאה מדויקת 10.2!"]])
+test("Scalar table wrapped physical line alignment · "+dir+" "+value,async t=>{
+ const data={columns:["Finding","Count"],rows:[[value,5]]},p=await mount(t,320,{summary:"Fictional observations",data});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const field=p.locator(".ap-result tbody td").first();await field.scrollIntoViewIfNeeded();
+ const observed=await field.evaluate((el,rtl)=>{
+  const n=el.firstChild;
+  function geometry(){
+   const r=el.getBoundingClientRect(),s=getComputedStyle(el),left=r.left+parseFloat(s.paddingLeft)+parseFloat(s.borderLeftWidth),right=r.right-parseFloat(s.paddingRight)-parseFloat(s.borderRightWidth),chars=[],bands=[];
+   for(let i=0;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const rs=[...q.getClientRects()].filter(b=>b.width>0&&b.height>0);if(rs.length!==1)throw Error("Missing visible glyph");const b=rs[0];chars.push(b);let band=bands.find(l=>Math.min(l.bottom,b.bottom)-Math.max(l.top,b.top)>.5*Math.min(l.bottom-l.top,b.height));if(band){band.left=Math.min(band.left,b.left);band.right=Math.max(band.right,b.right);band.top=Math.min(band.top,b.top);band.bottom=Math.max(band.bottom,b.bottom);}else bands.push({left:b.left,right:b.right,top:b.top,bottom:b.bottom});}
+   const last=chars.at(-1),peers=chars.slice(0,-1).filter(c=>Math.min(c.bottom,last.bottom)-Math.max(c.top,last.top)>.5*Math.min(c.height,last.height));
+   return {count:chars.length,lines:bands.length,gaps:bands.map(b=>({left:b.left-left,right:right-b.right})),peers:peers.length,
+    edge:peers.length>0&&(rtl?last.right<=Math.min(...peers.map(c=>c.left))+1:last.left>=Math.max(...peers.map(c=>c.right))-1)};
+  }
+  const actual=geometry();
+  const previous=el.getAttribute("dir");el.removeAttribute("dir");el.style.unicodeBidi="normal";const shell=geometry();
+  el.dir=rtl?"rtl":"ltr";el.style.textAlign=document.documentElement.dir==="rtl"?"right":"left";const reference=geometry();
+  if(previous===null)el.removeAttribute("dir");else el.dir=previous;
+  el.style.removeProperty("text-align");el.style.removeProperty("unicode-bidi");
+  return {actual,shell,reference,restored:geometry()};
+ },rtl);
+ console.log("SCALAR_WRAPPED_HOST_ALIGNMENT",JSON.stringify({dir,value,observed}));
+ const edge=dir==="rtl"?"right":"left";
+ assert.ok(observed.actual.lines>1&&observed.actual.peers>0&&observed.actual.edge&&observed.reference.edge,JSON.stringify(observed));
+ assert.equal(observed.actual.count,[...value].filter(c=>/\S/u.test(c)).length);
+ assert.equal(observed.reference.count,observed.actual.count);assert.equal(observed.shell.count,observed.actual.count);
+ assert.ok([observed.actual,observed.shell,observed.reference,observed.restored].every(g=>g.gaps.every(b=>Math.abs(b[edge])<=1.5)),JSON.stringify({edge,observed}));
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});
+
+for(const dir of ["ltr","rtl"])for(const reverse of [false,true])
+test("Scalar table mixed wrapped paragraphs · "+dir+" "+reverse,async t=>{
+ const paragraphs=["The measured output includes several ordinary words followed by the result 12.5!","دليل تعليمي يشرح الملاحظات ومقارنة النتائج ومناقشة القراءات المسجلة 12.5!"];
+ if(reverse)paragraphs.reverse();
+ const value=paragraphs.join("\n"),data={columns:["Observation","Count"],rows:[[value,5]]};
+ const p=await mount(t,320,{summary:"Observations",data});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const cell=p.locator(".ap-result tbody td").first();
+ const observed=await cell.evaluate(el=>{
+  const bounds=el.getBoundingClientRect(),style=getComputedStyle(el);
+  const left=bounds.left+parseFloat(style.paddingLeft)+parseFloat(style.borderLeftWidth);
+  const right=bounds.right-parseFloat(style.paddingRight)-parseFloat(style.borderRightWidth);
+  const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=new Range(),paragraphs=[[]];
+  for(let n=walk.nextNode();n;n=walk.nextNode()){
+   for(let i=0;i<n.length;i++){
+    if(n.data[i]==="\n")paragraphs.push([]);
+    if(/\s/u.test(n.data[i]))continue;
+    range.setStart(n,i);range.setEnd(n,i+1);
+    const r=range.getBoundingClientRect();
+    if(!r.width||!r.height)throw Error("Missing visible character");
+    const lines=paragraphs.at(-1);
+    if(!lines.length||r.top>=lines.at(-1).bottom)lines.push({bottom:r.bottom,x:[]});
+    lines.at(-1).x.push([r.left-left,right-r.right]);
+   }
+  }
+  range.selectNodeContents(el);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+  const copy=selection.toString();selection.removeAllRanges();
+  return {value:el.textContent,copy,paragraphs};
+ });
+ assert.equal(observed.value,value);assert.equal(observed.copy,value);assert.equal(observed.paragraphs.length,2);
+ for(const [i,lines] of observed.paragraphs.entries()){
+  assert.ok(lines.length>1,"Both paragraphs wrap");
+  for(const {x} of lines)assert.ok(Math.abs(Math.min(...x.map(g=>g[dir==="rtl"?1:0])))<=1.5,JSON.stringify({dir,i,x}));
+  const last=lines.at(-1).x;
+  assert.ok(last.length>1);
+  assert.equal(last.at(-1)[0]<last[0][0],i===Number(!reverse),"Terminal punctuation follows the paragraph direction");
+ }
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});
+
+test("Scalar table keeps separators and bounds paragraph markup",async t=>{
+ const text="Start \r\n\nשלום  \u2029End\n",long="Line\n".repeat(400);
+ const data={columns:["Observation","Count"],rows:[[text,5],[long,1]]};
+ const p=await mount(t,390,{summary:"Observations",data}),cells=p.locator(".ap-result tbody tr td:first-child");
+ assert.deepEqual(await cells.allTextContents(),[text,"See JSON for details"]);
+ assert.ok(await p.locator(".ap-result *").count()<50);
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+});
+
+for(const width of [320,1180])
+test("Scalar table authored line spacing · "+width,async t=>{
+ const text="First\n\nNext\r\nLast\u2029Final";
+ const data={columns:["Observation","Count"],rows:[[text,5]]};
+ const p=await mount(t,width,{summary:"Observations",data});
+ const observed=await p.locator(".ap-result tbody td").first().evaluate(el=>{
+  const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=new Range(),tops=[];
+  for(let n=walk.nextNode();n;n=walk.nextNode()){
+   for(const word of n.data.matchAll(/\S+/gu)){
+    range.setStart(n,word.index);range.setEnd(n,word.index+word[0].length);
+    const b=range.getBoundingClientRect();
+    if(!b.width||!b.height||!el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))throw Error("Word is not reachable");
+    tops.push(b.top);
+   }
+  }
+  range.selectNodeContents(el);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+  const copy=selection.toString();selection.removeAllRanges();
+  return {text:el.textContent,copy,line:parseFloat(getComputedStyle(el).lineHeight),tops};
+ });
+ assert.equal(observed.text,text);assert.equal(observed.copy,text);assert.equal(observed.tops.length,4);
+ for(const [i,lines] of [2,1,1].entries()){
+  assert.ok(Math.abs(observed.tops[i+1]-observed.tops[i]-lines*observed.line)<=1,JSON.stringify(observed));
+ }
 });

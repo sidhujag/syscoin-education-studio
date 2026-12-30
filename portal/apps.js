@@ -731,54 +731,72 @@ export function createApps(host){
     if(footerFrame!==undefined||!main.querySelector(".ap-settings,:scope>.ap-reading"))return;
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
-  const formSizes=new ResizeObserver(scheduleFormLayout);
+  const formSizes=new ResizeObserver(()=>{scheduleFormLayout();followDirectoryReader();});
   let directoryLayout,directoryReader;
   const directoryView=v=>v&&!v.author&&["directory","shared","updates"].includes(v.kind);
-  const directorySizeKey=()=>frame.clientWidth+"/"+frame.clientHeight;
+  const directorySearch=()=>main.querySelector(".ap-search input");
+  const directoryTabHeight=()=>tabs.parentElement===body?tabs.offsetHeight:0;
+  const directorySizeKey=()=>[frame.clientWidth,frame.clientHeight,top.offsetHeight,tabs.offsetHeight,
+    bar.offsetHeight,directorySearch()?.offsetHeight,tabs.parentElement===body].join("/");
   function sampleDirectoryReader(){
-    // A resize can clip a previously visible control before the observer
-    // reparents tabs. Ignore those intermediate geometry samples.
     if(!directoryView(current())||directoryLayout!==directorySizeKey()||movingFocus)return;
     const active=document.activeElement;
-    directoryReader=tabs.contains(active)||body.contains(active)?{element:active,full:elementPlacement(active)?.full}:null;
+    directoryReader={element:tabs.contains(active)||body.contains(active)?active:null,
+      full:!!elementPlacement(active)?.full,scroll:body.scrollTop,tabHeight:directoryTabHeight()};
   }
-  frame.addEventListener("focusin",sampleDirectoryReader);
+  frame.addEventListener("focusin",e=>{
+    if(directoryView(current())&&e.target.matches(".ap-search input:focus-visible")&&e.target!==restoredOffscreen&&e.target!==movingFocus&&!elementPlacement(e.target)?.full)
+      revealInPane(e.target,body);
+    sampleDirectoryReader();
+  });
+  frame.addEventListener("input",e=>{
+    if(directoryView(current())&&e.target.matches(".ap-search input")&&e.target===document.activeElement&&!elementPlacement(e.target)?.full)
+      revealInPane(e.target,body);
+  });
   frame.addEventListener("scroll",sampleDirectoryReader,{capture:true,passive:true});
   function revealDirectoryTab(target){
-    const nav=target.parentElement;
+    const nav=target?.parentElement;
     if(!nav?.matches(".ap-segments")||nav.scrollWidth<=nav.clientWidth)return;
     const r=target.getBoundingClientRect(),box=nav.getBoundingClientRect();
     const left=box.left+nav.clientLeft,right=left+nav.clientWidth;
-    // Native focus can leave a tab clipped; move just this horizontal strip.
     const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
     if(delta)nav.scrollLeft+=delta;
   }
-  function placeDirectoryTabs(v=current()){
-    const inside=frame.clientHeight>0&&frame.clientHeight<=260&&directoryView(v);
-    if(tabs.parentElement===(inside?body:frame)){
-      const active=document.activeElement;
-      if(directoryView(v)&&directoryLayout!==directorySizeKey()&&directoryReader?.element===active&&directoryReader.full&&!elementPlacement(active)?.full){
-        active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
-        if(active.matches(".ap-segment"))revealDirectoryTab(active);
-      }
-      directoryLayout=directorySizeKey();sampleDirectoryReader();return;
-    }
-    const active=document.activeElement;
+  function placeDirectoryTabs(v){
+    if(tabs.parentElement!==frame)frame.insertBefore(tabs,body);
+    directoryReader=null;directoryLayout=null;
+    if(directoryView(v))formSizes.observe(frame);
+  }
+  function followDirectoryReader(){
+    if(!directoryView(current())||!frame.clientHeight||!tabs.childElementCount)return;
+    const key=directorySizeKey(),input=directorySearch();
+    if(directoryLayout===key)return;
+    // Choose from the actual available editing aperture, not a fixed screen
+    // height. Keep the existing body as the only vertical reader regardless.
+    const required=input?.offsetHeight||Math.ceil(parseFloat(getComputedStyle(frame).lineHeight)*1.4);
+    const inside=frame.clientHeight-top.offsetHeight-tabs.offsetHeight-bar.offsetHeight<required+2;
+    const active=document.activeElement,prior=directoryReader;
     const focused=tabs.contains(active)||body.contains(active)?active:null;
-    const visible=focused&&(directoryReader?.element===focused?directoryReader.full:elementPlacement(focused)?.full);
+    const visible=focused&&(prior?.element===focused?prior.full:elementPlacement(focused)?.full);
     const before=movingFocus;
     movingFocus=focused;
     try{
-      if(inside)body.prepend(tabs);else frame.insertBefore(tabs,body);
+      if(tabs.parentElement!==(inside?body:frame)){
+        const navigation=tabs.querySelector(".ap-segments"),horizontal=navigation?.scrollLeft||0;
+        const position=prior?.scroll||0,oldHeight=prior?.tabHeight||0;
+        if(inside)body.prepend(tabs);else frame.insertBefore(tabs,body);
+        if(navigation)navigation.scrollLeft=horizontal;
+        // A fresh directory starts at its tabs. Only a previously scrolled
+        // reader keeps a content-relative offset across a layout change.
+        body.scrollTop=position>0?Math.max(0,position+directoryTabHeight()-oldHeight):0;
+      }
       if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});
       if(visible&&document.activeElement===focused&&!elementPlacement(focused)?.full){
-        focused.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        if(body.contains(focused))revealInPane(focused,body);
         if(focused.matches(".ap-segment"))revealDirectoryTab(focused);
       }
     }finally{movingFocus=before;directoryLayout=directorySizeKey();sampleDirectoryReader();}
   }
-  const directorySize=new ResizeObserver(()=>{if(current()&&frame.clientHeight)placeDirectoryTabs();});
-  directorySize.observe(frame);
   const formOpen=new MutationObserver(placeFormActions);
   // Reparenting a button during a key press would discard its focus.
   bar.addEventListener("focusout",scheduleFormLayout);
@@ -933,7 +951,7 @@ export function createApps(host){
     // still owns focus. Keep the saved reader instead of saving the spinner.
     if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
-    if(directoryView(v))v.tabScroll=tabs.querySelector(".ap-segments")?.scrollLeft||0;
+    if(directoryView(v)){v.tabScroll=tabs.querySelector(".ap-segments")?.scrollLeft||0;v.directoryTabHeight=directoryTabHeight();}
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
@@ -1471,8 +1489,8 @@ export function createApps(host){
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
-        body.scrollTop=v.scroll||0;
         const navigation=directoryView(v)&&tabs.querySelector(".ap-segments");
+        body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll!==undefined?directoryTabHeight()-(v.directoryTabHeight||0):0));
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
@@ -1785,21 +1803,23 @@ export function createApps(host){
     for(const [key,title] of pages)nav.append(segment(title,key,v.kind,()=>{
       if(v.kind===key)return;
       const views=v.views||{};
-      views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop,tabScroll:nav.scrollLeft};
-      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,tabScroll:nav.scrollLeft,...views[key]},true);
+      views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop,tabScroll:nav.scrollLeft,directoryTabHeight:directoryTabHeight()};
+      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,tabScroll:nav.scrollLeft,...views[key],tabSwitch:true},true);
     }));
     tabs.append(nav);
     // Restore the strip before starting the read; later reader motion owns
     // its position even if a result is still loading.
     nav.scrollLeft=v.tabScroll||0;
-    if(v.kind==="directory")return browse(v,token);
+    if(v.tabSwitch){delete v.tabSwitch;revealDirectoryTab(nav.querySelector('[aria-pressed="true"]'));}
+    const follow=ready=>{for(const el of [frame,top,tabs,bar,directorySearch()].filter(Boolean))formSizes.observe(el);followDirectoryReader();return ready;};
+    if(v.kind==="directory")return follow(browse(v,token));
     const updates=v.kind==="updates";
     let readUpdates;
     if(updates){
       readUpdates=nativeUpdates(token);
       main.append(div("between",hint("Shared changes from apps you follow."),button("Refresh",()=>paint(),"ap-link")));
     }else main.append(hint(line("Shared in this chat",origin.label)));
-    return list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
+    return follow(list(v,token,{name:updates?"Filter shared updates":"Search shared items",local:updates,
       read:updates?readUpdates.read:cursor=>host.api({action:"shared",destination:origin.destination,query:v.query||"",cursor}),
       item:c=>{
         const kind=c.mode==="interactive"?"Interactive":c.mode==="form"?"Form":c.mode==="live"?"Live":"Snapshot";
@@ -1807,7 +1827,7 @@ export function createApps(host){
         if(appSource(c))entry.querySelector(".ap-copy").prepend(node("span","ap-kind",appSource(c)));
         return entry;
       },
-      empty:updates?"No shared updates yet.":"No app results have been shared here."}).then(()=>readUpdates?.ready);
+      empty:updates?"No shared updates yet.":"No app results have been shared here."})).then(()=>readUpdates?.ready);
   }
 
   // Keep only typed identities on the stack. A search hit, a Back action

@@ -27282,6 +27282,44 @@ for(const width of [320,1180])for(const mode of ["same clipped","same offscreen"
   const after=await summary.evaluate(el=>{const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};});
   assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mode of ["wheel","wheel across reports","wheel then refocus"])
+test("Work passive · fully visible initiative summary respects "+mode+" at "+width,async t=>{
+  const {p,items,clock,first,project,support,posts,reads}=await passiveCurrentBriefing(t,width,{wheel:true});
+  await p.setViewportSize({width,height:460});
+  items.unshift(...Array.from({length:4},(_,i)=>({...first,id:30+i,title:"Earlier reading "+"long title ".repeat(7)+i})));
+  items.push(...Array.from({length:5},(_,i)=>({...first,id:40+i,title:"Later reading "+"long title ".repeat(7)+i})));
+  await passiveBriefingTick(p);
+  const summary=project.locator(":scope > details > summary"),heading=p.locator("#initiatives-title");
+  await summary.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const before=await initiativeActionGeometry(summary),beforeHeading=await initiativeActionGeometry(heading),count=reads.filter(op=>op==="briefing").length;
+  assert.ok(before.focus&&before.full&&before.hit&&beforeHeading.bottom<0,JSON.stringify({before,beforeHeading}));
+  await p.evaluate(()=>{window.workSummaryWheel=false;document.addEventListener("wheel",e=>window.workSummaryWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+  const bounds=await summary.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await boardWheel(p,70);
+  const chosen=await initiativeActionGeometry(summary),chosenHeading=await initiativeActionGeometry(heading);
+  assert.ok(await p.evaluate(()=>workSummaryWheel));
+  assert.ok(chosen.focus&&chosen.full&&chosen.hit&&chosen.y>before.y+40&&chosenHeading.bottom<0,JSON.stringify({before,chosen,chosenHeading}));
+  await p.evaluate(()=>{window.workSummaryReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.id==="initiatives-title")workSummaryReveals.push(this.id);return original.apply(this,args);
+  };});
+  if(mode==="wheel across reports"){
+    const index=items.findIndex(i=>i.category==="Case"&&i.id===18);items[index]={...items[index],title:"Other support current reading"};
+    await passiveBriefingTick(p);await support.getByText("Other support current reading",{exact:true}).waitFor();
+    const same=await initiativeActionGeometry(summary);assert.ok(same.focus&&same.full&&same.y===chosen.y,JSON.stringify({chosen,same}));
+    clock.now=now+2;await passiveBriefingTick(p);assert.deepEqual(await initiativeActionGeometry(summary),same);
+  }
+  if(mode==="wheel then refocus"){
+    await p.locator("#work-back").evaluate(el=>el.focus({preventScroll:true}));await summary.evaluate(el=>el.focus({preventScroll:true}));
+    assert.deepEqual(await initiativeActionGeometry(summary),chosen);
+  }
+  items.splice(items.findIndex(i=>i.category==="Project"&&i.id===17),1);await passiveBriefingTick(p);await project.waitFor({state:"detached"});
+  const after=await initiativeActionGeometry(heading),reveals=await p.evaluate(()=>workSummaryReveals),max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+  console.log("WORK_SUMMARY_WHEEL",JSON.stringify({width,mode,before,chosen,chosenHeading,after,reveals,max}));
+  assert.ok(after.focus,JSON.stringify(after));assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="wheel across reports"?3:1));
+  if(mode==="wheel then refocus")assert.ok(after.full&&after.hit&&reveals.includes("initiatives-title"),JSON.stringify({chosen,after,reveals}));
+  else{assert.deepEqual(reveals,[]);assert.ok(after.bottom<0&&Math.abs(after.y-Math.min(chosen.y,max))<=1,JSON.stringify({chosen,after,max}));}
+});
+
 for(const width of [320,1180])test("Work passive · newer deliberate scroll during Work Retry is not revealed at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.briefing,worklog=handlers.worklog;
   handlers.worklog=(...args)=>{const page=worklog(...args);return page.items?{...page,items:Array.from({length:16},(_,i)=>({...page.items[0],key:"peer:"+(i+1),title:"Ordinary reading task "+(i+1)}))}:page;};

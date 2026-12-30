@@ -54833,3 +54833,64 @@ for(const [width,dir,len] of [[320,"ltr",39],[561,"rtl",38],[568,"ltr",39],[1180
  assert.equal(await draft.inputValue(),dir==="rtl"?"BMz":"BzM");assert.deepEqual(posts,[]);
  assert.ok(settled.full&&settled.focus==="draft"&&nav.full,JSON.stringify({settled,nav}));
 });
+
+for(const [width,scale,dir] of [[320,1,"ltr"],[1180,1,"ltr"],[320,3,"ltr"],[320,3,"rtl"],[1180,3,"rtl"]])test("Team tools & skills · same-kind matching releases preserve exact visible identity "+[width,scale,dir].join(" "),async t=>{
+ const {p,ready,tools,reviews,row,pending,checked,details,data,handlers,lookups,posts}=await teamToolsDesk(t,width);
+ const duplicate={...pending,key:"peer:29:2"},ordinary={...pending,key:"peer:30:2",title:"Independent package review"};
+ Object.assign(checked,{...pending,key:"peer:28:2",kind:"skill"});
+ const items=[pending,duplicate,checked,ordinary];
+ const cursor="a".repeat(64)+":"+checked.updated+":"+checked.key;
+ data.tool_reviews={count:items.length,items:items.slice(0,3),before:cursor};
+ const original=handlers["team-board"];
+ handlers["team-board"]=(a,b,c,q)=>{
+   const snapshot=original(a,b,c,q);
+   if(!q.has("tool_reviews"))return snapshot;
+   assert.equal(q.get("tool_reviews"),cursor);
+   return {...snapshot,expanded:{tool_reviews:{count:items.length,items:[ordinary],before:"",offset:3}}};
+ };
+ await ready();await reviews.press("Enter");await details(checked).waitFor();
+ await tools.locator('[data-board-action="tool_reviews-next"]').press("Enter");await details(ordinary).waitFor();
+ const observe=async()=>Promise.all(items.map(async item=>{
+   const card=row(item),control=details(item);
+   return {key:item.key,title:await card.locator("h3").textContent(),author:await card.locator(".tool-author").textContent(),
+     stage:await card.locator(".tool-facts").textContent(),label:await control.getAttribute("aria-label"),
+     identity:await card.locator(".tool-release-id").allTextContents()};
+ }));
+ const before=await observe();console.log("TEAM_RELEASE_IDENTITY",JSON.stringify({width,before}));
+ assert.equal(before[0].title,before[1].title);
+ assert.equal(before[0].author,before[1].author);assert.equal(before[0].stage,before[1].stage);
+ assert.equal(new Set(before.map(r=>r.label)).size,items.length);
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale!==1)await tools.evaluate((d,scale)=>{const els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ for(const i of [0,1]){
+   const item=items[i],mark=row(item).locator(".tool-release-id"),expected="Release "+item.key;
+   assert.deepEqual(before[i].identity,[expected]);assert.ok(before[i].label.endsWith(" · "+expected));
+   await mark.scrollIntoViewIfNeeded();
+   const readable=await mark.evaluate(async(el)=>{
+     const {elementPlacement}=await import("/ui.js"),clip=elementPlacement(el)?.clip,n=el.firstChild;
+     if(!clip||!n)return false;
+     let count=0;
+     for(let i=0;i<n.length;i++)if(n.data[i].trim()){
+       const range=new Range();range.setStart(n,i);range.setEnd(n,i+1);const r=range.getBoundingClientRect();
+       const x=r.x+r.width/2,y=r.y+r.height/2;
+       if(!(r.width>0&&r.height>0&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&
+            r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5&&el.contains(document.elementFromPoint(x,y))))return false;
+       count++;
+     }
+     return count>0;
+   });
+   assert.ok(readable,"Exact release identity is visible and hit-test reachable: "+expected);
+ }
+ assert.deepEqual(before[2].identity,[]);assert.match(before[2].label,/^View details · Skill · /);
+ assert.deepEqual(before[3].identity,[]);assert.match(before[3].label,/^View details · Tool · Independent package review/);
+ for(const r of before)assert.equal(await tools.getByRole("button",{name:r.label,exact:true}).count(),1);
+ await details(pending).focus();await p.keyboard.press("Tab");
+ assert.ok(await details(duplicate).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ data.tool_reviews.items=[duplicate,pending,checked];
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(key=>document.querySelector("#board-tools .board-tool")?.dataset.toolKey===key,duplicate.key);
+ assert.ok(await details(duplicate).evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ assert.deepEqual(await observe(),before,"Passive reorder keeps exact release names and markers");
+ assert.deepEqual(lookups,[],"No release detail or other operation was activated");
+ assert.ok(posts.every(({op,body})=>op==="apps"&&body.action==="catalog"));
+});

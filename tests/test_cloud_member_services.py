@@ -6,8 +6,8 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from studio import cloud_learning, cloud_services as services, org_requests, org_store as store
-from studio.org_private_records import Records
+from studio import cloud_learning, cloud_services as services, org_grants, org_store as store
+from studio.org_private_records import Records, Unavailable
 from tests import test_org_requests as fixture
 from tests.native_pg_fixture import native_workspace, reopen_workspace
 
@@ -21,252 +21,209 @@ LABEL = "Private desk"
 
 class MemberServices(TestCase):
     def setUp(self):
-        self.transport = services._exchange
-        self.f = fixture.Requests()
-        self.addCleanup(self.f.doCleanups)
-        self.f.setUp()  # Blocks sockets and installs a synthetic project credential as a decoy.
-        self.cipher = AESGCM(AESGCM.generate_key(bit_length=256))
-        self.config = fixture.profile("service_read")
-        self.config["member"] = dict(actor=ACTOR, slot=SLOT, account=ACCOUNT, revision=1)
+        self.path=self.enterContext(native_workspace("demo",now=fixture.NOW))
+        self.now=fixture.NOW
+        self.enterContext(patch.dict(os.environ,{"STUDIO_CONNECTION_SAMPLE_KEY":"synthetic-offline-example"},clear=True))
+        for name in ("socket.socket.connect","socket.getaddrinfo","subprocess.Popen"):
+            offline=self.enterContext(patch(name,side_effect=AssertionError("Offline only")))
+            self.addCleanup(offline.assert_not_called)
+        self.transport=self.enterContext(patch.object(services,"_exchange",side_effect=AssertionError("No shared dispatch")))
+        self.addCleanup(self.transport.assert_not_called)
+        self.cipher=AESGCM(AESGCM.generate_key(bit_length=256))
+        self.config=fixture.profile("service_read")
+        self.config["member"]=dict(actor=ACTOR,slot=SLOT,account=ACCOUNT,revision=1)
         self.deploy()
-        self.f.target, = services.catalogue()
         self.bind()
 
     def deploy(self):
-        os.environ["CLOUD_SERVICE_CONNECTIONS"] = json.dumps([self.config])
+        os.environ["CLOUD_SERVICE_CONNECTIONS"]=json.dumps([self.config])
+        self.target,=services.catalogue()
 
-    def bind(self, namespace="workspace"):
-        self.records = self.f.service.private_records = Records(
-            self.cipher, namespace=namespace, adapters=services.member_adapters())
+    def bind(self,namespace="workspace"):
+        self.records=Records(self.cipher,namespace=namespace,adapters=services.member_adapters())
 
-    def permit(self, **kwargs):
-        with patch.object(fixture, "profile", return_value=self.config):
-            self.f.permit(**kwargs)
+    def put(self,revision=0,*,actor=ACTOR,value=VALUE,binding=None):
+        with store.database(self.path,write=True) as db:
+            self.records.put_credential(db,actor,SLOT,revision,LABEL,
+                binding or services.member_binding(self.target),value)
 
-    def put(self, revision=0, *, actor=ACTOR, value=VALUE, binding=None):
-        with store.database(self.f.path, write=True) as db:
-            self.records.put_credential(db, actor, SLOT, revision, LABEL,
-                binding or services.member_binding(self.f.target), value)
+    def available(self,actor,target=None):
+        with store.database(self.path) as db:
+            return (target or self.target) in services.catalogue(db,actor)
 
-    def queued(self):
-        # Fixture-only old ledger row. The current runtime has no authorized
-        # route for a member's provider credential to dispatch centrally.
-        self.assertIn("queued", self.f.seed())
+    def permit(self,target=None):
+        target=target or self.target
+        with store.database(self.path,write=True) as db:
+            targets=services.targets(db,self.now)
+            data=dict(action="grant",operation="service_read",target=target,actor=ACTOR,team=False,day_limit=3,
+                expires_at=self.now+3600,max_micros=80,limit_micros=120,evidence="Current receipt",
+                remedy="Inspect before another attempt",confirm=True)
+            return org_grants.manage(db,self.now,data,targets)
 
-    def held(self):
-        self.f.update("UPDATE org_control SET enabled=0")
-        self.assertTrue(self.f.tick())
-        self.assertFalse(self.f.tick())
-        self.assertEqual(self.f.calls, 0)
-        self.assertEqual(self.f.rows("SELECT state,plan,receipt FROM org_service_requests"), [("held","","")])
-        self.assertEqual(self.f.rows("SELECT outcome,spent_micros FROM org_grant_claims"), [("failed",0)])
+    def grant(self,target=None,actor=ACTOR):
+        with store.database(self.path) as db:
+            return org_grants.find(db,self.now,actor,"service_read",target or self.target)
 
-    def test_one_fixed_member_even_under_team_grant_and_after_restart(self):
-        f = self.f
-        self.put(actor="rpc", value=b"synthetic-other-example")
-        self.assertNotIn("services", f.inventory("rpc"))
-        self.assertNotIn("services", f.inventory())
+    def plan(self):
+        return services.prepare(self.target,"check",{"id":"private-input"})
+
+    def rejected(self,plan=None,*,records=True,actor=ACTOR):
+        # The fixed private-record adapter still rejects mismatched custody.
+        # This unit intentionally authorizes no dispatch or provider request.
+        with store.database(self.path) as db:
+            with self.assertRaises((ValueError,Unavailable,store.Conflict)):
+                services.dispatcher(db,actor,plan or self.plan(),self.records if records else None)
+            self.assertFalse(db.execute("SELECT 1 FROM org_service_requests").fetchone())
+            self.assertFalse(db.execute("SELECT 1 FROM org_grant_claims").fetchone())
+
+    def test_one_fixed_member_even_under_owner_grant_and_after_restart(self):
+        self.put(actor="rpc",value=b"synthetic-other-example")
+        self.assertFalse(self.available("rpc"))
+        self.assertFalse(self.available(ACTOR))
         self.put()
-        self.permit(actor="engineering", team=True)
-        self.assertNotIn("services", f.inventory("rpc"))
-        self.assertIn("held", f.seed(actor="rpc"))
-        question = f.ask()
-        packet = f.inventory()
-        self.assertIn("queued", f.seed(question=question["id"]))
-        plan, = f.rows("SELECT plan FROM org_service_requests")
-        f.path=f.swarm.db_path=reopen_workspace(self,f.path)
+        self.permit()
+        self.assertTrue(self.available(ACTOR))
+        self.assertFalse(self.available("rpc"))
+        self.assertFalse(self.available(""))
+        self.assertIsNone(self.grant(actor="rpc"))
+        self.path=reopen_workspace(self,self.path)
         self.bind()
-        with patch.object(services, "_exchange", side_effect=AssertionError("Retired request sent")) as send:
-            self.held()
-            send.assert_not_called()
-        row, = f.status()
-        self.assertEqual((row["response"],row["spent_micros"]), (None,0))
-        self.assertFalse(f.status("rpc"))
-        with store.database(f.path) as db:
-            board = cloud_learning._scope(db, f.now)
-        visible = (packet, plan, services.catalogue(), board, row,
-                   f.rows("SELECT * FROM org_service_requests"), f.rows("SELECT * FROM org_grant_claims"),
-                   f.rows("SELECT title,body FROM org_events"), f.rows("SELECT title,body FROM org_work"))
-        for private in (VALUE.decode(), ACCOUNT, SLOT, LABEL, "synthetic-offline-example"):
-            self.assertNotIn(private, str(visible))
+        with store.database(self.path) as db:
+            plan=self.plan()
+            sender,_=services.dispatcher(db,ACTOR,plan,self.records)
+            board=cloud_learning._scope(db,self.now)
+            visible=(services.catalogue(),board,plan,list(db.execute("SELECT title,body FROM org_events")))
+            for private in (VALUE.decode(),ACCOUNT,SLOT,LABEL,"synthetic-offline-example"):
+                self.assertNotIn(private,str(visible))
+        # Preparing a bound adapter is not a grant to execute it.
+        self.assertFalse(sender(plan,authorized=lambda:False)["dispatched"])
+        self.rejected(actor="rpc")
 
     def test_plain_execute_and_unbound_use_cannot_select_a_member_key(self):
         self.put()
         self.permit()
-        plan = services.prepare(self.f.target, "check", {"id":"private-input"})
-        self.assertFalse(services.execute(plan, authorized=lambda:True)["dispatched"])
-        with store.database(self.f.path) as db:
-            self.assertFalse(self.records.use_credential(db, ACTOR, SLOT, 1, services.member_binding(self.f.target)))
-        self.assertEqual(self.f.calls, 0)
+        plan=self.plan()
+        self.assertFalse(services.execute(plan,authorized=lambda:True)["dispatched"])
+        with store.database(self.path) as db:
+            self.assertFalse(self.records.use_credential(db,ACTOR,SLOT,1,services.member_binding(self.target)))
 
     def test_owner_scope_requires_present_record_and_included_operator(self):
-        f = self.f
-        with store.database(f.path) as db:
-            self.assertEqual(services.targets(db, f.now), [])
+        with store.database(self.path) as db:
+            self.assertEqual(services.targets(db,self.now),[])
         self.put()
-        with store.database(f.path, write=True) as db:
-            board = cloud_learning._scope(db, f.now)
-            target, = board["targets"]
-            self.assertEqual(target["operator"], ACTOR)
-            data = dict(action="grant", operation="service_read", target=target["target"], actor="rpc",
-                        team=False, day_limit=1, expires_at=f.now+3600, max_micros=80, limit_micros=80,
-                        evidence="Check response", remedy="Hold and check", confirm=True, scope=board["scope"])
+        with store.database(self.path,write=True) as db:
+            board=cloud_learning._scope(db,self.now)
+            target,=board["targets"]
+            self.assertEqual(target["operator"],ACTOR)
+            data=dict(action="grant",operation="service_read",target=target["target"],actor="rpc",
+                team=False,day_limit=1,expires_at=self.now+3600,max_micros=80,limit_micros=80,
+                evidence="Check response",remedy="Hold and check",confirm=True,scope=board["scope"])
             with self.assertRaises(ValueError):
-                cloud_learning._grant(db, f.now, dict(data))
-            cloud_learning._grant(db, f.now, dict(data, actor=ACTOR))
-        self.assertIn("services", f.inventory())
-        self.assertNotIn("services", f.inventory("rpc"))
-        self.assertFalse(f.tick())
+                cloud_learning._grant(db,self.now,dict(data))
+            cloud_learning._grant(db,self.now,dict(data,actor=ACTOR))
+        self.assertIsNotNone(self.grant())
+        self.assertIsNone(self.grant(actor="rpc"))
+        self.assertFalse(self.available(""))
 
     def test_existing_project_grant_cannot_activate_a_dedicated_account(self):
         self.put()
-        member = self.f.target
-        self.f.permit()  # Original deployment and grant.
-        self.assertNotEqual(self.f.target, member)
-        self.assertIn("services", self.f.inventory())
+        member=self.target
+        dedicated=self.config.pop("member")
         self.deploy()
-        self.assertNotIn("services", self.f.inventory())
-        self.assertFalse(self.f.tick())
+        self.permit()
+        project=self.target
+        self.assertNotEqual(project,member)
+        self.config["member"]=dedicated
+        self.deploy()
+        self.assertEqual(self.target,member)
+        self.assertIsNone(self.grant())
+        self.assertFalse(self.available(""))
 
     def test_missing_adapter_cannot_fall_back(self):
         self.put()
-        self.permit()
-        self.queued()
-        del self.f.service.private_records
-        self.held()
+        self.rejected(records=False)
+        self.records=Records(self.cipher,namespace="workspace",adapters={})
+        self.rejected()
 
     def test_wrong_workspace_cannot_fall_back(self):
         self.put()
-        self.permit()
-        self.queued()
         self.bind("other-workspace")
-        self.held()
+        self.rejected()
 
     def test_another_account_cannot_fall_back(self):
-        service, _ = services.member_binding(self.f.target)
+        service,_=services.member_binding(self.target)
         self.put(binding=(service,"a7"*16))
-        self.permit()
-        self.queued()
-        self.held()
+        self.rejected()
 
     def test_invalid_credential_cannot_fall_back(self):
         self.put(value=b"bad\r\nheader-auth-value")
-        self.permit()
-        self.queued()
-        self.held()
+        self.rejected()
 
-    def test_removed_binding_cannot_reinterpret_pending_request_as_project(self):
+    def test_removed_binding_cannot_reinterpret_original_plan_as_project(self):
         self.put()
-        self.permit()
-        self.queued()
+        plan=self.plan()
         self.config.pop("member")
         self.deploy()
-        self.assertNotIn(self.f.target, services.catalogue())
-        self.held()
+        self.assertNotIn(plan["target"],services.catalogue())
+        self.rejected(plan)
 
     def test_contract_change_requires_matching_credential_even_with_new_grant(self):
         self.put()
         self.permit()
-        old = self.f.target
-        self.config["root"] += "/v2"
+        old=self.target
+        self.config["root"]+="/v2"
         self.deploy()
-        self.assertNotIn("services", self.f.inventory())
+        self.assertNotEqual(self.target,old)
+        self.assertIsNone(self.grant())
         self.permit()
         self.bind()
-        self.assertNotEqual(self.f.target, old)
-        self.queued()
-        self.held()
+        self.rejected()
 
     def test_invalid_member_profile_never_becomes_project(self):
-        m = self.config["member"]
-        for invalid in (None, {}, dict(m,revision=True), dict(m,revision=0), dict(m,slot="../x"),
-                        dict(m,account="login"), dict(m,header="other")):
-            self.config["member"] = invalid
-            self.deploy()
+        m=self.config["member"]
+        for invalid in (None,{},dict(m,revision=True),dict(m,revision=0),dict(m,slot="../x"),
+                        dict(m,account="login"),dict(m,header="other")):
+            self.config["member"]=invalid
+            os.environ["CLOUD_SERVICE_CONNECTIONS"]=json.dumps([self.config])
             self.assertFalse(services.catalogue())
             self.assertFalse(services.member_adapters())
 
-    def test_retired_member_cannot_dispatch_or_assign_to_replacement(self):
+    def test_retired_member_cannot_assign_credential_to_replacement(self):
         self.put()
-        self.permit(actor="engineering", team=True)
-        self.queued()
-        with store.database(self.f.path, write=True) as db:
-            successor = store.retire(db, self.f.now, store.member(db, ACTOR),"Seat changed",True,owner=True)
+        self.permit()
+        with store.database(self.path,write=True) as db:
+            successor=store.retire(db,self.now,store.member(db,ACTOR),"Seat changed",True,owner=True)
         self.put(actor=successor)
-        self.assertNotIn("services", self.f.inventory(successor))
-        self.held()
+        self.assertFalse(self.available(successor))
+        self.assertFalse(self.available(ACTOR))
+        with store.database(self.path) as db:
+            with self.assertRaises(ValueError):
+                services.prepare(self.target,"check",{"id":"private-input"},db=db,actor=ACTOR)
 
     def test_rotate_between_offer_and_dispatch_requires_new_approval(self):
         self.put()
         self.permit()
-        old = self.f.target
-        self.assertIn("services", self.f.inventory())
-        self.queued()
-        self.put(1, value=b"synthetic-rotated-example")
-        self.assertNotIn("services", self.f.inventory())
-        self.assertIn("held", self.f.seed())
-        self.held()
-        self.config["member"]["revision"] = 2
+        old=self.target
+        plan=self.plan()
+        self.assertTrue(self.available(ACTOR))
+        self.put(1,value=b"synthetic-rotated-example")
+        self.assertFalse(self.available(ACTOR))
+        self.rejected(plan)
+        self.config["member"]["revision"]=2
         self.deploy()
+        self.assertNotEqual(old,self.target)
         self.bind()
-        self.assertNotIn("services", self.f.inventory())
-        self.assertFalse(self.f.tick())
-        self.assertFalse(self.f.calls)
+        self.assertIsNone(self.grant())
+        self.assertFalse(self.available(""))
 
-    def test_forgotten_credential_before_prior_reservation_settlement(self):
+    def test_forgotten_credential_cannot_bind_original_plan(self):
         self.put()
         self.permit()
-        self.queued()
-        with store.database(self.f.path,write=True) as db:
-            self.records.forget(db, ACTOR, SLOT, 1)
-        with patch.object(services,"HTTPSConnection") as tls:
-            self.held()
-            tls.assert_not_called()
-
-    def test_late_receipt_after_registration_change_still_settles_original_cost(self):
-        self.put()
-        self.permit()
-        self.queued()
-        # Historic dispatch lost its receipt; settle the original exact claim,
-        # not a new provider request. No new account receives its response.
-        self.f.update("UPDATE org_service_requests SET state='dispatch',deadline=%s",
-                      self.f.now-1)
-        self.f.update("UPDATE org_control SET enabled=0")
-        self.assertTrue(self.f.tick())
-        self.config["member"]["account"]="d7"*16
-        self.deploy()
-        with store.database(self.f.path,write=True) as db:
-            row=db.execute("SELECT * FROM org_service_requests").fetchone()
-            org_requests.report(db,row,self.f.now,"unknown",spent=32,receipt="a"*64)
-            org_requests.report(db,row,self.f.now,"unknown",spent=32,receipt="a"*64)
-        self.assertFalse(self.f.tick())
-        self.assertEqual(self.f.rows("SELECT outcome,spent_micros,length(receipt) FROM org_grant_claims"),
-                         [("unknown",32,64)])
-        self.assertEqual(len(self.f.rows("SELECT id FROM org_events WHERE kind='service'")),1)
-        self.assertFalse(self.f.calls)
-
-    def test_forgotten_after_success_retires_access_not_original_settlement(self):
-        self.put()
-        self.permit()
-        self.queued()
-        # Explicit earlier successful receipt from the retired installation.
-        with store.database(self.f.path,write=True) as db:
-            row=db.execute("SELECT * FROM org_service_requests").fetchone()
-            org_requests.report(db,row,self.f.now,"succeeded",spent=25,receipt="a"*64,response='{"state":"ok"}')
-        row,=self.f.status()
-        self.assertEqual((row["state"],row["spent_micros"],row["response"]),("succeeded",25,{"state":"ok"}))
-        self.assertIn("services",self.f.inventory())
-        with store.database(self.f.path,write=True) as db:
-            from studio import org_service_receipts
+        plan=self.plan()
+        with store.database(self.path,write=True) as db:
             self.records.forget(db,ACTOR,SLOT,1)
-            # The retained owner review queue is receipt metadata only, not
-            # a route back to the completed member response.
-            self.assertFalse(org_service_receipts.reviews(db))
-        self.assertNotIn("services",self.f.inventory())
-        self.assertIn("held",self.f.seed())
-        self.assertEqual(self.f.status(),[row])
-        self.assertFalse(self.f.tick())
-        self.assertFalse(self.f.calls)
+        self.assertFalse(self.available(ACTOR))
+        self.rejected(plan)
 
 
 class NativeRecordCustody(TestCase):

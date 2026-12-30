@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock,patch
 
 from studio import cloud_daemon as daemon,cloud_email_invites,cloud_servers
-from studio import cloud_service_authority as authority,org_store as store
+from studio import org_store as store
 
 
 class CalendarWorker(TestCase):
@@ -108,13 +108,3 @@ class CalendarWorker(TestCase):
         self.assertNotIn("private details",str(logs.output))
         self.assertEqual(self.calendar.call_count,2)
         self.assertEqual(self.service.heartbeat.call_count,2)
-
-    def test_legacy_reconciliation_gate_is_not_a_sending_authority(self):
-        with store.database(self.path,write=True) as db:
-            self.assertTrue(authority.maintenance_allowed(db,self.swarm))
-            db.execute("UPDATE org_control SET enabled=1,epoch=3")
-            self.assertFalse(authority.maintenance_allowed(db,self.swarm))
-            self.assertFalse(authority.maintenance_allowed(db,self.swarm,epoch=3))
-            self.assertTrue(authority.maintenance_allowed(db,self.swarm,epoch=2))
-            self.swarm.org_shutdown.set()
-            self.assertFalse(authority.maintenance_allowed(db,self.swarm,epoch=2))

@@ -15,7 +15,7 @@ class RecentOwnTextIndex(TestCase):
         self.agent = Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker", "Local reader")
         self.agent.memory(enabled=True)
 
-    def seed(self, db, n, *, retired):
+    def seed(self, db, n, *, retired, analyze):
         agent_inference.install(db)
         def record(key, at, *, retired=False, actor=None, scope="private",
                    kind="ordinary", delegate=0, state="completed", text=None):
@@ -35,7 +35,11 @@ class RecentOwnTextIndex(TestCase):
                      record("empty",100004,text="")))
         db.executemany("""INSERT INTO agent_model_runs(actor,request_id,objective,kind,scope,delegate,
             started,state,text,proposed,usage_ref,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",rows)
-        db.execute("ANALYZE")
+        if analyze:
+            db.execute("ANALYZE")
+            self.assertIsNotNone(db.execute("SELECT stat FROM sqlite_stat1 WHERE idx='agent_model_own_text'").fetchone())
+        elif db.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone():
+            self.assertIsNone(db.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl='agent_model_runs'").fetchone())
 
     def recent(self, db):
         ticks=[]
@@ -49,8 +53,14 @@ class RecentOwnTextIndex(TestCase):
         return recent,len(ticks)
 
     def test_retired_newest_prefix_stays_out_of_bounded_recent_recall(self):
+        self.check_retired_prefix(analyze=True)
+
+    def test_fresh_retired_newest_prefix_stays_out_of_bounded_recent_recall(self):
+        self.check_retired_prefix(analyze=False)
+
+    def check_retired_prefix(self, *, analyze):
         with self.agent.store(write=True) as db:
-            self.seed(db,6000,retired=True)
+            self.seed(db,6000,retired=True,analyze=analyze)
         with self.agent.store() as db:
             rows,ticks=self.recent(db)
             self.assertEqual([r[0] for r in rows],["model:active-"+str(i) for i in range(39,15,-1)])
@@ -69,8 +79,14 @@ class RecentOwnTextIndex(TestCase):
             self.assertEqual(tuple(db.execute("SELECT text,proposed,usage_ref FROM agent_model_runs WHERE request_id='archive-5999'").fetchone()),before)
 
     def test_dense_current_order_and_real_local_retirement(self):
+        self.check_dense_retirement(analyze=True)
+
+    def test_fresh_dense_current_order_and_real_local_retirement(self):
+        self.check_dense_retirement(analyze=False)
+
+    def check_dense_retirement(self, *, analyze):
         with self.agent.store(write=True) as db:
-            self.seed(db,1000,retired=False)
+            self.seed(db,1000,retired=False,analyze=analyze)
             point=agent_recall.exact_record(db,"model:archive-999",self.agent,current_work=True)
             self.assertIsNotNone(point)
             self.assertIn("Synthetic words archive-999",point["text"])

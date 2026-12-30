@@ -985,7 +985,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
   }
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
-  let target=null,signature="",active=null,speaking=null,draftVisit;
+  let target=null,signature="",active=null,speaking=null,draftVisit,threadDay;
   const unsent=new Map();
   let unsentMediaSerial=0;
   const clearFirst=prompt();
@@ -1543,7 +1543,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       article.append(node("small","meet-delivery",delivery));
     return article;
   }
-  function threadLink(article,id,info,shortTime){
+  function threadTime(stamp,date,day,shortTime){
+    const when=date.toDateString()===day?shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
+    statusText(stamp,(stamp.dataset.threadEdited?"· Updated ":"· Last reply ")+when);
+  }
+  function threadLink(article,id,info,day,shortTime){
     const link=article.querySelector(".thread-open, .thread-summary")||node("button");
     link.type="button";link.setAttribute("aria-controls","side-discussion");link.dataset.root=id;
     link.onclick=()=>openDiscussion(id);
@@ -1565,10 +1569,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         const face=node("span","thread-face",avatarInitials(author(who),{compact:true}));
         face.dataset.author=who;face.title=author(who);faces.append(face);
       }
-      const when=date.toDateString()===new Date().toDateString()?
-        shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
-      const stamp=node("time","",(info.edited?"· Updated ":"· Last reply ")+when);
+      const stamp=node("time");
+      if(info.edited)stamp.dataset.threadEdited="1";
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
+      threadTime(stamp,date,day,shortTime);
       link.className="thread-summary";
       link.replaceChildren(faces,node("strong","",info.count+(info.count===1?" reply":" replies")),stamp);
     }
@@ -1602,7 +1606,18 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const shell=apps();
     shell?.updateQuestion(list);
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell,list.group?.revision]);
-    if(key===signature)return repaintFaces();
+    const today=new Date().toDateString();
+    if(key===signature){
+      // An unchanged receipt still crosses the reader’s local midnight.
+      // Update its time text, not the thread opener or the transcript.
+      if(today!==threadDay){
+        const shortTime=shortTimeFormatter();
+        for(const stamp of box.querySelectorAll(".thread-summary > time"))
+          threadTime(stamp,new Date(stamp.dateTime),today,shortTime);
+        threadDay=today;
+      }
+      return repaintFaces();
+    }
     const restore=rememberPosition(box);
     const answers=shell?.rememberResponses(box);
     const action=document.activeElement;
@@ -1638,7 +1653,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           head.append(setMemberName(node("strong"),name));
           excerpt.append(head,node("p","thread-excerpt",discussion.body));
         }
-        threadLink(excerpt,discussion.root,discussion,shortTime);
+        threadLink(excerpt,discussion.root,discussion,today,shortTime);
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
@@ -1647,7 +1662,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
       if(group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
-        threadLink(article,original,discussion,shortTime);
+        threadLink(article,original,discussion,today,shortTime);
       return article;
     });
     // A marker is ordered after the last post visible when membership changed.
@@ -1708,7 +1723,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(reveal&&next!==box)next.scrollIntoView({block:"nearest",behavior:"instant"});
       next.focus({preventScroll:true});
     }
-    signature=key;
+    signature=key;threadDay=today;
     // A hold also withdraws the quote from a draft waiting for its
     // receipt or parked for later restoration.
     const held=item=>item&&list.items.some(i=>i.id===item.id&&i.held);

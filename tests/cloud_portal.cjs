@@ -25166,6 +25166,31 @@ test("Work intent · closing a disclosure before the roster cancels its read",as
   assert.deepEqual(reads.filter(n=>["worklog","learning","peers"].includes(n)),["peers"]);
 });
 
+for(const width of [320,1180])for(const reopen of [true,false])test("Work intent · cold peer "+(reopen?"reopen":"close")+" before roster at "+width,async t=>{
+  const page=await portal(t,{width}),{p,open,posts,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  const head=p.locator("#peers > summary"),panel=p.locator("#peers");
+  await head.press("Enter");await p.waitForSelector("#peers[open][aria-busy=true]");
+  const sections=()=>reads.filter(op=>["worklog","learning","peers"].includes(op));
+  assert.deepEqual(sections(),[]);
+  await head.evaluate(e=>{
+    const d=e.parentElement;window.coldPeerClicks=[];
+    e.addEventListener("click",event=>coldPeerClicks.push([event.isTrusted,d.open]));
+  });
+  if(reopen)await head.dblclick();else await head.press("Enter");
+  assert.deepEqual(await p.evaluate(()=>coldPeerClicks),reopen?[[true,true],[true,false]]:[[true,true]]);
+  await p.waitForSelector(reopen?"#peers[open][aria-busy=true]":"#peers:not([open]):not([aria-busy])");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.deepEqual(sections(),[]);
+  gate.team();gate.finish();
+  await p.waitForSelector("#activity:not([aria-busy])");
+  if(reopen)await panel.filter({hasText:"Peer work will appear"}).waitFor();
+  assert.deepEqual(sections(),reopen?["peers"]:[]);
+  assert.equal(await panel.evaluate(e=>e.open),reopen);
+  assert.ok(await head.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
 test("Work intent · leaving cancels an open request even on a late roster response",async t=>{
   const page=await portal(t),{p,open,reads}=page,gate=coldWork(page);
   await open("/#activity");
@@ -55444,6 +55469,57 @@ for(const [width,dir,len] of [[320,"ltr",39],[561,"rtl",38],[568,"ltr",39],[1180
  assert.ok(typed.full&&typed.focus==="draft"&&typed.raw===id);
  assert.equal(await draft.inputValue(),dir==="rtl"?"BMz":"BzM");assert.deepEqual(posts,[]);
  assert.ok(settled.full&&settled.focus==="draft"&&nav.full,JSON.stringify({settled,nav}));
+});
+
+for(const width of [320,1180])for(const [scope,gesture] of [["receipts","double click"],["receipts","keyboard"],["peer work","double click"],["peer work","keyboard"]])test("Shared work · current page after native reopen "+scope+" "+gesture+" "+width,async t=>{
+ const f=await sharedUsePage(t,{width}),{p,page,previous,cards,posts,queries,handlers}=f;
+ await p.setViewportSize({width,height:340});
+ const nested=scope==="receipts",pending=Promise.withResolvers(),started=Promise.withResolvers();
+ const peer=peerPage(),oldPeer={...peer,before:0,records:[{...peer.records[0],id:3,title:"Separate older peer record"}]},reads=[];
+ const freshPeer={...peer,records:[{...peer.records[0],title:"Fresh current peer record"},...peer.records.slice(1)]};
+ t.after(()=>pending.resolve(nested?previous:oldPeer));
+ if(nested)f.receipts=before=>{if(before){started.resolve(before);return pending.promise;}return {...page,events:page.events.map(r=>({...r,summary:"Current fresh receipt"}))};};
+ else handlers.peers=(_m,before)=>{reads.push(before);if(before){started.resolve(before);return pending.promise;}return freshPeer;};
+ const older=p.locator(nested?"#uses-older":"#peer-older"),refresh=p.locator(nested?"#uses-refresh":"#peer-refresh"),target=p.locator(nested?"#uses-records":"#peer-records");
+ await older.press("Enter");assert.equal(await started.promise,nested?"13":"4");
+ const summary=p.locator(nested?"#peer-uses > summary":"#peers > summary");
+ await summary.focus();await summary.evaluate(e=>{
+   const d=e.parentElement;window.nativeReopenTrace=[];
+   e.addEventListener("click",event=>nativeReopenTrace.push(["click",event.isTrusted,d.open]));
+   d.addEventListener("toggle",event=>nativeReopenTrace.push(["toggle",event.oldState,event.newState,d.open]));
+ });
+ if(gesture==="double click")await summary.dblclick();
+ else{await p.keyboard.press("Enter");await p.waitForFunction(id=>!document.getElementById(id).open,nested?"peer-uses":"peers");await p.keyboard.press("Enter");}
+ assert.deepEqual(await p.evaluate(()=>nativeReopenTrace.filter(row=>row[0]==="click")),[["click",true,true],["click",true,false]]);
+ assert.ok(await summary.evaluate(e=>e.parentElement.open&&e===document.activeElement));
+ const response=p.waitForResponse(r=>r.url().includes("op=peers")&&r.url().endsWith(nested?"resource=uses&before=13":"before=4"));
+ pending.resolve(nested?previous:oldPeer);await (await response).finished();
+ await refresh.waitFor({state:"visible"});await p.waitForFunction(id=>!document.getElementById(id).disabled,nested?"uses-refresh":"peer-refresh");
+ const state=await target.evaluate(e=>({rows:[...e.querySelectorAll("summary")].map(n=>n.textContent),text:e.textContent}));
+ const trace=await p.evaluate(()=>nativeReopenTrace);
+ console.log("SHARED_NATIVE_REOPEN",JSON.stringify({width,scope,gesture,queries,reads,state,trace}));
+ assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+ assert.deepEqual(posts,[]);
+ if(nested){assert.deepEqual(queries,[null,"13",null]);assert.match(state.text,/Current fresh receipt/);assert.doesNotMatch(state.text,/Paid request #2/);}
+ else{assert.deepEqual(reads,["4",null]);assert.match(state.text,/Fresh current peer record/);assert.doesNotMatch(state.text,/Separate older peer record/);}
+});
+
+for(const width of [320,1180])test("Shared work · duplicate open notification keeps current read and focus "+width,async t=>{
+ const {p,reads,queries,posts}=await sharedUsePage(t,{width});
+ const action=p.locator("#uses-refresh");
+ await focusReceipt(action);assert.ok((await receiptFocus(action)).focus);
+ const before=reads.filter(r=>r==="peers").length;
+ await p.evaluate(()=>{
+   for(const id of ["peers","peer-uses"]){
+     const d=document.getElementById(id);
+     // Reassigning the existing boolean attribute does not reopen a reader.
+     d.setAttribute("open","");d.dispatchEvent(new Event("toggle"));
+   }
+ });
+ await p.clock.runFor(300);
+ assert.equal(reads.filter(r=>r==="peers").length,before);
+ assert.deepEqual(queries,[null]);assert.deepEqual(posts,[]);
+ assert.ok((await receiptFocus(action)).focus);
 });
 for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[1180,340,1,"ltr"],[320,180,2,"ltr"],[320,180,2,"rtl"],[1180,240,2,"ltr"],[1180,240,2,"rtl"]])for(const mode of scale===1?["failure","update and removal"]:["update and removal"])
 test("Calendar manual tag keyboard selection · "+width+"x"+height+" "+scale+"x "+dir+" "+mode,async t=>{

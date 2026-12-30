@@ -2712,7 +2712,17 @@ function drawBriefing(next){
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
     current?.focus({preventScroll:true});
-    if(current&&top>=0&&top<innerHeight)$("chat-history").scrollTop+=current.getBoundingClientRect().top-top;
+    if(current&&top>=0&&top<innerHeight)dialog.scrollTop+=current.getBoundingClientRect().top-top;
+    // A surviving focused row can grow after an otherwise stationary read.
+    // Preserve a deliberately clipped row, but reveal one previously visible.
+    if(current&&focused.dataset.thread&&visible&&document.activeElement===current){
+      const innerTop=bounds.top+dialog.clientTop,clipTop=Math.max(0,innerTop),clipBottom=Math.min(innerHeight,innerTop+dialog.clientHeight);
+      const fresh=current.getBoundingClientRect();
+      if(rect.top>=clipTop&&rect.bottom<=clipBottom&&fresh.height>0&&fresh.height<=clipBottom-clipTop){
+        const delta=fresh.top<clipTop?Math.floor(fresh.top-clipTop):fresh.bottom>clipBottom?Math.ceil(fresh.bottom-clipBottom):0;
+        if(delta)dialog.scrollTop+=delta;
+      }
+    }
     if(!current&&focused.dataset.thread)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
   }
   if(revealChats){

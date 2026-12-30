@@ -612,6 +612,12 @@ class IterativeMemory(TestCase):
         self.assertEqual(counts,[counts[0]]*5)  # Same bounded window, not a timing threshold.
 
     def test_explicit_forget_crosses_a_completed_response_bridge(self):
+        self._completed_response_bridge(withdraw=False)
+
+    def test_withdrawn_result_hides_learning_across_completed_response_bridge(self):
+        self._completed_response_bridge(withdraw=True)
+
+    def _completed_response_bridge(self, *, withdraw):
         from dataclasses import replace
         from studio import agent_reflection
         topic="Rare Juniper bridge source"
@@ -656,11 +662,21 @@ class IterativeMemory(TestCase):
         key=f"work:{last}:0"
         with self.a.store() as db:
             self.assertTrue(agent_recall.work_pin(db,key,self.a,authored=True))
-        self.assertEqual(self.a.forget_reflection(parent["id"]),2)
+        derived,=[r for r in self.a.reflections() if r["topic"]=="Bridge"]
+        if withdraw:
+            from studio.agent_connector import Binding
+            self.a._binding=Binding("fictional-offline-workspace",self.a.actor,self.a.identity,1)
+            operation=self.a.share("result",seed)
+            self.assertFalse(Agent(self.f.path).withdraw(operation))
+        else:
+            self.assertEqual(self.a.forget_reflection(parent["id"]),2)
         self.assertEqual(self.a.reflections(),[])
         with self.a.store() as db:
             self.assertIsNone(agent_recall.work_pin(db,key,self.a,authored=True))
             self.assertIsNone(agent_recall.work_pin(db,bridge,self.a,authored=True))
+            self.assertIsNone(agent_recall.exact_record(db,key,self.a))
+            self.assertIsNone(agent_memory.open_reflection(db,"reflection:"+derived["id"]))
+            self.assertEqual(bool(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone()),withdraw)
         self.assertEqual(Agent(self.f.path).run(goal=bridge)["text"],marker)
 
     def test_settled_tool_observation_enters_same_memory_before_terminal_answer(self):

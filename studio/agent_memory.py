@@ -764,11 +764,37 @@ def _withdrawn_reflections(db):
                 WHERE w.kind='result' AND w.state IN ('withdrawing','withdrawn')
                 AND r.state='completed' AND r.scope='private'
                 AND s.task IN ('answer','decision','iteration')"""))
+        producers=defaultdict(set)
         for row in db.execute("SELECT id,parents,origins FROM agent_insights WHERE scope='personal'"):
-            if roots.intersection(json.loads(row["origins"]).get("work",())):
+            work=json.loads(row["origins"]).get("work",())
+            if roots.intersection(work):
                 hidden.add(row["id"])
+            for goal in work:
+                producers[goal].add(row["id"])
             for parent in json.loads(row["parents"]):
                 reverse[parent].add(row["id"])
+        # The direct paid producer can also have seen a typed response or
+        # a passive reflection without explicitly citing it as a parent.
+        # Only inspect retained producers, using their recorded exact input.
+        typed={}
+        for goal,source in _paid_sources(db,list(producers)):
+            for ref in _receipt_dependencies(source,completed=True):
+                reverse[ref].update(producers[goal])
+                if key:=agent_recall._work_observation_key(ref):
+                    typed[key]=ref
+        if typed:
+            # Explicit retirement removes a bound context, not the original
+            # checkpoint. An unbound/source-free answer or a genuine pure
+            # tool observation is not a retired response.
+            hidden.update(typed[tuple(row)] for row in db.execute("""
+                WITH wanted AS (SELECT json_extract(value,'$[0]') goal,
+                    json_extract(value,'$[1]') step FROM json_each(?))
+                SELECT DISTINCT w.goal,w.step FROM wanted w
+                JOIN checkpoints t ON t.goal=w.goal AND t.step=w.step AND t.phase IN ('decision','iterate')
+                JOIN checkpoints c ON c.goal=w.goal AND c.step<=w.step AND c.phase IN ('decision','iterate')
+                LEFT JOIN agent_iteration_context x ON x.goal=c.goal AND x.step=c.step
+                WHERE x.goal IS NULL AND json_valid(c.receipt)
+                AND json_extract(c.receipt,'$.memory_context') IS NOT NULL""", (encode(list(typed)),)))
         frontier=list(hidden)
         for parent in frontier:
             for child in reverse.get(parent,()):

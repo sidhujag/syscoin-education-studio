@@ -52910,3 +52910,27 @@ for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[118
  assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
  const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing").length,1);await kept();assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen","same size"])test("History passive focused row grows "+width+" "+mode,async t=>{
+ const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+ const data={retired:[],items:[],threads:Array.from({length:18},(_,i)=>({thread:"group:"+(100+i),title:"Fictional discussion "+i,preview:"Short current reading",created_at:now-i}))};handlers.briefing=()=>data;
+ await open();await enterHistory(p);const row=p.locator('#conversations [data-thread="group:104"]');await row.waitFor();await p.locator("#chat-more").press("Enter");
+ await row.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const geometry=target=>target.evaluate(el=>{const d=el.closest("#chat-history"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect(),top=b.top+d.clientTop,bottom=top+d.clientHeight;return {focus:el===document.activeElement,scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,top:r.top,bottom:r.bottom,height:r.height,clipTop:top,clipBottom:bottom,clipHeight:d.clientHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await row.evaluate((el,mode)=>{const d=el.closest("#chat-history"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect(),top=b.top+d.clientTop,bottom=top+d.clientHeight;d.scrollTop+=mode==="clipped"?r.top-top+8:mode==="offscreen"?r.bottom-top+10:r.bottom-(bottom-4);},mode);
+ const before=await geometry(row);console.log("HISTORY_GROWTH_BEFORE",JSON.stringify({width,mode,before}));
+ assert.ok(before.focus);
+ if(mode==="visible"||mode==="same size")assert.ok(before.hit&&before.top>=before.clipTop&&before.clipBottom-before.bottom>=0&&before.clipBottom-before.bottom<=5,JSON.stringify(before));
+ else assert.ok(before.top<before.clipTop&&(mode==="clipped"?before.bottom>before.clipTop:before.bottom<before.clipTop),JSON.stringify(before));
+ const count=reads.filter(op=>op==="briefing").length;
+ const item=data.threads.find(r=>r.thread==="group:104");
+ if(mode==="same size")data.threads[8].preview="Other reading changed";
+ else {item.concluded=true;item.preview="Current reading context ".repeat(5);}
+ await passiveBriefingTick(p);
+ if(mode==="same size")await p.getByText("Other reading changed",{exact:true}).waitFor();else await row.getByText("Concluded",{exact:true}).waitFor();
+ const after=await geometry(row);console.log("HISTORY_GROWTH_AFTER",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focus);assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="visible"){assert.ok(after.height>before.height+8&&after.height<=after.clipHeight,JSON.stringify({before,after}));assert.ok(after.hit&&after.top>=after.clipTop-.5&&after.bottom<=after.clipBottom+.5,JSON.stringify({before,after}));}
+ else if(mode==="same size")assert.ok(after.hit&&Math.abs(after.top-before.top)<=1&&Math.abs(after.height-before.height)<=1,JSON.stringify({before,after}));
+ else assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));
+});

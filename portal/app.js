@@ -174,7 +174,7 @@ async function showChannels(user){
   $("human-channels").hidden=user.role!=="viewer"||!user.channels;
   $("nav").hidden=user.role==="participant";
   participant??=participantHome({root,api,apps:()=>apps,readyCards,session:()=>!retired&&channelsOnly()?session:null});
-  if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
+  clearOfflineNotice();
   await participant.refresh();
 }
 function closeChannels(){
@@ -504,6 +504,18 @@ function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
 function notice(value=""){text("workspace-notice",value);updateNotices();}
+function clearOfflineNotice(){
+  const panel=$("alert");
+  if(!panel.dataset.offline)return;
+  // A reader may have moved past the warning while reconnecting. Preserve
+  // their place, accounting for any scroll anchoring the browser already did.
+  const root=$("workspace"),top=root.getBoundingClientRect().top;
+  notice();delete panel.dataset.offline;
+  if(top<0){
+    const shift=root.getBoundingClientRect().top-top;
+    if(Math.abs(shift)>1)scrollBy({top:shift,behavior:"instant"});
+  }
+}
 let signOutReader;
 function revealNoticeFocus(){
   const button=document.activeElement,panel=$("alert"),retry=$("logout");
@@ -2680,20 +2692,19 @@ function drawBriefing(next){
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
   text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
-  if(hiddenFocus&&(document.activeElement===focused||document.activeElement===document.body)){
-    const fallback=$("chat-filter").querySelector('[aria-pressed="true"]');
+  const retiredPager=prior&&keep&&focused===$("chat-more")&&focused.hidden;
+  const restoreHistoryFocus=fallback=>{
     fallback?.focus({preventScroll:true});
     if(visible)fallback?.scrollIntoView({block:"nearest"});
     else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.
-  }
+  };
+  if((hiddenFocus||retiredPager)&&(document.activeElement===focused||document.activeElement===document.body))
+    restoreHistoryFocus(retiredPager&&rows.at(-1)||$("chat-filter").querySelector('[aria-pressed="true"]'));
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
     current?.focus({preventScroll:true});
     if(current&&top>=0&&top<innerHeight)$("chat-history").scrollTop+=current.getBoundingClientRect().top-top;
-    if(!current&&focused.dataset.thread){
-      const fallback=$("chat-filter").querySelector('[aria-pressed="true"]');
-      fallback?.focus({preventScroll:true});fallback?.scrollIntoView({block:"nearest"});
-    }
+    if(!current&&focused.dataset.thread)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
   }
   if(revealChats){
     revealChats=false;
@@ -3638,7 +3649,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     showWorkspace(user);
     const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
-    if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
+    clearOfflineNotice();
     render(scrollFocus);
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);

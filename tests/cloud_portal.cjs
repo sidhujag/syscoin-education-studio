@@ -56788,3 +56788,45 @@ for(const width of [320,1180])test("Community authored optional credit retains b
  await submit.click();assert.equal((await response).status(),200);
  assert.equal(posts.length,1);assert.equal(posts[0].body.action,"join");assert.equal(posts[0].body.credit,blank);
 });
+
+
+// Dismiss suggestion is a native keyboard stop, alongside the proposal
+// picker. A passive invitation read must not abandon or retarget it.
+for(const [width,mode] of [...[320,1180].flatMap(width=>["same","changed","removed","newer"].map(mode=>[width,mode])),[320,"parked"]])
+test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
+ const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[{...suggestion}]};
+ const access={...accessView,goal:"Current direction",enabled:true,explicit:true};
+ const {p,team,handlers,posts,reads}=await assemblyPage(t,{width,wheel:mode==="parked",status:{...activeAssembly,
+  independent:true,founder_pending:false,founder_revision:3,access,email},configuration:{independent:true,shared_work:access}});
+ await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ const proposal=p.locator("#invite-proposal"),dismiss=p.locator("#dismiss-proposal"),heading=p.locator("#assembly-heading"),draft=p.locator("#invite-message");
+ await proposal.selectOption(String(suggestion.id));await proposal.focus();await p.keyboard.press("Tab");
+ assert.ok(await dismiss.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const measure=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,
+   full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,
+   hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ let before=await measure();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="parked"){
+   await p.mouse.move(5,160);await p.mouse.wheel(0,-500);
+   await p.waitForFunction(()=>document.querySelector("#dismiss-proposal").getBoundingClientRect().top>=innerHeight);
+   await p.waitForTimeout(180);before=await measure();assert.equal(before.active,"dismiss-proposal");assert.ok(!before.full&&!before.hit);
+ }
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),base=handlers.assembly,n=reads.filter(op=>op==="assembly").length;
+ t.after(()=>pending.resolve(team));handlers.assembly=body=>{if(body)return base(body);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16000);await started.promise;await p.waitForFunction(()=>document.querySelector("#dismiss-proposal").disabled);
+ if(mode==="newer"){await draft.focus();await draft.fill("Keep this fictional note");await draft.evaluate(el=>el.setSelectionRange(3,8));}
+ if(mode==="changed"||mode==="newer")email.proposals=[{...suggestion,reason:"Current revised suggestion."}];
+ else if(mode==="removed")email.proposals=[];
+ email.invites[0].delivery="sent";
+ pending.resolve(team);await tick;await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#email-send").disabled);
+ if(mode==="changed"||mode==="newer")assert.equal(await p.locator("#invite-reason").textContent(),"Current revised suggestion.");
+ if(mode==="removed")await dismiss.waitFor({state:"hidden"});
+ const after=await measure();console.log("DISMISS_SUGGESTION_PULSE",JSON.stringify({width,mode,before,after}));
+ const landing=mode==="same"||mode==="parked"?dismiss:mode==="newer"?draft:heading;
+ assert.ok(await landing.evaluate(el=>el===document.activeElement));
+ if(mode==="parked"){assert.equal(after.y,before.y);assert.ok(!after.full&&!after.hit);}
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
+ assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
+});

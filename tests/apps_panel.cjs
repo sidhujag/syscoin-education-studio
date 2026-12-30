@@ -640,6 +640,47 @@ test("Inline vote preserves keyboard focus and a delayed reply respects a newer 
   assert.equal((await calls(p,"vote")).length,2);
 });
 
+for(const [width,height,dir] of [[320,180,"ltr"],[568,240,"rtl"]])
+test("Reviewed audience and Share stay reachable at double text size "+dir,async t=>{
+  const p=await mount(t,width,640);
+  await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
+  const audience="Team archive "+"S".repeat(44)+" · Thread #93 · 6 members";
+  await p.evaluate(audience=>{
+    fx.hook=d=>d.action==="preview"?{stamp:"review",title:fx.records.get(d.source).summary,choices:[],audience}:undefined;
+  },audience);
+  await click(p,"Share…");
+  const share=byName(p,"Share snapshot");
+  await share.waitFor();await p.setViewportSize({width,height});
+  await p.evaluate(dir=>{
+    document.documentElement.dir=dir;
+    const nodes=[...document.querySelectorAll(".ap-panel,.ap-panel *")];
+    const sizes=nodes.map(node=>parseFloat(getComputedStyle(node).fontSize));
+    nodes.forEach((node,i)=>node.style.setProperty("font-size",2*sizes[i]+"px","important"));
+  },dir);
+  const reader=p.locator(".ap-destination");
+  assert.equal(await reader.textContent(),"To "+audience);
+  await share.focus();await p.keyboard.press("Shift+Tab");
+  for(const key of ["Home","End"]){
+    await p.keyboard.press(key);
+    await p.waitForFunction(end=>{
+      const el=document.querySelector(".ap-destination"),text=el.firstChild;
+      const range=new Range(),i=end?text.length-1:0;
+      range.setStart(text,i);range.setEnd(text,i+1);
+      const r=range.getBoundingClientRect(),bar=el.closest(".ap-bar").getBoundingClientRect();
+      return document.activeElement===el&&r.top>=bar.top-1&&r.bottom<=bar.bottom+1&&
+        el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    },key==="End");
+  }
+  await p.keyboard.press("Tab");
+  assert.ok(await share.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return document.activeElement===el&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  await p.keyboard.press("Shift+Tab");
+  assert.ok(await reader.evaluate(el=>document.activeElement===el));
+  assert.equal((await calls(p,"share")).length,0);
+});
+
 test("Reopening a lost share under a different audience never retries the old destination",async t=>{
   const p=await mount(t);
   await p.evaluate(()=>fx.open());await fill(p);

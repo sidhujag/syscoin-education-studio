@@ -53629,3 +53629,23 @@ for(const width of [320,568,1180])for(const scale of [1,2,3])for(const dir of ["
  const s=await b.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),p=document.getElementById("person-more").getBoundingClientRect();const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];while(walker.nextNode()){const t=walker.currentNode,r=document.createRange();r.selectNodeContents(t);if(t.parentElement.getClientRects().length)glyphs.push(...[...r.getClientRects()].map(a=>a.toJSON()));}return {focus:document.activeElement.id,visible:pos.full,rect:r.toJSON(),clip:pos.clip,pane:p.toJSON(),glyphs,label:e.innerText,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  console.log("MARKER_CAL",JSON.stringify({width,scale,dir,s}));assert.ok(s.visible&&s.hit&&s.glyphs.length&&s.glyphs.every(r=>r.width>0&&r.height>0&&r.top>=s.clip.top-1&&r.bottom<=s.clip.bottom+1&&r.left>=s.clip.left-1&&r.right<=s.clip.right+1),JSON.stringify(s));assert.equal(await p.getByRole("button",{name:"Copy Calendar tag",exact:true}).count(),1);assert.ok("Copy Calendar tag".startsWith(s.label));if(scale===1)assert.equal(s.label,"Copy Calendar tag");assert.deepEqual(posts,[]);
 });
+
+for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])test("Marker Team owner short identities "+width+" "+scale+" "+dir,async t=>{
+ const {p,ready,board,cards,members,posts}=await boardDesk(t,width,{rasterScreenshot:true});
+ const owners=members.filter(m=>["eng","dev-1"].includes(m.id));owners[0].name="Mo";owners[1].name="Wu";for(const m of owners)delete m.portrait;
+ for(const c of cards){c.assignees=["eng","dev-1"];c.assignee_count=2;}
+ await p.setViewportSize({width,height:760});await pauseBeforeOpen(p,2);await ready();
+ await p.evaluate(d=>document.documentElement.dir=d,dir);
+
+ const states=[];
+ for(const lane of ["ready","working","review","done"]){
+   const card=board.locator('[data-lane="'+lane+'"] .team-card').first();await card.evaluate((e,s)=>{const owner=e.querySelector(".team-owner");owner.style.fontSize=13*s+"px";for(const mark of owner.querySelectorAll(".avatar"))mark.style.fontSize=10*s+"px";},scale);await card.focus();await card.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+   const state=await card.evaluate(e=>{const r=e.getBoundingClientRect(),owner=e.querySelector(".team-owner"),faces=owner.querySelector(".team-faces"),b=owner.querySelector("b"),o=owner.getBoundingClientRect(),q=b.getBoundingClientRect(),f=faces.getBoundingClientRect(),full=(g,a)=>g.width>0&&g.height>0&&g.left>=a.left-.5&&g.right<=a.right+.5&&g.top>=a.top-3&&g.bottom<=a.bottom+3;
+     const names=[...b.querySelectorAll("bdi")].map(n=>{const box=n.getBoundingClientRect(),text=n.firstChild,parts=[];for(let i=0;i<text.length;i++){if(!/\S/u.test(text.data[i]))continue;const range=new Range();range.setStart(text,i);range.setEnd(text,i+1);const g=range.getBoundingClientRect();parts.push({text:text.data[i],rect:g.toJSON(),full:full(g,box)&&full(g,q)&&full(g,o)&&full(g,r)&&g.left>=0&&g.right<=innerWidth&&g.top>=0&&g.bottom<=innerHeight&&e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});}return{text:n.textContent,box:box.toJSON(),parts};});
+     return {font:parseFloat(getComputedStyle(owner).fontSize),markFonts:[...faces.querySelectorAll(".avatar")].map(a=>parseFloat(getComputedStyle(a).fontSize)),id:e.dataset.taskKey,focus:e===document.activeElement,ring:e.matches(":focus-visible"),card:r.toJSON(),owner:o.toJSON(),faces:f.toJSON(),marks:[...faces.querySelectorAll(".avatar")].map(a=>({text:a.innerText,portrait:a.dataset.portrait||null,rect:a.getBoundingClientRect().toJSON()})),nameBox:q.toJSON(),names};});
+   states.push({lane,...state});
+ }
+ console.log("MARKER_OWNER",JSON.stringify({width,scale,dir,states}));
+ assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
+ assert.ok(posts.every(post=>post.op==="apps"));
+});

@@ -332,7 +332,7 @@ export function threadFiles({root,api,name,jump}){
     rememberReaderScroll();
     const rows=new Map(),knownNames=new Map([...entries.values()].map(row=>row.mediaName).filter(Boolean).map(row=>[row.identity,row]));
     const usedNames=new Set([...knownNames.values()].map(row=>row.filename));
-    const relabels=[],dayOptions={day:"numeric",month:"short"};let formatDay;
+    const relabels=[],metadataRelabels=[],dayOptions={day:"numeric",month:"short"};let formatDay;
     const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
     for(const item of items){
       if(item.held||item.simulated)continue;
@@ -349,12 +349,17 @@ export function threadFiles({root,api,name,jump}){
           media.when=when;media.day=day(date);media.open=media.openPrefix+when;
           relabels.push([media,item.id]);
         }
+        const metadata=row.shelfTime;
+        if(metadata&&metadata.when!==when){
+          metadata.when=when;metadataRelabels.push([metadata,item.id]);
+        }
         if(entries.has(id))return;
         row.dataset.event=item.id;
         const footer=node("div","shelf-meta");
         const back=button("shelf-jump",category==="media"?day(date):when);
         back.title=back.ariaLabel="Go to message #"+item.id+" · "+when;
         back.onclick=()=>{if(list.contains(row))jump(item.id);};
+        if(category!=="media")row.shelfTime={back,when};
         footer.append(back);build(row,footer);row.append(footer);
       }
       if(category==="media"){
@@ -410,7 +415,7 @@ export function threadFiles({root,api,name,jump}){
     for(const row of media)for(const label of [row.open,row.download])counts.set(label,(counts.get(label)||0)+1);
     const markers=media.filter(row=>!row.marked&&(counts.get(row.open)>1||counts.get(row.download)>1));
     // An unchanged page needs no layout measurements or DOM edits.
-    if(!markers.length&&!relabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
+    if(!markers.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
@@ -423,6 +428,10 @@ export function threadFiles({root,api,name,jump}){
       if(row.back.textContent!==caption)row.back.textContent=caption;
       row.back.title=row.back.ariaLabel="Go to message #"+event+" · "+row.when+" · "+row.filename;
       row.setOpenLabel(row.open+" · "+row.filename);
+    }
+    for(const [row,event] of metadataRelabels){
+      row.back.textContent=row.when;
+      row.back.title=row.back.ariaLabel="Go to message #"+event+" · "+row.when;
     }
     for(const row of markers){row.back.textContent=row.day+" · "+row.filename.slice("attachment-".length);row.marked=true;}
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.(true);row.remove();}

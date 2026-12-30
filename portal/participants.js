@@ -760,18 +760,29 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function info(type,id){
     return {type,id,el:node("section","ph-panel"),update:renderInfo};
   }
+  function taskDiscussions(item){
+    const discussions=[];
+    for(const link of item?.links||[]){
+      const room=overview.channels.find(g=>link.thread==="group:"+g.id);
+      if(room)discussions.push({id:link.id,room:room.id,name:channelName(room)});
+    }
+    const markers=identitySuffixes(discussions,d=>d.name,d=>"Message #"+d.id);
+    return discussions.map(({id,room,name})=>({id,room,label:line(name,markers.get(id))}));
+  }
   function renderInfo(){
     const {el,type,id,key}=this;
     const person=member(id),item=task(key),group=type==="people"&&main?.room;
     const visible=(overview.tasks||[]).filter(t=>type==="tasks"||t.workers.includes(id));
     const channelNames=group&&memberLabels(group.people);
+    // Only the exact authorized, rendered discussion destinations affect
+    // this task panel. An unrelated room rename must not retire a held link.
+    const discussions=type==="task"?taskDiscussions(item):null;
     // An unrelated roster change should leave a detail panel intact.
-    // All channel titles can affect the labels of linked discussions.
     const signature=JSON.stringify(type==="person"?
       [person,directoryNames.get(id),visible.map(t=>[t,workerNames(t)]),pages,overview.before]:
       type==="people"?[group,group?.members.map(member),group&&[owner,...group.people,...group.members.map(member)]
         .map(p=>channelNames.get(p?.id)),overview.owner_portrait,overview.portrait]:
-      type==="task"?[item,item?.workers.map(member),item&&workerNames(item),overview.channels.map(g=>[g.id,g.title])]:
+      type==="task"?[item,item?.workers.map(member),item&&workerNames(item),discussions]:
       [visible,overview.members,pages,overview.before]);
     if(this.version===signature){
       // Another channel can change this caption without changing a single
@@ -810,15 +821,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       head=heading("Task",taskState(item.state),true);
       content.append(node("h3","ph-title",item.title),node("h3","ph-label","Task members"));
       append(item.workers.map(member).filter(Boolean).map(p=>memberButton(p)),noListedMembers);
-      const discussions=[];
-      for(const link of item.links||[]){
-        const room=overview.channels.find(g=>link.thread==="group:"+g.id);
-        if(room)discussions.push({id:link.id,room,name:channelName(room)});
-      }
-      const markers=identitySuffixes(discussions,d=>d.name,d=>"Message #"+d.id);
-      for(const {id,room,name} of discussions){
-        const link=button("ph-link","Discussion in "+line(name,markers.get(id)),()=>inspect(chat(room.id,id)),"reply");
-        link.dataset.anchor="discussion:"+room.id+":"+id;
+      for(const {id,room,label} of discussions){
+        const link=button("ph-link","Discussion in "+label,()=>inspect(chat(room,id)),"reply");
+        link.dataset.anchor="discussion:"+room+":"+id;
         content.append(link);
       }
     }else if(group){

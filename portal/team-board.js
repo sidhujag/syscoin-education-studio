@@ -320,7 +320,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const step=state==="pending"?"Independent check":left===1?"Final review":"Manager review";
     return reviewer?step+" by "+name(reviewer):step;
   }
-  function toolRow(key,item,name){
+  const toolLabel=(item,name)=>line("View details",item.kind==="skill"?"Skill":"Tool",item.title,"v"+item.version,name(item.author));
+  function toolRow(key,item,name,mark){
     const row=node("article","board-tool");
     row.dataset.toolKey=item.key;
     const main=node("div","tool-main"),title=node("h3");
@@ -330,6 +331,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(creator)author.append(avatar(creator));
     author.append(item.kind==="skill"?"Skill by ":"Tool by ",copy("bdi","",name(item.author)));
     main.append(title,author);
+    if(mark)main.append(copy("bdi","tool-release-id",mark));
     const facts=node("div","tool-facts");
     const stage=copy("strong","",nextStep(item,name));
     facts.append(stage);
@@ -344,7 +346,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     }
     const identity=key+"-open-"+item.key;
     const b=action("View details",()=>evidence(item.key,()=>toolFocus(key,identity)),"quiet tool-open");
-    b.ariaLabel=line("View details",item.kind==="skill"?"Skill":"Tool",item.title,"v"+item.version,name(item.author));
+    b.ariaLabel=line(toolLabel(item,name),mark);
     b.dataset.boardAction=identity;b.setAttribute("aria-haspopup","dialog");
     row.append(main,facts,b);
     return row;
@@ -388,11 +390,17 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const key=openTools,group=overview[key],more=extra.get(key)?.page;
       list.dataset.lane=key;
       const entries=node("div","lane-items");
-      for(const item of group.items)entries.append(toolRow(key,item,name));
+      // Authored titles and version numbers are not unique across peer
+      // releases. Only matching visible labels need the existing exact key.
+      const shown=[...group.items,...(more?.items||[])].map(item=>({id:item.key,item}));
+      const marks=identitySuffixes(shown,row=>toolLabel(row.item,name),row=>"Release "+row.id,{
+        labels:(row,mark)=>[line(toolLabel(row.item,name),mark)]
+      });
+      for(const item of group.items)entries.append(toolRow(key,item,name,marks.get(item.key)));
       if(more){
         if(more.offset>group.items.length)entries.append(node("p","lane-range",
           (more.offset+1)+"–"+(more.offset+more.items.length)+" of "+more.count));
-        for(const item of more.items)entries.append(toolRow(key,item,name));
+        for(const item of more.items)entries.append(toolRow(key,item,name,marks.get(item.key)));
       }
       list.append(entries);
       if(group.before||more)list.append(controls(key,group,more));

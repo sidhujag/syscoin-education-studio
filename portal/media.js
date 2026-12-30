@@ -114,6 +114,15 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     if(entries.length)draw();
     if(!available()&&document.activeElement===attach)focusAttachment();
   }
+  function labels(visible){
+    const authored=entry=>authoredDisplayName(entry.file.name),ordinal=entry=>"Attachment "+entry.order;
+    const display=(entry,mark)=>line(authored(entry),mark),labelOf=(entry,mark)=>"Remove "+display(entry,mark);
+    // Blank authored names still need a visible reference. Compare exactly
+    // the complete rendered label, including any marker-like authored text.
+    const initial=new Map(visible.filter(entry=>!authored(entry)).map(entry=>[entry.id,ordinal(entry)]));
+    const marks=identitySuffixes(visible,authored,ordinal,{initial,labels:(entry,mark)=>[labelOf(entry,mark)]});
+    return visible.map(entry=>({name:display(entry,marks.get(entry.id)),mark:marks.get(entry.id)}));
+  }
   function draw(failure){
     const restore=remember?.();
     // The preview explanation can change which row fits beside the draft.
@@ -140,14 +149,9 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     // A sibling can finish decoding while Remove has focus. Keep each
     // surviving thumbnail and avoid collapsing the strip between paints.
     const keep=new Set(),visible=entries.filter(entry=>!entry.failed);
-    const authored=entry=>authoredDisplayName(entry.file.name),ordinal=entry=>"Attachment "+entry.order;
-    const display=(entry,mark)=>line(authored(entry),mark),labelOf=(entry,mark)=>"Remove "+display(entry,mark);
-    // Blank authored names still need a visible reference. Compare exactly
-    // the complete rendered label, including any marker-like authored text.
-    const initial=new Map(visible.filter(entry=>!authored(entry)).map(entry=>[entry.id,ordinal(entry)]));
-    const marks=identitySuffixes(visible,authored,ordinal,{initial,labels:(entry,mark)=>[labelOf(entry,mark)]});
-    for(const entry of visible){
-      const mark=marks.get(entry.id),name=display(entry,mark),label=labelOf(entry,mark);
+    const names=labels(visible);
+    for(const [i,entry] of visible.entries()){
+      const {mark,name}=names[i],label="Remove "+name;
       if(!entry.frame){
         const frame=node("span","thumb"),image=node("img"),remove=node("button","remove");
         remove.append(cross.cloneNode(true));
@@ -385,7 +389,7 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     }
     return active();
   }
-  return {list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available,fitRejection};
+  return {labels,list:()=>entries.slice(),reset:()=>discard([...entries,...parked]),upload,lockRemoval,park,restore,discard,setMode,available,fitRejection};
 }
 
 export function validMedia(file){

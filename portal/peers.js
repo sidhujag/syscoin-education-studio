@@ -56,6 +56,20 @@ function record(item,library,authorContact){
 
 const resources={knowledge:"Shared knowledge",tools:"Shared tools",services:"Shared services"};
 
+// Native toggle can combine a close/reopen into open → open. Retire the
+// old read on close, but keep the new read on Work's roster-gated toggle.
+function watchDisclosure(panel,reset,read){
+  let started=false;
+  new MutationObserver(changes=>{
+    if(!panel.open||changes.some((change,i)=>change.oldValue!==null&&changes[i+1]?.oldValue===null)){
+      started=false;reset();
+    }
+  }).observe(panel,{attributeFilter:["open"],attributeOldValue:true});
+  panel.ontoggle=()=>{
+    if(panel.open&&!started){started=true;read([]);}
+  };
+}
+
 // Only public summaries are needed. Keep the cursor and each decision tied to this opening.
 function resourceReceipts({api,owner,same,visible,clear}){
   const panel=$("peer-uses"),body=$("uses-records"),status=$("uses-status"),confirm=$("uses-confirm");
@@ -189,7 +203,7 @@ function resourceReceipts({api,owner,same,visible,clear}){
       }
     }
   }
-  panel.ontoggle=()=>panel.open?read([]):reset();
+  watchDisclosure(panel,reset,read);
   reload.onclick=()=>read([],null,reload);
   older.onclick=()=>read([...pages,next],null,older);
   newer.onclick=()=>read(pages.slice(0,-1),null,newer);
@@ -342,7 +356,7 @@ export function peerPanel({api,owner,library,contact}){
       restoreFocus();
     }
   }
-  box.ontoggle=()=>box.open?read([]):reset();
+  watchDisclosure(box,reset,read);
   reload.onclick=()=>read([]);
   older.onclick=()=>read([...pages,next]);
   newer.onclick=()=>read(pages.slice(0,-1));

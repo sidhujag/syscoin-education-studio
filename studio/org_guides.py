@@ -124,7 +124,7 @@ def trial_pin(db,now,actor,artifact,*,new=False):
     return _pin(dict(row)),row["author"]
 
 
-def _methods(db,now,*,adopters=False,key=None):
+def _methods(db,now,*,adopters=False,key=None,author=None):
     """Project current verdicts, newest first. No study, vote or preference is created on read."""
     from . import org_learning as studies
     results={}
@@ -139,12 +139,19 @@ def _methods(db,now,*,adopters=False,key=None):
         FROM org_guide_bases b JOIN org_guides g ON g.id=b.guide WHERE g.withdrawn=0"""
     has_bases = _installed(db,"org_guide_bases")
     where = "(design::jsonb->>'guide_author') IS NOT NULL"
-    args = ()
+    args, guide_args = (), ()
     if key is not None:
         where += " AND (design::jsonb->>'artifact') LIKE %s"
-        args = (f"guide:{key}/v:%",key,key) if has_bases else (f"guide:{key}/v:%",key)
+        args = (f"guide:{key}/v:%",)
+        guide_args = (key,)
         heads += " AND id=%s"
         bases += " AND g.id=%s"
+    if author is not None:
+        heads += " AND author=%s"
+        bases += " AND g.author=%s"
+        guide_args += (author,)
+    args += guide_args * (2 if has_bases else 1)
+    if key is not None:
         # At most one current head and one retained approved base exist for
         # this key. Exact expression-index seeks avoid scanning other trials;
         # keep both witnesses in this one statement and the same snapshot.
@@ -190,15 +197,17 @@ def _approved(row,methods,bases):
         return base
 
 
-def adopters(db,now):
+def adopters(db,now,*,author=None):
     """Distinct voluntary users of each author's current, verified guides."""
     people={}
     if not _installed(db,"org_guides"):
         return people
-    methods=_methods(db,now,adopters=True)
+    methods=_methods(db,now,adopters=True,author=author)
     if methods:
         bases=_bases(db)
-        for row in db.execute("SELECT * FROM org_guides WHERE withdrawn=0"):
+        sql="SELECT * FROM org_guides WHERE withdrawn=0"
+        rows=db.execute(sql) if author is None else db.execute(sql+" AND author=%s",(author,))
+        for row in rows:
             if current:=_approved(row,methods,bases):
                 people.setdefault(current["author"],set()).update(methods[_artifact(current)][1])
     return people

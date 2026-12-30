@@ -54554,3 +54554,18 @@ for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[118
  assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
  const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing").length,1);await kept();assert.deepEqual(posts,[]);
 });
+for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[568,180,3,"rtl"],[1180,180,3,"ltr"],[1180,180,3,"rtl"],[1180,200,3,"ltr"],[1180,220,3,"rtl"],[1180,180,2,"ltr"],[1180,760,1,"ltr"]])test("Chat direct no-rail · short enlarged draft reach "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width:width===1180?1180:320});
+ handlers.messages=member=>({member,items:[{id:81,member_id:member,body:"Fictional conversation.",created_at:now}]});
+ await open();await p.locator("#ask-aster").press("Enter");await p.waitForSelector("#messages article");
+ assert.ok(await p.isHidden("#rail-toggle")&&await p.isHidden("#chat-side")&&await p.isHidden("#meet-notice"));
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const draft=p.locator("#draft");await draft.focus();await p.keyboard.type("BM");
+ const state=await draft.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),s=getComputedStyle(e),post=document.getElementById("post"),z=post.getBoundingClientRect(),clip=pos.clip,inside=Math.min(r.bottom,clip.bottom)-Math.max(r.top,clip.top);const canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");ctx.font=s.font;let m=ctx.measureText(e.value);return {focus:e===document.activeElement,value:e.value,selection:[e.selectionStart,e.selectionEnd],rect:r.toJSON(),clip,inside,full:pos.full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),font:s.font,lh:parseFloat(s.lineHeight),glyph:m.actualBoundingBoxAscent+m.actualBoundingBoxDescent,post:{rect:z.toJSON(),full:elementPlacement(post)?.full,hit:post.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))},header:document.querySelector(".chat-head").getBoundingClientRect().height,chat:document.getElementById("chat").getBoundingClientRect().height};});
+ console.log("PLAIN_COMPOSER",JSON.stringify({width,height,scale,dir,state}));
+ assert.equal(state.value,"BM");assert.deepEqual(state.selection,[2,2]);assert.ok(state.focus&&state.hit&&state.full&&state.inside+.5>=state.lh&&state.post.full&&state.post.hit,JSON.stringify(state));
+ for(let i=0;i<6&&!(await p.locator("#post").evaluate(el=>el===document.activeElement));i++)await p.keyboard.press("Tab");
+ const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
+});

@@ -13,6 +13,7 @@ class Element extends EventTarget{
   }});}
   get isConnected(){return !!(this.attached||this.parent?.isConnected);}
   get parentElement(){return this.parent??null;}
+  get firstElementChild(){return this.children.find(child=>child instanceof Element)??null;}
   get textContent(){return this.children.map(n=>n instanceof Element?n.textContent:n).join("");}
   set textContent(v){this.replaceChildren(String(v));}
   setAttribute(k,v){this[k]=v;}

@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,renderedEndGap,elementPlacement} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -150,12 +150,7 @@ export function threadFiles({root,api,name,jump}){
   // Preserve metadata paging in every category, Links and exact text Files.
   // Park only before a focused eligible control disappears or is disabled,
   // and never restore it after the reader moves elsewhere.
-  function fullyVisible(el){
-    const r=el.getBoundingClientRect(),b=root.getBoundingClientRect();
-    const left=b.left+root.clientLeft,top=b.top+root.clientTop;
-    return r.width>0&&r.height>0&&r.left>=Math.max(0,left)&&r.right<=Math.min(innerWidth,left+root.clientWidth)&&
-      r.top>=Math.max(0,top)&&r.bottom<=Math.min(innerHeight,top+root.clientHeight);
-  }
+  function fullyVisible(el){return fullyInReader(el,root);}
   function clearReaderFocus(){
     if(readerFocus){
       panel.removeEventListener("blur",readerFocus.moved);

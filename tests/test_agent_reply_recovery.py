@@ -709,6 +709,96 @@ class SignedReply(TestCase):
         helper.grant(delegate=True)
         return maker, reader, outbound, inbound, helper
 
+    def test_manual_peer_question_id_requires_its_current_answer(self):
+        from tests.borrowed_fixture import setup_fixture
+        from tests.test_peer_skills import PeerSkills
+        from studio import agent_decisions
+
+        signed = setup_fixture(self, PeerSkills())
+        team = signed.w
+        maker, reader, outbound, _, helper = self.connect(team)
+        author = team.members[0]
+
+        def record(worker, goal):
+            return next(r for r in worker.inspect()["goals"] if r["id"] == goal)
+
+        def unavailable(worker, goal, operation):
+            current = record(worker, goal)
+            self.assertNotIn("question_id", current)
+            self.assertNotIn("question_id", worker.run(goal=goal))
+            for guessed in (operation, current["request_id"]):
+                with self.assertRaises(ValueError):
+                    worker.provide(goal, "Unexpected evidence.", question_id=guessed)
+            self.assertEqual(record(worker,goal),current)
+
+        def ask():
+            goal = reader.goal("Review the missing build evidence.", text="The original brief.",
+                               contacts={author: QUESTION})
+            helper.reply("ask:" + author)
+            result = reader.run(goal=goal, route=discovery.fixture.LLAMA, decide=True)
+            self.assertEqual((result["action"],result["state"]),("ask","queued"))
+            self.assertNotIn("question_id",result)
+            cold = Agent(reader.path)
+            self.assertEqual(agent_decisions.decide(cold,goal),result)
+            unavailable(cold,goal,result["operation"])
+            return goal,result["operation"]
+
+        first,op = ask()
+        other,other_op = ask()
+        for failure,reason in ((OSError("Lost send receipt"),"unconfirmed"),
+                               (ValueError("Temporary hold"),"on hold")):
+            with patch.object(agent_relay,"send",side_effect=failure):
+                reader.sync(only=op)
+            self.assertIn(reason,record(reader,first)["reason"])
+            unavailable(reader,first,op)
+        reader.sync()
+        self.assertIn("delivered",record(reader,first)["reason"])
+        unavailable(reader,first,op)
+        maker.sync()
+        reader.sync()
+        self.assertIn("received",record(reader,first)["reason"])
+        unavailable(reader,first,op)
+        answer = maker.reply(op,REPLY)
+        maker.sync()
+        reader.sync()
+        cold = Agent(reader.path)
+        current = record(cold,first)
+        self.assertEqual(current["question_id"],op)
+        self.assertEqual(current["peer_reply"],dict(operation=answer,parent=op,sender=author,
+                                                   kind="reply",text=REPLY))
+        self.assertEqual(cold.run(goal=first)["question_id"],op)
+        self.assertEqual(cold.run(goal=first,decide=True)["question_id"],op)
+        unavailable(cold,other,other_op)
+        for wrong in (current["request_id"],answer,other_op):
+            with self.assertRaises(ValueError):
+                cold.provide(first,"Wrong evidence.",question_id=wrong)
+        self.assertEqual(record(cold,first),current)
+        self.assertEqual(cold.provide(first,"Reviewed answer.",question_id=op),dict(goal=first,state="ready"))
+        self.assertNotIn("question_id",record(cold,first))
+        with self.assertRaises(ValueError):
+            cold.provide(first,"Repeated.",question_id=op)
+
+        maker.decline(other_op,"No evidence.")
+        maker.sync()
+        reader.sync()
+        self.assertIn("declined",record(reader,other)["reason"])
+        unavailable(reader,other,other_op)
+
+        revoked,revoked_op = ask()
+        reader.sync()
+        maker.sync()
+        maker.reply(revoked_op,REPLY)
+        maker.sync()
+        reader.sync()
+        self.assertEqual(record(reader,revoked)["question_id"],revoked_op)
+        outbound.bump(maker)
+        reader.sync()
+        self.assertIn("unavailable",record(reader,revoked)["reason"])
+        unavailable(Agent(reader.path),revoked,revoked_op)
+        self.assertEqual(helper.llama.request.call_count,3)
+        helper.remote.request.assert_not_called()
+        self.assertEqual(len(reader.outbox()),3)
+
     def test_visible_approved_release_cannot_supply_an_unattended_tool(self):
         from studio import agent_peer_tools
         from studio.agent_release import release_key

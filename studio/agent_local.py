@@ -115,7 +115,7 @@ def question_id(db, agent, row):
     """The exact question being answered, not the next model request."""
     if row["state"]!="help":
         return None
-    from . import agent_iterative
+    from . import agent_iterative, agent_relay
     if agent_iterative.active(row):
         return agent_iterative.question_id(db,agent,row)
     # An existing current model attempt owns this step; its recovery or
@@ -128,6 +128,8 @@ def question_id(db, agent, row):
                  (phase='learn' AND json_extract(arguments,'$.input') IS NULL))""",(row["id"],)).fetchone()
         if not source or source["brief"].strip():
             return None
+    if agent_relay.waiting(db,row):
+        return agent_relay.answered_question(db,agent,row)
     previous=latest_decision(db,row["id"])
     if saved:=settled_decision(row,previous):
         if saved["action"]=="decline":

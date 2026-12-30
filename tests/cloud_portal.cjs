@@ -56961,3 +56961,114 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+// Owner compose validation follows the server's raw-control and Python-trim contract.
+for(const width of [320,1180])for(const surface of ["DM","channel"])for(const mode of ["NEL boundary","FEFF overflow","FEFF-only","NEL-only","raw control"])test("Owner message Unicode raw contract · "+surface+" · "+mode+" at "+width,async t=>{
+ const fixture=surface==="DM"?await meetChat(t,{width}):await channelFixture(t,width);
+ const {p,posts}=fixture;
+ if(surface==="channel")await fixture.enter();
+ const raw={"NEL boundary":"\u0085"+"\u{10400}".repeat(1184)+" Do not release.\u0085","FEFF overflow":"\ufeff"+"x".repeat(1200),"FEFF-only":"\ufeff","NEL-only":"\u0085","raw control":"hello\u0001"}[mode];
+ const valid=mode==="NEL boundary"||mode==="FEFF-only";
+ const field=p.locator("#draft");
+ await field.fill(raw);assert.equal(await field.inputValue(),raw);
+ const edits=p.locator("#post"),before=posts.length;
+ await field.press("Enter");
+ if(valid){
+   await p.waitForFunction(()=>!document.querySelector("#draft").value,{}, {timeout:1500});
+   assert.equal(posts.length,before+1);
+   assert.equal(posts.at(-1).body.body,raw);
+ }else{
+   await p.clock.runFor(150);
+   assert.equal(posts.length,before,"invalid draft dispatched");
+   assert.equal(await field.inputValue(),raw);
+ }
+});
+
+for(const width of [320,1180])for(const mode of ["FEFF private","NEL empty"])test("Owner message Unicode Meet boundary · "+mode+" at "+width,async t=>{
+ const {p,current,send,posts}=await meetChat(t,{width,meet:{state:"connecting"}});
+ const raw=mode==="FEFF private"?"\ufeff":"\u0085";
+ await p.fill("#draft",raw);
+ current.state="connected";
+ await p.clock.fastForward(3900);
+ await p.waitForSelector('#meet-status:has-text("connected")');
+ await p.locator("#draft").press("End");await p.keyboard.insertText("Private draft");
+ const saved=await send();
+ assert.equal(saved.body.body,raw+"Private draft");
+ assert.equal(saved.body.meet_reference,mode==="NEL empty"?current.reference:undefined);
+ assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])for(const mode of ["FEFF caption","NEL caption","raw control"])test("Owner message Unicode attachment caption · "+mode+" at "+width,async t=>{
+ const {p,handlers,posts}=await previewDM(t,width);
+ handlers.upload=()=>({ok:true});handlers.message=()=>({event_id:5});
+ const raw=mode==="FEFF caption"?"\ufeff":mode==="NEL caption"?"\u0085":"Caption\u0001";
+ await pasteMedia(p);await p.waitForSelector(".thumb img[src]");
+ await p.fill("#draft",raw);assert.equal(await p.inputValue("#draft"),raw);
+ await p.click("#post");
+ if(mode==="raw control"){
+   await p.clock.runFor(150);assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),raw);
+   assert.ok(await p.isVisible(".thumb img[src]"));
+ }else{
+   await p.waitForSelector("#attachments",{state:"hidden",timeout:2000});
+   const saved=posts.find(x=>x.op==="message");
+   assert.equal(saved.body.body,mode==="FEFF caption"?raw:"Photo");
+   assert.equal(saved.body.media.length,1);assert.equal(saved.body.meet_reference,undefined);
+ }
+});
+for(const width of [320,1180])test("Owner message Unicode mention and lost receipt at "+width,async t=>{
+ const {p,start,channel,handlers,posts}=await chatDesk(t,width);
+ handlers.snapshot().members.find(m=>m.id==="eng").name="Alex Reed";
+ handlers["group-message"]=()=>"drop";
+ await start();await p.click(channel);await p.waitForSelector("#draft:enabled");
+ await p.fill("#draft","@Alex");await p.click("#mentions button:has-text('Alex Reed · dev-1')");
+ await p.keyboard.insertText("Please check.\u0085");
+ await p.locator("#draft").press("ControlOrMeta+Home");assert.equal(await p.locator("#draft").evaluate(el=>el.selectionStart),0);await p.keyboard.insertText("\u0085");
+ const raw=await p.inputValue("#draft");
+ await p.click("#post");await p.waitForSelector("#receipt:has-text('No confirmation')");
+ assert.equal(posts.length,1);assert.equal(posts[0].body.body,raw);assert.deepEqual(posts[0].body.mentions,["dev-1"]);
+ handlers["group-message"]=()=>({event_id:72});
+ await p.click("#post");await p.waitForSelector("#receipt:has-text('Message saved')");
+ assert.equal(posts.length,2);assert.deepEqual(posts[0],posts[1]);
+});
+
+for(const width of [320,1180])for(const surface of ["discussion","edit"])for(const mode of ["NEL boundary","FEFF overflow","FEFF-only","NEL-only","raw control"])test("Owner secondary message Unicode raw contract · "+surface+" · "+mode+" at "+width,async t=>{
+ const edit=surface==="edit",fixture=edit?await editDesk(t,width):await channelFixture(t,width);
+ const {p}=fixture;
+ if(edit)await chooseMessageAction(p,9,"Edit message");else{await fixture.enter();await p.click("#messages .thread-summary");}
+ const raw={"NEL boundary":"\u0085"+"\u{10400}".repeat(1184)+" Do not release.\u0085","FEFF overflow":"\ufeff"+"x".repeat(1200),"FEFF-only":"\ufeff","NEL-only":"\u0085","raw control":"hello\u0001"}[mode];
+ const valid=mode==="NEL boundary"||mode==="FEFF-only";
+ const field=p.locator(edit?"#edit-body":"#discussion-draft"),send=p.locator(edit?"#edit-save":"#discussion-send");
+ const posts=()=>edit?fixture.requests("message"):fixture.posts;
+ await field.fill(raw);assert.equal(await field.inputValue(),raw);
+ if(valid){
+   assert.ok(await send.isEnabled(),"valid draft blocked");
+   await send.press("Enter");
+   await p.waitForFunction(()=>!document.querySelector("#message-edit").open&&(!document.querySelector("#discussion-draft")||!document.querySelector("#discussion-draft").value),{}, {timeout:1600});
+   assert.equal(posts().length,1);
+   assert.equal(posts()[0].body.body,edit?raw.replace(/^\u0085|\u0085$/gu,""):raw);
+ }else{
+   assert.ok(await send.isDisabled(),"invalid draft enabled");
+   assert.equal(posts().length,0);
+   assert.equal(await field.inputValue(),raw);
+ }
+});
+
+for(const width of [320,1180])for(const mode of ["original","revision"])test("Owner message Unicode FEFF saved editable chain · "+mode+" at "+width,async t=>{
+ const {p,row,items,link,requests}=await editDesk(t,width,{body:mode==="original"?"\ufeff":"Previous wording."});
+ if(mode==="revision"){
+   amendOwnerPost(items,11,{body:"\ufeff",reply_to:9,supersedes:9});link.changed();
+   await p.waitForSelector("#messages [data-current='11']",{timeout:1500});
+   assert.equal(await p.locator("#messages article.mine").count(),1);
+   assert.equal(await row.locator(".edit-history").count(),1);
+ }
+ await row.locator(".message-more").press("Enter");
+ const edit=row.getByRole("menuitem",{name:"Edit message",exact:true});
+ assert.equal(await edit.count(),1);await edit.click();
+ assert.equal(await p.inputValue("#edit-body"),"\ufeff");
+ await p.fill("#edit-body","Updated text");await p.press("#edit-save","Enter");
+ const next=mode==="original"?11:12;await p.waitForSelector("#messages [data-current='"+next+"']");
+ assert.equal(await p.locator("#messages article.mine").count(),1);
+ assert.equal(requests("message").length,1);
+ assert.equal(requests("message")[0].body.body,"Updated text");
+ assert.equal(requests("message")[0].body.supersedes,mode==="original"?9:11);
+});

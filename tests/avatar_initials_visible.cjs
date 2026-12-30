@@ -20,6 +20,19 @@ for(const fallback of [false,true])test("Visible avatar initials preserve ordina
     ["  École","É"],["\u2800\u2800Mira","M"],["\u200b\u200bMira","M"],["ß","SS"],["漢字","漢"],
     ["\u2800\u2800","\u2800"],["",""]
   ])assert.equal(displayMark(name),expected,JSON.stringify(name));
+  for(const label of ["♥️","©️","♥︎","✈️","☀️","漢\u{E0100}"]){
+    assert.equal(avatarInitials(label),label);
+    assert.equal(avatarInitials("\u2800"+label),label);
+  }
+  if(fallback){
+    assert.equal(avatarInitials("♥\u200b\ufe0fMira"),"♥M");
+    assert.equal(avatarInitials("♥\u2800\ufe0fMira"),"♥M");
+    assert.equal(avatarInitials("\ufe0f♥Mira"),"♥M");
+    assert.equal(avatarInitials("♥️ Mira"),"♥M");
+    assert.equal(avatarInitials("♥️Mira"),"♥️");
+    assert.equal(displayMark("♥️"),"♥");
+    assert.equal(displayMark("\ufe0f♥️"),"♥");
+  }
   assert.equal(avatarInitials("E\u0301cole"),fallback?"E\u0301":"E\u0301C");
   assert.equal(avatarInitials("👩‍💻 Studio"),fallback?"👩S":"👩‍💻S");
 });

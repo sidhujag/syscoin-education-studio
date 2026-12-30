@@ -459,13 +459,7 @@ function reportPlan(body,data,people){
   const input=data.costs&&Object.keys(data.costs).length?costInputKey(data,people):null;
   const cached=input&&prior.find(row=>costInputs.get(row)===input);
   const cost=cached||costReport(data,people,input),objective=objectiveReport(data,people),first=[];
-  // Only the static unchanged report can skip construction. A subsequent
-  // draw lazily gets its own fresh cost report, never moving the connected
-  // retained row into an intermediate detached container.
-  let freshCost=cached?undefined:cost;
-  const plan=(same,rows)=>({same,objective,rows,
-    get cost(){return freshCost===undefined?(freshCost=costReport(data,people,input)):freshCost;}
-  });
+  const plan=(same,rows)=>({same,objective,cost,rows});
   let sameReports=true;
   for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],
       ["objective:",objective&&reportKeys.get(objective)],["cost:",cost&&reportKeys.get(cost)]]){
@@ -491,14 +485,12 @@ function staticReport(body,data,plan){
 // Reconcile the report around exact retained read-only nodes. A unique row
 // owning the reader's current text selection stays physically connected,
 // even if another row changes or its position moves.
-function reconcileReport(body,plan,next){
-  const fresh=[...next.children],reports=fresh.filter(row=>reportKeys.has(row));
+function reconcileReport(body,plan,desired){
+  const reports=desired.filter(row=>reportKeys.has(row));
   if(reports.length!==plan.rows.length)return false;
   const retained=plan.rows.filter(Boolean);
   if(retained.some(row=>row.parentElement!==body)||new Set(retained).size!==retained.length||
-     plan.rows.some((row,i)=>row&&reportKeys.get(row)!==reportKeys.get(reports[i])))return false;
-  let index=0;
-  const desired=fresh.map(row=>reportKeys.has(row)?plan.rows[index++]||row:row);
+     plan.rows.some((row,i)=>row&&row!==reports[i]))return false;
   const selection=document.getSelection();
   let anchor=null;
   if(selection?.rangeCount===1&&!selection.isCollapsed){
@@ -527,7 +519,7 @@ function reconcileReport(body,plan,next){
   }else desired.forEach((row,i)=>{if(body.children[i]!==row)body.insertBefore(row,body.children[i]||null);});
   return true;
 }
-function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people),objective=objectiveReport(data,people)){
+function studies(body,data,people,commit,now,ask,plan){
   const current=[],history=[],quantity=quantityFormatter();
   let coordinator;
   // One current roster supplies every row in this synchronous draw.
@@ -537,18 +529,22 @@ function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport
     (open?current:history).push(study(item,people,ask,commit,now,quantity,coordinator));
   }
   let index=0;
+  const {rows:previousRows=[],cost=costReport(data,people),objective=objectiveReport(data,people)}=plan??{};
+  // Build the next order in memory. Retained rows stay in the document
+  // even when studies beside them need fresh controls and evidence.
+  const rows=[];
   const progress=progressProjection(data),key=progressKey(progress);
   if(key){
     let row=previousRows[index++];
     if(!row){row=progressView(progress);reportKeys.set(row,key);}
-    body.append(row);
+    rows.push(row);
   }
-  if(current.length)body.append(node("h3","","Current"),...current);
-  if(objective)body.append(previousRows[index++]||objective);
-  else if(data.objectives?.length)body.append(objectiveView(data,people,commit));
-  if(cost)body.append(previousRows[index++]||cost);
+  if(current.length)rows.push(node("h3","","Current"),...current);
+  if(objective)rows.push(previousRows[index++]||objective);
+  else if(data.objectives?.length)rows.push(objectiveView(data,people,commit));
+  if(cost)rows.push(previousRows[index++]||cost);
   if(data.outcomes?.length){
-    body.append(node("h3","","Outcomes"));
+    rows.push(node("h3","","Outcomes"));
     for(const outcome of data.outcomes){
       let row=previousRows[index++];
       if(!row){
@@ -556,10 +552,12 @@ function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport
         if(outcome.detail)row.append(node("p","",outcome.detail));
         reportKeys.set(row,outcomeKey(outcome));
       }
-      body.append(row);
+      rows.push(row);
     }
   }
-  if(history.length)body.append(node("h3","","Past experiments"),...history);
+  if(history.length)rows.push(node("h3","","Past experiments"),...history);
+  if(previousRows.some(Boolean)&&reconcileReport(body,plan,rows))return true;
+  body.replaceChildren(...rows);
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet."+
     (!!coordinator?" Ask the coordinator about a question you want the team to test.":"")));
 }
@@ -673,6 +671,7 @@ function serviceReviews(body,rows,people,commit){
 }
 
 function permissions(body,data,people,commit,now){
+  body.replaceChildren();
   const targets=grantTargets(data,people,now());
   body.append(node("p","",(data.grants.length?"":"No standing permissions. ")+
     "Let one agent read from a shared service or run a computation without asking each time."));
@@ -1044,18 +1043,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       reportRect.bottom<=innerHeight&&reportRect.left>=0&&reportRect.right<=innerWidth;
     const report=reading?reportPlan(body,data,people):null;
     stale=false;dirty=false;
-    let retained=false;
-    if(!staticReport(body,data,report)){
-      if(report?.rows.some(Boolean)){
-        const next=node("div");
-        draw(next,data,people,commit,now,ask,[],report.cost,report.objective);
-        retained=reconcileReport(body,report,next);
-      }
-      if(!retained){
-        body.replaceChildren();
-        draw(body,data,people,commit,now,ask,report?.rows,report?.cost,report?.objective);
-      }
-    }
+    const retained=!staticReport(body,data,report)&&draw(body,data,people,commit,now,ask,report);
     function restoreStudyViewport(){
       // Keeping an unrelated report row attached can change the browser's
       // scroll anchor when the surrounding Study rows are replaced.

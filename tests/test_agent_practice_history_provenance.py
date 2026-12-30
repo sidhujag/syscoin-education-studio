@@ -46,7 +46,7 @@ def seed_practice(agent):
     return agent_store.digest([trial["id"],trial["version"]]),task
 
 
-def seed_messages(agent):
+def seed_messages(agent, *, outgoing_text="My own answer is ready."):
     # Actual current local placement and signed replay, under a generated
     # offline workspace test key. No server/connection or real recipient.
     signer=agent_arrival.Ed25519PrivateKey.generate()
@@ -62,7 +62,7 @@ def seed_messages(agent):
         dict(id=10,at=agent_local.now(),kind="group",thread="group:4",sender="colleague",
              name="José Reviewer",title="Café workshop",text="Check the exact evidence."),
         dict(id=11,at=agent_local.now(),kind="group",thread="group:4",sender=member,
-             name="Reader",title="Café workshop",text="My own answer is ready."),
+             name="Reader",title="Café workshop",text=outgoing_text),
     ]
     requests=[]
     def exchange(request):

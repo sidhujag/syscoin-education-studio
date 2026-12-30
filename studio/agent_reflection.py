@@ -85,7 +85,24 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders
         return records,pins,omitted
 
 
-def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,route=""):
+def _fit_recent(records, project, *, byte_limit=64000):
+    """Fit an exact final request, retaining the newest available records."""
+    full=project(records)
+    if len(full.encode())<=byte_limit:
+        return full,records,False
+    rows=()
+    full=project(rows)
+    if len(full.encode())>byte_limit:
+        full=None
+    for record in reversed(records):
+        candidate=(record,*rows)
+        projected=project(candidate)
+        if len(projected.encode())<=byte_limit:
+            full,rows=projected,candidate
+    return full,rows,True
+
+
+def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,route="",byte_limit=64000):
     """Dynamic, like the price forecast. Only new requests can see new memories."""
     if not memory.settings(db):
         return prompt, instructions, schema, None
@@ -206,10 +223,15 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 if omitted:
                     instructions+="\n"+agent_context.HISTORY_HINT
                 if records and (inherited:=memory.conversation(db,body,now)):
-                    extra=dict(body["your_memory"],recent_observations=list(records))
-                    full=encode(dict(body,your_memory=extra))
-                    if len(full.encode())<=64000:
-                        return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=records,recent_pins=pins)
+                    # Preserve the exact inherited request and fit the
+                    # same recent window around it.
+                    full,records,reduced=_fit_recent(records,lambda rows:encode(dict(body,
+                        your_memory=dict(body["your_memory"],recent_observations=list(rows)))),byte_limit=byte_limit)
+                    if reduced and agent_context.HISTORY_HINT not in instructions:
+                        instructions+="\n"+agent_context.HISTORY_HINT
+                    if full and records:
+                        return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=records,
+                            recent_pins={row["id"]:pins[row["id"]] for row in records})
             return prompt,instructions+DISCLOSURE,schema,None
         frame=memory.conversation(db,body,now,opportunities=getattr(decision,"opportunities",""),
                                   exclude_events=(getattr(decision,"event",None),))
@@ -228,14 +250,71 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if pin:=agent_recall.record_pin(db,key,current_work=True):
                 frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id")!=key),
                               recent_pins={**(frame.recent_pins or {}),key:pin})
-    omitted=False
-    reminders = list(frame.cards) if frame.scope=="personal" and frame.source else None
-    if recent:=recent_context(frame, reminders):
-        records,pins,omitted=recent
-        if reminders is not None:
-            frame=replace(frame,cards=tuple(reminders))
-        if records:
-            frame=replace(frame,recent_observations=records,recent_pins={**(frame.recent_pins or {}),**pins})
+    base_pins=frame.recent_pins or {}
+    base_recent=frame.recent_observations
+    fixed_pins={key for key in base_pins if not any(row["id"]==key for row in base_recent)}
+    def refresh(frame):
+        # Reopen the same bounded window when a previously presented card
+        # is removed. Its source is no longer a duplicate.
+        reminders = list(frame.cards) if frame.scope=="personal" and frame.source else None
+        frame=replace(frame,recent_observations=base_recent,recent_pins=base_pins)
+        if recent:=recent_context(frame, reminders):
+            records,pins,omitted=recent
+            if reminders is not None:
+                frame=replace(frame,cards=tuple(reminders))
+            if records:
+                frame=replace(frame,recent_observations=records,recent_pins={**base_pins,**pins})
+            return frame,omitted
+        return frame,False
+
+    def fit(frame, body, serialize=encode, *, familiar=False):
+        def project(current):
+            if not familiar:
+                return serialize(dict(your_memory=current.projection(presented=presented),**body))
+            # A profile-only decision sees only public familiar words and
+            # the approved observation window, never the private notebook.
+            packet=dict(body)
+            if current.cards:
+                packet["familiar_topics"]=[card["view"] for card in current.cards]
+            if current.recent_observations:
+                packet["recent_observations"]=list(current.recent_observations)
+            return serialize(packet)
+
+        partial=False
+        while True:
+            full=project(frame)
+            if len(full.encode())<=byte_limit:
+                return full,frame,partial,False
+            partial=True
+            optional=next((i for i in range(len(frame.cards)-1,-1,-1)
+                           if frame.cards[i]["view"].get("kind")!="history"),None)
+            if optional is not None:
+                frame,_=refresh(replace(frame,cards=frame.cards[:optional]+frame.cards[optional+1:]))
+                continue
+            if frame.recent_observations:
+                full,remaining,_=_fit_recent(frame.recent_observations,lambda rows:project(
+                    replace(frame,recent_observations=rows)),byte_limit=byte_limit)
+                pins={k:v for k,v in (frame.recent_pins or {}).items()
+                      if k in fixed_pins or any(row["id"]==k for row in remaining)}
+                frame=replace(frame,recent_observations=remaining,recent_pins=pins)
+                if full:
+                    return full,frame,partial,False
+            # The original bounded recall page was already explicitly
+            # requested. Its raw projection can fit even if adding reminder
+            # labels/profile does not. Retain the exact pins, and don't offer
+            # optional numbered reminders that were not actually shown.
+            if not familiar and frame.cards and "local_history" in body:
+                earlier=json.loads(original)["local_history"]
+                ids={card["view"]["source_id"] for card in frame.cards}
+                page=dict(earlier,items=[row for row in earlier["items"] if row["id"] in ids])
+                if len(page["items"])!=len(earlier["items"]):
+                    page["truncated"]=True
+                full=encode(dict(body,local_history=page))
+                if len(full.encode())<=byte_limit:
+                    return full,frame,partial,True
+            return None,None,partial,False
+
+    frame,omitted=refresh(frame)
     # Profile-only decisions carry familiar topics (related words).
     # Only drafts and source-backed turns present full reminder cards.
     if omitted or ((frame.source or frame.draft_context)
@@ -245,41 +324,37 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema
         # still permits only the original audience and selected action.
-        while True:
-            full=encode(dict(your_memory=frame.projection(presented=presented),**body))
-            if len(full.encode())<=64000:
-                return full,instructions+DISCLOSURE,schema,frame
-            if not frame.cards:
-                return prompt,instructions,schema,None
-            frame=replace(frame,cards=frame.cards[:-1])
+        full,frame,partial,_=fit(frame,body)
+        if partial and agent_context.HISTORY_HINT not in instructions:
+            instructions+="\n"+agent_context.HISTORY_HINT
+        return full or prompt,instructions+DISCLOSURE,schema,frame
     if not frame.source:
+        profile=frame.profile
         if frame.cards or frame.recent_observations:
-            body = json.loads(prompt)
-            if frame.cards:
-                body["familiar_topics"] = [card["view"] for card in frame.cards]
-            if frame.recent_observations:
-                body["recent_observations"]=list(frame.recent_observations)
-            if len(encode(body).encode()) <= 64000:
-                instructions += (" Familiar topics reflect your own experience. "
-                                 "Your inclinations are private, never evidence about someone else's fitness.")
-                prompt = encode(body)
-        return prompt, instructions + PERSONA + encode(frame.profile), schema, frame
+            full,frame,partial,_=fit(frame,json.loads(prompt),familiar=True)
+            if partial and agent_context.HISTORY_HINT not in instructions:
+                instructions+="\n"+agent_context.HISTORY_HINT
+            if full:
+                if frame.cards or frame.recent_observations:
+                    instructions += (" Familiar topics reflect your own experience. "
+                                     "Your inclinations are private, never evidence about someone else's fitness.")
+                prompt=full
+        return prompt, instructions + PERSONA + encode(profile), schema, frame
     body = json.loads(prompt) if decision else dict(request=prompt)
     if not isinstance(body, dict):
         return prompt, instructions, schema, None
     guide = instructions if decision else "Respond to the request in text. " + instructions
     # Original evidence and action fields always fit first. Do not truncate
     # the owner's question or trim a requirement to make a reflection fit.
-    while True:
-        # Present earlier turns before the new request. Keep the request itself
-        # intact and last so a quoted or superseded answer cannot look current.
-        full = json.dumps(dict(your_memory=frame.projection(presented=presented), **body), ensure_ascii=False,
-                          separators=(",", ":"), allow_nan=False)
-        if len(full.encode()) <= 64000:
-            break
-        if not frame.cards:
-            return prompt, instructions, schema, None
-        frame = replace(frame, cards=frame.cards[:-1])
+    full,frame,partial,raw=fit(frame,body,lambda value:json.dumps(
+        value,ensure_ascii=False,separators=(",", ":"),allow_nan=False))
+    omitted|=partial
+    if partial and agent_context.HISTORY_HINT not in guide:
+        guide+="\n"+agent_context.HISTORY_HINT
+    if not full:
+        return original,guide,schema,None
+    if raw:
+        return full,guide,schema,frame
     fields = dict(schema["properties"]) if schema else dict(text=_TEXT)
     advice, fields["reflection"] = _contract(db,frame.cards,frame.learning_scope)
     if omitted and (frame.recent_observations or frame.cards):

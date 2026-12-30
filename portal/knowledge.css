@@ -182,6 +182,7 @@
 @media(any-pointer:coarse){
   #knowledge .kb-top button,#knowledge-filters button,#knowledge .kb-row button,#knowledge .kb-actions button,#knowledge-more{min-width:44px;min-height:44px}
   #knowledge #knowledge-close{min-height:max(44px,1.25em)}
+  #knowledge-search{min-height:44px}
 }
 #detail .kb-link{
   display:inline-flex;align-items:center;vertical-align:top;gap:8px;max-width:100%;text-align:left;white-space:normal;

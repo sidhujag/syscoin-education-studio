@@ -48,7 +48,7 @@ test('Entry brand whole words '+width+'×'+height+' '+scale+'× '+forcedColors+'
     assert.ok(first.right<=second.left||second.right<=first.left||first.bottom<=second.top||second.bottom<=first.top,'Word paint regions must be disjoint');
     for(const word of result.words){
       const delta=await rasterChange(p,before,hidden,word.region);
-      assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.changed>30&&delta.insideMaxRGB>32,JSON.stringify({word,delta}));
+      assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.insideChanged>30&&delta.insideMaxRGB>32,JSON.stringify({word,delta}));
     }
     restoredRaster(await rasterChange(p,before,await shot()));
   }

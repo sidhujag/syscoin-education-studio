@@ -57544,3 +57544,35 @@ for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"sta
  if(["wheel","wheel return","raw","raw return"].includes(mode))assert.ok(!after.hit&&after.bottom<0,JSON.stringify({mode,prior,after}));
  assert.equal(reads.filter(n=>n==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw control","NEL padded","plain earlier","selected only","blank NEL","plain padded"])test("Learning manual usage receipt identity · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,data,handlers}=await learningPage(t,width,"activity",board=>{
+   const objective="goal:"+"a".repeat(32);
+   board.objectives=[{objective,current:true,attempts:51,charges:51,unknown:51,inputs:51,outputs:51,reported_micros:null,outcomes:0,per_outcome_micros:null,kinds:{ordinary:51}}];
+   board.unpriced=Array.from({length:50},(_,i)=>({objective,member:"eng",usage_ref:"turn:"+(i+2),kind:"ordinary"}));
+ });
+ await inspect("Cost by objective");await inspect("Record a missing price");
+ const earlier=p.locator("[name=earlier_usage]"),submit=p.locator('#experiments button:text-is("Confirm price")');
+ const raw={"FEFF prefix":"\ufeffturn:1","FEFF only":"\ufeff","raw control":"\x0bturn:1","NEL padded":"\u0085turn:1\u0085","plain earlier":"turn:1","selected only":"","blank NEL":"\u0085","plain padded":"  turn:1  "}[mode];
+ await p.selectOption("[name=usage_ref]","turn:2");await p.fill("[name=receipt_cost]","0");
+ await earlier.focus();await p.keyboard.insertText(raw);assert.equal(await earlier.inputValue(),raw);
+ const invalid=["FEFF prefix","FEFF only","raw control"].includes(mode);
+ const validRef=["selected only","blank NEL"].includes(mode)?"turn:2":"turn:1";
+ handlers.learning_action=b=>({...data,request_id:b.request_id,result:{usage_ref:b.usage_ref,cost_micros:b.cost_micros}});
+ if(invalid){
+   if(await submit.isEnabled()){
+     p.once("dialog",d=>d.accept());await submit.click();
+     await p.getByText(/Recorded /).waitFor();
+   }
+   assert.ok(await submit.isDisabled()&&posts.length===0,JSON.stringify({mode,raw,posts:posts.map(x=>x.body)}));
+   assert.equal(await earlier.inputValue(),raw);assert.equal(await earlier.getAttribute("aria-invalid"),"true");
+   const hint=p.locator("#"+await earlier.getAttribute("aria-describedby"));
+   assert.ok(await hint.isVisible());assert.match(await hint.innerText(),/plain text|exact usage reference/);
+   await earlier.fill("turn:1");assert.ok(await submit.isEnabled());assert.ok(await hint.isHidden());assert.deepEqual(posts,[]);
+ }else{
+   assert.ok(await submit.isEnabled());
+   let question;p.once("dialog",d=>{question=d.message();return d.accept();});
+   await submit.click();await p.getByText(/Recorded /).waitFor();
+   assert.equal(posts.length,1);assert.equal(posts[0].body.usage_ref,validRef);assert.ok(question.includes(validRef));
+ }
+});

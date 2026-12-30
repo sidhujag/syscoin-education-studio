@@ -27946,6 +27946,24 @@ async function editDesk(t,width,{wheel=false}={}){
   return {...setup,items,link,row};
 }
 
+for(const [width,height,scale,value] of [[320,180,3,"Ágyp"],[568,180,3,"أَجْرِي"],[1180,240,3,"Ágyp"],[320,240,2,"Ágyp"],[320,340,1,"Ágyp"]])
+test("Edit message · complete editable text line at "+width+"×"+height+" scale "+scale,async t=>{
+  const {p,requests}=await editDesk(t,width);await p.fill("#draft","Keep the channel draft.");
+  await chooseMessageAction(p,9,"Edit message");const editor=p.locator("#edit-body"),cancel=p.locator("#edit-cancel");
+  await editor.evaluate((e,scale)=>e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+"px",scale);
+  await p.setViewportSize({width,height});await editor.fill(value);await editor.press("End");
+  await editor.press("Space");await editor.press("Backspace");assert.equal(await editor.inputValue(),value);
+  const state=await editor.evaluate(async e=>{
+    e.scrollIntoView({block:"center"});const {full,rect}= (await import("/ui.js")).elementPlacement(e),c=getComputedStyle(e);
+    return {focus:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),
+      line:parseFloat(c.lineHeight),interior:e.clientHeight-parseFloat(c.paddingTop)-parseFloat(c.paddingBottom)};
+  });
+  assert.ok(state.focus&&state.full&&state.hit&&state.interior+1>=state.line,JSON.stringify(state));
+  await cancel.focus();await composerTarget(p,"#edit-cancel");await p.keyboard.press("Enter");
+  await p.waitForSelector("#message-edit",{state:"hidden"});assert.equal(await p.inputValue("#draft"),"Keep the channel draft.");
+  assert.equal(requests("message").length,0);
+});
+
 test("Message menu · an incoming post keeps the active command and Escape returns to its opener",async t=>{
   const {p,state,posts,enter}=await channelFixture(t,568);
   await p.setViewportSize({width:568,height:180});await enter();

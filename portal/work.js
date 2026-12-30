@@ -63,8 +63,10 @@ export function decisionWait(info,now,memberName){
     summary.textContent=heading;
     if(reveal&&document.activeElement===summary)focusWorkRead(summary,true);
   }
-  for(const label of $("initiatives").querySelectorAll("[data-wait]"))
-    label.textContent="Waiting "+waitTime(now-Number(label.dataset.wait));
+  for(const label of $("initiatives").querySelectorAll("[data-wait]")){
+    const value="Waiting "+waitTime(now-Number(label.dataset.wait));
+    if(label.textContent!==value)label.textContent=value;
+  }
 }
 
 function workStatus(item){

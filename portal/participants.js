@@ -455,7 +455,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           box,frame,note,alt,toggle,metadata,reader,controller:new AbortController()});
       },video?"still":"picture");
       const idle=[...toggle.childNodes];
-      toggle.onfocus=()=>{reader=followPreview(toggle,feed,frame);};
+      toggle.onfocus=()=>{
+        reader=followPreview(toggle,feed,frame);
+        if(open?.toggle===toggle)open.reader=reader;
+      };
       toggle.setAttribute("aria-label",alt);toggle.setAttribute("aria-expanded","false");strip.append(toggle);
     });
     box.append(strip,frame,note);return box;

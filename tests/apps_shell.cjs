@@ -6510,3 +6510,44 @@ for(const [role,height] of [["owner",180],["participant",240],["owner",640]])tes
  await button(panel,"Disable app").scrollIntoViewIfNeeded();assert.ok(await button(panel,"Disable app").isVisible());
  assert.ok(await fits(p)); assert.deepEqual(writes,[]);assert.ok(requests.every(d=>["catalog","shared"].includes(d.action)),JSON.stringify(requests));
 });
+
+for(const [width,mode] of [[320,"thread"],[390,"thread"],[320,"person"],[390,"person"],[1320,"thread"],[1320,"person"]])
+test("Participant global Find closes to the visible current pane after rotation · "+width+" "+mode,async t=>{
+ const {p,requests,writes}=await mount(t,{role:"participant",width:1320,height:760});p.setDefaultTimeout(10000);
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),draft=main.locator("textarea"),find=p.locator(".ph-sidebar .apps-directory");
+ const text="Preserve this separate channel draft.";
+ await draft.fill(text);await draft.evaluate(e=>e.setSelectionRange(2,12,"backward"));
+ if(mode==="thread"){
+  await main.locator('[data-message="38"] .ph-reply').press("Enter");
+  await side.locator("textarea").waitFor();await side.locator("textarea").fill("Preserve thread reply.");
+ }else{
+  await main.locator('[data-message="38"] .ph-author').press("Enter");await side.locator(".ph-heading h2").waitFor();
+ }
+ await find.focus();await find.scrollIntoViewIfNeeded();
+ const geometry=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=g?.rect;return {same:e===document.activeElement,full:!!g?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),visible:!!e.getClientRects().length};});
+ const before=await geometry(find);assert.ok(before.same&&before.full&&before.hit,JSON.stringify(before));
+ const exact=await find.elementHandle();
+ await find.press("Enter");const panel=p.locator(".apps-host[open]"),close=button(panel,"Close Apps");
+ await panel.locator(".ap-row").first().waitFor();assert.ok(await panel.evaluate(e=>e.matches(":modal")));
+ if(width!==1320){await resizeViewport(p,width,640);await p.clock.runFor(160);assert.ok(await find.isHidden()&&await main.isHidden());}
+ await close.press("Enter");await panel.waitFor({state:"hidden"});
+ const target=width===1320?find:mode==="thread"?side.locator(".apps-add"):side.locator(".ph-heading h2");
+ const after=await geometry(target);console.log("PARTICIPANT_FIND_CLOSE_ROTATED",JSON.stringify({width,mode,before,after,actual:await p.evaluate(()=>({id:document.activeElement.id,tag:document.activeElement.tagName,cls:document.activeElement.className}))}));
+ assert.ok(after.same&&after.full&&after.hit,JSON.stringify(after));assert.ok(await exact.evaluate(e=>e.isConnected));
+ assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),[text,2,12,"backward"]);
+ if(mode==="thread")assert.equal(await side.locator("textarea").inputValue(),"Preserve thread reply.");
+ assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+test("Participant docked Apps close respects a newer draft focus",async t=>{
+ const {p,requests,writes}=await mount(t,{role:"participant",width:1320,height:760});p.setDefaultTimeout(10000);
+ const main=p.locator(".ph-main"),draft=main.locator("textarea"),panel=p.locator(".apps-host[open]");
+ await main.locator(".ap-open").press("Enter");await button(panel,"Close Apps").waitFor();
+ assert.ok(await panel.evaluate(e=>!e.matches(":modal")));
+ await draft.fill("Newer unsent reader draft.");await draft.evaluate(e=>e.setSelectionRange(1,8,"backward"));
+ assert.ok(await draft.evaluate(e=>e===document.activeElement));await p.keyboard.press("Escape");
+ await panel.waitFor({state:"hidden"});
+ assert.ok(await draft.evaluate(e=>e===document.activeElement));
+ assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Newer unsent reader draft.",1,8,"backward"]);
+ assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});

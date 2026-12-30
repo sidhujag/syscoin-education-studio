@@ -624,19 +624,34 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const composers=[...document.querySelectorAll(".apps-add")].filter(el=>available(el)&&same(el));
     return composers.length===1?composers[0]:null;
   }
+  function guestReturn(context){
+    const available=el=>el&&!el.disabled&&el.ariaDisabled!=="true"&&el.getClientRects().length;
+    const composer=[...guest.space.querySelectorAll(".apps-add")].find(el=>{
+      if(!available(el))return false;
+      if(!context?.destination)return true;
+      const now=origin(el);
+      return current(now)&&now.destination?.thread===context.destination.thread&&
+        now.destination?.root===context.destination.root&&now.revision===context.revision&&now.readOnly===context.readOnly;
+    });
+    if(composer)return composer;
+    // A compact detail may hide both the old drawer and its main composer.
+    // Keep the reader in the visible pane, never another hidden destination.
+    const heading=[...guest.space.querySelectorAll(".ph-heading h2")].find(available);
+    if(heading){heading.tabIndex=-1;return heading;}
+    return [...guest.sidebar.querySelectorAll("input[type=search]")].find(available);
+  }
   function hide(){
     const {launcher:focus,reveal,inline}=returnTo||{},context=active;
     const restore=full()||root.contains(document.activeElement)||document.activeElement===document.body;
     returnTo=active=null;
     preserve(()=>{closeLayer(root,focus);document.body.append(root);});
     if(restore&&!leaving&&alive()){
-      const fallback=guest?guest.space.querySelector(".apps-add"):chat.open?$("draft"):directory;
       const replacement=focus?.getClientRects().length?null:inlineReturn(inline,context);
-      const target=focus?.getClientRects().length?focus:replacement||fallback;
+      const target=focus?.getClientRects().length?focus:replacement||(guest?guestReturn(context):chat.open?$("draft"):directory);
       if(owner&&chat.open&&!target?.clientWidth)focusChatReader();
       else{
         target?.focus({preventScroll:true});
-        if(replacement||target?.matches(".apps-add")||reveal&&target===focus)revealLauncher(target);
+        if(replacement||target?.matches(".apps-add")||guest&&target!==focus||reveal&&target===focus)revealLauncher(target);
       }
     }
   }

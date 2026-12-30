@@ -3222,6 +3222,34 @@ for(const dir of ["ltr","rtl"])for(const moved of [false,true])test("Public memb
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
 });
 
+for(const width of [320,1180])for(const input of ["Space","pointer"])test("Public member detail · held "+input+" cannot follow a changed page at "+width,async t=>{
+ const p=await mount(t,width,undefined,{mouse:true});
+ await p.evaluate(async()=>{
+   fixture.pages={first:{tasks:[],before:"10"},"10":{tasks:[],before:""},
+     "20":{tasks:[{key:"peer:8",title:"Earlier public note",workers:["ana"],state:"open"}],before:""}};
+   await home.refresh();
+ });
+ await menu(p,width);await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const pane=p.locator(".ph-side"),older=pane.getByRole("button",{name:"Older tasks",exact:true});
+ await older.focus();
+ const original=await older.elementHandle();
+ await p.evaluate(async()=>{fixture.info.members.find(m=>m.id==="ana").role="Writer";await home.refresh();});
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ if(input==="Space")await p.keyboard.down("Space");
+ else{
+   const {x,y,width:w,height:h}=await older.boundingBox();
+   await p.mouse.move(x+w/2,y+h/2);await p.mouse.down();
+ }
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.pages.first.before="20";await home.refresh();});
+ if(input==="Space")await p.keyboard.up("Space");else await p.mouse.up();
+ const reads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-list"&&c.query).map(c=>c.query));
+ assert.deepEqual(await reads(),[]);
+ assert.ok(await original.evaluate(el=>!el.isConnected));
+ await older.press("Enter");await pane.getByText("Earlier public note",{exact:true}).waitFor();
+ assert.deepEqual(await reads(),["&before=20"]);
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&!c.body)));
+});
+
 for(const dir of ["ltr","rtl"])test("Public member detail · selection survives only unchanged reading text "+dir,async t=>{
  const p=await mount(t,320);await p.setViewportSize({width:320,height:240});
  await p.evaluate(async dir=>{

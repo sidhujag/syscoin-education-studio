@@ -736,7 +736,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     replaceDirectory(list,rows,input,directoryReader);
   }
   input.oninput=()=>{list.scrollTop=0;directory();};
-  input.onkeydown=e=>{if(e.key==="Escape"&&!input.value)showMenu(false);};
+  input.onkeydown=e=>{if(e.key==="Escape"&&!e.repeat&&!e.defaultPrevented&&!e.isComposing&&e.keyCode!==229&&!input.value)showMenu(false);};
 
   function info(type,id){
     return {type,id,el:node("section","ph-panel"),update:renderInfo};

@@ -38554,6 +38554,31 @@ test("Team Work · decision, blocker, ownership and task in the first view at "+
   assert.ok(posts.every(post=>post.op==="apps"));
 });
 
+for(const dir of ["ltr","rtl"])test("Team Work · first owners and task references with a wide font "+dir,async t=>{
+  const {p,board,ready,posts}=await boardDesk(t,320);
+  await p.setViewportSize({width:320,height:640});
+  await pauseBeforeOpen(p,1);await ready();
+  await board.evaluate((root,dir)=>{
+    document.documentElement.dir=dir;
+    for(const el of root.querySelectorAll("*"))el.style.fontFamily="monospace";
+  },dir);
+  await p.evaluate(()=>document.fonts.ready);
+  for(const lane of ["attention","working"]){
+    const card=board.locator('[data-lane="'+lane+'"] .team-card').first();
+    assert.equal(await card.locator(".team-task-identity").textContent(),await card.getAttribute("data-task-key"));
+    const labels=await card.locator(".team-objective,.team-owner bdi,.team-place,.team-progress,.team-stamp>*").evaluateAll(nodes=>nodes.map(el=>{
+      const r=el.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);
+      return {text:el.textContent,visible:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&
+        r.left>=0&&r.right<=innerWidth&&el.scrollHeight<=el.clientHeight+1&&el.scrollWidth<=el.clientWidth+1&&
+        el.closest(".team-card").contains(hit)};
+    }));
+    assert.ok(labels.every(x=>x.visible),JSON.stringify(labels));
+  }
+  assert.deepEqual(await board.locator('[data-lane="working"] .team-card').first().locator(".team-owner bdi").allTextContents(),["Sam","& Alex Reed"]);
+  assert.ok(await board.locator(".ready-jump").evaluate(b=>b.getBoundingClientRect().height>=44));
+  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
 for(const [width,height] of [[568,300],[320,236],[390,360]])
 test("Team Work · keyboard shows the complete decision field at "+width+"x"+height,async t=>{
   const {p,board,ready,reads,posts}=await boardDesk(t,width);

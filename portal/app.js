@@ -2680,8 +2680,9 @@ function drawBriefing(next){
   $("chat-more").hidden=maxChats>=filtered.length&&!next.more_threads;
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
   text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
-  if(hiddenFocus&&(document.activeElement===focused||document.activeElement===document.body)){
-    const fallback=$("chat-filter").querySelector('[aria-pressed="true"]');
+  const retiredPager=prior&&keep&&focused===$("chat-more")&&focused.hidden;
+  if((hiddenFocus||retiredPager)&&(document.activeElement===focused||document.activeElement===document.body)){
+    const fallback=retiredPager&&rows.at(-1)||$("chat-filter").querySelector('[aria-pressed="true"]');
     fallback?.focus({preventScroll:true});
     if(visible)fallback?.scrollIntoView({block:"nearest"});
     else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.

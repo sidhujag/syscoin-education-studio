@@ -1840,3 +1840,36 @@ for(const dir of ["ltr","rtl"])test("Apps directory tab round trip keeps selecte
  const result=await browse.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {full:g?.full,selected:e.getAttribute("aria-pressed"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:e.parentElement.scrollLeft};});
  console.log("APPS_ROUND_TRIP",JSON.stringify({dir,result}));assert.ok(result.full&&result.hit&&result.selected==="true",JSON.stringify(result));assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [320,568])for(const dir of ["ltr","rtl"])test("Apps directory tab returns after settled height transition "+width+" "+dir,async t=>{
+ const p=await mount(t,width,600);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);},dir);
+ const tab=name=>host.getByRole("button",{name,exact:true}),measure=name=>tab(name).evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),nav=e.parentElement,body=document.querySelector(".ap-scroll"),tabs=document.querySelector(".ap-tabs");return {full:g?.full,selected:e.getAttribute("aria-pressed"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:document.activeElement.textContent.slice(0,70),rect:r.toJSON(),clip:g?.clip,body:body.scrollTop,h:body.clientHeight,nav:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth,inside:tabs.parentElement===body};});
+ await p.waitForTimeout(300);await tab("Updates").focus();const before=await measure("Updates");await tab("Updates").press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');await p.waitForTimeout(150);await p.setViewportSize({width,height:180});await p.waitForTimeout(300);const updated=await measure("Updates");
+ await tab("Browse").focus();const second=await measure("Browse");await tab("Browse").press("Enter");await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Browse")');await host.getByText("Build status",{exact:true}).waitFor();const immediate=await measure("Browse");await p.waitForTimeout(400);const after=await measure("Browse");
+ assert.ok(before.body===0&&!before.inside&&updated.inside,JSON.stringify({before,updated}));assert.ok(after.body===0&&after.full&&after.hit&&after.selected==="true",JSON.stringify(after));assert.deepEqual(await calls(p,"call"),[]);
+});
+
+for(const dir of ["ltr","rtl"])for(const action of ["keyboard","pointer","reader motion"])test("Apps directory unsettled selected marker "+dir+" "+action,async t=>{
+ const p=await mount(t,568,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const tab=name=>host.getByRole("button",{name,exact:true}),measure=name=>tab(name).evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),nav=e.parentElement,body=document.querySelector(".ap-scroll"),tabs=document.querySelector(".ap-tabs");return {full:g?.full,selected:e.getAttribute("aria-pressed"),hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:document.activeElement.textContent.slice(0,70),rect:r.toJSON(),clip:g?.clip,body:body.scrollTop,h:body.clientHeight,nav:nav.scrollLeft,max:nav.scrollWidth-nav.clientWidth,inside:tabs.parentElement===body};});
+ await tab("Updates").focus();
+ await tab("Updates").evaluate((e,action)=>{const enlarge=event=>{if(!event.isTrusted)return;const style=document.createElement("style"),selectors=[".ap-panel",".ap-heading",".ap-segment",".ap-search input"];style.textContent=selectors.map(sel=>sel+"{font-size:"+parseFloat(getComputedStyle(document.querySelector(sel)).fontSize)*3+"px!important}").join("\n");document.head.append(style);};e.addEventListener(action==="pointer"?"click":"keydown",enlarge,{once:true});},action);
+ const before=await measure("Updates");
+ if(action==="pointer")await tab("Updates").click();else await p.keyboard.press("Enter");
+ await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Updates")');
+ const updated=await measure("Updates");
+ await p.evaluate(()=>{fx.hook=d=>d.action==="catalog"?new Promise(resolve=>fx.releaseCatalog=()=>resolve({items:[fx.app],next:null,pins:[]})):undefined;});
+ if(action==="pointer")await tab("Browse").click();else{
+   for(let i=0;i<7&&!await tab("Browse").evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+   assert.ok(await tab("Browse").evaluate(e=>e===document.activeElement));await p.keyboard.press("Enter");
+ }
+ await p.waitForFunction(()=>!!fx.releaseCatalog);await p.waitForSelector('.ap-segment[aria-pressed="true"]:text-is("Browse")');
+ await p.waitForTimeout(200);const pending=await measure("Browse");let moved;
+ if(action==="reader motion"){
+   const body=host.locator(".ap-scroll"),b=await body.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height-8);await p.mouse.wheel(0,500);await p.waitForFunction(()=>document.querySelector(".ap-scroll").scrollTop>12);await p.waitForTimeout(120);moved=await measure("Browse");
+ }
+ await p.evaluate(()=>fx.releaseCatalog());await host.getByText("Build status",{exact:true}).waitFor();await p.waitForTimeout(400);const after=await measure("Browse");
+ assert.ok(!before.inside&&updated.inside,JSON.stringify({before,updated}));
+ if(action==="reader motion")assert.ok(Math.abs(after.body-moved.body)<=1&&!after.full,JSON.stringify({moved,after}));else assert.ok(after.full&&after.hit&&after.selected==="true",JSON.stringify(after));assert.deepEqual(await calls(p,"call"),[]);
+});

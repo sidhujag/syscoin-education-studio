@@ -715,7 +715,7 @@ export function createApps(host){
   const footerMotion=watchReaderScroll({events:body,focused:()=>bar.parentElement===frame&&
     bar.contains(document.activeElement)?document.activeElement:null,position:()=>body.scrollTop,
     limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)});
-  const footerLayout=()=>[innerWidth,innerHeight,frame.clientWidth,frame.clientHeight].join("/");
+  const footerLayout=()=>[innerWidth,innerHeight,frame.clientWidth,frame.clientHeight,top.offsetHeight,tabs.offsetHeight,bar.clientHeight,bar.scrollHeight].join("/");
   function rememberFooterFocus(){
     if(movingFocus)return;
     const target=document.activeElement,layout=footerLayout();

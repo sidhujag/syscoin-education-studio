@@ -257,7 +257,10 @@ export function workspacePortraits({api,refresh,owner,state,member}){
       paintPortrait(avatar,null);return;
     }
     profile.dataset.id=p.id;
-    name.textContent=p.name;agent.textContent=p.appearance_managed?(p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance")):"AI agent · "+p.id;
+    // Preserve a selected name or exact ID across an identical profile read.
+    if(name.textContent!==p.name)name.textContent=p.name;
+    const label=p.appearance_managed?(p.appearance_status||(p.portrait?"Agent-managed appearance":"Awaiting reviewed appearance")):"AI agent · "+p.id;
+    if(agent.textContent!==label)agent.textContent=label;
     avatar.textContent=avatarInitials(p.name);
     paintPortrait(avatar,p.portrait);
     change.hidden=!owner()||!!p.appearance_managed;

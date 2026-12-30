@@ -1656,8 +1656,8 @@ for(const width of [320,1180])for(const target of ["manual summary","passive sum
  assert.equal(reads.filter(x=>x==="community").length,calls+1);assert.deepEqual(posts,[]);
 });
 
-async function inboxFixture(t,width,{rasterScreenshot=false}={}){
-  const page=await portal(t,{width,rasterScreenshot}),{user,handlers}=page,snapshot=handlers.snapshot;
+async function inboxFixture(t,width,options={}){
+  const page=await portal(t,{width,...options}),{user,handlers}=page,snapshot=handlers.snapshot;
   user.briefing=true;
   handlers.briefing=()=>({items:[],threads:[],retired:[]});
   handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
@@ -34423,7 +34423,7 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","outside"])
 });
 
 for(const [width,height] of [[320,340],[568,300],[1180,340]])test("Inbox identity · long same-role labels readable at "+width+"x"+height,async t=>{
-  const {p,open,handlers,posts}=await inboxFixture(t,width);await p.setViewportSize({width,height});
+  const {p,open,handlers,posts}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height});
   handlers.inbox=()=>({unread:0,latest:[]});
   const members=handlers.snapshot().members,first=members.find(m=>m.id==="dev-1"),ids=["education-curriculum-research-001","education-curriculum-research-002"];
   const duplicate={...first,name:"Cristina Alexandra Fernández de la Vega",role:"Independent curriculum researcher for source validation",sector:"Research"};

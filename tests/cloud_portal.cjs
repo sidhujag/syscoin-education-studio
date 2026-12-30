@@ -15189,6 +15189,42 @@ for(const lost of [false,true])test("Shared work · "+(lost?"lost receipt":"conc
 });
 
 
+for(const width of [320,1180])for(const mode of ["open","save","pause","newer focus","lost response"])
+test("Shared goal keyboard request · "+mode+" at "+width,async t=>{
+  const access={...accessView,enabled:mode!=="open",goal:"Original direction"};
+  const f=await assemblyPage(t,{width,status:{...activeAssembly,access}}),{p,team,posts}=f;
+  const start=Promise.withResolvers(),finish=Promise.withResolvers();
+  t.after(()=>finish.resolve());
+  f.submit=async body=>{
+    start.resolve();await finish.promise;
+    return mode==="lost response"?{status:503,error:"Unavailable"}:commitAccess(team,body);
+  };
+  const goal=p.locator("#shared-goal"),trigger=p.locator(mode==="pause"?"#shared-pause":"#shared-save");
+  if(mode!=="pause")await goal.fill("Updated direction");
+  p.once("dialog",dialog=>dialog.accept());
+  await trigger.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  assert.ok(await trigger.evaluate(el=>el===document.activeElement));
+  await p.keyboard.press("Enter");await start.promise;
+  const visible=()=>goal.evaluate(el=>{
+    const r=el.getBoundingClientRect();
+    return el===document.activeElement&&el.matches(":focus-visible")&&r.top>=0&&r.bottom<=innerHeight;
+  });
+  assert.ok(await visible());assert.ok(await goal.evaluate(el=>el.readOnly));
+  const summary=p.locator("#sharing-title");
+  if(mode==="newer focus")await summary.focus();
+  finish.resolve();
+  const lost=mode==="lost response";
+  await p.locator("#shared-notice").filter({hasText:lost?/No confirmation/:mode==="pause"?/is paused/:/is open/}).waitFor();
+  if(mode==="newer focus")assert.ok(await summary.evaluate(el=>el===document.activeElement));
+  else assert.ok(await visible());
+  if(lost){
+    await p.locator("#hosting-refresh").press("Enter");
+    await p.waitForSelector("#shared-save:enabled");
+  }
+  assert.equal(await goal.inputValue(),mode==="pause"?"Original direction":"Updated direction");
+  assert.deepEqual(posts.map(x=>x.body.action),["access"]);
+});
+
 for(const width of [320,1180])for(const mode of ["use saved goal","newer passive save","newer passive pause"])test("Shared goal keyboard current draft · "+mode+" at "+width,async t=>{
  const access={...accessView,enabled:true,explicit:true,goal:"Current direction"};
  const {p,posts,reads,config,team}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
@@ -15244,7 +15280,7 @@ for(const width of [320,1180])for(const mode of ["offscreen reset","offscreen pa
 
 for(const width of [320,1180])for(const mode of ["wheel","wheel return","raw","raw return","native Tab stationary","wheel newer focus","explicit reset after wheel","resize stationary","resize wheel","resize raw","wheel before resize"])test("Shared goal retirement live reader · "+mode+" at "+width,async t=>{
  const access={...accessView,enabled:true,explicit:true,goal:"Current direction"};
- const {p,posts,reads,handlers,config,team}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ const {p,posts,reads,handlers,config,team}=await assemblyPage(t,{width,wheel:mode.includes("wheel"),status:{...activeAssembly,access},configuration:{shared_work:access}});
  await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
  const goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),reset=p.locator("#shared-reset"),newer=p.locator("#hosting > summary");
  await goal.fill("Unsaved improvement");

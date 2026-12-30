@@ -127,6 +127,18 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   let searchVersion=0;
   const clearSearchStatus=()=>{searchVersion++;searchStatus.textContent="";};
   taskQuery.addEventListener("input",()=>{clearSearchStatus();checkSearch();});
+  if(embedded){
+    // Native Tab can deliver the first edit before scrolling the document.
+    // Follow a new text-field visit or actual edit, not a passive receipt,
+    // reader motion or the release of a previously held Tab.
+    const revealSearch=({type,isTrusted,isComposing,relatedTarget})=>{
+      if(isTrusted&&!isComposing&&current()&&document.activeElement===taskQuery&&
+         (type!=="focus"||relatedTarget?.getClientRects().length&&relatedTarget!==parkedStatus))
+        revealControl(taskQuery);
+    };
+    taskQuery.addEventListener("focus",revealSearch);
+    taskQuery.addEventListener("input",revealSearch);
+  }
   searchBar.addEventListener("focusout",clearSearchStatus);
   searchBar.append(taskQuery,searchSubmit,searchStatus);
   searchBar.onsubmit=e=>{

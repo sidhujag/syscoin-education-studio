@@ -55700,3 +55700,42 @@ test("Direct Profile portrait control retirement preserves neutral focus · "+wi
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const terminal of [401,403,409])for(const width of [320,1180])for(const mode of terminal===401?["refocused status"]:["owned","refocused status","newer outside"])
+test("Storyboard refocused status expiry · "+terminal+" "+width+" "+mode,async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+ await p.setViewportSize({width,height:340});
+ const started=Promise.withResolvers(),held=Promise.withResolvers(),expiredResult={status:terminal,error:"Expired"};
+ t.after(()=>held.resolve(expiredResult));handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return held.promise;};
+ await open("/#activity");await p.click(".initiative summary");
+ const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true}),
+   status=p.locator(".storyboard [role=status]"),outside=p.locator("#work-back");
+ await preview.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));const old=await status.elementHandle();
+ if(mode!=="owned"){
+   await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   if(mode==="refocused status")await status.click();
+ }
+ const active=mode==="newer outside"?outside:status;
+ const before=await active.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight&&r.height>0,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,tag:el.tagName};});
+ assert.ok(before.focus);
+ if(mode!=="newer outside")assert.ok(before.full&&before.hit,JSON.stringify(before));
+ held.resolve(expiredResult);
+ if(terminal===401){
+   await p.waitForURL("**/signin.html");
+   assert.equal(await p.locator(".storyboard").count(),0);
+   assert.deepEqual(posts.filter(r=>r.op==="storyboard").map(r=>r.body),[{project_id:media.project_id,work_id:media.work_id,pin:media.pin,review_id:media.review_id,action:"export",language:"en"}]);
+   return;
+ }
+ const expiry=p.getByText("This preview expired. Refresh Work.",{exact:true});await expiry.waitFor({state:"attached"});
+ const result=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,text:document.activeElement.textContent.slice(0,80),y:scrollY}));
+ console.log("STORY_REFOCUSED_EXPIRY",JSON.stringify({terminal,width,mode,before,result}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));
+ assert.deepEqual(posts.map(r=>r.body),[{project_id:media.project_id,work_id:media.work_id,pin:media.pin,review_id:media.review_id,action:"export",language:"en"}]);
+ if(mode==="newer outside")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ else{
+   assert.ok(await expiry.evaluate(el=>el===document.activeElement),JSON.stringify(result));
+   if(mode==="refocused status")assert.equal(result.y,Math.min(before.y,await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight))));
+ }
+});

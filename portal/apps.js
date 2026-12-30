@@ -1865,7 +1865,9 @@ export function createApps(host){
   }
   function directory(v,token){
     if(v.author){
-      main.append(button("Find everything",()=>push({kind:"directory",title:"Find in Studio",searchOnOpen:true}),"ap-link"));
+      const everything=button("Find everything",()=>push({kind:"directory",title:"Find in Studio",searchOnOpen:true}),"ap-link");
+      everything.dataset.returnKey="find-everything";
+      main.append(everything);
       return browse(v,token);
     }
     const nav=div("segments");

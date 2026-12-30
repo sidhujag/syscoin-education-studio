@@ -29,7 +29,7 @@ function save(title,filename,source,label="↓"){
       a.click();
       b.textContent=label;b.title=b.ariaLabel="Download "+title;
     }catch{
-      if(b.isConnected){b.textContent="↻";b.title=b.ariaLabel="Retry download";}
+      if(b.isConnected){b.textContent="↻";b.title=b.ariaLabel="Retry download "+title;}
     }finally{
       loading=false;b.removeAttribute("aria-disabled");
       if(b.ariaLabel==="Downloading "+title)b.title=b.ariaLabel="Download "+title;

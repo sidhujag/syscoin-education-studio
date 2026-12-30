@@ -590,7 +590,15 @@ export function graphemePrefix(text,count){
   }
   return result;
 }
-export const displayMark=name=>graphemePrefix(name,1).toUpperCase();
+export function displayMark(name){
+  const first=graphemePrefix(name,1);
+  if(visibleName(first))return first.toUpperCase();
+  for(const part of displaySegmenter?displaySegmenter.segment(name):name){
+    const segment=typeof part==="string"?part:part.segment;
+    if(visibleName(segment))return segment.toUpperCase();
+  }
+  return first.toUpperCase();
+}
 export function avatarInitials(name){
   const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
   const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);

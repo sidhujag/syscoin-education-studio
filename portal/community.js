@@ -402,13 +402,15 @@ export function communityPanel(api){
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
-      const same=!sent&&readOnly&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
+      const same=!sent&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
         uniqueProject(previous,box.dataset.project);
-      const known=same&&readingProjects.has(same)?same:null;
+      const known=readOnly&&same&&readingProjects.has(same)?same:null;
       const prior=passiveReader&&known;
-      // A sole new project opens initially. Refresh should not reopen the
-      // exact read-only project a reader has already deliberately closed.
-      box.open=known?known.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
+      // A sole new project opens initially. Preserve a surviving unique
+      // project's deliberate disclosure state on a background read, even
+      // when the participant's current answers or membership are changing.
+      const choice=passive?same:known;
+      box.open=choice?choice.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
       box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+date(p.initial_end)),
         node("small","","Follow-up · "+date(p.initial_end)+" – "+date(p.end)));

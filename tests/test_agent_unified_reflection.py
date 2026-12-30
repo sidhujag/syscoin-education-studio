@@ -20,7 +20,7 @@ class UnifiedReflection(TestCase):
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=4,budget_micros=0,
             observation_sources=["studio_chat"],observation_wake=True))
 
-    def lesson(self, text, *, thought, expected=None, retain=True):
+    def lesson(self, text, *, thought, expected=None, retain=True, replace=False):
         self.f.f.dm(text)
         ids=[]
         self.assertEqual(self.f.wake(),"ready")
@@ -37,8 +37,10 @@ class UnifiedReflection(TestCase):
                 self.assertEqual(cards,[])
             draft=dict(topic="Atlas compiler",insight=thought,
                        summary="Compare Atlas checksums.",importance="normal",
-                       feeling="",performance=None,replaces=0,used=[1] if expected else [])
+                       feeling="",performance=None,replaces=int(replace),used=[1] if expected and not replace else [])
             fields=reflection_fields(kw)
+            if replace:
+                self.assertIn(1,fields["replaces"]["enum"])
             return self.f.choice("answer","Local consideration complete.",
                 consider=[dict(id=row["id"],retain=retain)],
                 reflection={k:v for k,v in draft.items() if k in fields})
@@ -133,3 +135,21 @@ class UnifiedReflection(TestCase):
         rows=self.agent.reflections("Atlas compiler")
         self.assertEqual([r["insight"] for r in rows],[first])
         self.assertEqual(rows[0]["uses"],0)
+
+    def replacement(self, retain):
+        earlier="Check the Atlas compiler checksum first."
+        self.lesson("Atlas compiler checksum 4.",thought=earlier)
+        event=self.lesson("Atlas compiler checksum is now 5.",thought="Use version 5.",
+                          expected=earlier,retain=retain,replace=True)
+        cold=Agent(self.agent.path)
+        self.assertEqual(bool(cold.open_observations([event])["items"]),retain)
+        self.assertEqual(self.f.model.call_count,2)
+        with cold.store() as db:
+            rows=[tuple(row) for row in db.execute("SELECT insight,revised FROM agent_insights ORDER BY rowid")]
+        self.assertEqual(rows,[(earlier,1),("Use version 5.",0)] if retain else [(earlier,0)])
+
+    def test_replacing_a_reminder_does_not_invalidate_its_own_turn(self):
+        self.replacement(True)
+
+    def test_discarded_observation_cannot_retire_the_current_reminder(self):
+        self.replacement(False)

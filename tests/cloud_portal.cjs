@@ -57544,3 +57544,54 @@ for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"sta
  if(["wheel","wheel return","raw","raw return"].includes(mode))assert.ok(!after.hit&&after.bottom<0,JSON.stringify({mode,prior,after}));
  assert.equal(reads.filter(n=>n==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+// A background Reviews & credit receipt can change a sibling without
+// invalidating the current passive text or its native selection.
+for(const width of [320,1180])for(const mode of ["sibling","changed","removed","newer"])
+test("Profile standing · exact selected passive count "+width+" "+mode,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width,{wheel:true});
+ user.standing=true;
+ let summary={work:{approved:1,contributions:2,checked:1,used:1}};
+ handlers["member-standing"]=member=>({member,as_of:now,...summary});
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Keep this fictional draft");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),reader=p.locator("#person-more"),count=panel.getByText("1 approved",{exact:true});
+ await count.waitFor();await count.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ // A real pointer double-click selects the visible word. Do not fake a
+ // selection flag or activate the review/source action.
+ const point=await count.evaluate(el=>{const n=el.firstChild,r=new Range();r.setStart(n,4);r.setEnd(n,5);const b=r.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};});
+ assert.ok(point.hit,JSON.stringify(point));await p.mouse.dblclick(point.x,point.y);
+ const selection=()=>p.evaluate(()=>{const s=getSelection();return {text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,
+   active:document.activeElement.id||document.activeElement.tagName,connected:window.standingSelectionNode?.isConnected,
+   owned:s.anchorNode===window.standingSelectionNode&&s.focusNode===window.standingSelectionNode,collapsed:s.isCollapsed};});
+ await count.evaluate(el=>window.standingSelectionNode=el.firstChild);
+ let before=await selection();assert.ok(before.owned&&!before.collapsed&&before.text==="approved",JSON.stringify(before));
+ const prior=await count.elementHandle(),oldNode=await count.evaluateHandle(el=>el.firstChild);
+ const held=Promise.withResolvers(),entered=Promise.withResolvers(),original=handlers["member-standing"];t.after(()=>held.resolve(original("eng")));
+ handlers["member-standing"]=member=>{entered.resolve(member);return held.promise;};
+ const n=reads.filter(op=>op==="member-standing").length,tick=p.clock.fastForward(13000);assert.equal(await entered.promise,"eng");
+ if(mode==="newer"){
+   // The newer native selection belongs to a different current profile
+   // caption, not the retired report. Test exact backward endpoints.
+   const heading=p.locator("#side-title");
+   await heading.evaluate(el=>{const n=el.firstChild;if(!n||n.nodeType!==Node.TEXT_NODE||n.length<2)throw Error("Missing profile name");
+     window.standingSelectionNode=n;getSelection().setBaseAndExtent(n,2,n,0);});
+   before=await selection();assert.ok(before.owned&&!before.collapsed&&before.anchor===2&&before.focus===0,JSON.stringify(before));
+ }
+ summary={work:{...(mode==="removed"?{}:{approved:mode==="changed"?2:1}),contributions:3,checked:1,used:1}};
+ handlers["member-standing"]=original;held.resolve(original("eng"));await tick;
+ await panel.getByText("3 contributions · 1 checked and 1 used by other operators",{exact:true}).waitFor();
+ const after=await selection(),attached=await prior.evaluate(el=>el.isConnected),textAttached=await oldNode.evaluate(n=>n.isConnected);
+ console.log("PROFILE_STANDING_PASSIVE_SELECTION",JSON.stringify({width,mode,before,after,attached,textAttached}));
+ if(mode==="sibling"){
+   assert.ok(attached&&textAttached&&after.owned&&!after.collapsed,JSON.stringify({before,after,attached,textAttached}));
+   assert.deepEqual([after.text,after.anchor,after.focus],[before.text,before.anchor,before.focus]);
+ }else if(mode==="newer"){
+   assert.ok(after.owned&&!after.collapsed);assert.deepEqual([after.text,after.anchor,after.focus],[before.text,before.anchor,before.focus]);
+ }else{
+   assert.ok(!attached&&!textAttached&&!after.owned);assert.notEqual(after.text,before.text);
+ }
+ assert.ok(await reader.isVisible());assert.equal(await p.locator("#draft").inputValue(),"Keep this fictional draft");
+ assert.equal(reads.filter(op=>op==="member-standing").length,n+1);assert.deepEqual(posts,[]);
+});

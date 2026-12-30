@@ -365,6 +365,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
   }
   function draw(item,sourceVersion){
+    const previous=displayed;
     displayed=item;
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
@@ -452,12 +453,30 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(session)act("Cite in draft",cite);
       act("Copy reference",copy);
     }
-    detail.replaceChildren(intro,actions,feedback,node("p","kb-text",item.body||item.summary));
-    if(item.example)detail.append(node("pre","kb-example",item.example));
+    const parts=[intro,actions,feedback,node("p","kb-text",item.body||item.summary)];
+    if(item.example)parts.push(node("pre","kb-example",item.example));
     // For a public guide the introductory UTC date is the source check date.
     const showSourceDate=item.scope!=="Public guide";
-    if(item.source||(showSourceDate&&item.checked))detail.append(source(item,showSourceDate));
-    if(item.release||item.status!=="reference")detail.append(evidence(item));
+    if(item.source||(showSourceDate&&item.checked))parts.push(source(item,showSourceDate));
+    if(item.release||item.status!=="reference")parts.push(evidence(item));
+    // A passive metadata update can replace facts and actions while the
+    // current record's exact prose is being selected. Keep only that
+    // unchanged passage attached; never carry a different revision or action.
+    const selection=document.getSelection();
+    const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
+    const selected=same&&document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+      (document.activeElement===document.body||detail.contains(document.activeElement))&&
+      [...detail.children].find(row=>row.matches(".kb-text,.kb-example")&&
+        row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    const passage=selected&&parts.find(row=>row.tagName===selected.tagName&&row.className===selected.className&&row.isEqualNode(selected));
+    if(passage){
+      for(const row of [...detail.children])if(row!==selected)row.remove();
+      let before=selected;
+      for(const row of parts){
+        if(row===passage){before=null;continue;}
+        detail.insertBefore(row,before);
+      }
+    }else detail.replaceChildren(...parts);
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   async function inspect(id,from,top,loaded){

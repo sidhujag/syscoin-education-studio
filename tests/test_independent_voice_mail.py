@@ -870,11 +870,13 @@ class VoiceMail(TestCase):
         self.assertEqual(len(self.frames),3)
         self.assertNotIn("still the target",str(self.frames))
 
-    def test_legacy_same_visit_spoken_reply_cannot_override_an_attachment_mark(self):
-        self.legacy_discussion()
-        self.mark_private_media(self.chat()["items"][-1]["id"])
+    def test_same_visit_spoken_reply_cannot_override_an_attachment_mark(self):
+        heard, answer = self.discussion()
+        self.mark_private_media(answer["id"])
         self.pump()
-        self.assertEqual(len(self.frames),1)
+        self.assertEqual(len(self.frames), 1)
+        self.assertNotIn(answer["body"], str(self.frames))
+        self.assertEqual(self.f.a.open_observations([heard["id"]])["items"], [heard])
         self.assertNotIn("Emma",str(self.frames))
 
     def test_worker_reference_and_nested_quotes_cannot_restore_media_to_meet(self):

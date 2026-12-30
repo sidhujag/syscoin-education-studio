@@ -38164,7 +38164,7 @@ for(const width of [320,1180])for(const mode of [
   "stationary","wheel return","raw return","small wheel return","wheel away","key away","touch away",
   "clipped origin","stationary rotate","wheel return rotate","newer focus","refocus status","refocus status failure","refocus status rotate","refocus status wheel away","stationary failure","wheel return failure","wheel away failure","wheel return then retry"
 ])test("Work opening Retry · reader context "+width+" "+mode,async t=>{
-  const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.briefing,worklog=handlers.worklog;
+  const {p,open,handlers,posts,reads}=await chatDesk(t,width,{wheel:mode.includes("wheel")}),base=handlers.briefing,worklog=handlers.worklog;
   handlers.worklog=(...args)=>{const page=worklog(...args);return page.items?{...page,items:Array.from({length:16},(_,i)=>({...page.items[0],key:"peer:"+(i+1),title:"Ordinary reading task "+(i+1)}))}:page;};
   handlers.briefing=()=>({status:503,error:"Unavailable"});await p.setViewportSize({width,height:340});await open();await p.click("#workspace-work");
   const retry=p.locator("#workspace-notice button"),status=p.locator("#workspace-notice");await retry.waitFor();await p.locator("#directory-work .task-card").first().waitFor();
@@ -38182,6 +38182,8 @@ for(const width of [320,1180])for(const mode of [
     const rows=[...document.querySelectorAll("#directory-work .task-card")],row=rows.find(el=>rect(el).full)||rows.find(el=>{const r=rect(el);return r.bottom>0&&r.top<innerHeight&&r.bottom>r.top;});
     return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
       focus:a===retry?"retry":a.id||a.tagName,retry:rect(retry),title:rect(title),
+      workspaceTop:rect(document.getElementById("workspace")).top,
+      alert:rect(document.getElementById("alert")),
       marker:row?{key:row.dataset.key,top:rect(row).top}:null};
   });
   const before=await geo();assert.equal(before.focus,"retry");assert.equal(before.retry.full,mode!=="clipped origin");
@@ -38194,10 +38196,12 @@ for(const width of [320,1180])for(const mode of [
   if(mode.includes("wheel")){
     const distance=mode.includes("small")?12:mode.includes("away")?500:180;
     const origin=await geo();await p.mouse.move(5,160);await p.mouse.wheel(0,distance);
-    await p.waitForFunction(({y,distance})=>scrollY>y+distance/2,{y:origin.y,distance});
+    // A wheel gesture may produce several scroll events. Do not reverse it
+    // or resolve the pending request while the reader is still moving.
+    await p.waitForFunction(y=>scrollY===y,Math.min(origin.y+distance,origin.max));
     if(mode.includes("return")){
       const away=await geo();await p.mouse.wheel(0,parked.y-away.y-(parked.y===0?3:0));
-      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+      await p.waitForFunction(y=>scrollY===y,parked.y);
     }
   }else if(mode==="raw return"){
     const raw=y=>p.evaluate(y=>new Promise(resolve=>{
@@ -38242,7 +38246,10 @@ for(const width of [320,1180])for(const mode of [
   }else if(mode==="stationary failure")assert.ok(after.retry.full);
   else{
     assert.deepEqual(reveals,[]);
-    if(mode!=="newer focus"&&after.y!==Math.min(rotated.y,after.max)){
+    // After the reader passes the warning, a fixed scrollY can still hide
+    // a jump by the full height of the warning. Check the task itself.
+    const pastWarning=!failure&&rotated.workspaceTop<0&&mode.endsWith("away");
+    if(mode!=="newer focus"&&(pastWarning||after.y!==Math.min(rotated.y,after.max))){
       const marker=rotated.marker;
       if(marker){
         const top=await p.evaluate(key=>[...document.querySelectorAll("#directory-work .task-card")].find(el=>el.dataset.key===key)?.getBoundingClientRect().top,marker.key);
@@ -53479,4 +53486,35 @@ for(const width of [320,1180])test("Shared resources · new server mode reversal
  assert.ok(await p.locator("#server option").allTextContents().then(items=>items.includes("Workshop host")));
  assert.equal(await p.textContent("#enrollment"),"");
  await p.clock.fastForward(61000);assert.equal(posts.length,1);
+});
+
+for(const width of [320,1180])test("Knowledge inline Evidence · native collapsed and expanded state at "+width,async t=>{
+  const {p,row,item,handlers,posts,terms,reads}=await libraryDesk(t,width);
+  delete item.task_key;item.source="https://example.invalid/reference";
+  await p.fill("#draft","Keep this draft.");await p.locator("#top-knowledge").press("Enter");await row.waitFor();
+  const evidence=row.getByRole("button",{name:"Evidence",exact:true}),source=row.getByRole("button",{name:"Source",exact:true}),inline=row.locator(".kb-inline");
+  const state=async expanded=>{
+    assert.equal(await row.getByRole("button",{name:"Evidence",exact:true,expanded}).count(),1);
+    assert.equal(await evidence.getAttribute("aria-expanded"),String(expanded));
+    assert.equal((await evidence.ariaSnapshot()).includes("[expanded]"),expanded);
+  };
+  await state(false);assert.equal(await source.getAttribute("aria-expanded"),null);
+  const initialReads=reads.filter(op=>op==="knowledge").length;
+  await evidence.press("Enter");await row.getByText("Restored the original balance.").waitFor();await state(true);
+  await evidence.press("Space");await state(false);assert.equal(await inline.textContent(),"");
+  const normal=handlers.knowledge,held=Promise.withResolvers();let hold=true;
+  handlers.knowledge=(...args)=>hold&&args[3].has("item")?held.promise:normal(...args);
+  await evidence.press("Enter");await inline.getByText("Opening…",{exact:true}).waitFor();await state(true);
+  hold=false;await source.press("Enter");await row.getByRole("link",{name:"Open source · example.invalid",exact:true}).waitFor();
+  await state(false);assert.equal(await source.getAttribute("aria-expanded"),"true");
+  held.resolve({item});await source.press("Space");assert.equal(await source.getAttribute("aria-expanded"),null);await state(false);
+  assert.equal(await inline.textContent(),"");
+  handlers.knowledge=(...args)=>args[3].has("item")?{status:503,error:"Unavailable."}:normal(...args);
+  await evidence.press("Enter");await inline.getByText("Couldn’t load this reference. Try again.",{exact:true}).waitFor();await state(false);
+  handlers.knowledge=normal;await evidence.press("Enter");await row.getByText("Restored the original balance.").waitFor();await state(true);
+  await row.locator(".kb-card").press("Enter");await p.locator("#knowledge-detail h3").waitFor();
+  assert.equal(await row.getByRole("button",{name:"Evidence",exact:true,includeHidden:true}).getAttribute("aria-expanded"),"false");await p.locator("#knowledge-back").press("Enter");await state(false);
+  assert.deepEqual(terms.filter(q=>q.item).map(q=>q.item),Array(4).fill(item.key));
+  assert.equal(reads.filter(op=>op==="knowledge").length,initialReads+6);
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });

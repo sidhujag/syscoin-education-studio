@@ -50,7 +50,7 @@ def _contract(db, cards, scope=None, *, visible=None):
     return GUIDE, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None):
+def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None,shortened=None):
     """Same generic signed/local observation timeline, bounded current context."""
     from types import SimpleNamespace
     from . import agent_call_memory,agent_observation_turn as attention,agent_recall
@@ -70,14 +70,16 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders
     rows,omitted=agent_context.recent(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,
                                      exclude_events=exclude_events,prompt_ids=exclude,
                                      reminders=reminders)
-    packed,reduced=agent_context.pack((item,agent_context.payload(item)) for item in rows)
-    omitted|=reduced
+    packed,_=agent_context.pack((item,agent_context.payload(item)) for item in rows)
+    omitted|=len(packed)<len(rows)
     for item,body in packed:
         ident=item["id"]
         linked=item.get("body_stamp")
         pin=linked.stamp if isinstance(linked,agent_context.LocalPin) else agent_recall.record_pin(db,ident,agent)
         if not pin:
             continue
+        if shortened is not None and body.get("text")!=item["body"].get("text"):
+            shortened.add(ident)
         selected.append((item,body))
         pins[ident]=pin
     if selected or omitted:
@@ -112,7 +114,9 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     db=agent_recall._recall_read(db)
     original=prompt
     presented=tuple(getattr(decision,"local_ids",()))
+    shortened=set()
     def recent_context(frame, reminders=None):
+        shortened.clear()
         if not route:
             return None
         # Current conversation, exact recalled pages and the selected local
@@ -157,7 +161,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                     and (index:=label.removeprefix("result:")).isascii() and index.isdecimal())
         return _recent(db,route,exclude_events=events,exclude=excluded,
                        profile_only=frame is not None and not (frame.source or frame.draft_context),
-                       reminders=reminders)
+                       reminders=reminders,shortened=shortened)
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid
@@ -363,6 +367,10 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     advice, fields["reflection"] = _contract(db,frame.cards,frame.learning_scope)
     if omitted and (frame.recent_observations or frame.cards):
         advice+="\n"+agent_context.CONTINUATION
+    elif shortened:
+        # When a packed excerpt is the only pressure, ask for a summary
+        # only if one of those sources is still in the outgoing request.
+        frame=replace(frame,continuation_sources=frozenset(shortened))
     if getattr(decision,"conversation",False):
         advice+=DISCLOSURE
     if getattr(decision,"local_ids",()):

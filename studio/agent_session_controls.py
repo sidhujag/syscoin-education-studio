@@ -133,6 +133,9 @@ def _queue(db, job, body, reference, *, owner=""):
         reference TEXT PRIMARY KEY, request TEXT REFERENCES agent_sandboxes(request),
         checksum TEXT NOT NULL, owner TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL,
         attempts INTEGER DEFAULT 0)""")
+    # A session's updates retain their receipt states across later jobs.
+    # Scope exact reads/recovery/settlement to that request in rowid order.
+    db.execute("CREATE INDEX IF NOT EXISTS agent_session_updates_request ON agent_session_updates(request)")
     db.execute("INSERT INTO agent_session_updates VALUES(?,?,?,?,?, 'queued',0)",
                (reference,request,checksum,owner,body))
     db.execute("UPDATE agent_sandboxes SET due=min(due,?) WHERE request=? AND lease=''",

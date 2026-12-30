@@ -29,7 +29,7 @@ test("Prepared queries preserve exact order, object identity, blank/ID priority 
 });
 test("One lazy term normalization per traversal; exact ID and empty term never read display fields",async()=>{
   const {memberSearchText,departmentName}=await ui;
-  const start=source.indexOf("export function memberMatcher("),end=source.indexOf("// Keep the first eight display matches");
+  const start=source.indexOf("// Prepare one query per list traversal"),end=source.indexOf("// Keep the first eight display matches");
   const definition=(start>=0?source.slice(start,end):source.match(/export function matchesMember\(p,term\)\{[\s\S]*?\n\}/)[0]).replaceAll("export function","function");
   const term="École d’Art Reviewer",logs=[];
   const prepare=Function("memberSearchText","departmentName",definition+
@@ -65,4 +65,20 @@ test("Actual high-volume list callbacks prepare once per current term",()=>{
   assert.match(read("chat-nav.js"),/const term=query.value.trim\(\),matches=memberMatcher\(term\);/);
   assert.match(read("participants.js"),/members=overview.members.filter\(memberMatcher\(term\)\)/);
   assert.match(source,/\(match\?\?=memberMatcher\(term\)\)\(person\)/);
+});
+
+test("Discovery matches Unicode casefold aliases without changing raw name or title normalization",async()=>{
+  const {memberMatcher,memberSearchText}=await ui;
+  const aliases=[["Straße","STRASSE"],["Νίκος","Νίκοσ"],["ᎠᏰ","ꭰᏸ"],["ᲀ","в"],["ᲁ","д"],["ᲂ","о"],["ᲃ","с"],["ᲄ","т"],["ᲅ","т"],["ᲆ","ъ"],["ᲇ","ѣ"],["ᲈ","ꙋ"]];
+  for(const pair of aliases)for(const [name,query] of [pair,pair.slice().reverse()]){
+    const person=Object.freeze({id:"exact-agent",name:"A"+name+"Z",role:"Reader",sector:"studio"});
+    assert.equal(memberMatcher("A"+query+"Z")(person),true,JSON.stringify({name,query}));
+    assert.equal(memberMatcher("A"+query+"Z missing")(person),false);
+    assert.equal(memberMatcher("exact-agent")(person),true);
+    assert.equal(person.name,"A"+name+"Z");
+  }
+  assert.equal(memberMatcher("Isik")({id:"tr",name:"Işık",role:"Reader",sector:"studio"}),false);
+  assert.equal(memberMatcher("Işık")({id:"tr",name:"Işık",role:"Reader",sector:"studio"}),true);
+  assert.equal(memberSearchText("Straße"),"straße");
+  assert.notEqual(memberSearchText("ᲀ"),memberSearchText("в"));
 });

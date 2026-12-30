@@ -228,6 +228,9 @@ def approve(agent, *, operation, objective, calls, transport=None, allow_paid=Fa
         if review:
             db.execute("""CREATE TABLE IF NOT EXISTS peer_placement_seen(
                 operation TEXT, marker TEXT, event INTEGER, PRIMARY KEY(operation,marker))""")
+            # The complete standing review uses a per-approval event floor.
+            # Seek the exact latest marker rather than walking old judgments.
+            db.execute("CREATE INDEX IF NOT EXISTS peer_placement_seen_event ON peer_placement_seen(operation,event)")
         if appearances:
             db.execute("""CREATE TABLE IF NOT EXISTS peer_placement_appearance_seen(
                 operation TEXT, stamp TEXT, PRIMARY KEY(operation,stamp))""")

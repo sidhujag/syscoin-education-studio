@@ -89,6 +89,27 @@ class Conversation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(items[-1],dict(role="user",content="When should we meet?"))
         self.assertEqual([group[0] for group in list(self.live.history)[:10]],original)
 
+    async def test_history_pressure_and_admitted_context_share_one_hint(self):
+        from studio import agent_context
+        await self.start()
+        self.replies.append(["I will check."])
+        hint=agent_context.HISTORY_HINT
+        # The evidence itself quotes the guidance. Preserve it verbatim and
+        # distinguish it from the single instruction in this response.
+        data=json.dumps({"text":"Earlier wording\n"+hint})
+        observations=agent_context.with_history_hint("\nObservations",True,context="\n"+data)
+        reminders=agent_context.with_history_hint("\nReminders",True,context=observations)
+        self.assertEqual(reminders.count(hint),2)
+        self.live.private_input_context=lambda query,ids:(reminders,set(),lambda:(reminders,set()))
+        for i in range(10):
+            self.live.history.append([dict(role="user",content=f"Update {i}. "+"Details. "*810)])
+        await self.live._user_complete("next","What changed?")
+        await self.live.reply
+        packet,=self.requests
+        self.assertLessEqual(len(json.dumps(packet["input"],separators=(",",":")).encode()),64000)
+        self.assertEqual(packet["instructions"].count("\n"+hint),1)
+        self.assertTrue(packet["instructions"].endswith(data))
+
     async def test_active_speech_survives_multiple_tools_and_interleaved_room_updates(self):
         await self.start()
         self.live.config["input"]=[dict(role="developer",content="Session guide. "*50)]

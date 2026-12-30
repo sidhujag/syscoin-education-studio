@@ -129,7 +129,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,#retired-mail>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
  #work-tools>details[data-work-tool]:not([open]){padding-block:0}
@@ -540,6 +540,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #member-guidance textarea{display:block;width:100%;min-height:92px;margin:7px 0;resize:vertical}
 #member-guidance .buttons{gap:6px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px}
 #member-guidance button{padding:8px 12px}
+@media(any-pointer:coarse){#member-guidance button{min-width:44px;min-height:44px}}
 #role-note{flex:1 1 110px}
 #role-conflict{padding:9px 0}
 #role-current{margin:5px 0;white-space:pre-wrap;overflow-wrap:anywhere}

@@ -51,7 +51,7 @@ def _offer(db, agent, row, *, recheck=False):
         from . import agent_memory, agent_reflection
         # Mirror ordinary inference before ranking. The worker may need a
         # cheaper same-payer route once the reflection schema is included.
-        offered, instructions, schema, functions = prompt, "", None, ()
+        offered, instructions, schema, functions, frame = prompt, "", None, (), None
         if external and row["context"] == "private" and agent_memory.settings(db):
             # The ordinary poll compacts first. A read-only preview of a
             # retiring reminder could otherwise pin the wrong model.
@@ -63,7 +63,7 @@ def _offer(db, agent, row, *, recheck=False):
                     db, now, prompt, instructions, schema, goal=goal, frame=None,
                     decision=None, preview=True, route=preview["route"])
                 schema, functions = agent_inference._response_contract(schema, functions, frame, ordinary=True)
-        options["input_bound"] = agent_inference._bound(offered, instructions, functions or schema)
+        options["input_bound"] = agent_inference._bound(offered, instructions, functions or schema, frame=frame)
     route = agent_inference.choose(db, agent.actor, **options)
     if not route["available"] or (not route["external"] and not row["brief"].strip() and row["memories"] == "[]"):
         return None

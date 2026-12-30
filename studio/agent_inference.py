@@ -843,9 +843,35 @@ def _response_contract(schema, functions, frame, *, ordinary, native=False):
     return None, functions
 
 
-def _bound(prompt, instructions, schema, *, preview_count=0):
+def _presented_history(prompt, instructions, frame, prior=None):
+    """Price and send guidance for the same admitted, actor-owned excerpts."""
+    from . import agent_context
+    selected={row["id"] for row in frame.recent_observations if row.get("excerpt") is True} if frame else set()
+    if not selected and not prior:
+        return instructions
+    try:
+        packet=json.loads(prompt)
+    except (ValueError,TypeError):
+        return instructions
+    if not isinstance(packet,dict):
+        return instructions
+    admitted={row["id"] for parent in (packet,packet.get("your_memory"))
+          if isinstance(parent,dict) and isinstance(parent.get("recent_observations"),list)
+          for row in parent["recent_observations"]
+          if isinstance(row,dict) and isinstance(row.get("id"),str)
+          and row["id"] in selected and row.get("excerpt") is True}
+    previous=packet.get("previous_action_text")
+    clipped=bool(prior and isinstance(previous,dict) and previous.get("source_id")==prior[0]
+                 and previous.get("excerpt") is True)
+    instructions=agent_context.with_history_hint(instructions,clipped or bool(admitted))
+    if frame and admitted.intersection(frame.continuation_sources):
+        instructions+="\n"+agent_context.CONTINUATION
+    return instructions
+
+
+def _bound(prompt, instructions, schema, *, preview_count=0, frame=None, prior=None):
     # Each low-detail preview has its own reserve, independent of JPEG byte size.
-    return len(_json([prompt, instructions, schema]).encode()) + 512 + 4096 * preview_count
+    return len(_json([prompt, _presented_history(prompt,instructions,frame,prior), schema]).encode()) + 512 + 4096 * preview_count
 
 
 def _conversation(offer, instructions):
@@ -893,11 +919,11 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count)
     instructions,schema,functions=_private_response(db,prompt,instructions,schema,functions,frame,
         ordinary=False,personal=offer,native=native)
     instructions, _ = _guidance(db, actor, now, instructions, offer)
-    return _bound(prompt, instructions, functions or schema, preview_count=preview_count)
+    return _bound(prompt, instructions, functions or schema, preview_count=preview_count,frame=frame)
 
 
 def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, output_limit, *,
-              goal_allowance=None):
+              goal_allowance=None, frame=None, prior=None):
     """Expose an affordability bit, never a payer label, grant, ceiling or account balance."""
     offered = {r for r, _ in choices.preferences.values()}
     offered_routes = {r["route"]: r for r in discover(db, actor) if r["route"] in offered}
@@ -942,7 +968,7 @@ def _forecast(db, actor, prompt, instructions, schema, choices, objective, now, 
     if observations:
         body["delivered_results"] = observations
     # Use integer flags so the final byte count is identical after filling in the bits.
-    bound = _bound(_json(body), instructions, schema)
+    bound = _bound(_json(body), instructions, schema,frame=frame,prior=prior)
     for name, option in offered_routes.items():
         allowance = _allowance(option, windows[option["payer"]], bound, output_limit)
         flags[name] = int(allowance["affordable"])
@@ -1077,7 +1103,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             supplied=body.pop("previous_action_text",None)
             if previous_requests:
                 view,omitted=agent_recall.previous_words(db,agent_recall._actor(db),*previous_requests,packet=body)
-                instructions=agent_context.with_history_hint(instructions,omitted)
+                instructions=agent_context.with_history_hint(instructions,omitted and not view)
                 if previous:=view.get("previous_action_text"):
                     body.update(view)
                     ident=previous["source_id"]
@@ -1125,7 +1151,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                         goal_allowance = route, remaining
             before=len(prompt.encode())
             prompt, instructions = _forecast(db, actor, prompt, instructions, functions or schema, personal,
-                                               objective, now, output_limit, goal_allowance=goal_allowance)
+                                               objective, now, output_limit, goal_allowance=goal_allowance,frame=frame,prior=prior)
             if len(prompt.encode()) > PROMPT_BYTES and frame and memory_route:
                 # The actual forecast fields consume input bytes too. Fit
                 # optional context around their observed size, not a guessed
@@ -1134,7 +1160,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 prompt,instructions,schema,functions,frame,native_mode,private_totals=compose(
                     PROMPT_BYTES-overhead,refresh=True)
                 prompt,instructions=_forecast(db,actor,prompt,instructions,functions or schema,personal,
-                    objective,now,output_limit,goal_allowance=goal_allowance)
+                    objective,now,output_limit,goal_allowance=goal_allowance,frame=frame,prior=prior)
             if len(prompt.encode()) > PROMPT_BYTES:
                 return _hold(route, "Shorten the decision brief or run this goal directly.")
             if replan:
@@ -1147,7 +1173,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
-        size = _bound(prompt, instructions, functions or schema, preview_count=len(previews) + len(public_visuals))
+        size = _bound(prompt, instructions, functions or schema, preview_count=len(previews) + len(public_visuals),frame=frame,prior=prior)
         decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           peer_reply=peer_reply,
                           input_bound=size, output_limit=output_limit, steering=owner_control)
@@ -1185,8 +1211,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         keys, pin = _credentials(db, row["key_env"], target)
         contract = _json(functions or schema) if (functions or schema) and keys else ""
+        guide=_presented_history(prompt,instructions,frame,prior)
         if (not hmac.compare_digest(pin, row["pin"])
-                or any(k in prompt or k in instructions or k in contract for k in keys)):
+                or any(k in prompt or k in guide or k in contract for k in keys)):
             return _hold(target, "Check the approved provider settings.")
         reserve = decision["reserve_micros"]
         if goal:
@@ -1353,7 +1380,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             from . import agent_activity
             with agent_activity.working(actor):
                 return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
-                                       limit=output_limit, instructions=instructions, schema=schema,
+                                       limit=output_limit, instructions=_presented_history(prompt,instructions,frame,prior), schema=schema,
                                        **({"functions": functions} if functions else {}),
                                        **({"previews": previews} if previews else {}),
                                        **({"public_visuals": public_visuals} if public_visuals else {}),

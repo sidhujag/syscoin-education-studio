@@ -160,7 +160,7 @@ export function communityPanel(api){
       if(r.top<0||r.bottom>innerHeight)restoreFocus(target,target,true);
     }
     if(document.activeElement!==target||reading.reveal)return;
-    const marker=box&&reading.marker&&uniqueProject(boxes,reading.marker.id);
+    const marker=reading.marker&&uniqueProject(boxes,reading.marker.id);
     const summary=marker&&projectSummary(marker);
     if(summary&&summary.textContent===reading.marker.text){
       const delta=summary.getBoundingClientRect().top-reading.marker.top;

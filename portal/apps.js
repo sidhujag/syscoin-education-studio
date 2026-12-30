@@ -711,11 +711,22 @@ export function createApps(host){
   // A fixed footer must leave room for the whole focused control, including
   // a wrapped disclosure. Measure from the panel so moving the actions into
   // the form cannot itself create enough apparent room to pin them again.
-  let footerFrame;
+  let footerFrame,footerFocus;
+  const footerMotion=watchReaderScroll({events:body,focused:()=>bar.parentElement===frame&&
+    bar.contains(document.activeElement)?document.activeElement:null,position:()=>body.scrollTop,
+    limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)});
+  const footerLayout=()=>[innerWidth,innerHeight,frame.clientWidth,frame.clientHeight].join("/");
+  function rememberFooterFocus(){
+    if(movingFocus)return;
+    const target=document.activeElement,layout=footerLayout();
+    if(bar.parentElement!==frame||!bar.contains(target)){footerFocus=null;return;}
+    if(footerFocus?.target===target&&footerFocus.layout!==layout)return;
+    footerFocus={target,layout,full:!!elementPlacement(target)?.full};
+  }
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
     const reading=main.querySelector(":scope>.ap-reading");
-    if((!box&&!reading)||!frame.clientHeight||bar.contains(document.activeElement))return;
+    if((!box&&!reading)||!frame.clientHeight)return;
     // A reading view that needed a single scrollport keeps its actions in
     // reading order until navigation, including after a pending status changes.
     if(reading&&!box&&bar.parentElement===body)return;
@@ -730,8 +741,34 @@ export function createApps(host){
     const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
       Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
     const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    const active=document.activeElement,focused=bar.contains(active);
+    // Do not reparent controls on a normal press or while reading the
+    // footer. A previously fully visible keyboard action that is clipped
+    // by the new form layout can move into the same reader without
+    // changing its action, draft, or focus.
+    const relocate=focused&&box&&pane===body&&bar.parentElement===frame&&
+      active.matches("button:focus-visible:not(:active)")&&footerFocus?.target===active&&footerFocus.full&&
+      footerFocus.layout!==footerLayout()&&!footerMotion.focused()&&
+      (!elementPlacement(active)?.full||active.scrollHeight>active.clientHeight+1);
+    if(focused&&!relocate)return;
     if(bar.parentElement!==pane){
-      pane.append(bar);
+      if(relocate){
+        movingFocus=active;
+        try{
+          if(pane.moveBefore)pane.moveBefore(bar,null);
+          else{
+            pane.append(bar);
+            if(active.isConnected&&document.activeElement===document.body)active.focus({preventScroll:true});
+          }
+        }finally{movingFocus=null;}
+        footerFocus=null;
+        if(document.activeElement===active){
+          // A tall label can exceed even the reading aperture: reveal
+          // its beginning, leaving the rest to native reader scrolling.
+          if(!elementPlacement(active)?.full)revealInPane(active,body);
+          followControl(active,body,true);
+        }
+      }else pane.append(bar);
       controlReader?.resize();
     }
   }
@@ -833,8 +870,23 @@ export function createApps(host){
     }finally{movingFocus=before;directoryLayout=directorySizeKey();sampleDirectoryReader();}
   }
   const formOpen=new MutationObserver(placeFormActions);
-  // Reparenting a button during a key press would discard its focus.
-  bar.addEventListener("focusout",scheduleFormLayout);
+  // Preserve the current reader sample across layout changes, not a
+  // stale focus from an earlier footer.
+  bar.addEventListener("focusin",()=>{
+    if(movingFocus)return;
+    footerFocus=null;footerMotion.reset();rememberFooterFocus();
+    const target=document.activeElement;
+    requestAnimationFrame(()=>{if(document.activeElement===target)rememberFooterFocus();});
+  });
+  bar.addEventListener("scroll",rememberFooterFocus,{passive:true});
+  bar.addEventListener("focusout",()=>{
+    if(movingFocus)return;
+    footerFocus=null;scheduleFormLayout();
+  });
+  // Moving a pressed button cancels native Space activation in WebKit.
+  // Let the browser finish the press before measuring the footer again.
+  bar.addEventListener("keyup",e=>{if(e.key===" ")scheduleFormLayout();});
+  bar.addEventListener("pointerup",scheduleFormLayout);
   let controlReader,movingFocus=null,restoredOffscreen=null;
   // Enlarging text can grow a notice or wrap a row inside a fixed-height
   // footer. Keep following the same control until the reader scrolls away.
@@ -1004,6 +1056,7 @@ export function createApps(host){
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
+    v.destinationScroll=v.focus&&v.kind==="preview"&&focus.matches(".ap-destination")?focus.scrollTop:null;
     v.detailsOpen=!!v.focus&&focus.matches(".ap-info > summary")&&focus.parentElement.open;
     v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
@@ -1557,6 +1610,7 @@ export function createApps(host){
           try{control.focus({preventScroll:true});}
           finally{restoredOffscreen=null;}
           if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
+          if(document.activeElement===control&&v.destinationScroll!=null&&control.matches(".ap-destination"))control.scrollTop=v.destinationScroll;
         }
       }
     });
@@ -3094,6 +3148,9 @@ export function createApps(host){
     const recipient=node("span","ap-destination","To "+view.audience);
     recipient.title=view.audience;
     recipient.tabIndex=0;recipient.setAttribute("role","region");recipient.setAttribute("aria-label","Reviewed destination");
+    // A reauthorized preview restores only the same reviewed destination,
+    // never a changed audience, result or confirmation stamp.
+    recipient.dataset.returnKey=JSON.stringify(["reviewed-destination",key,view.stamp,view.audience]);
     const confirmation=div("confirmation",recipient,send);
     if(v.blank)main.append(heading(view.title),help);
     else main.append(help,resultBody(item));
@@ -3859,6 +3916,8 @@ export function createApps(host){
   }
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
     tracksSettings:field=>!!controlReader&&body.contains(field)&&field===document.activeElement,
+    keepsDirectoryReader:field=>directoryView(current())&&field===directorySearch()&&
+      directoryReader?.element===field&&!directoryReader.full,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current
       // reader only for the synchronous transfer of this same control.

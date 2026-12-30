@@ -56333,3 +56333,45 @@ for(const width of [320,1180])test("Work task search · Unicode limit and compos
  assert.ok(await identity.evaluate(el=>el.isConnected));
  assert.deepEqual(posts,[]);await kept();
 });
+
+
+// A newer inline read may legitimately refresh metadata without replacing
+// the exact body or example the detail reader is currently copying.
+for(const width of [1180,1320])for(const passage of ["body","example"])for(const mode of ["metadata","changed","revision"])
+test("Knowledge · exact selected "+passage+" during "+mode+" evidence refresh at "+width,async t=>{
+  const {p,handlers,open,user,posts}=await portal(t,{width});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional reference",status:"local",
+    summary:"Earlier state",body:"Distinct body passage",example:"Distinct example passage",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
+  const current={...note,summary:"Current metadata",checks:1,uses:2};
+  if(mode==="changed")current[passage]="New current passage";
+  if(mode==="revision")current.revision=1;
+  const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+  t.after(()=>reply.resolve({item:current}));
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+    reads.push(q.get("item"));
+    if(reads.length===1)return {item:note};
+    started.resolve();return reply.promise;
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+  const evidence=row.getByRole("button",{name:"Evidence",exact:true}),text=detail.locator(passage==="body"?".kb-text":".kb-example");
+  await row.locator(".kb-card").press("Enter");await text.waitFor();
+  await evidence.press("Enter");await started.promise;await detail.focus();
+  const old=await text.elementHandle(),selected=await text.evaluate(el=>{
+    const r=document.createRange();r.setStart(el.firstChild,0);r.setEnd(el.firstChild,"Distinct".length);
+    getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();
+  });
+  assert.equal(selected,"Distinct");assert.ok(await detail.evaluate(el=>document.activeElement===el));
+  reply.resolve({item:current});await row.getByText(current.summary,{exact:true}).waitFor();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const observed=await old.evaluate(el=>({attached:el.isConnected,selection:getSelection().toString(),
+    owned:el.contains(getSelection().anchorNode)&&el.contains(getSelection().focusNode)}));
+  assert.equal(await text.textContent(),current[passage]);
+  if(mode==="metadata")assert.deepEqual(observed,{attached:true,selection:"Distinct",owned:true});
+  else assert.ok(!observed.attached&&!observed.owned&&observed.selection!=="Distinct",JSON.stringify(observed));
+  assert.ok(await detail.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
+});

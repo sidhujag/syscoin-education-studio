@@ -214,6 +214,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
   #shared-activity .lineitem>.avatar{grid-row:1/span 2}
 }
 /* A narrow card may occur in a wider two-column layout or with enlarged text. */
+#shared-activity .lineitem .copy{text-align:start}
 #shared-activity>.panel{container:shared-activity-card / inline-size}
 @container shared-activity-card (max-width:14em){
   #shared-activity .lineitem{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 13px;align-items:start}

@@ -878,6 +878,21 @@ def _source_slice(record,start,end):
     return result
 
 
+def _fit_source_slice(record,start,budget,fits):
+    """Largest ordered partial source range under the caller's actual wire bound."""
+    lo,hi=start+1,min(_source_length(record)-1,start+budget)
+    best=None
+    while lo<=hi:
+        end=(lo+hi)//2
+        item=_source_slice(record,start,end)
+        if fits(item,end):
+            best=(item,end)
+            lo=end+1
+        else:
+            hi=end-1
+    return best
+
+
 def _exact_reader(db,agent,ids):
     """Batch exact native records within one read; leave nested sources unchanged."""
     from . import agent_observation_turn as attention
@@ -934,18 +949,10 @@ def _open_page(db,agent,selector):
                 continue
         # Fit the same ordered range including escaped JSON and continuation
         # metadata, rather than guessing from raw byte count.
-        lo,hi=offset+1,min(length-1,offset+_BUDGET)
-        best=None
-        while lo<=hi:
-            end=(lo+hi)//2
-            trial=candidate(_source_slice(record,offset,end),_open_cursor(binding,index,end,current))
-            if _page_fits(trial):
-                best=trial
-                lo=end+1
-            else:
-                hi=end-1
-        if best is not None:
-            return best
+        def partial(item,end):
+            return candidate(item,_open_cursor(binding,index,end,current))
+        if best:=_fit_source_slice(record,offset,_BUDGET,lambda item,end:_page_fits(partial(item,end))):
+            return partial(*best)
         if result["items"]:
             return dict(result,truncated=True,cursor=_open_cursor(binding,index,offset,current if offset else ""))
         raise ValueError("The source metadata exceeds the local memory page.")

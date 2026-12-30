@@ -1281,6 +1281,27 @@ class GenericGuides(TestCase):
         self.assertIn(key,{row.get("id") for row in mixed})
         self.assertTrue(any("OpenAI" in row["title"] for row in mixed))
         self.assertNotIn(private,{row.get("id") for row in mixed})
+        # Signed history's extra card signals more matching references; it
+        # must not consume a visible slot reserved for another query topic.
+        for limit in (2,3,6):
+            library=fixture.dan.agent.history("OpenAI Orchard",transport=db_source.exchange,
+                                             limit=limit)["studio"]["library"]
+            page=library["guides"]
+            self.assertEqual(len(page),limit)
+            self.assertTrue(library["truncated"])
+            self.assertIn(key,{row.get("id") for row in page})
+            self.assertNotIn(private,{row.get("id") for row in page})
+            self.assertNotIn(screened,{row.get("id") for row in page})
+            self.assertEqual(len({row["title"] for row in page}),limit)
+            self.assertTrue(any("OpenAI" in row["title"] for row in page))
+        direct=reader.guides("openai orchard",operation="mixed-direct",**access)
+        self.assertIn(key,{row.get("id") for row in direct["cards"]})
+        self.assertNotIn(private,{row.get("id") for row in direct["cards"]})
+        self.assertEqual(reader.resource(dict(action="guide_check",reference=direct["reference"])),
+                         {"cards":direct["cards"]})
+        # A chat history cursor stays a chat cursor, not a new reference read.
+        focused=fixture.dan.agent.history("OpenAI Orchard",transport=db_source.exchange,before=1)["studio"]
+        self.assertNotIn("library",focused)
         with db_source.db() as db:
             withdrawn=dict(card,action="withdraw",id=key,revision=1)
             self.assertIn("Withdrew",org_guides.apply(db,store.member(db,author),{},dict(guide=withdrawn),db_source.now))

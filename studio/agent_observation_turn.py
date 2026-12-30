@@ -162,7 +162,7 @@ def _call_body(original):
         # input is observed at ingress, independent of provider delivery.
         body["speech"]="context_sent" if body["role"]=="context" else "context_received"
         body["role"]="context"
-    if not _safe_prose([body["text"]]) or len(agent_store.encode(body).encode())>_MAX_BYTES-512:
+    if not _safe_prose([body["text"]]):
         return dict(id=original["id"],withheld=True)
     return body
 
@@ -314,10 +314,6 @@ def _item(source,scope,key,original,observed):
               stamp=agent_store.digest(content),body_stamp=agent_store.digest(body),body=body)
     if original.get("quiet"):
         item["quiet"]=True
-    if len(agent_store.encode([body]).encode())>_MAX_BYTES:
-        body={k:body[k] for k in ("id","source","at","observed","audience")}
-        body["withheld"]=True
-        item.update(body=body,body_stamp=agent_store.digest(body))
     # Direction is derived entirely from the authenticated original and scope
     # above, not additional evidence. Keep valid older content/source pins.
     # The link, like direction, is derived from the original signed event.
@@ -372,11 +368,25 @@ def _pending_sources(db,agent,config):
     yield from approved.items()
 
 
+def _attention_view(item):
+    """Fit only the intake presentation; the full safe source stays in history."""
+    body=item["body"]
+    def fits(value,_):
+        return len(agent_store.encode([value]).encode())<=_MAX_BYTES
+    if fits(body,0):
+        return item
+    from . import agent_recall
+    if part:=agent_recall._fit_source_slice(body,0,_MAX_BYTES,fits):
+        view,_=part
+        return dict(item,body=view,body_stamp=agent_store.digest(view))
+    return item  # A page cannot consume indivisible metadata beyond its limit.
+
+
 def _pending_items(db,agent,config):
     """Merge the same source-ordered pending rows for bounded local reads."""
     from heapq import merge
     streams=(_source_items(db,agent,binding,source) for source,binding in _pending_sources(db,agent,config))
-    return merge(*streams,key=_chronological)
+    return (_attention_view(item) for item in merge(*streams,key=_chronological))
 
 
 def _pending_exists(db,agent,config):
@@ -583,6 +593,10 @@ def open_observation(db,agent,item,*,retained=False,pending=False):
     if pending and item["source"]=="personal_mail":
         original["preview"]=row["preview"]
     fresh=_item(item["source"],item["scope"],item["source_id"],original,observed)
+    # A bounded attention view pins its exact text range as well as the
+    # entire original source. Reopen that view only for the unchanged source.
+    if fresh["stamp"]==item.get("stamp") and pin_item(fresh)!=pin_item(item):
+        fresh=_attention_view(fresh)
     if pin_item(fresh)!=pin_item(item):
         return None
     return _local_item(fresh,row["pending"])

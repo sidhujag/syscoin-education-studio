@@ -2532,12 +2532,16 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
    & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
   }
   & #chat-tools{display:inline-grid;width:44px;height:44px}
+  /* Keep the fixed chat exits and tools launcher above the menu when
+     an independently enlarged title makes the short header taller. */
+  &[data-tools-fit] :is(#rail-toggle,#chat-tools,#close,#side-close){align-self:start}
   & #chat-tools[aria-expanded=false]+#chat-actions{display:none}
   & #chat-tools[aria-expanded=true]{background:#244236;color:var(--mint)}
   & #chat-tools[aria-expanded=true]+#chat-actions{
-   position:absolute;top:100%;right:5px;display:flex;align-items:center;padding:4px;gap:3px;
+   position:absolute;top:calc(100% - var(--tools-lift,0px));right:5px;display:flex;align-items:center;padding:4px;gap:3px;
+   max-inline-size:calc(100% - 10px);overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;scroll-padding-inline:4px;
    border:1px solid #43574e;background:#182822;border-radius:12px;box-shadow:0 4px 20px #0005}
-  & #chat-actions button{min-width:44px;min-height:44px}
+  & #chat-actions button{min-width:44px;min-height:44px;flex:none;max-inline-size:100%;scroll-margin-inline:4px}
   & #chat-actions button span{display:none}
   /* These controls can sit flush against the screen on either edge. */
   & button{outline-offset:-2px}
@@ -2548,9 +2552,14 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   @container heading (width >= 21em){
    & #chat-actions button{
     place-content:center;align-items:center;flex-direction:column;gap:3px;grid-template-rows:20px auto;
-    width:auto;height:50px;line-height:1.1;padding:0 4px;border-radius:8px;font-size:12px;font-weight:500}
+    width:auto;height:auto;min-height:max(50px,calc(1lh + 24px));line-height:1.1;padding:0 4px;border-radius:8px;font-size:12px;font-weight:500;overflow-wrap:anywhere}
    & #chat-actions button::after{content:attr(aria-label)}
    & #chat-actions button[data-tool]::after{content:attr(data-tool)}
+   /* In a very short dialog the icon and full-size label can share a
+      line, leaving space for the launcher even when its title grows. */
+   &[data-tools-fit="row"] #chat-actions button{
+    flex-direction:row;grid-template-rows:auto;grid-template-columns:auto auto;grid-auto-flow:column;gap:4px;min-height:max(50px,calc(1lh + 8px))}
+   &[data-tools-fit="row"] #chat-actions button svg{flex:none}
   }
   [data-team-task] & #close{padding:0 8px;width:auto;max-width:50%;white-space:nowrap;line-height:1.1}
   [data-team-task] & #close span{display:none}

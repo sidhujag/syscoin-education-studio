@@ -71,20 +71,39 @@ def _omitted_mask(words):
     return sum(_OMITTED_BITS.get(word,0) for word in set(words))
 
 
-def _terms(value):
+def _terms(value, *, compound=True):
     concepts, literal, omitted = set(), 0, set()
-    for term in client_terms._terms(_BOUNDARY.sub(" ", value),omitted=omitted):
+    # Source labels can advertise both the actual identifier and its word
+    # boundaries. A query's arbitrary internal casing is not a boundary.
+    split = _BOUNDARY.sub(" ", value) if compound else value
+    if split != value:
+        value += " " + split
+    for term in client_terms._terms(value,omitted=omitted):
         word = _stem(term)
         concepts.add(_CANONICAL.get(word, word))
         literal |= _ALIAS_BITS.get(word, 0)
     return frozenset(concepts), literal, _omitted_mask(omitted)
 
 
+def _joined_identity(value):
+    """Alternate search spelling of a qualified name, never prose."""
+    if not value or value.isalnum() or any(c.isspace() for c in value):
+        return ""
+    words = client_terms._words(value)
+    return "".join(words) if len(words)>1 else ""
+
+
+def _identity_terms(value):
+    joined = _joined_identity(value)
+    return _terms(value + " " + joined if joined else value)
+
+
 def _analyse(ident="", name="", title="", provider="", description=""):
     headings = (ident.casefold(), name.casefold(), title.casefold(), provider.casefold(),
                 text_rules.canonical_casefold(title or name))
     empty = (frozenset(), 0, 0)
-    labels, literal_labels, omitted_labels = _terms(" ".join((ident, name, title, provider))) if any(headings) else empty
+    labels, literal_labels, omitted_labels = _terms(" ".join((ident, name, title, provider,
+        _joined_identity(ident),_joined_identity(name)))) if any(headings) else empty
     body, literal_body, omitted_body = _terms(description) if description else empty
     return (headings, labels, labels | body, literal_labels, literal_labels | literal_body,
             omitted_labels, omitted_labels | omitted_body)
@@ -95,7 +114,7 @@ def _analyse(ident="", name="", title="", provider="", description=""):
 _index = lru_cache(maxsize=32768)(_analyse)
 # Many operation names can share a single description. Keep their small
 # token sets separate so a scan cannot evict every expensive description.
-_operation_terms = lru_cache(maxsize=32768)(_terms)
+_operation_terms = lru_cache(maxsize=32768)(_identity_terms)
 
 
 def _literal(query, subjects, tail):
@@ -143,15 +162,17 @@ def _fit(item, inputs):
     return False, 0
 
 
-def _literal_key(value):
+def _literal_key(value, *, compound=True):
     """A literal label hint, independent of aliases; retain punctuation."""
-    return " ".join(text_rules.canonical_casefold(_BOUNDARY.sub(" ",value)).replace("_"," ").split())
+    if compound:
+        value = _BOUNDARY.sub(" ",value)
+    return " ".join(text_rules.canonical_casefold(value).replace("_"," ").split())
 
 
 def _scores(items, query, semantic, inputs):
     lower = query.casefold()
     display = text_rules.canonical_casefold(query)
-    concepts, literal, omitted = _terms(query)
+    concepts, literal, omitted = _terms(query,compound=False)
     subjects = concepts - _REQUEST or concepts
     if subjects != concepts:
         literal &= ~_REQUEST_BITS
@@ -159,11 +180,15 @@ def _scores(items, query, semantic, inputs):
     tail = words[-1] if words and len(words[-1]) >= 2 else ""
     # Explicit lookup retains soft literal words regardless of casing.
     # Partial fallback below requires actual qualified identifier labels.
-    phrase = (_literal_key(query) if omitted or any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
+    phrase = (_literal_key(query,compound=False) if omitted or any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
               else "")
     if semantic:
         from .app_semantics import key
     needle = "" if semantic else _literal(lower, subjects, tail)
+    # Necessary ASCII match across separators within each bounded identity.
+    # Separators cannot consume the next alphanumeric literal. This is only
+    # a fast rejection; the actual qualified label projection ranks below.
+    joined_needle = re.compile(r"[^a-z0-9]*".join(map(re.escape,needle)),re.I|re.ASCII) if needle else None
     for item in items:
         ident, name, title = item.get("id") or "", item.get("name") or "", item.get("title") or ""
         # Unified Find also uses the app name as its display title. Share
@@ -175,9 +200,12 @@ def _scores(items, query, semantic, inputs):
             description = " ".join((description, extra))
         fields = (ident, name, "" if title == name else title, item.get("provider") or "", description)
         operations = item.get("_operations", ())
+        if operation := item.get("operation"):
+            operations = (*operations,operation)
         # Keep all partial and secondary hits, including later pages. Accent
-        # folding and synonyms still take the full path through the ranker.
-        if needle and all(s.isascii() and needle not in s.lower() for s in (*fields, *operations)):
+        # folding, synonyms and qualified alternate spellings still rank.
+        if (needle and all(s.isascii() and needle not in s.lower() for s in (*fields, *operations))
+                and not any(joined_needle.search(label) for label in (*fields[:2],*operations))):
             continue
         # Unified Find also passes people and workspace references. Keep
         # that text local to this request.
@@ -208,7 +236,7 @@ def _scores(items, query, semantic, inputs):
             exact = max(exact, int(query == operation))
             folded = max(folded, int(lower == operation.casefold()))
             prefix = prefix or operation.casefold().startswith(lower)
-            terms, literal_operation, omitted_operation = _operation_terms(operation) if public and len(operation) <= 128 else _terms(operation)
+            terms, literal_operation, omitted_operation = _operation_terms(operation) if public and len(operation) <= 128 else _identity_terms(operation)
             found = found | (subjects & terms)
             literal_terms |= literal_operation
             omitted_labels |= omitted_operation
@@ -240,7 +268,8 @@ def _scores(items, query, semantic, inputs):
             if not matched and not literal_only:
                 continue
             literal_phrase = bool(phrase and (omitted & omitted_labels)==omitted and
-                                  any(_literal_key(label)==phrase for label in (*fields[:4],*operations) if label))
+                                  any(phrase in (_literal_key(label),_literal_key(label,compound=False))
+                                      for label in (*fields[:4],*operations) if label))
             literal_coverage = visible_words.bit_count()
             literal_rank = (literal_phrase,literal_coverage,
                             literal_coverage if qualified_only else (omitted & omitted_terms).bit_count())

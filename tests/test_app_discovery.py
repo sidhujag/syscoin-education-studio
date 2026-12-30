@@ -166,6 +166,53 @@ class Directory(TestCase):
                 self.assertEqual(names([target,separate],query),["target","one"])
         self.assertEqual(names([dict(name="readHttpHistory"),plain],"show http"),["readHttpHistory"])
 
+    def test_every_internal_casing_preserves_literal_operation_and_phrase_evidence(self):
+        from itertools import product
+        from studio.app_search import _matches
+        for token in ("HTTP","IT","HTTPS","PDF"):
+            operation="read_"+token.lower()+"_history"
+            target=dict(name="target",_operations=[operation])
+            body=dict(name="unrelated",description="It is the HTTP HTTPS policy.")
+            cards=[dict(body,kind="app",id="unrelated",title="Unrelated"),
+                   dict(target,kind="app",id="target",title="Target")]
+            for case in product((0,1),repeat=len(token)):
+                query="".join(c.upper() if bit else c.lower() for c,bit in zip(token,case))
+                with self.subTest(query=query):
+                    for phrase in (query,"show "+query,query+" please"):
+                        self.assertEqual(names([body,target],phrase),["target"])
+                        self.assertEqual(list(_matches(cards,phrase,{},[])),[("app","target")])
+                    rows=[dict(name="history_"+token.lower()),dict(name=token.lower()+"_history")]
+                    expected=names(rows,token.lower()+" history")
+                    self.assertCountEqual(expected,[r["name"] for r in rows])
+                    self.assertEqual(names(rows,query+" history"),expected)
+        # Actual camelCase identifiers retain whole-name and split-word
+        # evidence, without treating spelling changes as new operation IDs.
+        provider=dict(name="target",_operations=["getUserProfile"],description="Release notes.")
+        decoy=dict(name="other",description="Release notes.")
+        for identifier in ("getUserProfile","GETUSERPROFILE","getuserprofile","gEtUsErPrOfIlE"):
+            with self.subTest(identifier=identifier):
+                self.assertEqual(names([provider,decoy],identifier),["target"])
+                self.assertEqual(names([decoy,provider],identifier+" release"),["target","other"])
+        self.assertEqual(names([decoy,provider],"get user profile"),["target"])
+
+    def test_qualified_alternate_spelling_keeps_compound_candidates_not_aliases(self):
+        from studio.app_search import _matches
+        rows=[dict(name="snake",_operations=["lookup_delivery"],description="Release checks."),
+              dict(name="kebab",_operations=["lookup-delivery"],description="Release checks."),
+              dict(name="camel",_operations=["lookupDelivery"],description="Release checks.")]
+        plain=dict(name="unrelated",title="Lookup delivery",description="Lookup delivery. Release checks.")
+        for query in ("lookupDelivery","lookupdelivery","LOOKUPDELIVERY","lOoKuPdElIvErY"):
+            with self.subTest(query=query):
+                self.assertEqual(names([plain,*rows],query),["camel","snake","kebab"])
+                self.assertEqual(names([plain,*rows],query+" release")[-1],"unrelated")
+                self.assertCountEqual(names([plain,*rows],query+" release")[:3],["snake","kebab","camel"])
+        self.assertEqual(names(rows,"lookup_delivery")[0],"snake")
+        self.assertEqual(names(rows,"lookup-delivery")[0],"kebab")
+        actual=dict(kind="operation",id="opaque@123",app="provider",name="Provider",title="Delivery",operation="lookup_delivery")
+        unrelated=dict(kind="operation",id="opaque@456",app="other",name="Other",title="Lookup delivery",operation="other")
+        self.assertEqual(list(_matches([unrelated,actual],"lOoKuPdElIvErY",{},[])),[("operation","opaque@123")])
+        self.assertEqual(names([dict(name="lookup delivery")],"lookupdelivery"),[])
+
     def test_explicit_identifier_phrase_order_beats_equal_literal_word_coverage(self):
         rows=[dict(name="logs_http"),dict(name="http_logs")]
         operations=[dict(name="A",_operations=["logs_http"]),dict(name="B",_operations=["http_logs"])]
@@ -302,9 +349,15 @@ class PublicText(TestCase):
         from studio import app_discovery
         rows = [dict(id="valley", name="Cities", description="Weather in São Paulo"),
                 dict(id="reports", name="Health", description="Bitcoin, miners, tarifas"),
-                dict(id="cards", _operations=["lookupDelivery", "readID", "state"])]
+                dict(id="cards", _operations=["lookupDelivery", "readID", "state"]),
+                dict(id="qualified",_operations=["lookup_delivery","read-id","über_laden","parcel-cities"]),
+                dict(id="opaque@123",kind="operation",name="Provider",title="Delivery",operation="lookup_delivery"),
+                dict(id="only-prose",name="Public",title="Lookup delivery",description="Lookup delivery."),
+                dict(id="repeated",_operations=["a_"*64,"a_"*63+"b"])]
         for query in ("city", "cit", "health", "status", "network", "fee", "minin", "sao", "ID",
-                      "bitco", "lookup", "delivery", "weather", "reports", "read_ID", "latest reports"):
+                      "bitco", "lookup", "delivery", "weather", "reports", "read_ID", "latest reports",
+                      "lookupdelivery","LOOKUPDELIVERY","lookupdeliv","readid","uberladen","überladen",
+                      "parcelcities","lookupDelivery release","missingtoken","a"*63+"b","a"*63+"c","a"*159+"b"):
             with self.subTest(query=query):
                 with patch.object(app_discovery, "_literal", return_value=""):
                     expected = search(rows, query)

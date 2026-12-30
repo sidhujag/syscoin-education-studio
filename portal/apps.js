@@ -43,6 +43,7 @@ const label=text=>String(text).replaceAll("_"," ").replace(/^\w/,s=>s.toUpperCas
 // Keep readable field and column labels without turning two different
 // saved names into the same visible name (or an empty-looking label).
 function fieldNames(keys,format=label){
+  const visibleLabel=name=>visibleName(name.replace(/\u2800/g," "));
   const names=keys.map(key=>[key,format(key)]);
   // Keep raw keys in the data and use visible JSON escapes only when
   // an exact quoted label is needed.
@@ -52,19 +53,19 @@ function fieldNames(keys,format=label){
     "\\u"+ch.charCodeAt(0).toString(16).padStart(4,"0"));
   const counts=new Map(),quoted=new Set(),used=new Set();
   for(const [,name] of names){
-    const text=visibleName(name);counts.set(text,(counts.get(text)||0)+1);
+    const text=visibleLabel(name);counts.set(text,(counts.get(text)||0)+1);
   }
   for(const [key,name] of names){
-    const text=visibleName(name);
-    if(!text||counts.get(text)>1){quoted.add(key);used.add(visibleName(exactName(key)));}
+    const text=visibleLabel(name);
+    if(!text||counts.get(text)>1){quoted.add(key);used.add(visibleLabel(exactName(key)));}
   }
   // Literal quotation marks can themselves appear in a key. Don't let a
   // humanized label collide with one of the newly explicit exact names.
   let changed;
   do{
     changed=false;
-    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visibleName(name))){
-      quoted.add(key);used.add(visibleName(exactName(key)));changed=true;
+    for(const [key,name] of names)if(!quoted.has(key)&&used.has(visibleLabel(name))){
+      quoted.add(key);used.add(visibleLabel(exactName(key)));changed=true;
     }
   }while(changed);
   return new Map(names.map(([key,name])=>[key,quoted.has(key)?{name:exactName(key),exact:true}:{name,exact:false}]));

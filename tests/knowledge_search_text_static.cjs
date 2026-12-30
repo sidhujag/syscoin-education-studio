@@ -77,3 +77,29 @@ test(`Passive Knowledge search text ${width} ${scale}× ${forced} ${scheme}`,asy
   if(forced==="active")assert.equal(focused.outline,"solid");
   assert.deepEqual(requests,[]);assert.deepEqual(await p.evaluate(()=>activations),[]);
 });
+
+for(const [initial,width,height,scale,coarse,dir] of [[320,320,180,1,true,"ltr"],[320,568,220,1,true,"rtl"],[1180,1180,480,1,true,"ltr"],[320,320,340,2,true,"ltr"],[1180,1180,480,1,false,"ltr"]])
+test("Knowledge search native target footprint "+[width,height,scale,coarse,dir].join(" "),async t=>{
+ const p=await browser.newPage({viewport:{width:initial,height},hasTouch:coarse,offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+ const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
+ await p.emulateMedia({forcedColors:scale===2?"active":"none",colorScheme:"dark"});await p.setContent(html);
+ await p.evaluate(({scale,dir})=>{
+  document.documentElement.dir=dir;document.querySelector("dialog").showModal();
+  const e=document.querySelector("#knowledge-search");e.style.fontSize=parseFloat(getComputedStyle(e).fontSize)*scale+"px";
+ },{scale,dir});
+ await p.setViewportSize({width,height});await p.locator("#knowledge-close").focus();await p.keyboard.press("Tab");
+ const input=p.getByRole("searchbox",{name:"Search knowledge",exact:true});assert.equal(await input.inputValue(),text);
+ await input.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const g=await input.evaluate(e=>{
+  const r=e.getBoundingClientRect(),label=e.parentElement,c=label.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=(x,y)=>label.contains(document.elementFromPoint(x,y));
+  return {coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,target:c.height,focus:e===document.activeElement&&e.matches(":focus-visible"),
+   full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,edges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y],[x,y]].every(([x,y])=>hit(x,y)),
+   footprint:[[x,y-21],[x,y+21],[x-21,y],[x+21,y]].every(([x,y])=>hit(x,y)),reader:document.querySelector("#knowledge-results").clientHeight,doc:document.documentElement.scrollWidth};
+ });
+ console.log("KNOWLEDGE_SEARCH_TARGET",JSON.stringify({width,height,scale,coarse,dir,g}));
+ assert.ok(g.coarse===coarse&&g.focus&&g.full&&g.edges&&g.reader>0&&g.doc<=width,JSON.stringify(g));
+ if(coarse)assert.ok(g.width>=44&&g.height>=44&&g.footprint,JSON.stringify(g));
+ else assert.equal(g.height,40);
+ await p.keyboard.press("Tab");assert.ok(await p.getByRole("button",{name:"All",exact:true}).evaluate(e=>e===document.activeElement));
+ assert.equal(await input.inputValue(),text);assert.deepEqual(requests,[]);
+});

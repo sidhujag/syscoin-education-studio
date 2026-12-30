@@ -3541,6 +3541,7 @@ for(const width of [320,1280])test("Pass17 diagnostic · filtered passive partic
  const before=await p.evaluate(()=>fixture.calls.length);
  await p.evaluate(()=>home.refresh());await p.waitForTimeout(30);
  const same=await p.evaluate(()=>removedDirectoryNodes);assert.equal(same,0);
+ const mid=await p.evaluate(()=>fixture.calls.length);assert.equal(await p.evaluate(([a,b])=>fixture.calls.slice(a,b).filter(r=>r.op==="channel-list").length,[before,mid]),1);
  await p.evaluate(async()=>{fixture.info.members.at(-1).name="Other member changed";await home.refresh();});
  await p.waitForTimeout(30);
  const removed=await p.evaluate(()=>removedDirectoryNodes),retained=await original.evaluate(el=>el.isConnected&&el===document.activeElement);
@@ -3548,6 +3549,9 @@ for(const width of [320,1280])test("Pass17 diagnostic · filtered passive partic
  console.log(JSON.stringify({width,same,removed,retained,ops}));
  assert.equal(await row.count(),1);assert.ok(ops.every(op=>["channel-list","channel-read"].includes(op)));
  assert.equal(removed,0);assert.ok(retained);
+ assert.equal(await p.evaluate(n=>fixture.calls.slice(n).filter(r=>r.op==="channel-list").length,mid),1);
+ await p.locator(".ph-search input").fill("Other member changed");
+ assert.equal(await row.count(),1);assert.equal(await row.getAttribute("data-anchor"),"member:other-25");assert.equal(await row.locator("strong").innerText(),"Other member changed");
 });
 
 for(const width of [320,1280])test("Pass17 diagnostic · filtered directory updates visible fields without stealing newer focus at "+width,async t=>{

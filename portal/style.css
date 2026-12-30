@@ -2661,6 +2661,16 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail:not(.view-only,.rail-only,.board-only) .chat-head #profile-toggle{
   line-height:1;margin-block-end:0}
 }
+/* A short Work or Shared reader needs a full enlarged line under the chat heading. */
+@container chat (height < 5.5em){
+ #detail:is([data-side=work],[data-side=shared]) .chat-head{
+  padding-block:0;
+  & .identity{display:flex;align-items:center;gap:2px;min-width:0}
+  & .identity h2{flex:0 1 auto;min-width:0;display:block}
+  & #profile-toggle{display:flex;align-items:center;max-width:100%;gap:2px;margin-block-end:0}
+  & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
+ }
+}
 /* If the heading and an action cannot each fit one enlarged line or a
    touch target, put Close beside the reader as on a short phone. */
 @container short-side (height < max(96px,3em)){
@@ -2679,6 +2689,17 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  @media(min-width:860px){
   #detail[data-side=profile] #person-more{margin-inline-start:8px}
  }
+}
+
+/* Work and Shared readers need the heading's line plus the larger task or file glyphs. */
+@container short-side (max(96px,3em) <= height < max(96px,4em)){
+ #detail:is([data-side=work],[data-side=shared]) #chat-side .side-head{
+  grid-area:1/2/-1;container:none;padding:0 2px;border-bottom:0}
+ #detail:is([data-side=work],[data-side=shared]) #chat-side :is(#side-work,#side-shared){
+  grid-area:1/1/-1;padding-block:6px}
+ #detail:is([data-side=work],[data-side=shared]) .thread-shelf{margin-top:0}
+ #detail:is([data-side=work],[data-side=shared]) #side-title{
+  position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 }
 @container chat (max-height:540px){
  /* Keep the channel decisions clear of the reader's overlay scrollbar. */

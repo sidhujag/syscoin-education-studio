@@ -77,18 +77,35 @@ class Turn(TestCase):
             self.assertIn("Personal note",str(data["your_memory"]))
             self.assertEqual(data["studio_observations"][-1]["result"]["data"]["count"],42)
             self.assertNotIn("forest-quartz-7",str(self.seen))
-            return json.dumps(dict(action="answer",text="42",next="keep")),(25,9)
+            return json.dumps(dict(action="answer",text="42",next="keep",reflection=dict(
+                topic="Oak measurement",insight="Measurements may change; check the source again if needed.",
+                summary="",importance="normal",parents=[],used=[]))),(25,9)
         self.assertEqual(self.step(goal,answer)["text"],"42")
         self.assertEqual(self.calls,[{"batch":"forest-quartz-7"}])
         self.assertFalse(self.f.calls)  # no external MCP provider invocation
         self.assertNotIn("Personal note",str(self.f.sent))
-        self.assertEqual(self.agent.reflections(),[])
-        from studio import agent_recall
-        with self.agent.store() as db:
+        fresh=Agent(self.agent.path)
+        lesson,=fresh.reflections("Oak measurement")
+        self.assertEqual(lesson["insight"],"Measurements may change; check the source again if needed.")
+        from studio import agent_recall, agent_memory
+        with fresh.store() as db:
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
+            record=agent_memory.open_reflection(db,"reflection:"+lesson["id"])
+            self.assertIn(dict(id=goal,relation="source"),record["links"])
+            self.assertEqual(record["audience"],"agent_private")
+            self.assertEqual(agent_recall.exact_record(db,goal)["source"],"work")
             checkpoints=list(db.execute("SELECT value,receipt FROM checkpoints WHERE goal=?",(goal,)))
             self.assertNotIn("Blue oak count",str([tuple(c) for c in checkpoints]))
             self.assertEqual(db.execute("SELECT count(*) FROM agent_studio_turn WHERE goal=?",(goal,)).fetchone()[0],4)
+            stored=[tuple(row) for row in db.execute("SELECT topic,insight,summary,origins FROM agent_insights")]
+            self.assertNotIn("Blue oak count",str(stored))
+            self.assertNotIn("forest-quartz-7",str(stored))
+        # An ordinary later access change does not erase what the agent
+        # already learned. The old exact app invocation is not replayed.
+        self.source_current=False
+        fresh.continuation(False)
+        self.assertEqual([i["id"] for i in fresh.reflections("Oak measurement")],[lesson["id"]])
+        self.assertEqual(self.calls,[{"batch":"forest-quartz-7"}])
 
     def test_model_selected_signed_channel_pages_reach_older_channels(self):
         from studio import agent_chat

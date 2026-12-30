@@ -3,7 +3,7 @@
 from . import org_roster
 from datetime import date, datetime, timezone
 from hashlib import sha256
-from itertools import islice
+from itertools import chain, islice
 import json
 import re
 
@@ -425,7 +425,7 @@ def _topic_matches(tokens):
     return matches
 
 
-def _matches(cards,query,actor,limit,*,hosted=False,project=None):
+def _matches(cards,query,actor,limit,*,hosted=False,project=None,lookahead=False):
     browse=query in ("@guides","@guides:mine")
     targeted=query.startswith("@guides:")
     topic=query.removeprefix("@guides:").strip()
@@ -504,6 +504,12 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
     if project:
         ranked=iter(project(ranked))
     selected=list(islice(ranked,limit))
+    # Coverage belongs to the visible page, not its optional lookahead.
+    # Keep the first excluded eligible card available as a candidate.
+    extra=next(ranked,None) if lookahead else None
+    if extra is not None:
+        original=tuple(selected)
+        ranked=chain((extra,),ranked)
     if (not hosted and not browse and len(literal)>1 and len(selected)>1
             and any(card["kind"]=="member note" for _,card in matches)):
         # Retain coverage of another queried topic even if the upper page is
@@ -529,6 +535,11 @@ def _matches(cards,query,actor,limit,*,hosted=False,project=None):
         latest=next((c for c in ranked if c.get("author")),None)
         if latest:
             selected[-1:]=[latest]
+    if extra is not None:
+        # A promoted lookahead can displace a visible hit. Either omitted
+        # eligible card is a genuine indication of another result.
+        selected.append(extra if all(extra is not card for card in selected) else
+                        next(card for card in original if all(card is not shown for shown in selected)))
     return selected
 
 
@@ -540,7 +551,7 @@ def _target_key(query):
             return key
 
 
-def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",project=None):
+def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",project=None,lookahead=False):
     """Read public cards for a current independent seat. Never export a team's shelf."""
     from . import org_peer_resources
     if (not isinstance(query,str) or not query.strip() or type(limit) is not int or limit<1
@@ -565,14 +576,15 @@ def references(db,now,actor,query,limit=4,*,shared=True,vector=None,citation="",
     if citation:
         return [card for card in public if card["kind"]=="member note" and not card["source_note"]
                 and f"guide:{card['id']}:{card['revision']}"==citation]
-    selected=_matches(public,query,actor,limit,project=project)
-    if catalog and len(selected)<limit:
+    selected=_matches(public,query,actor,limit,project=project,lookahead=lookahead)
+    count=limit+int(lookahead)
+    if catalog and len(selected)<count:
         from . import org_semantic
-        for position in org_semantic.guides(db,vector,limit):
+        for position in org_semantic.guides(db,vector,count):
             card=catalog.get(position)
             if card and card not in selected:
                 selected.append(card)
-                if len(selected)==limit:
+                if len(selected)==count:
                     break
     return selected
 

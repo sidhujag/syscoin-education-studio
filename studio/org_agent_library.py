@@ -166,11 +166,11 @@ def _guides(scope, cards):
             yield dict(row, url=text["source"])
 
 
-def matching_guides(db, now, actor, scope, grants, query, limit, vector):
+def matching_guides(db, now, actor, scope, grants, query, limit, vector, *, lookahead=False):
     """The signed directory and the worker's full lookup share the same screen."""
     return org_guides.references(db, now, actor, query, limit=limit,
                                  shared=bool(grants["knowledge"]), vector=vector,
-                                 project=lambda rows: _guides(scope, rows))
+                                 project=lambda rows: _guides(scope, rows), lookahead=lookahead)
 
 
 def _search_field(text):
@@ -473,13 +473,8 @@ def _page(db, now, actor, query, scope, grants, *, limit, vector):
             if reports:
                 candidates["lessons"] = reports
                 result["lessons"] = []
-        guides = matching_guides(db, now, actor, scope, grants, query, limit + 1, vector)
+        guides = matching_guides(db, now, actor, scope, grants, query, limit, vector, lookahead=True)
         if guides:
-            # The extra card signals truncation. Keep the member example reserved
-            # by @guides on the visible page, even for a one-card request.
-            if (query.casefold() == "@guides" and len(guides) > limit and guides[-1].get("author")
-                    and not any(row.get("author") for row in guides[:-1])):
-                guides[-2], guides[-1] = guides[-1], guides[-2]
             # Keep complete cards, balanced with field reports from actual members.
             candidates = dict(guides=guides, **candidates)
             result["guides"] = []

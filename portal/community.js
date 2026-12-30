@@ -328,7 +328,8 @@ export function communityPanel(api){
       forms.set(box.dataset.key,box);
     }
     const open=new Set([...panel.querySelectorAll("[data-project][open]")].map(box=>box.dataset.project));
-    root.querySelector("summary").textContent="Community projects";
+    const sectionTitle=root.querySelector("summary");
+    if(sectionTitle.textContent!=="Community projects")sectionTitle.textContent="Community projects";
     // A refreshed list is not a receipt for a pending submission.
     if(sent||!retry)info.textContent=sent?.action==="invite"?"Invitation saved in Studio.":sent?.action==="answer"?"Reply shared with the contributor.":"";
     const refresh=button("Refresh projects",()=>update(),"quiet");

@@ -21,11 +21,14 @@ _CREDENTIAL = re.compile(
     r"""["']?\s*[:=]\s*\S""", re.I)
 
 
-def _local_goals(db, *, exact=False, within=None):
+def _local_goals(db, *, exact=False, within=None, include_assignments=False):
     # Only project eligible goal text out of SQLite. An ordinary operator retry
     # can have an operation ID. Mail before the reservation marker used mail:.
     exclusions = {
-        "reserved_goals": "",
+        "reserved_goals": ("NOT EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=reserved_goals.goal "
+                           "AND json_type(l.config,'$.assignment')='object')"
+                           if include_assignments and db.execute(
+                               "SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else ""),
         "goal_collaboration": "workspace!=''",
         "goal_operations": "operation LIKE 'mail:%'",
     }
@@ -50,19 +53,24 @@ def _local_goals(db, *, exact=False, within=None):
     return prefix + " EXCEPT ".join(operand(*source) for source in sources)
 
 
-def _iteration(db, goal, *, evidence=False):
+def _iteration(db, goal, *, evidence=False, experience=False):
     """Private reasoning, with the stricter ordinary-outcome boundary if requested."""
     from . import agent_iterative, agent_outcomes
     saved = agent_iterative.policy(db, goal)
     if not saved:
         return
+    config = json.loads(saved["config"])
+    assignment = bool(config.get("assignment"))
+    if assignment:
+        from . import agent_assignment
+        if evidence or not agent_assignment.private_context(db, goal, experience=experience):
+            return
     row = db.execute(f"""SELECT g.*,p.actor,p.identity FROM goals g CROSS JOIN person p
         WHERE g.id=? AND g.context='private' AND g.memories='[]'
-        AND g.id IN ({_local_goals(db, exact=True)})""", (goal,)).fetchone()
+        AND g.id IN ({_local_goals(db, exact=True, include_assignments=assignment)})""", (goal,)).fetchone()
     if not row:
         return
-    config = json.loads(saved["config"])
-    if (config["identity"] != row["identity"] or config.get("assignment") or config.get("local_attention")
+    if (config["identity"] != row["identity"] or config.get("local_attention")
             or agent_outcomes.installed(db) and db.execute(
                 "SELECT 1 FROM agent_model_trials WHERE goal=?", (goal,)).fetchone()):
         return
@@ -83,35 +91,39 @@ def _iteration(db, goal, *, evidence=False):
 
 
 def iteration_current(db, goal):
-    """Offer optional memory only on an eligible ordinary private model step."""
+    """Offer optional memory on an eligible private model step."""
     item = _iteration(db, goal)
     return bool(item and item[0]["phase"] == "iterate")
 
 
-def iteration_receipt(db, goal, memo=None, *, learned=False):
-    """Pin only the exact own completed terminal answer, never an intermediate."""
+def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
+    """Pin the recorded private answer; ordinary outcome eligibility is separate."""
     from . import agent_history
     memo = {} if memo is None else memo
-    key = ("learned-iteration", goal) if learned else goal
+    key = (("experience-iteration",goal,learned) if experience else
+           ("learned-iteration",goal) if learned else goal)
     if key not in memo:
         # Current and historical checks can share an underlying goal. Other
         # cache entries describe its records, not additional paid decisions.
         if len(memo) >= agent_history.MAX_REFERENCES:
             goals = {k if isinstance(k, str) else k[1] for k in memo
-                     if isinstance(k, str) or isinstance(k, tuple) and k[0] == "learned-iteration"}
+                     if isinstance(k, str) or isinstance(k, tuple) and k[0] in ("learned-iteration","experience-iteration")}
             if goal not in goals and len(goals) >= agent_history.MAX_REFERENCES:
                 return None
         memo[key] = None  # Reject cycles and share validation of repeated sources.
-        memo[key] = _iteration_receipt(db,goal,memo,learned=learned)
+        memo[key] = _iteration_receipt(db,goal,memo,learned=learned,experience=experience)
     return memo[key]
 
 
-def _iteration_receipt(db, goal, memo, *, learned=False):
+def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
     from . import agent_local, agent_memory, agent_outcomes, client_expenses
     try:
         if not agent_outcomes.installed(db):
             return
-        item = _iteration(db, goal, evidence=True)
+        # An external operation's effect receipt is not a condition on what
+        # the agent has already observed or written in its private work.
+        # The same recorded private inference supports its internal learning.
+        item = _iteration(db, goal, evidence=not experience, experience=experience)
         if not item:
             return
         row, saved, config = item
@@ -137,7 +149,12 @@ def _iteration_receipt(db, goal, memo, *, learned=False):
                 or run["objective"] != client_expenses.objective_id(row["objective"])
                 or run["route"] != saved["route"] or run["effort"] != saved["effort"]
                 or run["route"] not in config["routes"]
-                or not isinstance(proposal,dict) or set(proposal) != {"action","next"}
+                or not isinstance(proposal,dict)
+                or set(proposal) != ({"action","next","delivery"} | ({"progress"} if "progress" in proposal else set())
+                                    if config.get("assignment") else {"action","next"})
+                or config.get("assignment") and proposal.get("delivery") not in
+                   ("retain", *config["assignment"]["deliveries"],
+                    *(["update_continue"] if "update" in config["assignment"]["deliveries"] else []))
                 or proposal["action"] != "answer" or value != dict(proposal,text=run["text"])
                 or run["text"] != row["result"] or not run["text"]
                 or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
@@ -253,7 +270,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     # records, including any original note dependencies of a work result.
     native=None if only is None else sorted(key for key in only
         if key.partition(":")[0] not in {*attention.SOURCES,"reflection"})
-    local = (_local_goals(db,within="SELECT value FROM json_each(?)" if native is not None else None)
+    local = (_local_goals(db,within="SELECT value FROM json_each(?)" if native is not None else None,include_assignments=True)
              if native is None or native else None)
     practice = None
     def practices(*, plans=False):
@@ -262,7 +279,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             # Notes are visited before completed work and may need provenance
             # from another goal. An exact plan alone needs only selected goals.
             exact = native is not None and plans
-            practice = (_practice(db,local if native is None or exact else _local_goals(db),
+            practice = (_practice(db,_local_goals(db,within="SELECT value FROM json_each(?)" if exact else None),
                                   (agent_store.encode(native),) if exact else ())
                         if local is not None else (set(),{}))
         return practice
@@ -337,18 +354,22 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
 
     if local is None:
         return
-    for order, key, question, brief, result, inputs, phase, at in db.execute(f"""
-            SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded
+    assignment = ("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id "
+                  "AND json_type(l.config,'$.assignment')='object')"
+                  if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else "0")
+    for order, key, question, brief, result, inputs, phase, at, assigned in db.execute(f"""
+            SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment}
             FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
             AND c.phase IN ('answer','decision','summarize','iterate')""",
             () if native is None else (agent_store.encode(native),)):
-        if (phase == "summarize" and not practices(plans=True)[1].get(key)
-                or phase == "iterate" and not iteration_receipt(db,key,memo)):
+        if (assigned and phase != "iterate" or phase == "summarize" and not practices(plans=True)[1].get(key)
+                or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue
-        yield key, "work", at, order, (question, "" if brief == result else brief, result), dict(audience="agent_private")
+        yield key, "work", at, order, (question, "" if brief == result else brief, result), dict(
+            audience="agent_private", **({"assignment":True} if assigned else {}))
 
 
 def _terms(text):
@@ -480,7 +501,7 @@ def observation_excerpt(item,line,terms):
 
 def _record(key, source, at, parts, meta):
     if source == "work":
-        labels = ("Question", "Evidence", "Answer")
+        labels = ("Work objective", "Assigned task (observed)", "Own answer") if meta.get("assignment") else ("Question", "Evidence", "Answer")
         text = "\n".join(f"{name}\n{part}" for name, part in zip(labels, parts) if part)
     else:
         text = parts[0]
@@ -857,6 +878,21 @@ def _source_slice(record,start,end):
     return result
 
 
+def _fit_source_slice(record,start,budget,fits):
+    """Largest ordered partial source range under the caller's actual wire bound."""
+    lo,hi=start+1,min(_source_length(record)-1,start+budget)
+    best=None
+    while lo<=hi:
+        end=(lo+hi)//2
+        item=_source_slice(record,start,end)
+        if fits(item,end):
+            best=(item,end)
+            lo=end+1
+        else:
+            hi=end-1
+    return best
+
+
 def _exact_reader(db,agent,ids):
     """Batch exact native records within one read; leave nested sources unchanged."""
     from . import agent_observation_turn as attention
@@ -913,18 +949,10 @@ def _open_page(db,agent,selector):
                 continue
         # Fit the same ordered range including escaped JSON and continuation
         # metadata, rather than guessing from raw byte count.
-        lo,hi=offset+1,min(length-1,offset+_BUDGET)
-        best=None
-        while lo<=hi:
-            end=(lo+hi)//2
-            trial=candidate(_source_slice(record,offset,end),_open_cursor(binding,index,end,current))
-            if _page_fits(trial):
-                best=trial
-                lo=end+1
-            else:
-                hi=end-1
-        if best is not None:
-            return best
+        def partial(item,end):
+            return candidate(item,_open_cursor(binding,index,end,current))
+        if best:=_fit_source_slice(record,offset,_BUDGET,lambda item,end:_page_fits(partial(item,end))):
+            return partial(*best)
         if result["items"]:
             return dict(result,truncated=True,cursor=_open_cursor(binding,index,offset,current if offset else ""))
         raise ValueError("The source metadata exceeds the local memory page.")

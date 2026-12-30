@@ -98,8 +98,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   // Keep validation in the existing description. A floating browser warning
   // can cover the next action after the user corrects a long draft.
   message.oninvalid=event=>{event.preventDefault();message.focus();};
+  // A passive read can put focus back on a control the reader scrolled
+  // away from. Only reveal a new keyboard destination.
+  let restoring;
   $("email-invite").addEventListener("focusin",({target})=>{
-    if(target.matches(":focus-visible"))
+    if(target!==restoring&&target.matches(":focus-visible"))
       target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   });
   function clearDraft(){
@@ -633,7 +636,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       if(!current)return;
       if(!owned||!available()||prior.disabled||!prior.getClientRects().length||stamp()!==before){
         if(document.activeElement===prior)prior.blur();
-      }else if(document.activeElement===document.body)prior.focus({preventScroll:true});
+      }else if(document.activeElement===document.body){
+        restoring=prior;
+        try{prior.focus({preventScroll:true});}finally{restoring=undefined;}
+      }
     };
   }
   function capturePanelFocus(kind,body){

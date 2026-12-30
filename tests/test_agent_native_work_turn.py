@@ -82,6 +82,39 @@ class NativeTurn(TestCase):
         with self.assertRaises(ValueError):
             models.native_turn(TEXT,[task,dict(private,id=task["id"])],functions)
 
+    def test_malformed_optional_reflection_does_not_cancel_valid_task_or_text(self):
+        reflection=dict(type="function",name="remember_reflection",strict=True,description="Keep a private lesson.",
+                        parameters=dict(type="object",properties=dict(insight=dict(type="string")),required=["insight"],additionalProperties=False))
+        functions=(*FUNCTIONS,reflection)
+        task=dict(id="call-1",name="task_update",arguments=ARGS)
+        bad=dict(insight=42)
+        for provider in ("openai","anthropic","llama"):
+            response=self.response(provider,"task_update")
+            if provider=="openai":
+                response["output"].append(dict(type="function_call",status="completed",call_id="optional",name="remember_reflection",arguments=json.dumps(bad)))
+            elif provider=="anthropic":
+                response["content"].append(dict(type="tool_use",id="optional",name="remember_reflection",input=bad))
+            else:
+                response["choices"][0]["message"]["tool_calls"].append(dict(id="optional",type="function",
+                    function=dict(name="remember_reflection",arguments=json.dumps(bad))))
+            self.assertEqual(self.invoke(provider,response,functions),models.NativeTurn(TEXT,task))
+
+    def test_native_completion_excludes_interim_commentary_and_private_reasoning(self):
+        commentary=dict(type="message",role="assistant",phase="commentary",status="completed",
+                        content=[dict(type="output_text",text="Interim-not-final")])
+        for call in (None,"task_update"):
+            response=self.response("openai",call,text=TEXT if call is None else "")
+            response["output"].insert(0,commentary)
+            turn=self.invoke("openai",response)
+            self.assertEqual(turn.text,TEXT if call is None else "")
+            self.assertEqual(bool(turn.call),bool(call))
+        with self.assertRaises(model.StepError):
+            self.invoke("openai",http.response(output=[commentary]))
+        for provider in ("anthropic","llama"):
+            for call in (None,"task_update"):
+                with self.subTest(provider=provider,call=call),self.assertRaises(model.StepError):
+                    self.invoke(provider,self.response(provider,call,text="<THINK> private rationale </THINK>"))
+
     def test_unoffered_native_function_refused_and_unsupported_extractive_unspent(self):
         for provider in ("openai","anthropic","llama"):
             with self.subTest(provider=provider), self.assertRaises(model.StepError):

@@ -202,6 +202,75 @@ class Assigned(TestCase):
         self.assertEqual(self.w.reopen(0).run(goal=goal)["text"],"Private completed reasoning.")
         self.assertEqual(self.model.call_count,3)
 
+    def test_native_intermediate_authored_text_and_tool_result_are_distinct_current_sources(self):
+        from studio import agent_recall,agent_context
+        self.prepare();self.agent.memory(enabled=True);self.tools();goal=self.start()
+        marker="My own intermediate observation is the calibration tag CEDAR-1929."
+        seen=[]
+        def provider(route,prompt,**kw):
+            body=json.loads(prompt);seen.append(body)
+            if len(seen)==1:
+                choice=next(k for k,v in body["methods"].items() if v["name"]=="prefix")
+                return agent_models.NativeTurn(marker,work_tool(choice).call),(30,8)
+            self.assertEqual(prompt.count(marker),1)
+            self.assertTrue(any(r.get("source_kind")=="authored_text" and r.get("text")==marker for r in body["observations"]))
+            self.assertTrue(any(r.get("tool")=="prefix" and r.get("value")==1 for r in body["observations"]))
+            return task_update("Verified the final result.",spoken="My final private answer."),(30,8)
+        self.model.side_effect=provider
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"ready")
+        with self.agent.store() as db:
+            record=agent_recall.exact_record(db,f"work:{goal}:0",self.agent,current_work=True)
+            self.assertEqual(record["source_kind"],"authored_text")
+            self.assertIn(marker,record["text"])
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertNotIn(marker,str(self.history()))
+        cold=self.w.reopen(0)
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+            actual=[r for r in rows if r["id"]==f"work:{goal}:0"]
+            self.assertEqual(len(actual),1)
+            self.assertEqual(agent_context.payload(actual[0])["text"],marker)
+        # A fresh unrelated private model can see the exact authored source;
+        # neither the old tool argument nor the same text is duplicated.
+        with cold.store(write=True) as db:
+            ai.grant(db,cold.actor,route=base.LOCAL,private=True,calls=10)
+        cold.continuation(dict(route=base.LOCAL,effort="low",steps=2,budget_micros=0))
+        independent=cold.goal("Fresh unrelated worksheet")
+        def unrelated(route,prompt,**kw):
+            self.assertEqual(prompt.count(marker),1)
+            return json.dumps(dict(action="answer",text="Independent answer.",next="keep",
+                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
+        self.model.side_effect=unrelated
+        self.assertEqual(cold.run(goal=independent)["state"],"completed")
+        self.assertEqual(self.model.call_count,5)
+
+    def test_native_committed_task_update_is_own_work_not_private_speech(self):
+        from studio import agent_recall
+        self.prepare();self.agent.memory(enabled=True);goal=self.start()
+        marker="Task update: calibration ORCHID-1774 verified."
+        self.model.side_effect=lambda *args,**kw:(task_update(marker),(30,8))
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertIn(marker,str(self.history()["events"]))
+        cold=self.w.reopen(0)
+        with cold.store() as db:
+            rows=agent_recall.recent_work(db,cold,authored=True)
+            found=[r for r,pin in rows if marker in r["text"]]
+            self.assertEqual(len(found),1)
+            self.assertEqual(found[0]["source_kind"],"task_update")
+            exact=agent_recall.exact_record(db,found[0]["id"],cold,current_work=True)
+            self.assertIn(marker,exact["text"])
+        # Withhold the actual local receipt in a rollback-only synthetic DB
+        # transaction: a mere chosen task body is not a committed action.
+        with cold.store(write=True) as db:
+            db.execute("UPDATE peer_outbox SET result=NULL WHERE operation LIKE 'task-work-%-output'")
+            self.assertFalse(any(marker in r["text"] for r,pin in agent_recall.recent_work(db,cold,authored=True)))
+            db.rollback()
+        with cold.store() as db:
+            self.assertTrue(any(marker in r["text"] for r,pin in agent_recall.recent_work(db,cold,authored=True)))
+
     def test_work_choice_executes_two_pure_tools_and_explicitly_submits(self):
         self.prepare();self.tools();goal=self.start()
         # Generic local scheduling cannot accidentally run the reserved task.

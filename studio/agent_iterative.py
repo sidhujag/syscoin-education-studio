@@ -818,6 +818,19 @@ class Iterative(agent_local.Personal):
             raise _Wait("held","Original public capability approval or placement changed.")
         cards = {} if public else _current_tools(db, self.agent.actor)
         values, observations, assets, observed, created = _source(db, row, self.agent.actor, cards,public)
+        if not public and config.get("assignment"):
+            from . import agent_recall
+            ids=[agent_recall.work_observation_id(self.goal,n) for n, in db.execute(
+                "SELECT step FROM checkpoints WHERE goal=? AND phase='iterate' AND CASE WHEN json_valid(value) "
+                "THEN json_type(value,'$.assistant_text')='text' ELSE 0 END ORDER BY step", (self.goal,))]
+            for ident,_,_,_,fields,meta in agent_recall._work_observations(db,self.agent,only=ids):
+                if meta["source_kind"]=="authored_text":
+                    spoken=agent_recall._snippet(fields[-1],set())
+                    item=dict(source=ident,source_kind="authored_text",who="self",text=spoken,
+                              **({"excerpt":True} if spoken!=fields[-1] else {}))
+                    position=next((i for i,prior in enumerate(observations)
+                        if prior["source"].startswith("result:") and int(prior["source"].partition(":")[2])>meta["step"]),len(observations))
+                    observations.insert(position,item)
         studio_records = [] if public else _studio_records(db,row,config,saved["route"])
         remaining = config["steps"] - row["step"]
         standing = "standing" in config
@@ -826,7 +839,7 @@ class Iterative(agent_local.Personal):
         # Returning to the original objective carries only a typed outcome;
         # never copy the public creative thread into its private decision notes.
         excluded=(history["begin"],history["end"]) if history and history["end"] is not None and not public else (-1,-1)
-        if standing and (last:=db.execute("""SELECT value,receipt FROM checkpoints WHERE goal=? AND phase='iterate' AND step>=?
+        if standing and not config.get("assignment") and (last:=db.execute("""SELECT value,receipt FROM checkpoints WHERE goal=? AND phase='iterate' AND step>=?
                 AND NOT(step>=? AND step<=?) ORDER BY step DESC LIMIT 1""",
                 (self.goal,public["begin"] if public else 0,*excluded)).fetchone()):
             note = json.loads(last[0])

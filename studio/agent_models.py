@@ -132,42 +132,52 @@ def native_turn(text, call, functions):
     if not isinstance(text,str) or (not text.strip() and not call) or len(text.encode())>64000:
         raise ValueError("Empty or oversized model turn.")
     calls=[] if call is None else list(call) if isinstance(call,(list,tuple)) else [call]
-    valid=[]
+    offered={tool["name"]:tool["parameters"] for tool in functions}
+    names=[];ids=[]
     for call in calls:
         if not isinstance(call,dict) or set(call)!={"id","name","arguments"}:
             raise ValueError("Invalid function call.")
         if not isinstance(call["id"],str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",call["id"]):
             raise ValueError("Invalid function call identity.")
-        if not isinstance(call["name"],str):
-            raise ValueError("Invalid function name.")
-        schema=next((tool["parameters"] for tool in functions if tool["name"]==call["name"]),None)
-        if not schema:
+        if not isinstance(call["name"],str) or call["name"] not in offered:
             raise ValueError("Function not offered.")
-        args=call["arguments"]
-        if isinstance(args,str):
-            args=json.loads(args,object_pairs_hook=_unique)
-        if not model._matches(args,schema):
-            raise ValueError("Invalid function arguments.")
-        valid.append(dict(call,arguments=args))
-    if len(valid)>1 and (len(valid)!=2 or {c["name"] for c in valid}!={"task_update","remember_reflection"}
-                         or len({c["id"] for c in valid})!=2):
+        ids.append(call["id"]);names.append(call["name"])
+    if len(set(ids))!=len(ids) or len(calls)>1 and (len(calls)!=2 or set(names)!={"task_update","remember_reflection"}):
         raise ValueError("Only one work action and its optional local reflection can share a turn.")
+    valid=[]
+    for call in calls:
+        args=call["arguments"]
+        try:
+            if isinstance(args,str):
+                args=json.loads(args,object_pairs_hook=_unique)
+            if not model._matches(args,offered[call["name"]]):
+                raise ValueError("Invalid function arguments.")
+            json.dumps(args,ensure_ascii=False,allow_nan=False).encode("utf-8")
+        except (KeyError,TypeError,ValueError,RecursionError):
+            if call["name"]=="remember_reflection":
+                continue  # A malformed optional private lesson is not a task failure.
+            raise
+        valid.append(dict(call,arguments=args))
+    if not valid and not text.strip():
+        raise ValueError("No usable model turn.")
     result=valid[0] if len(valid)==1 else tuple(valid) if valid else None
     json.dumps([text,result],ensure_ascii=False,allow_nan=False).encode("utf-8")
     return NativeTurn(text,result)
 
 
 def _openai_native(output, functions):
+    from .client_provider import commentary
     text=[];calls=[]
     for item in output:
         kind=item["type"]
-        if kind=="reasoning":
+        if kind=="reasoning" or commentary(item):
             continue
         if kind=="function_call":
             if item.get("status","completed")!="completed" or item.get("caller") not in (None,{"type":"direct"}) or item.get("namespace"):
                 raise ValueError
             calls.append(dict(id=item["call_id"],name=item["name"],arguments=item["arguments"]))
-        elif kind=="message" and item.get("role")=="assistant" and item.get("status","completed")=="completed":
+        elif (kind=="message" and item.get("role")=="assistant" and item.get("status","completed")=="completed"
+              and item.get("phase") in (None,"final_answer") and not text):
             for part in item["content"]:
                 if part["type"]!="output_text" or not isinstance(part["text"],str):
                     raise ValueError
@@ -312,7 +322,8 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
             raise ValueError
         if functions:
             turn=_generated_native(doc,provider,functions)
-            if key and key in _json(turn):
+            if (key and key in _json(turn) or "<think>" in turn.text.casefold()
+                    or "</think>" in turn.text.casefold()):
                 raise ValueError
             return turn,counts
         if provider == "anthropic":

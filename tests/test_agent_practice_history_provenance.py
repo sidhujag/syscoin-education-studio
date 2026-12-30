@@ -120,7 +120,7 @@ class PracticeHistoryProvenance(TestCase):
             for record in page["items"]:
                 actual=views[record["id"]]
                 self.assertEqual(actual["record"],record)
-                self.assertEqual(actual["source_kind"],record["source"])
+                self.assertEqual(actual["source_kind"],record.get("source_kind",record["source"]))
                 seen.append((actual["source_kind"],actual["origin"],actual["who"]))
             return response("answer","The exact original training sources were located.")
         with patch.object(agent_models,"complete",side_effect=inspect) as model:
@@ -147,8 +147,16 @@ class PracticeHistoryProvenance(TestCase):
         note=self.a.remember("Café note from this same reader.")
         with self.a.store() as db:
             self.assertEqual(db.execute("SELECT provenance FROM memories WHERE id=?",(practice,)).fetchone()[0],"local practice")
-        self.check([practice,note,work],
-                   [("practice","internal","self"),("note","internal","self"),("work","internal","self")])
+            step=db.execute("SELECT step FROM checkpoints WHERE goal=? AND phase='tool'",(work,)).fetchone()[0]
+            key=agent_recall.work_observation_id(work,step)
+            observed=agent_recall.exact_record(db,key)
+            self.assertEqual(observed["source_kind"],"tool_result")
+            self.assertIsNone(agent_recall.work_pin(db,work,authored=True))
+            self.assertIn(key,[r["id"] for r,_ in agent_recall.recent_work(db,self.a,authored=True)])
+            self.assertTrue(agent_recall.exact_record(db,work))  # named raw work remains auditable
+            self.assertEqual(agent_recall.model_page(db,self.a,dict(query="",cursor="",open=[work]))["items"],[])
+        self.check([practice,note,key],
+                   [("practice","internal","self"),("note","internal","self"),("tool_result","internal",observed["tool"])])
 
     def test_explicit_incoming_and_outgoing_attribution_stays_distinct(self):
         self.a.memory(enabled=True)

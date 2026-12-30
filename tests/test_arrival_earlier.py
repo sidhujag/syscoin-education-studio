@@ -97,6 +97,34 @@ class Earlier(TestCase):
         self.assertTrue(any(i.get("superseded_sources") for i in self.early(source)[0]))
         self.assertRaises(ValueError, self.r.deliver, pending)
 
+    def test_amendments_to_another_seat_or_newer_message_leave_the_pending_question_alone(self):
+        other = self.f.ask(self.f.dan, "First project scheduled.")
+        self.recent()
+        question = self.ask("What about the other project?")
+        before = self.early(question)
+        self.f.owner("message", member_id=self.f.d, body="First project postponed.",
+                     reply_to=other["event"], supersedes=other["event"])
+        later = self.ask("Ship the newsletter on Monday.")["event"]
+        self.ask("Ship the newsletter on Tuesday.", later, supersedes=later)
+        self.assertEqual(self.early(question), before)
+        self.r.deliver(before[1])
+
+    def test_editing_an_edit_rechecks_the_pending_answer_without_changing_the_question(self):
+        old, _ = self.exchange("Use cobalt ink.", "I will check the design.")
+        self.recent()
+        question = self.ask("What ink do we need?")
+        original = self.early(question)
+        self.assertNotIn(old, [item["id"] for item in original[0]])
+        first = self.ask("Use teal ink.", old, supersedes=old)["event"]
+        amended = self.early(question)
+        self.assertNotEqual(amended[1]["recall_check"], original[1]["recall_check"])
+        self.ask("Use vermilion ink.", first, supersedes=first)
+        self.assertEqual(self.f.request(self.f.bob, question["event"]), question)
+        self.assertRaises(ValueError, self.r.deliver, amended[1])
+        current = self.early(question)
+        self.assertNotEqual(current[1]["recall_check"], amended[1]["recall_check"])
+        self.r.deliver(dict(current[1], body="Vermilion ink."))
+
     def test_quoted_answer_receipt_matches_current_signed_source_markers(self):
         from studio import agent_messages,agent_observation_turn as attention
         original,answer=self.exchange("Which image passed?","Alpine passed.")

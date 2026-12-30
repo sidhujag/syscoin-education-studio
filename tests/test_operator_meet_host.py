@@ -60,8 +60,8 @@ class OperatorMeet(TestCase):
         profile = dict(label=label, private="synthetic-only", host="server.invalid", username="tester",
                        unit="", fingerprint="synthetic-pin", host_key="pin", jobs=False)
         with vault._database(self.service) as (pg, cipher):
-            nonce, sealed = vault._seal(cipher, "faucet", 1, 100, org_store.compact(profile).encode())
-            pg.execute("UPDATE studio_resources SET revision=1,updated_at=100,nonce=%s,sealed=%s WHERE slot='faucet'",
+            nonce, sealed = vault._seal(cipher, "server-1111111111111111", 1, 100, org_store.compact(profile).encode())
+            pg.execute("INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed) VALUES('server-1111111111111111',1,100,%s,%s)",
                        (nonce, sealed))
 
     def test_flag_is_not_consent_and_enrollment_is_not_server_access(self):
@@ -204,18 +204,18 @@ class OperatorMeet(TestCase):
         self.assertIsNone(meet.current(self.service))
         meet.observed(self.service,binding,"connected")
         self.assertEqual(self.calendar(),(meet.MEET_DISCONNECTED,0))
-        self.assertRaises(cloud_vault.Conflict,self.handle,self.choose("faucet"))
+        self.assertRaises(cloud_vault.Conflict,self.handle,self.choose("server-1111111111111111"))
 
     def test_encrypted_server_proofs_and_active_bindings_remain_compatible(self):
         self.pair()
-        first = self.choose("faucet")
+        first = self.choose("server-1111111111111111")
         self.assertRaises(cloud_vault.Conflict,self.handle,dict(first,slot="operator"))
-        self.assertRaises(cloud_vault.Conflict,self.handle,dict(self.choose(),slot="faucet"))
-        binding,settings = self.connect("faucet")
+        self.assertRaises(cloud_vault.Conflict,self.handle,dict(self.choose(),slot="server-1111111111111111"))
+        binding,settings = self.connect("server-1111111111111111")
         self.assertEqual(settings["private"],"synthetic-only")
-        sealed, = self.row("SELECT sealed FROM studio_resources WHERE slot='faucet'")
+        sealed, = self.row("SELECT sealed FROM studio_resources WHERE slot='server-1111111111111111'")
         for rev,suffix,actual in [(0,["preview","release-one"],first["proof"]), (1,["automatic"],binding)]:
-            fields = [self.service.swarm.db_path.record_namespace,self.config.owner,"account","calendar","provider",rev,"faucet",1,
+            fields = [self.service.swarm.db_path.record_namespace,self.config.owner,"account","calendar","provider",rev,"server-1111111111111111",1,
                       hashlib.sha256(sealed).hexdigest(),suffix]
             self.assertEqual(actual,hmac.new(cloud_vault._material(ROOT),
                 b"studio/meet-host/v1/"+org_store.compact(fields).encode(),"sha256").hexdigest())
@@ -224,6 +224,6 @@ class OperatorMeet(TestCase):
             meet.observed(self.service,binding,"connected")
             self.assertEqual(meet.current(self.service),(binding,settings))
             view=meet.status(self.service)
-            self.assertEqual([row["slot"] for row in view["options"]],["faucet"])
+            self.assertEqual([row["slot"] for row in view["options"]],["server-1111111111111111"])
             self.assertEqual(view["state"],"connected")
             self.operator.assert_not_called()

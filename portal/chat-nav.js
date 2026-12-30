@@ -1,10 +1,10 @@
 import { paintPortrait } from "./portraits.js";
-import { $, node, text, channelLabel, showProgress, memberRole, memberDisambiguators, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
+import { $, node, text, channelLabel, showProgress, memberRole, channelDisambiguators, authoredDisplayName, memberDisplayName, setMemberName, matchesMember, avatarInitials, avatarHue, rememberPosition, pathIcon, elementPlacement, searchResultFocus } from "./ui.js";
 import { knowledge } from "./knowledge.js";
 
 // A navigation read carries titles and recent member IDs. Opening the list
 // never reads a conversation or advances a message receipt.
-export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choose,focusComposer,create,close,history,seen,team,switchReason,createReason,identifyChannel,contact}){
+export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,addCitation,choose,focusComposer,create,close,history,seen,team,switchReason,createReason,identifyChannel,contact}){
   const modal=$("detail"),rail=$("chat-rail"),toggle=$("rail-toggle"),start=$("rail-start");
   const query=$("rail-search"),scroller=$("rail-scroll"),phone=matchMedia("(max-width: 859px)");
   const summary=$("rail-summary"),priority=$("rail-priority"),inbox=$("rail-inbox");
@@ -320,7 +320,7 @@ export function chatNavigation({api,allowed,roster,thread,tools,addCitation,choo
     const term=query.value.trim();
     const contacts=Array.from(order,id=>people.get(id)).filter(p=>p&&matchesMember(p,term));
     const list=contacts.slice(0,limit);
-    const labels=memberDisambiguators(people.values()),detail=p=>labels.get(p.id)||"";
+    const labels=memberLabels(),detail=p=>labels.get(p.id)||"";
     const heads=!thread()&&attention?.rows.map(r=>[r,attention.name(r.sender),people.get(r.sender)?.portrait]);
     const next=JSON.stringify([page,term,expanded,thread(),list.map(p=>[p.id,p.name,p.role,p.sector,p.portrait,detail(p)]),contacts.length,[...counts],failed,heads,attention?.offpage,phone.matches]);
     if(next===signature){highlight();return;}

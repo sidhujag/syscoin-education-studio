@@ -851,6 +851,27 @@ for(const change of ["app","session"])test("An old denial leaves a newer "+chang
   assert.ok(await input.isEnabled());assert.equal((await calls(p,"call")).length,2);
 });
 
+test("Refreshing a result preserves a reader partway down its enlarged footer",async t=>{
+  const p=await mount(t,320,350);
+  await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
+  const share=byName(p,"Share…");
+  await share.waitFor();
+  await p.addStyleTag({content:".ap-bar .ap-actions .ap-btn{min-height:320px}"});
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  await share.focus();await paint();
+  const bar=p.locator(".ap-bar");
+  const parked=await bar.evaluate(el=>{el.scrollTop=73;return el.scrollTop;});
+  assert.ok(parked>0);await paint();
+  const old=await share.elementHandle();
+  await p.evaluate(()=>fx.panel.refresh());
+  await p.waitForFunction(el=>!el.isConnected,old);
+  await share.waitFor();await paint();
+  assert.ok(await share.evaluate(el=>document.activeElement===el));
+  assert.equal(await bar.evaluate(el=>el.scrollTop),parked);
+  assert.equal((await calls(p,"call")).length,1);
+  assert.equal((await calls(p,"share")).length,0);
+});
+
 test("Back from share preview restores focus to the anchored Share action",async t=>{
   const p=await mount(t,320,350);
   await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");

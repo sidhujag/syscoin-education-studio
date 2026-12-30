@@ -999,6 +999,7 @@ export function createApps(host){
     // still owns focus. Keep the saved reader instead of saving the spinner.
     if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
+    v.footerScroll=bar.parentElement===frame&&bar.contains(document.activeElement)?bar.scrollTop:null;
     if(directoryView(v)){v.tabScroll=tabs.querySelector(".ap-segments")?.scrollLeft||0;v.directoryTabHeight=directoryTabHeight();}
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
@@ -1543,6 +1544,9 @@ export function createApps(host){
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
+          // Focus starts a new reader. Restore its own pane first, and
+          // never carry a pinned offset into an inline form action.
+          if(v.footerScroll!=null&&bar.parentElement===frame&&bar.contains(control))bar.scrollTop=v.footerScroll;
           // A resized pane or reordered results can move a visible control
           // past its old offset. Keep a deliberately offscreen focus parked.
           if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full){

@@ -126,3 +126,23 @@ test("Unread rail name "+[width,scale,forced?"forced":"normal",dir].join(" "),as
   }
  }
 });
+
+for(const dir of ["ltr","rtl"])test("Channel name stays readable when the count clears and returns "+dir,async t=>{
+ const p=await render(t,960,dir,3,false,false),row=p.locator("#design");
+ const count=await row.locator(".count").elementHandle(),label=await row.getAttribute("aria-label");
+ await row.focus();await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ for(const width of [860,1180,960]){
+  await p.setViewportSize({width,height:640});
+  for(const unread of [false,true]){
+   await row.evaluate((e,{count,label,unread})=>{
+    if(unread){e.append(count);e.setAttribute("aria-label",label);}
+    else{count.remove();e.removeAttribute("aria-label");}
+   },{count,label,unread});
+   assert.ok(await row.evaluate(e=>e.matches(":focus-visible")&&e.getAttribute("aria-current")==="true"));
+   assert.equal(await row.locator(".count").count(),Number(unread));
+   assert.equal(await row.locator(".rail-name").textContent(),"Design");
+   const r=await reachable(p,"design");
+   assert.ok(r.total>0&&r.complete===r.total&&r.hit===r.total&&r.docWidth<=width&&r.railScroll<=r.railWidth+1,JSON.stringify(r));
+  }
+ }
+});

@@ -331,6 +331,8 @@ export function threadFiles({root,api,name,jump}){
     rememberReaderScroll();
     const rows=new Map(),knownNames=new Map([...entries.values()].map(row=>row.mediaName).filter(Boolean).map(row=>[row.identity,row]));
     const usedNames=new Set([...knownNames.values()].map(row=>row.filename));
+    const dayOptions={day:"numeric",month:"short"};let formatDay;
+    const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
     for(const item of items){
       if(item.held||item.simulated)continue;
       const author=item.member_id==="owner"?"You":name(item.member_id);
@@ -343,7 +345,7 @@ export function threadFiles({root,api,name,jump}){
         if(entries.has(id))return;
         row.dataset.event=item.id;
         const footer=node("div","shelf-meta");
-        const back=button("shelf-jump",category==="media"?date.toLocaleDateString([],{day:"numeric",month:"short"}):when);
+        const back=button("shelf-jump",category==="media"?day(date):when);
         back.title=back.ariaLabel="Go to message #"+item.id+" · "+when;
         back.onclick=()=>{if(list.contains(row))jump(item.id);};
         footer.append(back);build(row,footer);row.append(footer);

@@ -512,12 +512,40 @@ function notice(value=""){
   // before the deferred observer runs. Keep immediate keyboard focus visible,
   // but carry a newer deliberate reader gesture through that later observer.
   const focused=document.activeElement,sticky=focused?.matches("#alert:not(.delivery-flow) .dismiss-notice");
+  const panel=$("alert");
+  let row,offset;
   if(sticky){
     const page=noticePageMotion.snapshot(),local=noticePanelMotion.snapshot();
     noticeReaderParked=!!(page||local);
+    if(local){
+      const bounds=panel.getBoundingClientRect();
+      // Keep a visible surviving delivery at the reader's chosen offset.
+      // In particular, WebKit need not anchor a nested sticky scrollport.
+      row=focused.closest(".delivery-notice");
+      const clip=elementPlacement(row)?.clip;
+      const exposed=item=>{
+        const box=item.getBoundingClientRect();
+        return clip&&box.right>clip.left&&box.left<clip.right?
+          Math.max(0,Math.min(box.bottom,clip.bottom)-Math.max(box.top,clip.top)):0;
+      };
+      let height=exposed(row);
+      // A tiny sliver of the focused delivery is not a useful reading
+      // anchor if another surviving delivery fills more of the scrollport.
+      if(clip&&height<Math.min(focused.getBoundingClientRect().height,clip.bottom-clip.top)){
+        for(const item of panel.querySelectorAll(".delivery-notice")){
+          const shown=exposed(item);
+          if(shown>height){row=item;height=shown;}
+        }
+      }
+      if(height)offset=row.getBoundingClientRect().top-bounds.top;
+      else row=null;
+    }
   }
   text("workspace-notice",value);updateNotices();
-  if(sticky&&!noticeReaderParked&&document.activeElement===focused)revealNoticeFocus();
+  if(row&&document.activeElement===focused&&panel.contains(row)){
+    const shift=row.getBoundingClientRect().top-panel.getBoundingClientRect().top-offset;
+    if(Math.abs(shift)>1)panel.scrollTop+=shift;
+  }else if(sticky&&!noticeReaderParked&&document.activeElement===focused)revealNoticeFocus();
 }
 function clearOfflineNotice(){
   const panel=$("alert");

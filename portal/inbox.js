@@ -75,7 +75,11 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     window.focus();
     if(!owner())return;
     if(!canSwitch(row.thread)){
+      const hint=$("inbox-hint");
       text("inbox-hint","Finish the current conversation before opening this message.");
+      // Make the current refusal visible without transferring focus from
+      // the chosen row. A notification outside the dialog must not scroll it.
+      if(dialog.open&&hint.getClientRects().length)reveal(hint);
       return;
     }
     const active=document.activeElement;

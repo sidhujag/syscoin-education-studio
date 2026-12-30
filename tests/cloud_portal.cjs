@@ -1094,7 +1094,15 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","off
    await p.evaluate(()=>scrollBy({top:180,behavior:"instant"}));await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);
    if(mode.endsWith("return")){await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),resized.y);await p.waitForTimeout(150);}
  }
- if(mode==="key"){await p.keyboard.press("PageDown");await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);}
+ if(mode==="key"){
+   // Page Down travels a browser-defined distance. Measure its settled
+   // position while the refresh is still pending.
+   await p.evaluate(()=>document.addEventListener("scrollend",event=>{
+     if(event.isTrusted)window.communityPageEnd=scrollY;
+   }));
+   await p.keyboard.press("PageDown");
+   await p.waitForFunction(y=>window.communityPageEnd>y&&scrollY===window.communityPageEnd,resized.y);
+ }
  if(mode==="touch"){
    const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
    const send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});

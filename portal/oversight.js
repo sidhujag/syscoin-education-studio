@@ -3,7 +3,7 @@ import { dollars, hasReportedCost, operations } from "./learning.js";
 
 const names={...operations,private_patch:"Prepare a private patch",ordinary:"Ordinary model calls",helper:"Helper inference",
   tasks:"Reviewed tasks",unscored:"Other tasks",publication:"Publications",
-  voice:"Voice",studies:"Studies",compute:"Compute",rentals:"Rentals"};
+  voice:"Voice",studies:"Experiments",compute:"Compute",rentals:"Rentals"};
 const state={active:"Granted",paused:"Needs new approval",daily_limit:"Daily limit reached",budget_limit:"Budget limited",
   unavailable:"Target unavailable"};
 const decision={next:"Next turn",objective:"Objective",measured:"Based on checks",

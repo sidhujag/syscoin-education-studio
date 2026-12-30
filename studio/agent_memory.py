@@ -1443,7 +1443,7 @@ def _observation_detail(db,origins,focus,links,terms,*,exclude_events=(),seen=()
                                     audience=opened["body"].get("audience","private"),text=excerpt,
                                     **(dict(excerpt=True) if excerpt!=line else {}),
                                     **agent_recall.observation_identity(opened["body"]),
-                                    **{k:opened["body"][k] for k in ("direction","speech","timing","recipient") if k in opened["body"]}))
+                                    **agent_recall.observation_flow(opened["body"])))
     # Provide the strongest matching passages first and keep the same small
     # per-reminder detail budget. No new copy is persisted.
     return sorted(details,key=lambda d:(len(terms & agent_recall._terms(d["text"])),d["at"]),
@@ -1492,7 +1492,7 @@ def _matched_sources(db, query, focus, links, terms, origins, count, *, exclude_
                   source_id=item["id"],thought=excerpt,tentative=True,pending=item["pending"],
                   **(dict(excerpt=True) if excerpt!=line else {}),
                   audience=item["body"].get("audience","private"),
-                  **{k:item["body"][k] for k in ("direction","speech","timing","recipient") if k in item["body"]})
+                  **agent_recall.observation_flow(item["body"]))
         if identity:=agent_recall.observation_identity(item["body"]):
             view["record"]=identity
         if item["pending"]:

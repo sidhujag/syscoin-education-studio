@@ -157,20 +157,6 @@ class DecisionReview(TestCase):
         self.stale(item)
 
 
-    def test_archiving_a_project_that_supplied_the_recommendation_result(self):
-        from studio import org_coordination
-        job,source=self.result("engineering")
-        self.recommend(self.request(),q.vote(job))
-        item,=self.work()
-        with store.database(self.f.path,write=True) as db:
-            project=archived.brief(db,self.f.now,dict(track="engineering",title="Findings",
-                                            body="Check the results."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)",(source,project))
-            revision=org_coordination.brief(db,project)["revision"]
-            org_coordination.owner_review(db,self.f.now,dict(project_id=project,revision=revision,decision="archive"))
-        self.stale(item)
-
-
     def test_internal_direction_has_its_own_pin_and_no_owner_decision(self):
         job,source=self.result("engineering")
         ident=self.request()

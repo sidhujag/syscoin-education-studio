@@ -1,5 +1,5 @@
 """Explicit historical test data, not a hosted writer or model workflow."""
-from studio import org_store as store, org_work, org_review_links, org_coordination, org_projects, org_roster
+from studio import org_store as store, org_work, org_review_links, org_projects, org_roster
 
 
 def link_update(db,message,work):
@@ -22,14 +22,17 @@ def direct(db,now,ident):
     db.execute("INSERT INTO org_decision_queue(event_id,queued_at,action) VALUES(%s,%s,'direct')",(ident,now))
 
 
-def brief(db,now,data):
-    # Explicitly seed a prior hosted brief at its original phase. It is
-    # exercised only through current historical read/withdrawal checks.
-    if data.get("source_id") is not None or data.get("source_version") is not None:
-        raise store.Conflict("The archived source is unavailable.")
-    coordinator=org_roster.coordinator(db)
-    key=org_projects.apply(db,store.member(db,coordinator),now,
-        dict(action="create",id=0,title=data["title"],body=data["body"],status="proposed",lead_id=""))
-    db.execute("INSERT INTO org_briefs_workflow(project_id,track,phase) VALUES(%s,%s,'plan')",(key,data["track"]))
-    org_coordination._notify(db,now,key,"owner",coordinator,"Choose the first lead for this Studio brief.")
-    return dict(project_id=key)
+def reviewed(db,now,actor,*,events=(),work=()):
+    from tests.historical_session_fixture import seed_completed
+    job,note=seed_completed(db,now,actor,"Exact review input.")
+    for event in events:
+        org_review_links.bind(db,event,{job})
+    for key in work:
+        event=db.execute("SELECT id FROM org_events WHERE kind='work' AND work_id=%s",(key,)).fetchone()[0]
+        org_review_links.bind(db,event,{job})
+    return job,note
+
+
+def withdraw_review(db,now,note):
+    from studio import org_knowledge
+    org_knowledge.withdraw(db,note,now=now)

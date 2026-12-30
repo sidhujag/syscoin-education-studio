@@ -2,7 +2,7 @@
 
 Open **Team → History → Experiments & results → Cost by objective**. Each objective shows known costs, unconfirmed prices, held amounts, attempts, failed work, measured usage and the verified result count. The average divides all unique charges on that objective by current independently verified outcomes, including valid negative findings. The average stays unknown until every charge is priced, no attempt is pending and at least one outcome is verified. Withdrawal removes the outcome and preserves the cost.
 
-The owner's desk also shows per-category and per-member totals. A charge can describe a session and a study, so use the objective total for a combined cost. The former hosted coordinator's automatic cost-answer and recheck workflow is retired; the existing owner-visible ledger and historical receipts remain available.
+The owner's desk also shows per-category and per-member totals. A charge can cover both a session and an experiment, so use the objective total for their combined cost. The former hosted coordinator's automatic cost-answer and recheck workflow is retired. The existing owner-visible ledger and historical receipts remain available.
 
 ## Match a report to an invoice
 
@@ -10,8 +10,8 @@ Use aggregate, non-personal references. In **Add observation** or **Record final
 
 | Situation | What to enter |
 | --- | --- |
-| One $1.25 bill covers two metrics | Enter $1.25 and the same invoice reference for both reports. Leave both shares blank. The study category shows one $1.25 expense. |
-| The two studies should carry separate shares | Enter $1.25 on both. Enter a $0.45 share on one report and $0.80 on the other. Each study uses its share. Any unassigned remainder stays visible and unattributed. |
+| One $1.25 bill covers two metrics | Enter $1.25 and the same invoice reference for both reports. Leave both shares blank. **Experiment findings** shows one $1.25 expense. |
+| Two experiments share a bill | Enter $1.25 on both. Enter a $0.45 share on one report and $0.80 on the other. Each experiment uses its share. Any unassigned remainder stays visible and unattributed. |
 | The expense already has a Studio receipt | Copy the full reference from **Recent confirmed charges**, such as `usage:turn:12`, and enter that confirmed amount. This requires a settled charge on the same objective. The original usage retains the cost. |
 | A separate invoice covers each report | Use distinct invoice references. Without a separate reference Studio groups matching report references within one cohort, across metrics. |
 | The price is missing | Leave it blank. Use zero only for confirmed free work. |
@@ -23,9 +23,9 @@ Invoice references are normalized for case, Unicode and spacing within the works
 A fresh owner sign-in is required for each write. After an interrupted acknowledgment use **Retry same request**. Studio matches the original request ID and body. No expense entry runs work, transmits a message or grants spending authority.
 
 - **Record a missing price** accepts a final USD amount for one dispatched, terminal, unpriced call, tool, voice session, compute execution or lease. It lists up to 50 recent uses. If the list is full, an exact older reference also works. Enter the price once for the whole voice call, including associated response usage.
-- **Record a late study invoice** uses the study ID and original owner report reference. It updates accounting for every report on that bill and retains the original cost at review on the immutable study record. It cannot change a control, award a result, clear a study's evidence requirement or approve an over-budget action.
-- A study linked to a managed session or an operation uses the latest receipt for that charge. If a session ends at $0.07 and a later report shows $0.12, Studio counts $0.12 once on the objective. The final cost stays unconfirmed while the two reports disagree. A budgeted study cannot rely on the earlier figure for adoption. Prior votes and observations remain in its history. A study with no budget keeps its verified finding while the cost per result stays unconfirmed. A fixed allocation stays fixed and any additional balance appears separately.
-- For a community study with a declared budget, continue to use **Record final cost** on the study itself. That operation resets the review against the updated evidence.
+- **Record a late experiment invoice** takes the experiment ID and the original owner report reference. It updates the cost of every report on the bill. The experiment record keeps the cost shown at review. A late invoice cannot change a control, award a result, waive an evidence requirement or approve an action over budget.
+- An experiment linked to a managed session or an operation uses the latest receipt for that charge. If a session ends at $0.07 and a later report shows $0.12, Studio counts $0.12 once on the objective. The final cost stays unconfirmed while the two reports disagree. An experiment with a budget cannot rely on the earlier figure for adoption. Prior votes and observations remain in its history. An experiment with no budget keeps its verified finding while the cost per result stays unconfirmed. A fixed allocation stays fixed and any additional balance appears separately.
+- For a community experiment with a declared budget, continue to use **Record final cost** on the experiment itself. That operation resets the review against the updated evidence.
 - Managed sessions and standing permissions use their existing provider receipts. The highest cumulative amount remains counted once. A missing or lower final report keeps a session unconfirmed. Holds appear separately. Never use a quote, token count or elapsed time to infer a dollar price.
 
 ## Reuse the ledger in a personal store

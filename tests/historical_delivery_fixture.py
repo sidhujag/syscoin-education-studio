@@ -14,29 +14,8 @@ ATTACHMENT_BYTES = 72_000
 MAX_PROJECTS = 6
 
 
-def _review_items(db, actor, refs, items, remaining):
-    """Reserve both sides of a brief before adding optional personal material.
-
-    Code and its input are available only to their author. When adding them
-    would leave the other revision behind, keep the complete review text,
-    results and sources. The original code remains in the private gallery.
-    """
-    revisions = {i:items.get(i) or _item(db, actor, i) for i in refs}
-    if not all(revisions.values()):
-        return remaining
-    available = remaining + sum(len(compact(items[i]).encode()) for i in revisions if i in items)
-    size = sum(len(compact(w).encode()) for w in revisions.values())
-    if size > available:
-        revisions = {i:{k:v for k,v in w.items() if k not in ("code","input")} for i,w in revisions.items()}
-        size = sum(len(compact(w).encode()) for w in revisions.values())
-    if size <= available:
-        items.update(revisions)
-        return available - size
-    return remaining
-
-
 def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
-    from studio import org_chat, org_coordination, org_projects, org_review_links
+    from studio import org_chat, org_projects, org_review_links
 
     rows = db.execute(f"""SELECT e.id,e.member_id AS sender,e.kind,e.title,e.body,e.created_at,e.work_id,
                 e.reply_to,e.id IN (SELECT id FROM org_simulated_events) AS simulated,
@@ -55,8 +34,6 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
     remaining = ATTACHMENT_BYTES
     # One structured project decision fits a turn. Acknowledge one Studio
     # invitation at a time, even after restart, and keep the others due.
-    studio = org_coordination.integrated(db)
-    assigned, focus = False, set()
     owner_review = False
     for row in rows:
         row = dict(row)
@@ -74,37 +51,10 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                 if row["kind"]=="handoff":
                     row["body"] = row["body"].removeprefix(f"Work #{work}\n")
         references = _references(row)
-        if studio:
-            # An explicit owner review and an incoming project assignment
-            # must never consume one another's material or delivery cursor.
-            review = row["sender"]=="owner" and row["kind"]!="project" and bool(references)
-            if owner_review or (review and messages):
-                break
-            owner_review = review
-            assignment = row["kind"]=="project" and db.execute("""SELECT p.id,b.source_id FROM org_projects p
-                    JOIN org_briefs_workflow b ON b.project_id=p.id WHERE p.assignment_id=%s""", (row["id"],)).fetchone()
-            if assignment and assigned:
-                continue
-            # An unrelated checked investigation cannot become a second
-            # dependency of this submission merely by sharing an inbox.
-            origins = {r[0] for r in db.execute("""SELECT project_id FROM org_brief_links
-                    WHERE family='event' AND ref=%s""", (row["id"],))}
-            if owner_review:
-                origins.update(key for kind,key in references if kind=="project")
-                work_ids = [key for kind,key in references if kind=="work"]
-                if work_ids:
-                    origins.update(r[0] for r in db.execute("""SELECT DISTINCT project_id
-                          FROM org_brief_links WHERE family='work'
-                          AND ref IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(compact(work_ids),)))
-            if assignment:
-                # An unsourced brief is its own assignment too. Combining it
-                # with a reply to a different brief would tie their outcomes.
-                origins.add(assignment["id"])
-            if focus and origins and origins!=focus:
-                continue
-            if assignment:
-                assigned = True
-            focus.update(origins)
+        review = row["sender"]=="owner" and row["kind"]!="project" and bool(references)
+        if owner_review or (review and messages):
+            break
+        owner_review = review
         msg = dict(row)
         msg["simulated"] = bool(row["simulated"])
         start, previous = msg.pop("position"), msg.pop("takeaway")
@@ -152,21 +102,6 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
     if not reading and not requested:
         requested.extend(priorities[:MAX_PROJECTS])
     projects = org_projects.context(db, {"id":actor}, requested_id=requested or None)
-    if studio and projects:
-        # Pick just the invited source. Without a direct invitation, use
-        # the first open brief in priority order. Keep ordinary work and
-        # explicit owner comparisons visible, never attach a second packet
-        # for unrelated queue entries.
-        # While responding to one invitation, do not let another manual
-        # brief on the board acquire a veto over the new delegation.
-        linked = {p["id"] for p in projects if (b:=org_coordination.brief(db,p["id"]))
-                  and (b["source_id"] or focus)}
-        if linked:
-            if not focus:
-                focus.update(linked.intersection(requested))
-            if not focus and not assigned:
-                focus.update([next((p["id"] for p in projects if p["id"] in linked),None)])
-            projects = [p for p in projects if p["id"] not in linked or p["id"] in focus]
     mine = [dict(row) for row in db.execute("""SELECT id,title,version,kind,ok FROM org_work WHERE member_id=%s
                                         ORDER BY id DESC LIMIT 5""",(actor,))]
     # Successors responsible for an active project need the actual evidence.
@@ -176,24 +111,8 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
         if actor in (project["manager_id"],project["lead_id"]):
             if project["work_id"]:
                 related.append(project["work_id"])
-            brief = org_coordination.brief(db,project["id"]) if studio else None
-            if brief and brief["phase"] not in org_coordination.CLOSED:
-                refs = org_coordination.work_refs(brief)
-                remaining = _review_items(db, actor, refs, items, remaining)
-                if brief["phase"]=="engineering" and actor==brief["lead_id"]:
-                    # Offer only the author's latest failed attempt for this
-                    # assignment. Required evidence keeps priority above it.
-                    attempt = db.execute("""SELECT w.id FROM org_brief_links l JOIN org_work w ON w.id=l.ref
-                             WHERE l.family=%s AND l.project_id=%s AND w.member_id=%s AND w.ok=0
-                             ORDER BY w.id DESC LIMIT 1""",
-                             ("calculation:"+str(brief["revision"]),project["id"],actor)).fetchone()
-                    if attempt:
-                        related.append(attempt[0])
-    if mine and not items and not focus:
-        # An unrelated, code-heavy personal revision must never displace a
-        # requested brief. Preserve the existing order for ordinary work.
-        if not (studio and any(org_coordination.brief(db,p["id"]) for p in projects)):
-            related.insert(0, mine[0]["id"])
+    if mine and not items and not requested:
+        related.insert(0,mine[0]["id"])
     for key in related:
         if key not in items:
             item = _item(db,actor,key)
@@ -202,16 +121,16 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
                 if length <= remaining:
                     items[key] = item
                     remaining -= length
-    if studio:
-        import time
-        held = org_coordination.withheld(db,now if now is not None else int(time.time()),set(items))
-        for key in held:
-            del items[key]
-        if held:
-            mine = [w for w in mine if w["id"] not in held]
-            for msg in messages:
-                if msg.get("work_id") in held:
-                    msg.update(title="Source on hold", body="This work needs a new source review.", work_id=None)
+    held=org_review_links.hidden(db,org_review_links.work_events(db,set(items)))
+    works=org_review_links.work_events(db,set(items))
+    held={works[event] for event in held}
+    for key in held:
+        del items[key]
+    if held:
+        mine=[w for w in mine if w["id"] not in held]
+        for msg in messages:
+            if msg.get("work_id") in held:
+                msg.update(title="Source on hold",body="This work needs a new source review.",work_id=None)
     # Match a brief to an exact version. An old handoff can still be useful
     # for comparison, but readers must be able to tell which one is current.
     linked = {}
@@ -241,26 +160,11 @@ def packet(db, actor, *, now=None, media=None, reading=None, priorities=()):
 def acknowledge(db, actor, context, report, *, decision=None, now=None, held=False):
     """Keep a rejected assignment and unanswered owner mail available for correction."""
     retry = None
-    briefs = {b["project_id"]: b for b in context.get("studio", {}).get("briefs", ())}
     for msg in context["messages"]:
-        item = briefs.get(msg.get("project_id"))
-        # A discarded report cannot answer the owner or complete an assignment.
-        # Keep the offered assignment even if the lead picked the wrong ID.
-        if held and not msg.get("held_event") and ((item and not item.get("issue")) or
-                (msg.get("sender") == "owner" and msg["kind"] in ("message","decision"))):
-            if item or retry is None:
-                retry = msg["id"]
+        if held and not msg.get("held_event") and msg.get("sender")=="owner" and msg["kind"] in ("message","decision","project"):
+            if retry is None:
+                retry=msg["id"]
             continue
-        # A turn can intentionally prioritize a different card. Preserve the
-        # first invitation until there is room for its own response.
-        if item and (item.get("issue") == "deferred" or
-                     (decision and decision.get("action") and decision["id"] != item["project_id"])):
-            continue
-        if item and item.get("issue") == "source" and now is not None:
-            # This turn received a redacted notification. Re-offer that exact
-            # assignment only if its checked source becomes usable again.
-            db.execute("""UPDATE org_briefs_workflow SET recheck_at=%s
-                          WHERE project_id=%s""", (now+15, item["project_id"]))
         if msg.get("held_event") and now is not None:
             # Defer the exact unread material and its batch cursor. Recording
             # the redaction as a delivery would permanently lose this reply.
@@ -276,3 +180,29 @@ def acknowledge(db, actor, context, report, *, decision=None, now=None, held=Fal
         db.execute("UPDATE org_events SET unread=0 WHERE id=%s AND peer_id=%s", (msg["id"],actor))
         db.execute("DELETE FROM org_delivery WHERE event_id=%s", (msg["id"],))
     return retry
+
+
+def recent(db, actor, *, standup=False):
+    """Source-bound updates belong in the reviewed project, never a raw replay.
+
+    Filter before LIMIT so a run of handoffs does not displace unrelated work.
+    The owner still has the complete, original event history.
+    """
+    from studio import org_chat, org_chat_cleanup
+    # A group event can inherit the opening title even on a later, unrelated
+    # post. Only group_chats has a checked current heading and its source.
+    fields = "kind,title,substr(body,1,520) AS detail,created_at" if standup else (
+              "kind,CASE WHEN kind='group' THEN coalesce(c.thread,'Group message') ELSE title END AS title,"
+              "substr(body,1,400) AS body,peer_id,created_at")
+    kinds = "kind IN ('progress','blocked','reading','waiting','owner')" if standup else "kind!='standup'"
+    exclude = ""
+    from studio import org_review_links
+    if org_review_links.installed(db):
+        exclude+=" AND NOT EXISTS (SELECT 1 FROM org_review_events WHERE event=e.id)"
+    return [dict(r) for r in db.execute(f"""SELECT {fields} FROM org_events e
+            LEFT JOIN org_chat_log c ON c.event_id=e.id
+            WHERE e.member_id=%s AND {kinds} {exclude} {org_chat.replay_filter(db)}
+            AND (c.thread IS NULL OR c.thread NOT LIKE 'trash:%%')
+            AND e.id NOT IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))
+            ORDER BY e.id DESC LIMIT %s""",
+            (actor,compact(org_chat_cleanup.suppressed(db,"progress")),6 if standup else 5))]

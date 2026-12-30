@@ -321,14 +321,12 @@ class Channel(TestCase):
             self.assertEqual(data["channels"][0]["latest"],0)
 
     def test_private_brief_cannot_authorize_a_reply_even_while_the_brief_is_current(self):
-        from studio import org_coordination
         with store.database(self.path,write=True) as db:
             head = post(db,self.g,"Restricted report.")
             child = post(db,self.g,"A dependent answer.",parent=head)
             other = post(db,self.g,"Workshop notes.")
-            project = archived.brief(db,NOW,dict(track="engineering",title="Owner scope",
-                                                      body="Check a proposal."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('event',%s,%s)",(head,project))
+            _,source=archived.reviewed(db,NOW,"coordinator",events=[head])
+            archived.withdraw_review(db,NOW,source)
             data = dict(group_id=self.g,revision=2,request_id="followup",body="Thanks.",reply_to=child)
             self.assertRaises(store.Conflict,org_people_chat.post,db,NOW,self.sam,data)
             result = org_people_chat.post(db,NOW,self.sam,dict(data,reply_to=other))

@@ -260,7 +260,8 @@ class Studies(Fixture):
             with self.subTest(costs=costs),patch.object(org_learning,"summary",
                     return_value=dict(verified=1,unknown_costs=unknown,counts={})):
                 studies,=self.read()["outcomes"]
-                self.assertEqual(studies["detail"],f"1 verified · {costs} across started studies")
+                self.assertEqual(studies["title"],"Independently verified experiments")
+                self.assertEqual(studies["detail"],f"1 verified · {costs} across experiments that have started")
 
     def test_only_distinct_owner_aggregate_reports_are_recorded(self):
         request=self.study()

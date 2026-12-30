@@ -608,7 +608,7 @@ class Context(TestCase):
         def anchors():
             with store.database(p.path) as db:
                 tables=threads._tables(db,{"org_projects","org_chat_update_work",
-                    "org_attachment_pins","org_briefs_workflow","org_project_updates"})
+                    "org_attachment_pins","org_project_updates"})
                 return threads._anchors(db,tables,key,None)
         def measure(fn):
             original=store.database;steps=[]

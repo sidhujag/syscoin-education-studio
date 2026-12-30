@@ -172,12 +172,17 @@ remain outside the adapter. A missing or changed message cannot be
 replaced by a different match. Contact the sender for clarification if
 needed. Opening a source grants no permission to send mail.
 
-The reference worker can choose this read during private work with memory,
-standing `personal_mail` access and a remaining step. The existing
-`reconsider` action accepts `{"mailbox": "<qualified email ID>", "offset": 0}`
-as its text with `next` set to `keep`. It can use the returned `next_offset` to
-continue. Ordinary recall and automatic inbox intake never follow these
-links on their own.
+With memory enabled and current standing `personal_mail` approval, the
+reference worker can follow a mail reminder in either of two ways.
+
+- In private work with a remaining step, choose `reconsider` with `next` set to `keep`.
+- In a signed private text conversation with the owner, choose `history`.
+
+Use `{"mailbox": "<qualified email ID>", "offset": 0}` as the action's text.
+Use the returned `next_offset` for another page if needed. Only the next
+model decision receives the selected page. The original stays in the mailbox.
+Ordinary recall, group conversations and calls never fetch mail automatically.
+Reading a message gives no permission to reply to it.
 
 A provider-integrated credential
 retrieval/verification-code workflow, broader audience policies, and

@@ -2,7 +2,7 @@
 
 import time
 
-from . import org_founder, org_portraits, org_roster, org_store
+from . import org_founder, org_portraits, org_review_links, org_roster, org_store
 
 
 # Reports can double as private chat replies. Use the same visibility rule
@@ -17,16 +17,14 @@ _SHARED_EVENT = """
         SELECT 1 FROM org_events r
         WHERE r.member_id=e.member_id AND r.id>e.id AND r.work_id=e.work_id
         AND (SELECT c.event_id FROM org_chat_log c WHERE c.event_id=r.id) IS NOT NULL))
-    AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='event' AND ref=e.id)
-    AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=e.work_id)
 """
 
 
-def _members(db):
+def _members(db, shared_event):
     rows = db.execute(f"""
         SELECT m.id,m.name,m.role,m.sector,m.rank,m.parent_id AS manager_id,
             (SELECT e.created_at FROM org_events e
-                WHERE e.member_id=m.id AND {_SHARED_EVENT}
+                WHERE e.member_id=m.id AND {shared_event}
                 ORDER BY e.id DESC LIMIT 1) AS last_at
         FROM {org_roster.active_source(db,"m")} WHERE m.active=1 ORDER BY m.ordinal""")
     return [dict(row, working=False) for row in rows]
@@ -42,7 +40,8 @@ def snapshot(swarm, now=None, *, owner=False):
         calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",
                            (now - org_store.DAY,)).fetchone()[0]
         pending = org_founder.pending(db)
-        members = _members(db) if owner or not pending else []
+        shared_event = f"{_SHARED_EVENT} AND NOT {org_review_links.unavailable(db)}"
+        members = _members(db, shared_event) if owner or not pending else []
         org_portraits.members(db, members)
         from . import org_team_plan
         departments = org_team_plan.planned(db) if owner else []
@@ -79,14 +78,10 @@ def snapshot(swarm, now=None, *, owner=False):
                 if entries := signals.get(person["id"]):
                     person.update(working=True,live=entries)
         # Neither a project title nor a support case title is public by default.
-        # Omit owner briefs, their derived projects and cases without public threads.
+        # Omit cases without public threads.
         projects = [dict(r) for r in db.execute("""
             SELECT p.id,'Project #'||p.id AS title,p.status,p.lead_id,p.updated_at
             FROM org_projects p
-            WHERE NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
-              AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=p.work_id)
-              AND NOT EXISTS (SELECT 1 FROM org_project_updates u JOIN org_brief_links l
-                  ON l.family='update' AND l.ref=u.id WHERE u.project_id=p.id)
             ORDER BY p.updated_at DESC,p.id DESC LIMIT 30""")]
         cases = [dict(r) for r in db.execute("""
             SELECT c.id,'Case #'||c.id AS title,c.status,c.lead_id,c.updated_at
@@ -100,7 +95,7 @@ def snapshot(swarm, now=None, *, owner=False):
             activity = [dict(r) for r in db.execute(f"""
                 SELECT e.id,e.member_id,e.kind,e.created_at AS at
                 FROM org_events e JOIN org_members m ON m.id=e.member_id
-                WHERE m.active=1 AND {_SHARED_EVENT}
+                WHERE m.active=1 AND {shared_event}
                 ORDER BY e.id DESC LIMIT 24""")]
     return dict(now=now, enabled=bool(control["enabled"]), version=control["version"],
                 **({"inbox":inbox, "owner_portrait":owner_portrait} if owner else {}),

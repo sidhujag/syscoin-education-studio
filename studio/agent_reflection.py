@@ -122,15 +122,14 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         if decision:
             body=json.loads(original)
             context=body.get("your_memory",{})
-            events.update(line["id"] for name in ("recent_dialogue","your_previous_replies")
-                for line in context.get(name,()) if type(line.get("id")) is int)
+            events.update(line["id"] for line in context.get("recent_dialogue",()) if type(line.get("id")) is int)
             excluded.update(item["source_id"] for item in context.get("reminders",()) if "source_id" in item)
             excluded.update(item["id"] for item in body.get("local_history",{}).get("items",()))
             if goal:
                 from . import agent_recall
                 # This goal already received its own settled tool results.
                 excluded.update(item["source"] for item in body.get("observations",())
-                                if agent_recall._work_observation_key(item.get("source","")))
+                                if agent_recall._work_observation_key(item.get("source","")) or agent_recall.model_observation_key(item.get("source","")))
                 excluded.update(agent_recall.work_observation_id(goal,int(index))
                     for item in body.get("observations",())
                     if (label:=item.get("source","")).startswith("result:")
@@ -147,6 +146,18 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             page=attention.reflection_pin(db,goal,prompt)
             if page:
                 frame=memory.observation(db,page,json.loads(prompt),now)
+                if frame:
+                    from . import agent_recall, agent_studio_turn
+                    step=db.execute("SELECT step FROM goals WHERE id=?",(goal,)).fetchone()[0]
+                    ref=agent_recall.work_observation_id(goal,step)
+                    source=json.loads(frame.source)
+                    if read:=agent_studio_turn.attention_origin(db,ref):
+                        source["studio_reads"]={ref:read["stamp"]}
+                    for item in json.loads(prompt).get("observations",()):
+                        ident=item.get("source","")
+                        if agent_recall.model_observation_key(ident) and (pin:=agent_recall.record_pin(db,ident,current_work=True)):
+                            source.setdefault("local_records",{})[ident]=pin
+                    frame=replace(frame,source=encode(source))
         else:
             frame = memory.personal(db, goal, now)
     if frame and frame.source and goal and decision:

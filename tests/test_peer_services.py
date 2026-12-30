@@ -135,9 +135,11 @@ class SignedServices(TestCase):
         self.approve()
         entries = agent_shared.menu(self.w.reopen(0), self.w.transport, public=False, owner=True)
         entry, = (e for e in entries if e["method"] == "launch_workers")
-        guide, schema = agent_resource_turn._Use({entry["key"]: entry}, {}, {}, 0, 0, "scope").contract()
-        self.assertNotIn("request workers", guide)
-        self.assertEqual(schema["properties"]["arguments"], {"type": "string"})
+        offer=agent_resource_turn._Use({entry["key"]: entry}, {}, {}, 0, 0, "scope")
+        self.assertNotIn("request workers",offer.native_instructions())
+        tool,=offer.native_contract()
+        self.assertEqual(tool["name"],"use_resource")
+        self.assertEqual(tool["parameters"]["properties"]["arguments_json"],{"type":"string"})
 
         def submit(offer):
             return agent_shared.use(self.w.reopen(0), self.w.transport, offer, "Review the release.",

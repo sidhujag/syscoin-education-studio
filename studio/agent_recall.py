@@ -547,6 +547,49 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             continue
 
 
+def model_observation_key(ident):
+    if isinstance(ident,str) and ident.startswith("model:"):
+        key=ident.removeprefix("model:")
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.-]{0,99}",key):
+            return key
+
+
+def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
+    """Own recorded natural text, read from its original completed private model request."""
+    from . import agent_memory
+    current=_actor(db)
+    if agent and (agent.actor,agent.identity)!=(current.actor,current.identity):
+        return
+    if recent is not None and not agent_memory.settings(db):
+        return
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone():
+        return
+    args=[current.actor]
+    where="""actor=? AND state='completed' AND text!='' AND kind='ordinary' AND scope='private'
+        AND NOT delegate AND check_id IS NULL AND plan_digest IS NULL
+        AND json_type(proposed,'$.own_context')='object' AND coalesce(json_extract(proposed,'$.own_retired'),0)=0"""
+    if only is not None:
+        keys=[key for ident in only if (key:=model_observation_key(ident))]
+        if not keys:
+            return
+        where+=" AND request_id IN (SELECT value FROM json_each(?))"
+        args.append(agent_store.encode(keys))
+    sql="SELECT rowid,request_id,objective,started,text,proposed FROM agent_model_runs WHERE "+where
+    if recent is not None:
+        sql+=" ORDER BY started DESC,rowid DESC"
+    count=0
+    for row in db.execute(sql,args):
+        source=json.loads(row["proposed"])["own_context"]
+        leaves={k:v for k,v in source.items() if k not in ("parents","recent")}
+        if not _safe(row["request_id"],row["objective"],row["text"]) or not agent_memory._valid(db,leaves,memo):
+            continue
+        yield ("model:"+row["request_id"],"work",row["started"],row["rowid"],
+               (row["objective"],"",row["text"]),dict(audience="agent_private",source_kind="authored_text"))
+        count+=1
+        if recent is not None and count>=recent:
+            return
+
+
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
@@ -636,6 +679,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
                 yield id,source,at,row["rowid"],(line,),record
 
     yield from _work_observations(db,agent,only=only,memo=memo)
+    yield from _model_observations(db,agent,only=only,memo=memo)
     if local is None:
         return
     assignment = ("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id "
@@ -1017,7 +1061,8 @@ def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
                 memo.observations.add(ident)
             elif record["source"] in ("note", "transferred note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
-            elif record["source"] == "work" and not _work_observation_key(ident) and ident not in memo.checked_work:
+            elif (record["source"]=="work" and not model_observation_key(ident)
+                    and not _work_observation_key(ident) and ident not in memo.checked_work):
                 # Explicit opens can reach the same private result via a
                 # reflection. Its paid-turn evidence also applies there.
                 if db.execute("""SELECT 1 FROM goals g JOIN checkpoints c ON c.goal=g.id
@@ -1126,7 +1171,8 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
     from itertools import chain
     completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys,current_work=True) if keys else ()
     observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
-    for key,source,at,order,fields,meta in chain(completed,observations):
+    model_text=_model_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
+    for key,source,at,order,fields,meta in chain(completed,observations,model_text):
         if source != "work" or not (answer := _snippet(fields[-1], set())):
             continue
         record = _record(key, source, at, fields, meta)
@@ -1142,6 +1188,12 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     """Recheck one answer under the same source rules, even outside the recent window."""
     if not isinstance(ident,str):
         return None
+    if model_observation_key(ident):
+        from . import agent_memory
+        current=_actor(db)
+        if not agent_memory.settings(db) or agent and (agent.actor,agent.identity)!=(current.actor,current.identity):
+            return None
+        return record_pin(db,ident,agent,memo)
     if key:=_work_observation_key(ident):
         from . import agent_memory
         current=_actor(db)

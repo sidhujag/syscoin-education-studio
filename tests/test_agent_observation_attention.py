@@ -63,8 +63,9 @@ class Attention(TestCase):
             if "title" in fields:
                 return json.dumps(dict(action="local_attention",title="",text="")),(30,8)
             return self.choice("local_attention")
-        self.assertNotIn("local_attention",fields["action"]["enum"])
-        self.assertEqual(fields["next"]["enum"],["keep"])
+        self.assertIsNone(kw["schema"])
+        self.assertIn("manage_observations",actual_functions(kw))
+        self.assertNotIn("prefer_next_model",actual_functions(kw))
         self.assertEqual(body["methods"],{})
         with self.agent.store() as db:
             from studio import agent_observation_turn as attention
@@ -225,12 +226,22 @@ class Attention(TestCase):
         later=[self.f.dm(f"Later observation {i}.") for i in range(3)]
         self.catch()
         goal,before=self._defer_page(later)
-        # Removing an earlier pending row changes deterministic pagination.
-        # This cannot substitute a different page for the queued later page.
+        # An unrelated earlier deletion cannot substitute a different page.
+        # The allocation keeps exactly the original selected later members;
+        # _defer_page asserts those exact source IDs in the actual model input.
         agent_messages.consume_observations(self.agent,[ids[0]])
+        self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"completed")
+        self.assertEqual(self.model.call_count,before+2)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],22)
+        # Removing a selected member is a different case: do not pay for a
+        # replacement page or disclose any modified subset on that allocation.
+        more=[self.f.dm(f"Next observation {i}.") for i in range(3)]
+        self.catch()
+        goal,before=self._defer_page(more)
+        agent_messages.consume_observations(self.agent,[more[0]])
         self.assertEqual(Agent(self.agent.path).run(goal=goal)["state"],"help")
         self.assertEqual(self.model.call_count,before+1)
-        self.assertEqual(agent_messages.observations(self.agent)["pending"],22)
+        self.assertEqual(agent_messages.observations(self.agent)["pending"],24)
 
     def test_later_page_cannot_disclose_after_original_placement_leaves(self):
         from studio import agent_arrival
@@ -411,7 +422,7 @@ class Attention(TestCase):
         def reflect(route,prompt,**kw):
             packet=json.loads(prompt)
             self.assertEqual([item["id"] for item in packet["local_observations"]],[self.qualified(key)])
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             reflection=dict(topic="Atlas artifact",insight="Compare the checksum when verifying Atlas artifacts.",
                             summary="Verify Atlas checksum.",importance="normal",feeling="")
             return self.choice("answer","Local consideration complete.",consider=[dict(id=self.qualified(key),retain=True)],
@@ -733,8 +744,9 @@ class Attention(TestCase):
         first,second=[self.f.dm(f"Original {i}.") for i in range(2)]
         self.catch()
         self.assertEqual(attention.wake(self.agent),"ready")
-        # A malformed result with confirmed usage is a paid failure.
-        self.model.return_value=("invalid JSON",counts)
+        # A genuine unoffered native operation with confirmed usage is a
+        # paid failure; arbitrary natural prose is no longer malformed JSON.
+        self.model.return_value=(agent_models.NativeTurn("",dict(id="invalid-call",name="unoffered_action",arguments={})),counts)
         failed=self.agent.run()
         self.assertEqual(failed["state"],"failed")
         with self.agent.store() as db:

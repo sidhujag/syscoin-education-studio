@@ -5,7 +5,7 @@ claim to verified evidence. Working notes, held results and ordinary chat
 remain in their own stores. Reconstruct detail from the identified source.
 """
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import re
@@ -384,7 +384,8 @@ def _receipt_dependencies(db,source,memo):
         for key,stamp in pins.items():
             if key.startswith("reflection:"):
                 refs.add(key.removeprefix("reflection:"))
-            elif agent_recall._work_observation_key(key) or key.partition(":")[0] in attention.SOURCES:
+            elif (agent_recall._work_observation_key(key) or agent_recall.model_observation_key(key)
+                    or key.partition(":")[0] in attention.SOURCES):
                 refs.add(key)
             elif ":" not in key:
                 # Raw local IDs can identify a note or a completed work
@@ -450,6 +451,18 @@ def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
         invalid[ident]=(goal,step)
         for ref in _receipt_dependencies(db,source,memo):
             reverse[ref].add(ident)
+    model_runs=set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone():
+        for request,raw in db.execute("""SELECT request_id,proposed FROM agent_model_runs
+            WHERE actor=(SELECT actor FROM person) AND state='completed'
+            AND json_type(proposed,'$.own_context')='object'"""):
+            ident="model:"+request
+            source=json.loads(raw)["own_context"]
+            model_runs.add(ident)
+            reflection_refs(source)
+            reverse[ident].add(digest(["reflection",request]))
+            for ref in _receipt_dependencies(db,source,memo):
+                reverse[ref].add(ident)
     for row in db.execute("SELECT id,parents,origins FROM agent_insights WHERE scope='personal'"):
         origins=json.loads(row["origins"])
         source=dict(origins,parents=json.loads(row["parents"]))
@@ -488,6 +501,10 @@ def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
     # named checkpoint and audit remain available for historical lineage.
     if rows:
         db.executemany("UPDATE agent_iteration_context SET retired=1 WHERE goal=? AND step=? AND retired=0",rows)
+    if affected:=seen & model_runs:
+        db.executemany("""UPDATE agent_model_runs SET proposed=json_set(proposed,'$.own_retired',1)
+            WHERE actor=(SELECT actor FROM person) AND request_id=?""",
+            [(key.removeprefix("model:"),) for key in affected])
     return seen
 
 
@@ -835,6 +852,9 @@ def _retired_reflections(db):
     if cache in proofs:
         return proofs[cache]
     hidden=set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone():
+        hidden.update(digest(["reflection",request]) for request, in db.execute("""SELECT request_id
+            FROM agent_model_runs WHERE actor=(SELECT actor FROM person) AND json_extract(proposed,'$.own_retired')=1"""))
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() and db.execute(
             "SELECT 1 FROM agent_iteration_context WHERE retired=1 LIMIT 1").fetchone():
         from collections import defaultdict
@@ -1215,15 +1235,10 @@ class Context:
         if self.recent_observations:
             context["recent_observations"]=list(self.recent_observations)
         if self.recent:
-            # A suggestion can explain our position. It supplies no evidence
-            # about the actions of the other participants. Keep the two
-            # histories distinct, with original IDs for cross-references.
-            sent = [line for line in self.recent if line.get("speaker") == "you"]
-            received = [line for line in self.recent if line.get("speaker") != "you"]
-            if sent:
-                context["your_previous_replies"] = sent
-            if received:
-                context["recent_dialogue"] = received
+            # Keep the original order and exact source identity. Each line
+            # already labels its speaker and basis; our prior words are not
+            # evidence of another participant's actions.
+            context["recent_dialogue"]=list(self.recent)
         if self.local_progress:
             context["local_goal_progress"] = dict(self.local_progress, scope=(
                 "Only your tracked private goals in this seat. This is a temporary snapshot. "
@@ -2154,13 +2169,7 @@ def stage(db, request, frame, draft, *, app_lookup=False, iteration="", bind_con
         context["local_records"]=frame.recent_pins
     if pin:
         context["iteration_context"]=pin
-    if isinstance(draft, dict) and draft.get("feeling") in client_dialogue.FEELINGS:
-        context["delivery"] = [draft["feeling"], owner(db)]
-    if isinstance(draft,dict) and draft.get("performance") is not None:
-        try:
-            context["performance"]=[encode(client_dialogue.automatic_performance(draft["performance"])),owner(db)]
-        except ValueError:
-            pass
+    context.update(_reflection_cues(db,draft))
     if views:
         context["perspectives"]=views
     if frame.event and app_lookup:
@@ -2231,6 +2240,33 @@ def _learned_lineage(db,draft,memo):
     if not records:
         origins.pop("local_records",None)
     return origins,list(dict.fromkeys(parents))
+
+
+def _reflection_cues(db,draft):
+    """Only the actor's actual optional selected native/ordinary reflection cues."""
+    context={}
+    if isinstance(draft,dict) and draft.get("feeling") in client_dialogue.FEELINGS:
+        context["delivery"]=[draft["feeling"],owner(db)]
+    if isinstance(draft,dict) and draft.get("performance") is not None:
+        try:
+            context["performance"]=[encode(client_dialogue.automatic_performance(draft["performance"])),owner(db)]
+        except ValueError:
+            pass
+    return context
+
+
+def remember_model(db,request,frame,draft,now):
+    """An explicitly selected reflection on an actual committed non-goal turn."""
+    if not frame.current(db):
+        return
+    run=db.execute("""SELECT proposed FROM agent_model_runs WHERE actor=(SELECT actor FROM person)
+        AND request_id=? AND state='completed' AND json_type(proposed,'$.own_context')='object'""",(request,)).fetchone()
+    if not run:
+        return
+    candidate=replace(frame,scope="personal",source=frame.source or encode({})).candidate(db,draft)
+    _remember(db,digest(["reflection",request]),"personal",candidate,now)
+    _delivery_cues(db,request,dict(revision=frame.revision,**_reflection_cues(db,draft)))
+    compact(db,now)
 
 
 def _remember(db, key, scope, draft, now):
@@ -2316,48 +2352,13 @@ def commit(db, request, now, *, accepted=True, iteration=None, explicit=False):
             if context["scope"]==data["scope"] and context["revision"]==data["revision"]:
                 cues.append((related,context))
     db.execute("DELETE FROM agent_pending_insights WHERE request=?", (request,))
-    if accepted and iteration and data.get("observation_source"):
-        # A local attention proposal is valid only in the exact completed
-        # consideration. A disposition skipped or discarded by that result
-        # cannot become an implicit remembered lesson.
-        from . import agent_iterative as loop, agent_local, agent_observation_turn as attention
-        saved=loop.policy(db,iteration)
-        row=db.execute("SELECT state,step FROM goals WHERE id=?",(iteration,)).fetchone()
-        item=db.execute("SELECT value FROM checkpoints WHERE goal=? AND phase='iterate' AND step=0",
-                        (iteration,)).fetchone()
-        config=json.loads(saved["config"]) if saved else {}
-        native=None
-        if row and row["step"]>2:
-            from . import agent_studio_turn
-            native=agent_studio_turn.attention_origin(db,iteration)
-            accepted=bool(native and native["request"]==request)
-        elif not (row and row["state"]=="completed" and row["step"] in (1,2) and item
-                and config.get("local_attention")
-                and request==agent_local.decision_key(db.execute("SELECT identity FROM person").fetchone()[0],iteration,0)):
-            accepted=False
-        elif row["step"]==1 and json.loads(item[0]).get("tool_plan"):
-            accepted=False
-        elif row["step"]==2:
-            # A terminal signed own preference is the only allowed second
-            # attention step. Its durable result must match the first
-            # model's exact selection; an unknown action has no lesson.
-            from . import agent_studio_turn
-            effect=db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND phase='iterate_tool' AND step=1",
-                              (iteration,)).fetchone()
-            try:
-                proof=json.loads(effect["receipt"])
-                actual,expected,record=agent_studio_turn.expected(db,iteration,proof["studio"],config)
-                accepted=(proof==expected and json.loads(effect["value"])==actual and record["kind"]=="preference"
-                    and json.loads(item[0]).get("tool_plan")==dict(studio="preference",pin=digest(record["plan"])))
-            except (ValueError,KeyError,TypeError):
-                accepted=False
-        if accepted:
-            considered={v["id"] for v in (native["consider"] if native else json.loads(item[0]).get("consider",[])) if v["retain"]}
-            pages=data["observation_source"]
-            accepted=(all(i["id"] in considered for page in pages.values() for i in page["items"])
-                      and attention.origins_current(db,pages,retained=True))
-            if accepted and native and (origins:=data["draft"].get("origins")) is not None:
-                origins.setdefault("studio_reads",{})[iteration]=native["stamp"]
+    if accepted and iteration and (pages:=data.get("observation_source")):
+        # Local model observations/explicit remembering are already recorded
+        # in the same paid private model receipt. No terminal disposition or
+        # external effect is a condition on cognition; check current exact
+        # source eligibility only for the pending context settlement.
+        from . import agent_observation_turn as attention
+        accepted=attention.origins_current(db,pages)
     elif accepted and iteration:
         # The own private model turn suggested a lesson. Link its recorded
         # answer here, independently of ordinary outcome/operation eligibility.

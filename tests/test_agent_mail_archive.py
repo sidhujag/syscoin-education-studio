@@ -285,7 +285,7 @@ class Archive(TestCase):
             turn(QUESTION)
         unrelated = runs(c.actor)
         self.assertEqual(len(unrelated), 3)
-        self.assertTrue(all(row["text"] for row in unrelated))
+        self.assertTrue(all(row["text"] or row["proposed"] for row in unrelated))
         turn("Please check the other earlier notes.")
         rows = runs(c.actor)
         self.assertEqual(rows[:3], unrelated)

@@ -1,0 +1,166 @@
+"""Natural provider responses across signed communication and private attention."""
+import json
+from unittest import TestCase
+from unittest.mock import patch
+
+from studio import agent_arrival as wire, agent_arrival_mail, agent_models, agent_observation_turn as attention, agent_store
+from studio.agent import Agent
+from tests import provider_fixtures as http
+from tests import test_agent_owner_unified as own
+ROUTE=own.ROUTE
+
+NATURAL="The literal words 'history', 'answer', and '{action: submit}' are not commands."
+
+
+class Conversations(TestCase):
+    def setUp(self):
+        self.actual=agent_models.complete
+        for target in ('socket.socket.connect','socket.getaddrinfo'):
+            self.enterContext(patch(target,side_effect=AssertionError('Stay offline.')))
+
+    def fresh(self,kind='message',memory=True):
+        f=own.OwnerUnified();f.setUp();self.addCleanup(f.doCleanups)
+        if not memory:
+            f.agent.memory(enabled=False)
+            f.hide_anchor=True
+        if kind!='message':
+            title='Lab group' if kind=='group' else 'Colleague · Rae'
+            thread='group:42' if kind=='group' else 'pair:colleague:worker'
+            body='Could you review our fictional calibration?'
+            f.msg=dict(id=25,kind=kind,sender='colleague',subject='Calibration',body=body,
+                source='e'*64,can_reply=True,observation=dict(at=1800000025,title=title,name='Colleague',event_subject='Calibration'))
+            if kind=='group':
+                f.msg.update(group_id=42,revision=1,can_acknowledge=True)
+            f.rows[-1]=f.event(25,kind,thread,'colleague','Colleague',title,body,event_subject='Calibration')
+            f.hide_anchor=True
+            original=f.send
+            def transport(packet):
+                req=wire._verify(packet['public_key'],b'request',packet)
+                if req['action']!='deliver':
+                    return original(packet)
+                data=req['data'];f.requests.append(req)
+                self.assertEqual((data['source'],data['event']),(f.msg['source'],25))
+                self.assertNotIn('recall',data)
+                item=f.event(26,kind,thread,'worker','Rae',title,data['body'],reply_to=25)
+                f.delivered.append(item);f.rows.append(item)
+                return wire._signed(f.signer,b'reply',dict(request=agent_store.digest(packet),id=1,
+                    state='placed',member=f.scope[2],result=dict(state='delivered',event=26,observation=item)))
+            f.send=transport
+        return f
+
+    def complete(self,f,choose):
+        # Real provider serialization + parser; only HTTP response is synthetic.
+        self.enterContext(patch.object(agent_models,'complete',self.actual))
+        client=self.enterContext(patch.object(agent_models,'HTTPConnection')).return_value
+        packets=[]
+        def response():
+            payload=json.loads(client.request.call_args.kwargs['body']);packets.append(payload)
+            functions={t['function']['name']:t['function']['parameters'] for t in payload.get('tools',[])}
+            prose,calls=choose(payload,functions)
+            message=dict(role='assistant',content=prose)
+            if calls:
+                message['tool_calls']=[dict(id=f'call-{i}',type='function',function=dict(name=name,arguments=json.dumps(args)))
+                    for i,(name,args) in enumerate(calls)]
+            return http.reply(dict(model=ROUTE.partition(':')[2],choices=[dict(finish_reason='tool_calls' if calls else 'stop',
+                message=message)],usage=dict(prompt_tokens=30,completion_tokens=8)))
+        client.getresponse.side_effect=response
+        return packets
+
+    def reflection(self,f,functions,topic,insight):
+        props=functions['remember_reflection']['properties']
+        values=dict(topic=topic,insight=insight,summary='',importance='high',feeling='',performance=None,used=[],replaces=0)
+        return ('remember_reflection',{k:values[k] for k in props})
+
+    def test_owner_dm_natural_text_with_and_without_memory(self):
+        for memory in (True,False):
+            with self.subTest(memory=memory):
+                f=self.fresh(memory=memory)
+                packets=self.complete(f,lambda payload,functions:(NATURAL,[]))
+                self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),('answered','completed'))
+                self.assertEqual(len(packets),1)
+                self.assertNotIn('response_format',packets[0])
+                self.assertEqual(f.delivered[0]['text'],NATURAL)
+                self.assertFalse(any('lookup' in r['data'] for r in f.requests if r['action']=='poll'))
+
+    def test_natural_peer_and_group_reply_uses_current_actor_memory_without_dialect(self):
+        for kind in ('handoff','group'):
+            with self.subTest(kind=kind):
+                f=self.fresh(kind)
+                packets=self.complete(f,lambda payload,functions:(NATURAL,[]))
+                self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),('answered','completed'))
+                self.assertEqual(len(packets),1)
+                self.assertNotIn('response_format',packets[0])
+                self.assertEqual(f.delivered[0]['text'],NATURAL)
+
+    def test_owner_local_recall_is_a_real_native_tool_not_text_dialect(self):
+        f=self.fresh()
+        f.msg['body']='What did the Juniper warehouse report?'
+        f.rows[-1]['text']=f.msg['body']
+        source=attention.qualify('studio_chat',2,f.scope,f.rows[1])
+        seen=[]
+        def choose(payload,functions):
+            seen.append(payload)
+            if len(seen)==1:
+                self.assertIn('local_recall',functions)
+                return 'I will check the warehouse note.',[('local_recall',dict(query='',cursor='',open=[source]))]
+            self.assertIn('Juniper warehouse batches are 17.',str(payload))
+            self.assertIn('I will check the warehouse note.',str(payload))
+            return 'Juniper warehouse batches are 17.',[]
+        packets=self.complete(f,choose)
+        self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),'ready')
+        self.assertFalse(f.delivered)
+        self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),('answered','completed'))
+        self.assertEqual(f.delivered[0]['text'],'Juniper warehouse batches are 17.')
+        self.assertEqual(len(packets),2)
+        self.assertTrue(all('response_format' not in p for p in packets))
+
+    def test_explicit_native_owner_reflection_survives_unconfirmed_outward_reply(self):
+        f=self.fresh();f.drop=True
+        packets=self.complete(f,lambda payload,functions:('I considered the calibration.',[
+            self.reflection(f,functions,'Marigold controller',f.lesson)]))
+        try:
+            result=agent_arrival_mail.idle(f.agent,f.send,mail_tools=True)
+        except OSError:
+            result='unknown'
+        self.assertNotEqual(result,'completed')
+        self.assertFalse(f.delivered)
+        self.assertEqual(len(packets),1)
+        self.assertNotIn('response_format',packets[0])
+        self.assertIn(f.lesson,str(Agent(f.agent.path).reflections()))
+
+    def test_native_owner_memory_is_independent_of_selected_read(self):
+        f=self.fresh()
+        source=attention.qualify('studio_chat',2,f.scope,f.rows[1])
+        count=[]
+        def choose(payload,functions):
+            count.append(payload)
+            if len(count)==1:
+                return '',[('local_recall',dict(query='',cursor='',open=[source])),
+                    self.reflection(f,functions,'Marigold controller',f.lesson)]
+            return 'I reviewed the original note.',[]
+        self.complete(f,choose)
+        self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),'ready')
+        self.assertFalse(f.delivered)
+        self.assertIn(f.lesson,str(Agent(f.agent.path).reflections()))
+        self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),('answered','completed'))
+        with f.agent.store() as db:
+            # Both native selector-only and sent text are retired from the
+            # delivery ledger; canonical outgoing and learned source remain.
+            self.assertFalse(db.execute("SELECT 1 FROM agent_model_runs WHERE text!='' OR proposed IS NOT NULL").fetchone())
+        self.assertIn(f.lesson,str(f.agent.reflections()))
+
+    def test_native_owner_reflection_only_does_not_invent_a_reply(self):
+        f=self.fresh()
+        packets=self.complete(f,lambda payload,functions:('',[
+            self.reflection(f,functions,'Marigold controller',f.lesson)]))
+        self.assertNotIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),('answered','completed'))
+        self.assertFalse(f.delivered)
+        self.assertEqual(len(packets),1)
+        self.assertIn(f.lesson,str(f.agent.reflections()))
+        # A real native reflection is a recorded private choice, not a
+        # delivered message or a successful externally answered attempt.
+        from studio import agent_inference
+        with f.agent.store() as db:
+            objective,=db.execute("SELECT objective FROM agent_model_runs").fetchone()
+            score,=agent_inference.measurements(db,f.agent.actor,objective)
+            self.assertEqual((score["attempts"],score["charges"],score["ranked_attempts"],score["ranked_completed"]),(1,1,0,0))

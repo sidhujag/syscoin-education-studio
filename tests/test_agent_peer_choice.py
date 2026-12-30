@@ -38,12 +38,19 @@ class Decisions(workers.Workers):
         def complete(route, prompt, **kw):
             value = next(sequence)
             action, _, answer = value.partition(":")
-            choices = kw["schema"]["properties"]["action"]["enum"]
-            self.assertIn(action, choices)
-            self.prompts.append((json.loads(prompt), choices))
+            offered={tool["name"]:tool["parameters"] for tool in kw["functions"]}
+            packet=json.loads(prompt)
+            choices=list(offered["study_operation"]["properties"]["choice"]["enum"])
+            self.assertNotIn("answer",choices)  # Ordinary text, not a tool.
+            if packet["unresolved"]:
+                choices.append("answer")
+            self.assertIn(action,choices)
+            self.prompts.append((packet,choices))
             if during:
                 during()
-            return json.dumps(dict(action=action, answer=answer)), Usage((17, 12), {}, cost_micros=3)
+            turn=(agent_models.NativeTurn(answer) if action=="answer" else
+                  agent_models.NativeTurn("",dict(id="study-choice",name="study_operation",arguments=dict(choice=action))))
+            return turn,Usage((17,12),{},cost_micros=3)
         self.models.side_effect = complete
 
     def seed(self):
@@ -51,6 +58,39 @@ class Decisions(workers.Workers):
         self.choose("learn", "try_own", "ask", "share_1")
         self.assertEqual(self.finish(0, "package")["posted"], 2)
         self.review(2)
+
+    def test_natural_answer_is_actual_private_result_not_a_structured_decision(self):
+        self.study(public=False,calls=1,batches=0)
+        agent=self.team.reopen(0);agent.memory(enabled=True)
+        self.choose("answer:package")
+        result=self.finish(0,"package")
+        self.assertEqual(result["answers"],{"0":"package"})
+        self.assertEqual((result["model_calls"],result["tool_calls"]),(1,0))
+        self.assertTrue(all(p["action"]=="events" for p in self.packets),self.packets)  # Existing read-only memory catch-up, never a post.
+        with agent.store() as db:
+            row=db.execute("SELECT request_id,text,proposed FROM agent_model_runs WHERE state='completed'").fetchone()
+            self.assertEqual(row["text"],"package")
+            self.assertNotIn("answer",json.loads(row["proposed"]))
+            self.assertEqual(agent_inference.receipt(db,agent.actor,row["request_id"])["proposal"],{"action":"answer"})
+        self.assertIn("package",str(agent.history("package")))
+
+    def test_only_explicit_local_reflection_without_answer_waits_without_false_completion(self):
+        self.study(public=False,calls=3,batches=0)
+        agent=self.team.reopen(0);agent.memory(enabled=True)
+        def think(route,prompt,**kw):
+            tool=next(t for t in kw["functions"] if t["name"]=="remember_reflection")
+            values=dict(topic="Study approach",insight="I should compare the next independent example.",
+                        summary="",importance="normal",feeling="",performance=None,used=[],replaces=0)
+            fields={k:values[k] for k in tool["parameters"]["properties"]}
+            return agent_models.NativeTurn("",dict(id="private-note",name="remember_reflection",arguments=fields)),(20,8)
+        self.models.side_effect=think
+        self.assertEqual(self.tick(0),"waiting")
+        self.assertEqual(self.tick(0),"waiting")
+        self.assertEqual(self.models.call_count,1)
+        result=self.report(0,"package")
+        self.assertEqual((result["passed"],result["model_calls"]),(0,1))
+        self.assertTrue(agent.reflections("Study approach"))
+        self.assertTrue(all(p["action"]=="events" for p in self.packets),self.packets)  # Existing read-only memory catch-up, never a post.
 
     def test_model_can_choose_new_request_even_with_an_exact_open_topic(self):
         from studio import agent_peers

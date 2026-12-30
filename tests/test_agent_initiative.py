@@ -12,6 +12,7 @@ from studio import client_provider
 from studio.agent_peers import Client
 from tests import provider_fixtures as http, test_peer_records as board
 from tests.peer_workspace import peer_workspace
+from tests.native_work_fixture import llama_reply,openai_reply,board_functions
 
 
 LOCAL = "llama:offline"
@@ -60,27 +61,17 @@ class Initiative(TestCase):
         def respond():
             if during:
                 during()
-            data=json.loads(self.local.request.call_args.kwargs["body"])
-            if data.get("tools") and "reflection" in result:
-                spec=next(t["function"]["parameters"] for t in data["tools"] if t["function"]["name"]=="remember_reflection")
-                lesson=dict(summary="",used=[],replaces=0,feeling="",performance=None) | result["reflection"]
-                call=dict(id="own-lesson",type="function",function=dict(name="remember_reflection",
-                          arguments=json.dumps({k:lesson[k] for k in spec["properties"]})))
-                return http.reply(dict(model="offline",choices=[dict(finish_reason="tool_calls",
-                    message=dict(role="assistant",content=result["text"],tool_calls=[call]))],
-                    usage=dict(prompt_tokens=93,completion_tokens=17)))
-            return http.reply(dict(model="offline", choices=[dict(finish_reason="stop",
-                message=dict(role="assistant", content=json.dumps(result)))],
-                usage=dict(prompt_tokens=93, completion_tokens=17)))
+            return http.reply(dict(model="offline",choices=[llama_reply(self.local,result)],
+                usage=dict(prompt_tokens=93,completion_tokens=17)))
         self.local.getresponse.side_effect = respond
 
     def wire(self):
-        data = json.loads(self.local.request.call_args.kwargs["body"])
-        schema = data["response_format"]["schema"]
-        actions = [a for branch in schema.get("anyOf", [schema])
-                   for a in branch["properties"]["action"]["enum"]]
-        self.assertEqual(len(actions), len(set(actions)))
-        return json.loads(data["messages"][-1]["content"]), actions
+        data=json.loads(self.local.request.call_args.kwargs["body"])
+        offered=board_functions(self.local)
+        actions=offered.get("board_action",{}).get("properties",{}).get("choice",{}).get("enum",[])
+        self.assertEqual(len(actions),len(set(actions)))
+        self.assertNotIn("skip",actions)
+        return json.loads(data["messages"][-1]["content"]),actions
 
     def test_two_workers_choose_need_contribution_and_skip_without_personal_tasks(self):
         for i, agent in enumerate(self.w.agents):
@@ -93,7 +84,7 @@ class Initiative(TestCase):
         self.assertEqual(self.wake(), "ready")
         prompt, choices = self.wire()
         self.assertEqual(prompt["records"], [])
-        self.assertEqual(set(choices), {"skip","idea","new_need"})
+        self.assertEqual(set(choices), {"idea","new_need"})
         self.assertEqual(self.wake(), "waiting")
         first, = self.b.sync()["records"]
         self.assertEqual((first["actor"], first["kind"]), (self.w.members[0], "opportunity"))
@@ -101,12 +92,12 @@ class Initiative(TestCase):
         self.answer(dict(IDEA, action=choice))
         self.assertEqual(self.wake(1), "ready")
         self.assertIn(choice, self.wire()[1])
-        parts = json.loads(self.local.request.call_args.kwargs["body"])["response_format"]["schema"]["anyOf"]
-        fields = [p["properties"] for p in parts]
-        volunteer = next(p for p in fields if "volunteer_" + str(first["id"]) in p["action"]["enum"])
-        self.assertEqual(volunteer["title"]["enum"], [""])
-        self.assertEqual(volunteer["text"]["maxLength"], 300)
-        self.assertTrue(any(choice in p["action"]["enum"] and "enum" not in p["title"] for p in fields))
+        self.assertEqual(prompt["records"],[])
+        current=self.wire()[0]["records"][0]
+        self.assertEqual(current["task"]["offers"]["volunteer"],[""])
+        args=board_functions(self.local)["board_action"]
+        self.assertEqual(set(args["required"]),{"choice","title","text"})
+        self.assertTrue({choice,"volunteer_"+str(first["id"])}<=set(args["properties"]["choice"]["enum"]))
         posted, original = self.a.sync()["records"]
         self.assertEqual((posted["kind"], posted["format"], posted["target"], posted["actor"]),
                          ("contribution","note",original["id"],self.w.members[1]))
@@ -400,7 +391,7 @@ class Initiative(TestCase):
         self.approve(operation="explicit", allow_paid=True)
         def respond():
             self.status(operation="explicit", stop=True)
-            return http.reply(http.response(NEED))
+            return http.reply(openai_reply(self.remote,NEED))
         self.remote.getresponse.side_effect = respond
         self.assertEqual(self.wake(), "held")
         self.assertEqual(self.wake(), "idle")

@@ -16,6 +16,7 @@ from tests import live_source_fixture
 from tests import test_agent_worker_mail as workspace
 from tests.test_peer_records import need
 from tests.native_pg_fixture import reopen_workspace
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 
 def decision(action, text=""):
@@ -29,7 +30,7 @@ class Context(TestCase):
         f.private_model()
         self.p = f.p
         self.actor = f.a
-        self.model = self.enterContext(patch.object(agent_models,"complete"))
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
 
     def wake(self, *, send=None, cold=False, tools=True):
         f = self.f
@@ -76,7 +77,7 @@ class Context(TestCase):
         self.model.return_value=decision("answer_card",json.dumps(card))
         self.assertEqual(self.f.wake(decide=True),"completed")
         self.assertEqual(self.model.call_count,1)
-        self.assertIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertIn("reply_card",actual_functions(self.model.call_args.kwargs))
         payload,=self.requests("deliver")
         self.assertEqual(payload["attachment"],card)
         self.assertEqual(payload["event"],event)
@@ -132,7 +133,7 @@ class Context(TestCase):
     def test_native_card_authoring_needs_current_group_and_valid_data(self):
         room,event,author,client=self.native_question()
         def choose(route,prompt,**kwargs):
-            self.assertIn("answer_card",kwargs["schema"]["properties"]["action"]["enum"])
+            self.assertIn("reply_card",actual_functions(kwargs))
             # Changing the actual grant after a model decision cannot silently
             # turn the old audience into an authorized card destination.
             self.p.share(False)
@@ -149,9 +150,7 @@ class Context(TestCase):
         self.model.side_effect=None
         self.model.return_value=decision("answer","Ready.")
         self.assertEqual(self.wake(),"completed")
-        schema=self.model.call_args.kwargs.get("schema")
-        if schema is not None:
-            self.assertNotIn("answer_card",schema["properties"]["action"]["enum"])
+        self.assertNotIn("reply_card",actual_functions(self.model.call_args.kwargs))
 
     def test_owner_dm_model_can_choose_native_response_form_and_receive_exact_callback(self):
         from studio import cloud_briefing,org_apps,org_app_chat,agent_messages
@@ -194,8 +193,8 @@ class Context(TestCase):
         self.model.return_value=decision("answer_card",json.dumps(card))
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.model.call_count,1)
-        self.assertIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
-        self.assertIn("private reply to the owner",self.model.call_args.kwargs["instructions"])
+        self.assertIn("reply_card",actual_functions(self.model.call_args.kwargs))
+        self.assertIn("private owner reply",next(t["description"] for t in self.model.call_args.kwargs["functions"] if t["name"]=="reply_card"))
         payload,=self.requests("deliver")
         self.assertEqual(payload["event"],event)
         self.assertEqual(payload["attachment"],card)
@@ -254,10 +253,10 @@ class Context(TestCase):
         self.f.owner(body="What did we discuss recently?")
         self.model.return_value=decision("history")
         self.assertEqual(self.wake(),"ready")
-        self.assertIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertIn("reply_card",actual_functions(self.model.call_args.kwargs))
         self.model.return_value=decision("answer","No further records.")
         self.assertEqual(self.wake(),"completed")
-        self.assertNotIn("answer_card",self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"])
+        self.assertNotIn("reply_card",actual_functions(self.model.call_args.kwargs))
         self.assertNotIn("attachment",self.requests("deliver")[-1])
 
     def checked_worklog_card(self, *, lost=False):
@@ -271,7 +270,7 @@ class Context(TestCase):
         self.assertEqual(self.wake(),"ready")
         def answer(route,prompt,**kw):
             self.assertIn("Failed build",str(json.loads(prompt)["page"]))
-            self.assertIn("answer_card",kw["schema"]["properties"]["action"]["enum"])
+            self.assertIn("reply_card",actual_functions(kw))
             return decision("answer_card",json.dumps(card))
         self.model.side_effect=answer
         def drop(packet):
@@ -508,9 +507,9 @@ class Context(TestCase):
         group=self.f.owner("group_message",group_id=room,revision=1,body="@Leo Grey What is your view?")["event_id"]
         self.model.return_value=decision("answer","Build two failed.")
         self.assertEqual(self.wake(),"completed")
-        schema=self.model.call_args.kwargs["schema"]
-        self.assertNotIn("worklog",schema["properties"]["action"]["enum"])
-        self.assertNotIn("resources",schema["properties"]["action"]["enum"])
+        functions=actual_functions(self.model.call_args.kwargs)
+        self.assertNotIn("read_worklog",functions)
+        self.assertNotIn("list_resources",functions)
         self.assertEqual(self.f.history()[-1]["reply_to"],event)
         self.model.return_value=decision("answer","I can check it.")
         self.assertEqual(self.f.wake(decide=True),"completed")
@@ -594,7 +593,7 @@ class Context(TestCase):
 
     def test_read_is_not_a_reply_or_an_owner_acknowledgement(self):
         self.f.group_question()
-        self.model.return_value = decision("read", "accidental post")
+        self.model.return_value = (agent_models.NativeTurn("",dict(id="invalid-listen",name="listen",arguments={"text":"accidental post"})),(12,5))
         self.assertEqual(self.f.wake(decide=True), "failed")
         self.f.owner(body="What did you decide?")
         self.model.return_value = decision("read")
@@ -663,8 +662,8 @@ class Context(TestCase):
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.model.call_count,1)
         self.assertNotIn("cobalt",str(self.model.call_args))
-        schema = self.model.call_args.kwargs["schema"]
-        self.assertEqual(schema["properties"]["action"]["enum"],["answer","worklog","task","history","answer_card"])
+        self.assertIsNone(self.model.call_args.kwargs["schema"])
+        self.assertEqual(set(actual_functions(self.model.call_args.kwargs)),{"read_worklog","read_task","read_studio_history","reply_card"})
         self.assertTrue(all(not data for data in self.requests("poll")))
         reply, = self.requests("deliver")
         self.assertEqual(set(reply),{"event","source","body"})
@@ -715,7 +714,8 @@ class Context(TestCase):
         self.assertEqual(self.wake(cold=True),"completed")
         prompt = json.loads(self.model.call_args.args[1])
         self.assertIn("Failed build",str(prompt["page"]))
-        self.assertEqual(self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"],["answer","answer_card"])
+        self.assertIsNone(self.model.call_args.kwargs["schema"])
+        self.assertEqual(set(actual_functions(self.model.call_args.kwargs)),{"reply_card"})
         self.assertEqual(self.wake(cold=True),"idle")
         self.assertEqual(self.model.call_count,2)
         self.assertEqual(len(self.f.runs()),2)
@@ -781,7 +781,7 @@ class Context(TestCase):
             ai.grant(db,self.actor.actor,route="llama:test",private=True,calls=6)
         self.model.side_effect = [decision("search",""),decision("worklog","work:1"),
                                   decision("task","group:9"),decision("post","To owner"),
-                                  ('{"action":"answer","action":"worklog","text":"x"}',(4,3)),
+                                  (agent_models.NativeTurn('',dict(id='invalid-duplicate',name='read_worklog',arguments='{"selector":"x","selector":"y"}')),(4,3)),
                                   decision("answer","I can help.")]
         for i in range(5):
             self.f.owner(body=f"Check item {i}.")

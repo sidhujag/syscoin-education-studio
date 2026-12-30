@@ -363,6 +363,22 @@ def _cost(row):
     return price, price if price is not None else estimate, row["elapsed_ms"]
 
 
+def _mail_compacted(row, root):
+    """The existing archive contract distinguishes a closed turn from a live tool selection."""
+    if row["state"]!="completed" or row["text"]:
+        return False
+    proposal=row["proposed"]
+    if proposal is None:
+        return True
+    if row["request_id"]==root and proposal==APP_STATUS:
+        return True
+    # Compaction can retain the opaque original resource operation reference
+    # instead of the proposal. An actual native selector remains a live
+    # proposal even when its model produced no accompanying natural text.
+    return (row["request_id"].startswith(("mail-answer:","mail-tool:"))
+            and bool(re.fullmatch(r'\{"operation":"action-[0-9a-f]{64}"\}',proposal)))
+
+
 def _mail_turns(rows):
     # All choices in a signed turn share one answer, even for a plain
     # response, a lookup or a resource handoff. Never join across payers.
@@ -389,9 +405,7 @@ def _mail_turns(rows):
     for turn in pending.values():
         # Only compact() after the exact signed receipt clears every draft.
         # It can retain an operation pointer on the resource step.
-        local=any(r["mail_turn"] is not None for r in turn)
-        delivered = all(r["state"] == "completed" and not r["text"] and (not local or not r["proposed"])
-                        for r in turn)
+        delivered=all(_mail_compacted(r,turn[0]["request_id"]) for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
         # A status-only reply is a delivery. The app couldn't provide a
         # usable result, so it gives no evidence for choosing between models.

@@ -52,12 +52,20 @@ class Actions(TestCase):
             self.packet = json.loads(data["messages"][-1]["content"])
             if during:
                 during()
-            value = dict(action="tool", name="select_action", text="Selection",
-                         argument=self.packet["options"][index]["id"])
+            self.assertNotIn("response_format",data)
+            functions={t["function"]["name"]:t["function"]["parameters"] for t in data["tools"]}
+            self.assertEqual(set(functions),{"propose_tool"})
+            self.assertEqual(functions["propose_tool"]["properties"]["name"]["enum"],["select_action"])
+            value=dict(action="tool",name="select_action",text="",argument=self.packet["options"][index]["id"])
             value.update(changes)
-            reply = dict(model="choice-test", choices=[dict(finish_reason="stop",
-                         message=dict(role="assistant", content=json.dumps(value)))],
-                         usage=dict(prompt_tokens=27, completion_tokens=12))
+            message=dict(role="assistant",content=value["text"])
+            reason="stop"
+            if value["action"]=="tool":
+                reason="tool_calls"
+                message["tool_calls"]=[dict(type="function",id="selection",function=dict(name="propose_tool",
+                    arguments=json.dumps(dict(name=value["name"],argument=value["argument"]))))]
+            reply=dict(model="choice-test",choices=[dict(finish_reason=reason,message=message)],
+                       usage=dict(prompt_tokens=27,completion_tokens=12))
             stream = BytesIO(json.dumps(reply).encode())
             stream.status = 200
             return stream
@@ -82,6 +90,22 @@ class Actions(TestCase):
         self.assertEqual(self.act(Option("publish", "Publish news", key), request="p")["state"], "held")
         self.assertEqual(self.social.status(key)["state"], "draft")
         self.assertEqual(self.http.request.call_count, 3)
+
+    def test_natural_prose_with_literal_selection_never_executes_or_retries(self):
+        key=self.local()
+        opt=Option("publish","Release check",key)
+        marker='My private consideration: {"name":"select_action","argument":"invented"}'
+        self.select(action="answer",text=marker)
+        result=self.act(opt)
+        self.assertEqual(result["state"],"declined")
+        self.assertEqual(self.act(opt),result)
+        self.assertEqual(self.http.request.call_count,1)
+        self.assertEqual(self.social.status(key)["state"],"draft")
+        self.assertFalse(list(self.feed.glob("post-*")))
+        with self.a.store() as db:
+            receipt=ai.receipt(db,self.a.actor,result["inference"])
+            self.assertEqual(receipt["text"],marker)
+            self.assertIsNone(receipt["proposal"])
 
     def test_choose_second_then_measure_and_correct(self):
         key = self.local()
@@ -279,7 +303,7 @@ class Actions(TestCase):
         key = self.local()
         self.grant(calls=1)
         opt = Option("publish", "News", key)
-        self.select(action="answer", name="")
+        self.select(action="answer", name="", text="No action now.")
         self.assertEqual(self.act(opt)["state"], "declined")
         self.select()
         self.assertEqual(self.act(opt, request="second")["state"], "held")

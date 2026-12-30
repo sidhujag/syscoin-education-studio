@@ -104,14 +104,28 @@ class Turn:
 
     def _decide(self, step, prepare):
         request = _request(self.key, step)
+        previous=""
         with self.agent.store() as db:
-            saved = ai.receipt(db, self.agent.actor, request)
+            saved=ai.receipt(db,self.agent.actor,request)
+            if not saved:
+                # The same pending conversation can see the preceding
+                # actual model words from its original ledger, not a
+                # generated status or another stored copy of them.
+                earlier=encode([_request(self.key,key) for key in _STEPS[:_STEPS.index(step)]])
+                prior=db.execute("""SELECT r.text FROM json_each(?) p JOIN agent_model_runs r
+                    ON r.request_id=p.value WHERE r.actor=? AND r.scope='private'
+                    AND r.state='completed' AND r.ended IS NOT NULL AND r.text!=''
+                    ORDER BY p.key DESC LIMIT 1""",(earlier,self.agent.actor)).fetchone()
+                if prior:
+                    previous=prior[0]
         if saved:
             return saved
         task, offer = prepare()
         if not offer:
             return task
         task.update(subject=self.msg["subject"], message=self.msg["body"])
+        if previous:
+            task["previous_action_text"]=dict(speaker="you",basis="your past words only",text=previous)
         if len(encode(task).encode()) > 63000:
             return _answer("That app response is too large to review. Can you narrow the request?")
         agent_store._check(task)
@@ -134,7 +148,7 @@ class Turn:
                 source_only=step not in ("read","next"),bind_context=step in ("read","next"),memory=frame,
                 output_limit=2048 if step == "form" else 1024)
         if (outcome["state"] == "completed" and
-                (outcome["proposal"] or {}).get("action") not in ("answer", "remember")):
+                (outcome["proposal"] or {}).get("action") not in ("answer", "defer")):
             return dict(state="ready")
         return outcome
 
@@ -294,8 +308,6 @@ class Turn:
                 self.evidence.clear()
                 return result
             decision = result["proposal"] or {}
-            if decision.get("action") == "remember":
-                return _answer(result["text"])
             if decision.get("action") != "next":
                 return result
             plan = dict(decision, app=app, tool=dict(decision["tool"], approval=plan["tool"]["approval"]))

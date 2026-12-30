@@ -47,7 +47,9 @@ def compact(db, reference, event, reply, source, checksum):
         status_only = any(code not in ("", "on", "off", "ack") for code, in closed)
     rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
         WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
-          AND state='completed' AND ended IS NOT NULL AND text!=''""", (actor, encode(selected))).fetchall()
+          AND state='completed' AND ended IS NOT NULL AND (text!='' OR CASE WHEN json_valid(proposed)
+              THEN json_type(proposed,'$.action') IS NOT NULL OR json_type(proposed,'$.lookup') IS NOT NULL
+                OR json_type(proposed,'$.local_history') IS NOT NULL ELSE 0 END)""", (actor, encode(selected))).fetchall()
     # Compaction consumes the lookup selectors. Release the exact private
     # context pins here, even if the sender missed the first acknowledgement.
     # The receipt-bound owner decision and its recorded dependencies are

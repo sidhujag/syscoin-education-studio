@@ -6,6 +6,8 @@ from unittest.mock import patch
 from studio import agent_cloud, agent_hiring, agent_inference, agent_models, agent_placement
 from studio import org_store, org_team_plan
 from tests import strict_schema
+from tests.native_mail_fixture import native_mail_fixture
+from tests.native_work_fixture import actual_functions
 from tests import test_agent_host as hosts, test_agent_hiring as team
 from tests.independent_fixtures import place
 
@@ -36,24 +38,31 @@ class Resources(TestCase):
         self.placement = None
         self.read = ""
         self.selector = ""
+        self.intermediate_text=""
 
     def model_answer(self, route, prompt, *args, **kw):
         body = json.loads(prompt)
         self.calls.append(body)
-        strict_schema.check(kw["schema"])
         if "applications" in body:
+            # Separate placement adapter; the owner resource turn is native.
             response = dict(placements=self.placement(body["applications"]))
-        elif "resources" in body:
-            method = next(row for row in body["resources"] if row["method"]==self.method)
-            response = dict(action=method["key"],text="Coordinate the release.",arguments=self.args or "{}")
-        elif "receipt" in body:
-            response = dict(text=self.result)
-        else:
-            if self.read and "lookup" not in body:
-                response = dict(action=self.read, text="")
-            else:
-                response = dict(action="resources", text=self.selector)
-        return json.dumps(response), (60,35)
+            if kw["schema"]:
+                strict_schema.check(kw["schema"])
+                return json.dumps(response),(60,35)
+            from tests.native_work_fixture import native_fixture
+            return native_fixture((json.dumps(response),(60,35)),kw)
+        self.assertIsNone(kw["schema"])
+        for schema in actual_functions(kw).values():
+            strict_schema.check(schema)
+        if "resources" in body:
+            method=next(row for row in body["resources"] if row["method"]==self.method)
+            arguments=self.args if isinstance(self.args,str) else json.dumps(self.args or {})
+            return agent_models.NativeTurn(self.intermediate_text,dict(id="resource-operation",name="use_resource",
+                arguments=dict(choice=method["key"],purpose="Coordinate the release.",arguments_json=arguments))),(60,35)
+        if "receipt" in body:
+            return (agent_models.NativeTurn(self.result) if actual_functions(kw) else self.result),(60,35)
+        action,text=(self.read,"") if self.read and "lookup" not in body else ("resources",self.selector)
+        return native_mail_fixture((json.dumps(dict(action=action,text=text)),(60,35)),kw)
 
     def ask(self, text):
         with self.f.db() as db:
@@ -95,6 +104,18 @@ class Resources(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_peer_host_jobs").fetchone()[0],1)
         with self.f.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
+
+    def test_native_resource_own_text_is_private_continuation_not_operation_input(self):
+        self.assertEqual(self.h.sweep(),"idle")
+        self.intermediate_text=prose="I'll check the available capacity before reporting."
+        self.ask("Can we take on a few more people?")
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.h.sweep(),"completed")
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.calls[-1]["previous_action_text"],dict(speaker="you",basis="your past words only",text=prose))
+        self.assertNotIn(prose,str(self.f.sent))
+        self.assertEqual(self.answers(),[self.result])
 
     def test_current_capacity_reply_across_cold_starts(self):
         self.assertEqual(self.h.sweep(),"idle")
@@ -275,7 +296,7 @@ class Resources(TestCase):
         self.assertEqual(self.wake(), "held")
         self.ask("Which month follows March?")
         self.model.side_effect = None
-        self.model.return_value = json.dumps(dict(action="answer", text="April.")), (38, 4)
+        self.model.return_value = agent_models.NativeTurn("April."), (38, 4)
         self.assertEqual(self.wake(), "completed")
         self.assertEqual(self.answers(), ["April."])
         self.assertEqual(self.model.call_count, 3)

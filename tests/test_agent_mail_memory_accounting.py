@@ -11,6 +11,7 @@ from unittest.mock import patch
 from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_inference as ai
 from studio import agent_models, agent_store, agent_outcomes, agent_mail_archive, cloud_usage, model
 from studio.agent import Agent
+from tests.native_mail_fixture import native_mail_fixture
 
 
 ROUTES = ("openai:fixture-a", "openai:fixture-b")
@@ -111,7 +112,7 @@ class LocalHistoryAccounting(TestCase):
             response = dict(action="history",text=dict(query="",cursor="",open=[self.notes[self.current_step-1]]))
         else:
             response = dict(action="answer",text="Checked.")
-        return json.dumps(response),usage
+        return native_mail_fixture((json.dumps(response),usage),kw)
 
     def wake(self):
         return mail.run_one(Agent(self.a.path),self.send,automatic=True,mail_tools=True,decide=True)["state"]
@@ -486,16 +487,18 @@ class LocalHistoryAccounting(TestCase):
             self.ready(1)
             def bad(*args,**kw):
                 _,usage=self.model(*args,**kw)
-                return json.dumps(dict(action=action,text="")),usage
+                return agent_models.NativeTurn("",dict(id="unoffered",name=action,arguments={})),usage
             with patch.object(agent_models,"complete",side_effect=bad),patch.object(ai,"infer",wraps=ai.infer) as infer:
                 state=self.wake()
             offer=infer.call_args.kwargs["personal"]
             self.assertTrue(offer.history_parent)
             self.assertEqual(offer.methods,{})
-            actions=offer.contract()[1]["properties"]["action"]["enum"]
-            self.assertEqual(actions,["answer","history"])
+            self.assertTrue(offer.native_enabled())
+            actions=[tool["name"] for tool in offer.native_contract()]
+            self.assertEqual(actions,["local_recall"])
             self.assertNotIn(action,actions)
-            with self.assertRaises(ValueError): offer.unpack(dict(action=action,text=""))
+            with self.assertRaises(ValueError):
+                agent_models.native_turn("",dict(id="unoffered",name=action,arguments={}),offer.native_contract())
             self.assertEqual(state,"failed")
             self.queue.clear()
         self.assertEqual(self.stats(),{ROUTES[0]:(6,0,12,120,6,0)})

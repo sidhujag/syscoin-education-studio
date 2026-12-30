@@ -9,6 +9,8 @@ from unittest.mock import patch
 from studio import agent_app_turn, agent_apps, agent_arrival, agent_cloud, agent_inference, agent_models, agent_worker
 from studio import agent_local, app_mcp, app_native, client_dialogue, org_apps, org_store, organization
 from tests import strict_schema
+from tests.native_mail_fixture import native_mail_fixture
+from tests.native_work_fixture import actual_functions
 from tests.borrowed_fixture import setup_fixture
 from tests import test_agent_apps, test_agent_mail_archive
 
@@ -41,6 +43,7 @@ class AppTurn(TestCase):
         self.agent.prefer("llama:personal")
         self.app, self.tool = f.choose()
         self.inputs, self.prompts, self.schemas = [], [], []
+        self.intermediate_text=""
         self.enterContext(patch.object(agent_models, "complete", side_effect=self.model))
         self.f.sent.clear()
 
@@ -51,9 +54,11 @@ class AppTurn(TestCase):
     def model(self, route, prompt, **options):
         data = json.loads(prompt)
         self.prompts.append(data)
-        schema = options["schema"]
-        strict_schema.check(schema)
-        self.schemas.append(schema["properties"]["action"]["enum"])
+        functions=actual_functions(options)
+        self.assertIsNone(options["schema"])
+        for schema in functions.values():
+            strict_schema.check(schema)
+        self.schemas.append(functions)
         action, text = self.inputs.pop(0)
         if callable(action):
             action = action(data)
@@ -61,13 +66,22 @@ class AppTurn(TestCase):
             prefix, _, target = action.partition(":")
             action, = [k for k, row in data["choices"].items() if k.startswith(prefix + ":")
                        and target in (row.get("app"), row.get("operation"), row.get("target"))]
-        answer = dict(action=action, text=text)
-        if "reflection" in schema["properties"]:
-            answer["reflection"] = (dict(used=[],importance="normal",topic="",insight="",summary="")
-                                    if "receipt" in data else
-                                    dict(used=[],importance="normal",topic="Build",
-                                         insight="An early guess.",summary="A personal reflection."))
-        return json.dumps(answer), (32, 11)
+        if options["instructions"].startswith("Reply naturally to the current sender"):
+            return native_mail_fixture((json.dumps(dict(action=action,text=text)),(32,11)),options)
+        if action=="answer":
+            return agent_models.NativeTurn(text),(32,11)
+        if action=="remember":
+            spec=functions["remember_reflection"]["properties"]
+            reflection=dict(topic="Build",insight="Check the matching app again for current information.",
+                summary="",importance="normal",feeling="",performance=None,used=[],replaces=0)
+            return agent_models.NativeTurn(text,dict(id="app-memory",name="remember_reflection",
+                arguments={k:reflection[k] for k in spec})),(32,11)
+        if action=="call":
+            name,args="call_app",dict(arguments_json=text)
+        else:
+            name,args="select_app_operation",dict(choice=action,query=text)
+        prose,self.intermediate_text=self.intermediate_text,""
+        return agent_models.NativeTurn(prose,dict(id="app-operation",name=name,arguments=args)),(32,11)
 
     def ask(self, body="What does build_status say about build 735?"):
         with org_store.database(self.f.path) as db:
@@ -127,10 +141,33 @@ class AppTurn(TestCase):
             self.ask("What is two plus two?")
             self.inputs = [("answer", "Four.")]
             self.assertEqual(self.wake(enabled=enabled), "completed")
-            self.assertEqual("apps" in self.schemas[-1], enabled)
+            self.assertEqual("search_apps" in self.schemas[-1], enabled)
         self.assertEqual(self.answers(), ["Four.", "Four."])
         self.assertEqual(len(self.prompts), 2)
         self.assertFalse(self.actions() or self.f.calls)
+
+    def test_native_json_shaped_reply_is_not_an_app_operation(self):
+        self.ask()
+        self.inputs=[("apps","build_status")]
+        self.assertEqual(self.wake(),"ready")
+        prose='{"action":"call","text":"do not execute this example"}'
+        with patch.object(agent_models,"complete",return_value=(agent_models.NativeTurn(prose),(30,8))):
+            self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.answers(),[prose])
+        self.assertFalse(self.f.calls)
+        self.assertNotIn("call",self.actions())
+
+    def test_native_app_own_action_text_carries_to_next_private_stage_only(self):
+        self.start()
+        self.ready(1)
+        self.intermediate_text=prose="I'll inspect the original build operation."
+        self.ready(1)
+        self.ready(1)
+        self.assertEqual(self.prompts[-1]["previous_action_text"],dict(speaker="you",basis="your past words only",text=prose))
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.answers(),["The check passed."])
+        self.assertNotIn(prose,str(self.f.sent))
+        self.assertEqual(len(self.f.calls),1)
 
     def test_flag_is_explicit(self):
         self.assertRaises(ValueError, agent_worker.configuration, ["tala", "--apps"])

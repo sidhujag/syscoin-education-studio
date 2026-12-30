@@ -1518,7 +1518,7 @@ class UnifiedExperience(TestCase):
             self.assertEqual(route,ROUTE)
             packet=json.loads(prompt)
             rows=packet["local_observations"]
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             self.assertIn(UNKNOWN,prompt)
             self.assertTrue(all(row.get("source") for row in rows))
             for text in (DM,CORRECTION,CAPTION,EMAIL,CALLBACK):
@@ -1691,7 +1691,12 @@ class UnifiedExperience(TestCase):
         with self.agent.store(write=True) as db:
             row,=db.execute("SELECT request,data FROM agent_pending_insights").fetchall()
             before=json.loads(row["data"])
-            self.assertEqual(before["draft"]["insight"],insight)
+            # Native remember is an actual private action in the settled
+            # model step, not a prospective draft awaiting a host checkpoint.
+            self.assertNotIn("insight",before["draft"])
+            learned,=self.agent.reflections("Pending call lesson")
+            self.assertEqual(learned["insight"],insight)
+            self.assertTrue(learned["provenance"])
             # Unrelated valid source-bound draft stays byte-for-byte intact.
             note=db.execute("SELECT id,text FROM memories").fetchone()
             unrelated=json.dumps(dict(scope="personal",draft=dict(topic="Unrelated",insight="Independent draft.",
@@ -1701,7 +1706,8 @@ class UnifiedExperience(TestCase):
         cold.consume_observations([item["id"]],retain=False)
         with cold.store() as db:
             current=agent_memory.pending(db,row["request"])
-            self.assertEqual(current,dict(before,draft={k:before["draft"][k] for k in ("parents","origins")}))
+            self.assertNotIn(insight,json.dumps(current))
+            self.assertFalse(cold.reflections("Pending call lesson"))
             self.assertNotIn(insight.encode(),db.serialize())
             self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request='independent'").fetchone()[0],unrelated)
             self.assertEqual(db.execute("SELECT state FROM agent_model_runs WHERE request_id=?",(row["request"],)).fetchone()[0],"completed")
@@ -1877,9 +1883,9 @@ class UnifiedExperience(TestCase):
             self.assertEqual(recalled["who"],"claimed sender: "+senders[other])
             for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
                 self.assertNotIn(private,prompt)
-            fields=kw["schema"]["properties"]
-            self.assertEqual(fields["mail_reply"]["properties"]["id"]["enum"],["",row["id"]])
-            self.assertEqual(fields["consider"]["items"]["properties"]["id"]["enum"],[row["id"]])
+            fields=actual_functions(kw)
+            self.assertEqual(fields["reply_email"]["properties"]["id"]["enum"],[row["id"]])
+            self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"]["enum"],[row["id"]])
             for private in (other,titles[other],ids[other],*senders.values()):
                 self.assertNotIn(private,str((packet,fields)))
             answer="Use the Spruce example." if current==EMAIL else "Use the Willow example."

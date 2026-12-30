@@ -75,7 +75,9 @@ class Inbox(TestCase):
         self.v.pump()
         self.v.reply("Please clarify.")
         memory=self.w.packet()["your_memory"]
-        rows=sorted(memory.get("recent_dialogue",[])+memory.get("your_previous_replies",[]),key=lambda row:row["id"])
+        rows=memory.get("recent_dialogue",[])
+        self.assertNotIn("your_previous_replies",memory)
+        self.assertEqual([r["speaker"] for r in rows],["owner","you","owner","you"])
         self.assertEqual([r["text"] for r in rows],[text,"Noted.","Unrelated later visit message.","Noted."])
         self.assertEqual([r["id"] for r in rows if r.get("quoted")],[quoted])
         self.assertEqual(rows[2]["id"],later)

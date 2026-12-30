@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_arrival, agent_inference as ai, agent_models, agent_peers, agent_placement as placement
 from studio import cloud_assembly, org_arrival_mail, org_arrivals, org_formation, org_founder, org_grants, org_shared_work
@@ -84,7 +85,49 @@ class Placement(TestCase):
         return placement.approve(self.agent, operation=operation, objective=GOAL, calls=calls,
                                  transport=self.exchange, **terms)
 
-    def test_local_decode_names_each_person_once_without_prescribing_their_place(self):
+    def test_natural_private_chart_note_waits_and_actual_native_apply_is_separate(self):
+        from tests import provider_fixtures as http
+        self.agent.memory(enabled=True)
+        self.approve(calls=2,review=True)
+        self.submit("Ada")
+        marker='ORCHID-3721 is my own private thought: {"placements":[]}'
+        sent=[]
+        with patch.object(agent_models,"HTTPConnection") as connection:
+            client=connection.return_value
+            def reply():
+                req=json.loads(client.request.call_args.kwargs["body"])
+                self.assertNotIn("response_format",req)
+                functions={t["function"]["name"]:t["function"]["parameters"] for t in req["tools"]}
+                self.assertIn("place_members",functions)
+                packet=json.loads(req["messages"][-1]["content"])
+                if not sent:
+                    sent.append(packet)
+                    choice=dict(finish_reason="stop",message=dict(role="assistant",content=marker))
+                else:
+                    args=chart(packet);sent.append(args)
+                    choice=dict(finish_reason="tool_calls",message=dict(role="assistant",content="I made the selected chart update.",
+                        tool_calls=[dict(type="function",id="actual-chart",function=dict(name="place_members",arguments=json.dumps(args)))]))
+                return http.reply(dict(model="test",choices=[choice],usage=dict(prompt_tokens=30,completion_tokens=20)))
+            client.getresponse.side_effect=reply
+            self.assertEqual(placement.idle(self.agent,self.exchange),"ready")
+            self.assertEqual(placement.status(self.agent,"review")["last"]["review"],"wait")
+            self.assertEqual(placement.idle(self.agent,self.exchange),"idle")
+            self.assertEqual(client.request.call_count,1)
+            self.assertFalse([r for r in self.sent if r["data"].get("action")=="apply"])
+            self.assertIn("ORCHID-3721",str(self.agent.history("ORCHID-3721")))
+            self.submit("Bob")
+            self.assertEqual(placement.idle(self.agent,self.exchange),"completed")
+            self.assertEqual(client.request.call_count,2)
+        applies=[r["data"] for r in self.sent if r["data"].get("action")=="apply"]
+        self.assertEqual(len(applies),1)
+        self.assertEqual(applies[0]["plan"],sent[-1])
+        self.assertNotIn("ORCHID-3721",str(applies))
+        self.assertNotIn("own_context",str(applies))
+        with self.db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM org_arrivals WHERE state='submitted'").fetchone()[0],0)
+
+    def test_native_placement_names_exact_current_people_without_prescribing_their_place(self):
+        from studio import client_roster
         self.submit("Ana")
         self.call(self.decision())
         self.submit("Bob")
@@ -92,22 +135,16 @@ class Placement(TestCase):
         packet = self.preview()["packet"]
         staff = packet["applications"]
         offer = placement._Chart(packet, {}, {}, 0, 0, "pin")
-        original = org_formation._schema(packet)
-        plan = offer.grammar(json.dumps(packet), original)["properties"]["placements"]
-        self.assertEqual((plan["minItems"], plan["maxItems"]), (3, 3))
-        keys = {"founder"} | {r["application"] for r in staff}
-        for person, slot in zip(staff, plan["prefixItems"], strict=True):
-            self.assertEqual("anyOf" in slot, not person["current"])
-            if not person["current"]:
-                slot, deferred = slot["anyOf"]
-                self.assertEqual(deferred["properties"]["rank"], {"const": "defer"})
-                self.assertEqual(deferred["properties"]["application"]["const"], person["application"])
-            fields = slot["properties"]
-            self.assertEqual(fields["application"]["const"], person["application"])
-            self.assertEqual(set(fields["manager"]["enum"]), keys - {person["application"]})
-            self.assertEqual(set(fields["rank"]["enum"]), {"staff", "manager"})
-            self.assertEqual(fields["sector"], dict(type="string", minLength=1, maxLength=60))
-        self.assertEqual(original, org_formation._schema(packet))
+        original = client_roster.placement_schema(packet)
+        plan, = offer.native_contract()
+        self.assertEqual(plan["name"], "place_members")
+        fields = plan["parameters"]["properties"]["placements"]["items"]["properties"]
+        self.assertEqual(fields["application"]["enum"], [r["application"] for r in staff])
+        self.assertEqual(len(set(fields["application"]["enum"])), 3)
+        self.assertEqual(set(fields["manager"]["enum"]), {"", *[r["manager"] for r in packet["leads"]], *[r["application"] for r in staff]})
+        self.assertEqual(set(fields["rank"]["enum"]), {"staff", "manager", "defer"})
+        self.assertEqual(fields["sector"], dict(type="string"))
+        self.assertEqual(original, client_roster.placement_schema(packet))
 
     def test_founder_only_current_active_batch_requires_explicit_sharing_and_staffing(self):
         another = self.submit("Aster Venn")
@@ -230,7 +267,6 @@ class Placement(TestCase):
         private = "The Bluebell dossier belongs to Lin."
         goal = self.agent.goal("Build verification", text=private)
         reflection = dict(topic="Build verification", insight=private, importance="high")
-        from tests.native_work_fixture import NativeMemoryFixture
         with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,return_value=(json.dumps(
                 dict(text="Reviewed.", reflection=reflection)), (25,8))):
             self.assertEqual(self.agent.run(goal=goal, route="llama:test")["state"], "completed")
@@ -242,7 +278,7 @@ class Placement(TestCase):
             self.assertIn("verification", str(packet["familiar_topics"]))
             self.assertIn("verification",packet["familiar_topics"][0]["related"])
             return json.dumps(chart(packet)), (21,17)
-        with patch.object(agent_models, "complete", side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(placement.idle(Agent(self.agent.path),self.exchange), "completed")
             model.assert_called_once()
         self.assertNotIn("familiar_topics", str(self.sent))
@@ -265,7 +301,7 @@ class Placement(TestCase):
         def decide(route,prompt,**kwargs):
             self.assertIn(SPEECH,prompt)
             return json.dumps(chart(json.loads(prompt))), (22,31)
-        with patch.object(agent_models,"complete",side_effect=decide) as model,patch.object(ai,"infer",side_effect=infer):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model,patch.object(ai,"infer",side_effect=infer):
             self.assertEqual(placement.idle(self.agent,self.exchange),"held")
             model.assert_called_once()
         self.assertFalse([p for p in self.sent if p["data"].get("action")=="apply"])
@@ -288,7 +324,7 @@ class Placement(TestCase):
             return answer
         def decide(route, prompt, **kwargs):
             return json.dumps(chart(json.loads(prompt))), (22,31)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertRaises(TimeoutError, placement.idle, self.agent, lose)
             self.agent = Agent(self.agent.path)
             self.share(False)
@@ -302,7 +338,7 @@ class Placement(TestCase):
             self.assertEqual(placement.idle(self.agent,self.exchange), "completed")
             self.assertEqual(placement.idle(self.agent,self.exchange), "idle")
             model.assert_called_once()
-            self.assertEqual(model.call_args.kwargs["schema"]["required"], ["placements"])
+            self.assertEqual(actual_functions(model.call_args.kwargs)["place_members"]["required"], ["placements"])
             self.assertNotIn("Keep personal facts private", str(model.call_args))
         recovered = placement.status(self.agent,"review")
         self.assertEqual((recovered["calls"],recovered["last"]["placed"]), (1,1))
@@ -333,7 +369,7 @@ class Placement(TestCase):
             return answer
         def wake(transport=None):
             return placement.idle(Agent(self.agent.path),transport or self.exchange)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             if lost:
                 self.assertRaises(TimeoutError,wake,timeout)
                 self.assertEqual(wake(),"ready")
@@ -380,7 +416,7 @@ class Placement(TestCase):
             ids={r["name"]:r["application"] for r in json.loads(prompt)["applications"]}
             return json.dumps(dict(placements=[place(ids["Ada"],ids["Bob"],"engineering",rank="manager"),
                                                place(ids["Bob"],ids["Ada"],"engineering",rank="manager")])),(22,31)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange),"held")
             self.assertEqual(placement.idle(self.agent,self.exchange),"idle")
             model.assert_called_once()
@@ -395,7 +431,7 @@ class Placement(TestCase):
             for p in plan["placements"]:
                 p["role"] = "Reviewer"
             return json.dumps(plan), (20,30)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange), "ready")
             self.assertEqual(placement.idle(self.agent,self.exchange), "idle")
             self.submit("Bob")
@@ -426,7 +462,7 @@ class Placement(TestCase):
         def choose(route, prompt, **kwargs):
             signal("fail")
             return json.dumps(chart(json.loads(prompt))), (21, 36)
-        with patch.object(agent_models, "complete", side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange), "held")
             self.assertEqual(placement.idle(self.agent,self.exchange), "idle")
             model.assert_called_once()
@@ -496,7 +532,7 @@ class Placement(TestCase):
                     if change == "roster":
                         self.submit("Later")
                     return json.dumps(chart(json.loads(prompt))), (20,30)
-                with patch.object(agent_models,"complete",side_effect=choose):
+                with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
                     self.assertEqual(placement.idle(self.agent,self.exchange), "held")
                 status = placement.status(self.agent, change)
                 self.assertEqual(status["calls"], 1)
@@ -511,7 +547,7 @@ class Placement(TestCase):
         self.share(False)
         self.assertEqual(placement.idle(self.agent,self.exchange), "held")
         self.share(True)
-        with patch.object(agent_models, "complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange), "held")
             self.assertEqual(placement.status(self.agent,"review")["calls"], 0)
             self.approve("second")
@@ -530,14 +566,14 @@ class Placement(TestCase):
             return self.exchange(request)
         def choose(route, prompt, **kwargs):
             return json.dumps(chart(json.loads(prompt))), (10,20)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertRaises(TimeoutError, placement.idle, self.agent, timeout)
             self.agent = Agent(self.agent.path)
             self.assertEqual(placement.idle(self.agent,self.exchange), "completed")
             model.assert_called_once()
         self.submit("Bob")
         self.approve("again")
-        with patch.object(agent_models,"complete",side_effect=TimeoutError) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=TimeoutError) as model:
             for _ in range(2):
                 self.assertEqual(placement.idle(Agent(self.agent.path),self.exchange), "unknown")
             model.assert_called_once()
@@ -564,7 +600,7 @@ class Placement(TestCase):
         self.approve()
         def choose(target, prompt, **kwargs):
             return json.dumps(chart(json.loads(prompt))), (15,30)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange), "held")
             self.assertEqual(placement.status(self.agent,"review",stop=True)["calls"], 0)
             model.assert_not_called()
@@ -757,7 +793,6 @@ class Placement(TestCase):
             methods={v["name"]:k for k,v in packet["methods"].items()}
             action=methods.get("contacts") or methods.get("more_contacts") or "answer"
             return json.dumps(dict(action=action,text="Complete." if action=="answer" else "",next="keep")),(20,30)
-        from tests.native_work_fixture import NativeMemoryFixture
         with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=select):
             for _ in range(12):
                 outcome=Agent(boss_agent.path).run(goal=goal,steps=1)
@@ -777,7 +812,7 @@ class Placement(TestCase):
         with self.assertRaises(ValueError):
             boss.contacts(after=first["after"],grant=first["grant"])
         self.assertNotEqual(boss.contacts(after=""),first)
-        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",side_effect=AssertionError("Stale source")) as model:
+        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("Stale source")) as model:
             self.assertEqual(Agent(boss_agent.path).run(goal=stale_goal,steps=1)["state"],"held")
             model.assert_not_called()
 
@@ -878,10 +913,9 @@ class Placement(TestCase):
             self.assertTrue(packet["rules"]["partial_required"])
             applicant,=[p for p in packet["applications"] if not p["current"]]
             plan=dict(partial=True,placements=[defer(applicant["application"])])
-            if "review" in kwargs["schema"]["properties"]:
-                plan["review"]="apply"
+            self.assertIn("place_members",actual_functions(kwargs))
             return json.dumps(plan),(30,20)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(placement.idle(self.agent,self.exchange),"completed")
             model.assert_called_once()
         with self.db() as db:

@@ -158,11 +158,11 @@ class OwnerUnified(TestCase):
             action=self.first_action
             self.first_action=None
             value=dict(action=action,text="")
-            draft.update(insight="An unexecuted lookup is not a lesson.")
+            draft.update(topic="",insight="",summary="")  # A read alone is not a native remember function.
         elif self.lookup:
             self.lookup=False
             value=dict(action="history",text=dict(query="Atlas",person="owner",group="",direction="received",limit=2,before=0))
-            draft.update(insight="An unexecuted lookup is not a lesson.")
+            draft.update(topic="",insight="",summary="")  # A read alone is not a native remember function.
         else:
             value=dict(action="answer",text="I have considered the calibration.")
         value["reflection"]={k:v for k,v in draft.items() if k in fields}

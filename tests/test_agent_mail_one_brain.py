@@ -2,7 +2,7 @@
 from secrets import token_bytes
 from unittest import TestCase
 from unittest.mock import patch
-from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields,actual_functions
 import json
 
 from studio import agent_cloud,agent_inference,agent_local,agent_models
@@ -83,8 +83,8 @@ class MailOneBrain(TestCase):
             self.assertIn(PROFILE,data["your_memory"]["profile"])
             card,=[c for c in data["your_memory"]["reminders"] if c.get("thought")==PRIOR]
             self.assertEqual((card["source_kind"],card["origin"],card["who"]),("reflection","internal","self"))
-            self.assertIn("reflection",kw["schema"]["properties"])
-            self.assertIn("external audience",kw["instructions"])
+            self.assertIn("remember_reflection",actual_functions(kw))
+            self.assertIn("external audience",next(t["description"] for t in kw["functions"] if t["name"]=="reply_email"))
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)],
                 mail_reply=dict(id=item["id"],text=REPLY) if reply else dict(id="",text=""),

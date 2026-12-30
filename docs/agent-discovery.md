@@ -16,9 +16,9 @@ result = a.run(goal=goal, steps=3)
 print(result)
 ```
 
-A missing or ambiguous match returns `help`. The [structured chooser](agent-decisions.md) can consider the worker's own active tools.
+A missing or ambiguous match returns `help`. The [native-tool chooser](agent-decisions.md) can consider the worker's own active tools.
 
-* Supply the ID or name for a known method. With `tool="auto"`, a literal method name, purpose or complete field key can select an unambiguous reader locally. For ordinary language, use `a.run(goal=goal, decide=True, steps=3)` with an authorized structured model. The model sees up to six compatible contracts ranked locally. It can ask for clarification or decline.
+* Supply the ID or name for a known method. With `tool="auto"`, a literal method name, purpose or complete field key can select an unambiguous reader locally. For ordinary language, use `a.run(goal=goal, decide=True, steps=3)` with an authorized model with native tool support. The model sees up to six compatible contracts ranked locally. It can ask for clarification or decline.
 * By default the last step asks the selected model to summarize the observation. `exact=True` requires a tool or practice goal and returns the nonempty observation directly. Strings keep their original text. Other supported values use JSON. The delivery receipt points to the tool usage record. A trap or empty observation produces no completed answer. Correctness still needs an independent check.
 
 ## Select an input
@@ -83,7 +83,7 @@ choice = a.run(goal=goal, decide=True, route=approved_private_route)
 print(choice, a.outbox())
 ```
 
-With a structured private route allowed to delegate, an `ask` decision can queue only the exact preselected text to that contact. The model sees the contact ID and role. Select up to eight approved contacts. Leave out `contacts` to skip peer questions. An ordinary worker needing help can list eligible roles and sends nothing.
+With a native-tool-capable private route allowed to delegate, an `ask` decision can queue only the exact preselected text to that contact. The model sees the contact ID and role. Select up to eight approved contacts. Leave out `contacts` to skip peer questions. An ordinary worker needing help can list eligible roles and sends nothing.
 
 Review the outbox before `a.sync()` or reconnecting with reconciliation enabled. Both can deliver pending messages. A changed recipient or authorization cannot inherit a saved question.
 

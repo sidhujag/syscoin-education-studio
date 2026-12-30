@@ -17955,6 +17955,34 @@ for(const width of [320,1180])for(const mode of ["earlier success","earlier fail
   }
 });
 
+for(const width of [320,1180])for(const mode of ["failure","empty","unchanged","newer focus"])
+test("Shared Files · focused message jump · "+width+" "+mode,async t=>{
+ const {p,state,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:540});
+ const jump=p.locator('.shelf-entry[data-event="81"] .shelf-jump'),retry=p.locator(".shelf-retry");
+ const outside=p.locator("#side-close");
+ await jump.focus();await jump.scrollIntoViewIfNeeded();
+ const before=await handoutFocus(p),old=await jump.elementHandle();
+ assert.ok(await old.evaluate(e=>e===document.activeElement));assert.ok(before.top>=before.paneTop-1&&before.bottom<=before.paneBottom+1,JSON.stringify(before));
+ const n=state.reads;
+ const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ if(mode==="newer focus")await outside.focus();
+ state.held=null;
+ held.response.resolve(mode==="failure"||mode==="newer focus"?{status:503,error:"Unavailable"}:{thread:"dm:eng",category:"files",items:mode==="empty"?[]:state.rows,before:0});
+ await tick;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ if(mode!=="unchanged")await jump.waitFor({state:"detached"});
+ const after=await handoutFocus(p);
+ const target=mode==="unchanged"?jump:mode==="newer focus"?outside:mode==="failure"?retry:tab;
+ const owned=await target.evaluate(e=>e===document.activeElement);
+ assert.equal(state.reads,n+1);
+ if(mode==="failure"){
+   await retry.press("Enter");await jump.waitFor({timeout:5000});
+   await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   assert.equal(state.reads,n+2);assert.ok(await tab.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+ assert.equal(owned,true,JSON.stringify(after));
+});
 for(const width of [320,1180])for(const mode of ["empty","failure","unchanged"])test("Ultra21 passive handout metadata · "+mode+" at "+width,async t=>{
   const {p,state,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready");
   const summary=p.locator(".shelf-work summary").first(),prior=await summary.elementHandle();
@@ -55738,4 +55766,129 @@ test("Storyboard refocused status expiry · "+terminal+" "+width+" "+mode,async 
    assert.ok(await expiry.evaluate(el=>el===document.activeElement),JSON.stringify(result));
    if(mode==="refocused status")assert.equal(result.y,Math.min(before.y,await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight))));
  }
+});
+
+for(const width of [320,1180])for(const outcome of ["success","failure","back list"])for(const mode of ["refocused status","newer outside"])
+test("Work task pending status refocus · "+width+" "+outcome+" "+mode,async t=>{
+ const {p,root,card,handlers,fresh,posts,reads}=await passiveCurrentWorklog(t,width,{height:480});
+ const backList=outcome==="back list",key=await card.getAttribute("data-key");
+ if(backList){
+   await card.focus();await p.keyboard.press("Enter");
+   await root.locator(".task-title").waitFor();
+ }
+ const entered=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());let requested=0;
+ handlers.worklog=async(...args)=>{
+   if(args[3].has("item")===backList)return fresh(...args);
+   requested++;entered.resolve();await held.promise;
+   return outcome==="failure"?{status:503,error:"Synthetic task reader unavailable."}:fresh(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ await (backList?root.locator(".task-back"):card).focus();await p.keyboard.press("Enter");await entered.promise;
+ const pending=root.locator("p.task-caption:focus");
+ assert.ok(await pending.evaluate(e=>e===document.activeElement&&/Loading/.test(e.textContent)));
+ const old=await pending.elementHandle(),status=root.locator("p.task-caption"),outside=p.locator("#work-back");
+ await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));
+ if(mode==="refocused status"){
+   await status.scrollIntoViewIfNeeded();
+   await status.click();
+   const before=await status.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:r.height>0&&r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+   assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ }
+ const prior=await p.evaluate(()=>{
+   window.refocusedWorkReveals=[];
+   const original=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){
+     if(this.closest("#directory-work"))refocusedWorkReveals.push(this.className);
+     return original.apply(this,args);
+   };
+   return {tag:document.activeElement.tagName,y:scrollY};
+ });
+ held.resolve();
+ const result=outcome==="failure"?root.getByRole("button",{name:"Retry",exact:true}):root.locator(backList?".task-refresh":".task-title");
+ await result.waitFor();await p.waitForSelector("#directory-work:not([aria-busy])");
+ if(backList)assert.equal(await root.locator(".task-card").getAttribute("data-key"),key);
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,cls:document.activeElement.className,y:scrollY}));
+ console.log("WORK_REFOCUSED_PENDING",JSON.stringify({width,outcome,mode,prior,after}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));
+ assert.ok(await (mode==="newer outside"?outside:result).evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ assert.equal(after.y,Math.min(prior.y,await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight))));
+ assert.deepEqual(await p.evaluate(()=>refocusedWorkReveals),[]);
+ assert.equal(requested,1);assert.equal(reads.filter(op=>op==="worklog").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["ordinary refocus","hint outside","hint refocus","hint stationary"])
+test("Team task loading status · "+width+" "+mode,async t=>{
+ const {p,handlers,user,open,ready,until,posts,requests}=await streamPortal(t,{width});
+ user.conversations=true;
+ const card={key:"peer:31",title:"Review the inventory",updated:now-44,state:"working",
+   closed:false,creator:"coordinator",assignees:["eng"],stamp:"current",audience:"studio"};
+ handlers.snapshot().members.find(m=>m.id==="eng").assignment={key:card.key,title:card.title,at:card.updated,active:true};
+ const names={coordinator:"Aster",eng:"Sam"},detail={card,names,now,links:{items:[]},events:[],commitments:[]};
+ handlers.worklog=(member,b,j,q)=>q.has("item")?detail:{items:[card],member:member||"",names,now};
+ await open();const socket=await ready();
+ const root=p.locator("#team-task-work"),outside=p.locator("#team-task-close");
+ await p.locator("#branches .task-jump").press("Enter");
+ await root.locator(".task-title").waitFor();
+ await p.locator("#team-task-list").press("Enter");
+ const row=root.locator(".task-card");await row.waitFor();assert.equal(await row.getAttribute("data-key"),card.key);
+ const held=Promise.withResolvers(),fresh=Promise.withResolvers(),reads=[];
+ t.after(()=>{held.resolve(detail);fresh.resolve(detail)});
+ handlers.worklog=(m,b,j,q)=>{reads.push(q.get("item"));return reads.length===1?held.promise:fresh.promise};
+ await row.press("Enter");await until(()=>reads.length===1);
+ const pending=root.locator("p.task-caption"),old=await pending.elementHandle();
+ assert.ok(await pending.evaluate(el=>el===document.activeElement&&/Loading/.test(el.textContent)));
+ if(mode!=="hint stationary"){
+   await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   if(mode!=="hint outside")await pending.click();
+ }
+ const hint=mode.startsWith("hint"),recipient=mode==="hint outside"?outside:pending;
+ assert.ok(await recipient.evaluate(el=>el===document.activeElement));
+ const initial=requests("snapshot").length;
+ if(hint){socket.changed("work");await until(()=>reads.length===2);assert.ok(requests("snapshot").length>initial);}
+ assert.ok(await recipient.evaluate(el=>el===document.activeElement));
+ const response={...detail,card:{...card,title:"Current inventory"}};
+ (hint?fresh:held).resolve(response);
+ await root.locator(".task-title").filter({hasText:"Current inventory"}).waitFor();
+ await p.waitForSelector("#team-task-work:not([aria-busy])");
+ held.resolve(detail);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ assert.ok(!await old.evaluate(el=>el.isConnected));
+ assert.equal(await root.locator(".task-title").innerText(),"Current inventory");
+ assert.deepEqual(reads,hint?[card.key,card.key]:[card.key]);assert.deepEqual(posts,[]);
+ // A later choice outside the task always wins.
+ const target=mode==="hint outside"?outside:root.locator(".task-title");
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+});
+
+for(const width of [320,1180])for(const mode of ["reader action","reader region","composer","noncontrol click"])
+test("Delayed Work discussion refusal preserves current focus · "+width+" "+mode,async t=>{
+ const {p,handlers,posts}=await linkedTaskThread(t,width,480,true);
+ const started=Promise.withResolvers(),result=Promise.withResolvers();
+ t.after(()=>result.resolve());
+ const warning="Start a new channel post to reach the tagged agents. This thread is unavailable to one or more of them.";
+ handlers["group-message"]=async body=>{started.resolve(body);await result.promise;return {error:warning,status:409,code:"thread_unavailable"};};
+ await p.locator(".discussion-list").getByRole("button",{name:"Back to latest",exact:true}).click();await p.waitForSelector('.discussion-list [data-message="12"]');
+ const input=p.locator("#discussion-draft"),log=p.locator(".discussion-list"),more=log.locator('[data-message="12"] .message-more');
+ const value="Fictional unsent thread reply";
+ await input.fill(value);await p.keyboard.press("Enter");
+ const sent=await within(started.promise,"Reply did not start");
+ assert.equal(sent.body,value);assert.ok(sent.reply_to);
+ if(mode==="reader action"){await nextAction(p,true);await more.and(p.locator(":focus")).waitFor();}
+ else if(mode==="reader region"){await log.focus();assert.ok(await log.evaluate(e=>e===document.activeElement));}
+ else if(mode==="noncontrol click"){await p.locator(".discussion-status").click();assert.ok(await p.evaluate(()=>!document.querySelector(".discussion-compose").contains(document.activeElement)));}
+ else assert.ok(await input.evaluate(e=>e===document.activeElement));
+ const prior=await p.evaluateHandle(()=>document.activeElement);
+ const geometry=()=>prior.evaluate(async e=>{const {elementPlacement}=await import("/ui.js");const at=elementPlacement(e),r=at?.rect;
+  return {tag:e.tagName,id:e.id,cls:e.className,active:e===document.activeElement,full:!!at?.full,
+   hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geometry();assert.ok(before.active);
+ if(mode!=="noncontrol click")assert.ok(before.full&&before.hit,JSON.stringify(before));
+ result.resolve();await p.locator(".discussion-status").getByText(warning,{exact:true}).waitFor();
+ const after=await geometry();console.log("WORK_DISCUSSION_REFUSAL",JSON.stringify({width,mode,before,after,
+  actual:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,cls:document.activeElement.className}))}));
+ assert.ok(after.active,JSON.stringify(after));
+ if(mode!=="noncontrol click")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await input.inputValue(),value);assert.equal(await input.getAttribute("readonly"),null);
+ assert.equal(posts.filter(r=>r.op==="group-message").length,1);
+ assert.equal(posts.filter(r=>r.op==="group-message")[0].body.body,value);
 });

@@ -114,3 +114,88 @@ for(const [width,dir,pending] of [[320,"ltr",false],[1180,"rtl",true]])test("Sha
   assert.equal(await p.evaluate(()=>formatters),3,"Unchanged retained rows do not format again");
   assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
 });
+
+// The same local timestamp is visible in Files and Links. Keep the exact row,
+// its focused control and any file reader through the timezone change.
+for(const width of [320,1180])for(const category of ["files","links"])
+test("Shared "+category+" retained timezone labels at "+width,async t=>{
+  const p=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block",locale:"en-US"});t.after(()=>p.close());
+  const cdp=await p.context().newCDPSession(p),requests=[],errors=[];
+  p.on("pageerror",e=>errors.push(e.message));
+  const zone=async value=>{await cdp.send("Emulation.setTimezoneOverride",{timezoneId:""});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:value});};
+  await zone("UTC");
+  await p.route("**/*",route=>{
+    const u=new URL(route.request().url());
+    if(u.origin===site&&u.pathname==="/")return route.fulfill({contentType:"text/html",body:
+      '<!doctype html><meta charset=utf-8><link rel=stylesheet href="/style.css"><div id="side-shared"></div><dialog id="photo-view"><img id="photo-full"></dialog>'});
+    if(u.origin===site&&/^\/(style.css|thread-files.js|media.js|ui.js)$/.test(u.pathname))
+      return route.fulfill({path:path.join(__dirname,"../portal",u.pathname)});
+    requests.push(u.href);return route.abort();
+  });
+  await p.goto(site+"/");
+  await p.evaluate(async({at,category,width})=>{
+    document.documentElement.dir=width===320?"ltr":"rtl";
+    const {threadFiles}=await import("/thread-files.js"),root=document.getElementById("side-shared");
+    window.make=id=>({id,member_id:"eng",created_at:at,work:{id,version:1,title:"Fictional note "+id},
+      links:["https://reading.example.invalid/note-"+id]});
+    window.rows=[make(81),make(80)];window.calls=[];window.jumps=[];
+    window.shelf=threadFiles({root,name:()=>"Sam",jump:id=>jumps.push(id),api:async(op,body,query)=>{
+      calls.push([op,body,query]);
+      if(op==="thread_files"){
+        const kind=new URLSearchParams(query).get("category");
+        return {thread:"dm:eng",category:kind,items:kind===category?structuredClone(rows):[],before:0};
+      }
+      if(op==="briefing")return {message_id:81,work:{id:81,version:1,title:"Fictional note 81",body:"A fictional reading passage. ".repeat(60)}};
+      throw Error(op);
+    }});
+    await shelf.open("dm:eng");
+  },{at,category,width});
+  await p.getByRole("tab",{name:category==="files"?"Files":"Links"}).click();
+  const row=p.locator('.shelf-entry[data-event="81"]'),back=row.locator(".shelf-jump");
+  await row.waitFor();
+  if(category==="files"){
+    await row.locator("summary").focus();await p.keyboard.press("Enter");
+    await row.locator(".shelf-document").waitFor();
+  }
+  await back.focus();
+  const native=()=>p.evaluate(at=>"Sam · "+new Date(at*1000).toLocaleString(),at);
+  const read=()=>p.locator(".shelf-entry").evaluateAll(rows=>rows.map(row=>{
+    const b=row.querySelector(".shelf-jump");
+    return {event:+row.dataset.event,caption:b.textContent,name:b.ariaLabel,title:b.title};
+  }));
+  const check=(state,when)=>{
+    assert.ok(state.length>=2);
+    for(const row of state){
+      assert.equal(row.caption,when);
+      assert.equal(row.name,"Go to message #"+row.event+" · "+when);
+      assert.equal(row.title,row.name);
+    }
+  };
+  await p.evaluate(()=>{
+    window.retained=document.querySelector('.shelf-entry[data-event="81"]');
+    window.retainedButton=retained.querySelector(".shelf-jump");
+    window.retainedReader=retained.querySelector(".shelf-document");
+  });
+  const owned=()=>p.evaluate(()=>retained.isConnected&&retainedButton===retained.querySelector(".shelf-jump")&&
+    document.activeElement===retainedButton&&retainedReader===retained.querySelector(".shelf-document"));
+  const first=await native();check(await read(),first);assert.ok(await owned());
+  const before=await p.evaluate(()=>calls.length);
+  await zone("America/Los_Angeles");const now=await native();assert.notEqual(now,first);
+  await p.evaluate(async()=>{rows.unshift(make(82));await shelf.refresh();});
+  check(await read(),now);assert.ok(await owned());
+  assert.equal(await p.evaluate(()=>calls.length),before+1);
+  await zone("UTC");assert.equal(await native(),first);
+  await p.evaluate(()=>shelf.refresh());
+  check(await read(),first);assert.ok(await owned());
+  const steady=await read(),changes=await p.evaluate(async()=>{
+    const list=document.querySelector(".shelf-list"),seen=[];
+    const observer=new MutationObserver(records=>seen.push(...records));
+    observer.observe(list,{subtree:true,attributes:true,childList:true,characterData:true,attributeFilter:["aria-label","title"]});
+    try{await shelf.refresh();await new Promise(requestAnimationFrame);return seen.length+observer.takeRecords().length;}
+    finally{observer.disconnect();}
+  });
+  assert.equal(changes,0);assert.deepEqual(await read(),steady);assert.ok(await owned());
+  assert.equal(await p.evaluate(()=>calls.length),before+3);
+  assert.deepEqual(await p.evaluate(()=>jumps),[]);
+  assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
+});

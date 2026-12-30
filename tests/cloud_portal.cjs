@@ -12637,6 +12637,67 @@ for(const width of [320,1180])test("Learning aggregate references keep exact sup
   assert.ok(question.includes(report)&&question.includes(invoice));
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
 });
+for(const [width,height,scale] of [[320,240,2],[1180,760,1]])test("Learning reference validation explains a disabled editor at "+width,async t=>{
+  const {p,inspect,posts}=await learningPage(t,width,"activity");
+  await p.setViewportSize({width,height});
+  await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice or allocation");
+  const form=p.locator("#experiments form").filter({has:p.locator("[name=numerator]")}),field=name=>form.locator("[name="+name+"]");
+  const submit=form.getByRole("button",{name:"Record observation",exact:true});
+  if(scale===2)await form.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  await field("numerator").fill("2");await field("denominator").fill("10");await field("cost").fill("1.25");
+  await field("source_ref").fill("report-17");assert.ok(await submit.isEnabled());
+  const bad=[["x",/2–100/],["report-"+"𐐀".repeat(94),/2–100/],["?report",/Start with/],["https://example.invalid",/not a link/]];
+  for(const name of ["source_ref","expense_ref"]){
+    const input=field(name);
+    for(const [value,message] of bad){
+      await input.fill(value);assert.equal(await input.inputValue(),value);assert.ok(await submit.isDisabled());
+      const state=await input.evaluate(el=>({valid:el.validity.valid,native:el.validationMessage,invalid:el.getAttribute("aria-invalid"),hint:el.getAttribute("aria-describedby")}));
+      assert.equal(state.valid,false,JSON.stringify(state));assert.equal(state.invalid,"true");assert.match(state.native,message);assert.ok(state.hint);
+      const hint=p.locator("#"+state.hint);assert.ok(await hint.isVisible());assert.match(await hint.innerText(),message);
+      assert.equal(await hint.innerText(),state.native);
+      const geometry=await hint.evaluate(el=>{const r=document.createRange();r.selectNodeContents(el);return [...r.getClientRects()].every(b=>b.left>=-.5&&b.right<=innerWidth+.5);});
+      assert.ok(geometry);
+      await input.fill(name==="source_ref"?"report-𐐀":"usage:turn:12");
+      assert.ok(await input.evaluate(el=>el.validity.valid));assert.notEqual(await input.getAttribute("aria-invalid"),"true");
+      assert.ok(await hint.isHidden());assert.ok(await submit.isEnabled());
+    }
+  }
+  await field("expense_ref").fill("");assert.ok(await submit.isEnabled());
+  assert.equal(await field("source_ref").inputValue(),"report-𐐀");assert.equal(await field("cost").inputValue(),"1.25");
+  assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Learning reference feedback follows edits after the observation window at "+width,async t=>{
+  const {p,inspect,posts}=await learningPage(t,width,"activity",board=>{board.studies[0].end=now+10;});
+  await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice or allocation");
+  const form=p.locator("#experiments form").filter({has:p.locator("[name=numerator]")}),field=name=>form.locator("[name="+name+"]");
+  const report=field("source_ref"),invoice=field("expense_ref"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+  const hint=async input=>p.locator("#"+await input.getAttribute("aria-describedby"));
+  const invalid=async input=>{
+    assert.equal(await input.inputValue(),"x");assert.equal(await input.getAttribute("aria-invalid"),"true");
+    assert.match(await input.evaluate(el=>el.validationMessage),/2–100/);assert.ok(await (await hint(input)).isVisible());
+  };
+  const valid=async input=>{
+    assert.equal(await input.evaluate(el=>el.validity.valid),true);
+    assert.notEqual(await input.getAttribute("aria-invalid"),"true");assert.ok(await (await hint(input)).isHidden());
+  };
+  await valid(invoice);assert.ok(await (await hint(report)).isHidden());
+  await field("numerator").fill("2");await field("denominator").fill("10");await field("cost").fill("1.25");
+  await report.fill("report-17");assert.ok(await submit.isEnabled());
+  // Even a programmatic field assignment validated by another edit must
+  // use the same current value, not an earlier event's cached result.
+  await report.evaluate(el=>{el.value="x";});await field("numerator").fill("3");await invalid(report);
+  await invoice.fill("x");await invalid(invoice);assert.ok(await submit.isDisabled());
+  await p.clock.fastForward(15000);
+  await report.fill("report-日本");await valid(report);
+  await p.getByText(/Outside the observation window/).waitFor();assert.ok(await submit.isDisabled());
+  await invoice.evaluate(el=>{el.value="usage:turn:12";el.dispatchEvent(new Event("change",{bubbles:true}));});
+  await valid(invoice);assert.ok(await submit.isDisabled());
+  await report.fill("x");await invalid(report);await report.fill("report-日本");await valid(report);
+  assert.equal(await report.inputValue(),"report-日本");assert.equal(await invoice.inputValue(),"usage:turn:12");
+  assert.ok(await submit.isDisabled());assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Learning aggregate references reject excess code points without altering the draft · "+width,async t=>{
   const {p,inspect,posts}=await learningPage(t,width,"activity");
   await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");

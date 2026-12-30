@@ -997,7 +997,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&(savedReader?elementPlacement(focused)?.full:
-      previous.top>=0&&previous.bottom<=innerHeight)&&(focused.parentElement===focusedStudyRow||nestedReveal);
+      previous.top>=0&&previous.bottom<=innerHeight)&&(focused.parentElement===focusedStudyRow?focused!==scrollOwner:nestedReveal);
     // PageDown may leave the summary focused while a fact is now being
     // read. Preserve that in-view passage, not the retired editor or a
     // summary the reader scrolled away from.
@@ -1124,6 +1124,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(manual&&dirty&&!pending&&!confirm(page===null?"Discard unsaved changes and refresh?":"Discard unsaved changes and change experiment page?"))return;
     const seq=++serial,before=access?"":page??studyPage;
     const movingPage=page!==null&&document.activeElement===action;
+    const studyReader=box.id==="experiments"?watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const active=document.activeElement,row=studyDisclosure(active);
+      return here()&&seq===serial&&row&&active.parentElement===row?active:null;
+    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}):null;
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
     const rememberMotion=()=>{
@@ -1232,7 +1236,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
-      show(data,null,scrollOwner,nestedReader?.reveal());
+      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal());
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1245,7 +1249,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();readerScroll?.close();nestedReader?.close();
+      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();

@@ -52789,3 +52789,45 @@ test("Learning pagination · later visible report anchor survives first report "
   assert.equal(after.priorConnected,false);assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
   assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
 });
+
+// Native local membership modes: no membership mutation or live service.
+for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[390,390,640,1],[320,568,300,1],[320,568,300,2],[1180,1180,760,1]])test("Channel settings · membership mode touch targets "+width+"x"+height+" text="+scale,async t=>{
+ const {p,enter,posts}=await channelFixture(t,initial);
+ await enter();
+ if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").click();
+ const dialog=p.locator("#group-picker"),close=p.locator("#group-close");
+ await dialog.waitFor();
+ await p.setViewportSize({width,height});
+ if(scale===2)await dialog.evaluate(d=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const coarse=await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches);
+ assert.equal(coarse,initial<500);
+ const ids=["group-add","group-remove","group-humans"];
+ const inspect=async panel=>{
+  await close.focus();
+  for(const id of ids){
+   const mode=p.locator("#"+id);
+   await p.keyboard.press("Tab");assert.ok(await mode.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+   const geometry=await mode.evaluate(e=>{
+    const r=e.getBoundingClientRect(),s=getComputedStyle(e),d=e.closest("dialog"),form=e.closest("form"),q=d.getBoundingClientRect(),f=form.getBoundingClientRect(),scroll=getComputedStyle(form).overflowY;
+    const left=Math.max(0,q.left),right=Math.min(innerWidth,q.right),top=Math.max(0,q.top,scroll==="auto"?f.top:0),bottom=Math.min(innerHeight,q.bottom,scroll==="auto"?f.bottom:innerHeight);
+    return {id:e.id,width:r.width,height:r.height,minHeight:s.minHeight,minWidth:s.minWidth,full:r.left>=left-.5&&r.right<=right+.5&&r.top>=top-.5&&r.bottom<=bottom+.5,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),overflow:Math.max(d.scrollWidth-d.clientWidth,form.scrollWidth-form.clientWidth)};
+   });
+   console.log("GROUP_TOUCH",JSON.stringify({width,height,scale,coarse,panel,geometry}));
+   assert.ok(geometry.full&&geometry.hit&&geometry.overflow<=1,JSON.stringify(geometry));
+   if(coarse)assert.ok(geometry.width>=43.9&&geometry.height>=43.9,"Actual coarse-pointer mode should be 44px: "+JSON.stringify(geometry));
+   else assert.ok(["auto","0px"].includes(geometry.minHeight)&&["auto","0px"].includes(geometry.minWidth),"Fine pointer retains natural dimensions: "+JSON.stringify(geometry));
+  }
+ };
+ await inspect("agents");
+ const humans=p.locator("#group-humans");
+ if(coarse)await humans.tap();else await humans.press("Enter");
+ await p.locator("#people-form").waitFor();
+ assert.equal(await humans.getAttribute("aria-pressed"),"true");
+ await inspect("people");
+ const add=p.locator("#group-add");
+ if(coarse)await add.tap();else await add.press("Enter");
+ await p.waitForSelector("#people-form",{state:"hidden"});
+ assert.equal(await add.getAttribute("aria-pressed"),"true");
+ assert.deepEqual(posts,[]);
+});

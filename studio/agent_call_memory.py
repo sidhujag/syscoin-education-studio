@@ -543,10 +543,11 @@ def live_context(grant,query="",seen=None):
             eligible.append((item,agent_context.payload(item)))
         selected,reduced=agent_context.pack(eligible,limit=8)
         started=resuming and any(seen.get(k)==stamp for k,stamp in seen.resuming.items())
-        if reduced:
-            omitted=True
-            if not started:
-                complete=False
+        # Shortened rows carry their own hint at admission. Only a missing
+        # row leaves a gap independent of which sources are still current.
+        omitted|=len(selected)<len(eligible)
+        if reduced and not started:
+            complete=False
         withdrawn=list(dict.fromkeys(withdrawn))
         if isinstance(seen,dict):
             # Ordering is maintenance only, not a provider acknowledgement.

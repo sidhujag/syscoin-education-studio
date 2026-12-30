@@ -507,7 +507,7 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     // Resizing doesn't fire focusin again. Bring just the active field
     // back above the fixed actions without disturbing the underlying chat.
     const field=document.activeElement;
-    if(root.open&&root.contains(field)&&field.matches("input,textarea,select")&&!panel.tracksSettings(field)){
+    if(root.open&&root.contains(field)&&field.matches("input,textarea,select")&&!panel.tracksSettings(field)&&!panel.keepsDirectoryReader(field)){
       field.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
     }
     if(!picker)return;

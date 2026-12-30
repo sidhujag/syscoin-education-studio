@@ -1,4 +1,4 @@
-import { $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader } from "./ui.js";
+import { $, node, countLabel, pathIcon, showProgress, elementPlacement, focusChatReader, watchFocusedReader, identitySuffixes, line } from "./ui.js";
 
 const chunk=256*1024, maxBytes=24*1024*1024;
 const formats=new Set(["image/jpeg","image/png","image/webp","image/gif","video/mp4","video/webm","video/quicktime",
@@ -139,15 +139,16 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     }
     // A sibling can finish decoding while Remove has focus. Keep each
     // surviving thumbnail and avoid collapsing the strip between paints.
-    const keep=new Set();
-    for(const entry of entries){
-      if(entry.failed)continue;
+    const keep=new Set(),visible=entries.filter(entry=>!entry.failed);
+    const marks=identitySuffixes(visible,entry=>entry.file.name,entry=>"Attachment "+entry.order);
+    for(const entry of visible){
+      const mark=marks.get(entry.id),name=line(entry.file.name,mark),label="Remove "+name;
       if(!entry.frame){
         const frame=node("span","thumb"),image=node("img"),remove=node("button","remove");
         remove.append(cross.cloneNode(true));
         entry.frame=frame;entry.remove=remove;
         image.alt="Preparing…";
-        remove.type="button";remove.ariaLabel="Remove "+entry.file.name;
+        remove.type="button";
         remove.onclick=()=>{
           if(!canRemoveFile(entry.id))return;
           // A tap can focus the chat dialog instead of the button.
@@ -158,8 +159,16 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
         frame.append(entry.mime.startsWith("audio/")?node("b","audio-file","Audio"):image,remove);
         if(entry.file.type.startsWith("video"))frame.append(node("span","","▶"));
       }
+      // A second file may share the first one's name. Keep the exact local
+      // ordinal through sibling changes and update only its presentation.
+      if(entry.remove.ariaLabel!==label)entry.remove.ariaLabel=label;
+      const title=mark?label:"";
+      if(entry.remove.title!==title)entry.remove.title=title;
       const image=entry.frame.querySelector("img");
-      if(image&&entry.poster&&!image.src){image.alt=entry.file.name;image.src=entry.poster;}
+      if(image&&entry.poster){
+        if(image.alt!==name)image.alt=name;
+        if(!image.src)image.src=entry.poster;
+      }
       if(!entry.frame.parentNode)previews.append(entry.frame);
       keep.add(entry.frame);
     }
@@ -250,7 +259,8 @@ export function mediaDraft({api,hint,canRemoveFile,feedback,previewError,locked,
     strip.classList.remove("keep-space");
     rejection=null;feedback();
     for(const file of files){
-      const f={id:crypto.randomUUID(),file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
+      const order=Math.max(0,...entries.map(entry=>entry.order))+1;
+      const f={id:crypto.randomUUID(),order,file,mime:normalize(file.type),url:URL.createObjectURL(file),next:0};
       entries.push(f);
       if(f.mime.startsWith("audio/")){f.prepared=Promise.resolve("");continue;}
       f.prepared=sample(f).then(async blob=>{

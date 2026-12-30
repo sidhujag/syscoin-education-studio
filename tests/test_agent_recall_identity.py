@@ -340,6 +340,119 @@ class ConversationIdentity(TestCase):
         with self.agent.store() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
 
+    def test_renderer_cache_deduplicates_only_against_actual_history_without_a_reflection(self):
+        import asyncio
+        from collections import deque
+        from types import MethodType, SimpleNamespace
+        from unittest.mock import AsyncMock
+        from studio import agent_anam, agent_call_memory, agent_live, agent_live_sdk
+
+        text="Unique Cedar delivery status arrived. "+"C"*300
+        self.replay([dict(self.events[-1],id=5,at=1800000005,text=text)])
+        key=next(row["id"] for row in self.agent.observations()["items"] if row["text"]==text)
+        self.agent.memory(enabled=True)
+        self.assertFalse(self.agent.reflections())
+        with self.agent.store(write=True) as db:
+            agent_inference.grant(db,self.agent.actor,route=practice.ROUTE,payer="own",calls=6,private=True)
+            rows=attention.open_ids(db,self.agent,[key,*self.exact])
+            verified={row["id"]:row["body_stamp"] for row in rows}
+            seat=dict(zip(("workspace","reference","member"),rows[0]["scope"]))
+        def exchange(request):
+            wire._verify(self.device,b"request",request)
+            self.assertEqual(request["action"],"events")
+            after=request["data"]["after"]
+            cursor=agent_messages.issue_event_cursor(self.signer,self.reference,"reader",after,after,[])
+            return wire._signed(self.signer,b"reply",dict(request=store.digest(request),id=1,
+                state="placed",member="reader",result=dict(events=[],cursor=cursor,more=False)))
+        exchange.studio_origin=self.origin
+
+        class Stream:
+            async def __aenter__(self): return self
+            async def __aexit__(self,*args): pass
+            def __aiter__(self): return self
+            async def __anext__(self):
+                return SimpleNamespace(type="response.completed",
+                    response=SimpleNamespace(id="synthetic",usage=None))
+
+        def grant_for(channel,media):
+            grant=SimpleNamespace(_agent=self.agent,
+                _cfg=SimpleNamespace(live_route=practice.ROUTE,origin=self.origin),
+                _record=seat,_anam=None,current=lambda db=None:True,observer_current=lambda:True,
+                source_snapshot=lambda batch,checks:(verified,set()),context=channel,
+                media=media,api_key="synthetic-only")
+            for name in ("live_context","turn_reminders","context_access"):
+                setattr(grant,name,MethodType(getattr(agent_live.Grant,name),grant))
+            return grant
+
+        async def run(channel,count,size,visible,*,withdraw=False):
+            grant=grant_for(channel,True)
+            captured=[]
+            async def create(**kwargs):
+                captured.append(kwargs)
+                return Stream()
+            live=object.__new__(agent_anam.Conversation)
+            live.client=SimpleNamespace(responses=SimpleNamespace(create=create))
+            live.config=dict(input=[],instructions="Identity",delegation=dict(
+                responses=dict(model="synthetic",instructions="Guide")))
+            live.history=deque(maxlen=96)
+            live.turn=0; live.closing=False; live.speaker=None; live.image=None
+            live.directed=False; live.runtime="fixture"; live.private_tools=set()
+            live.stream=live.heard=live.onset=live.continue_turn=live.reply=None
+            live.calls={}; live._enqueue=AsyncMock(); live.private_input_context=None
+            relay=agent_live_sdk._Relay(grant,live,None,set(),"fixture")
+            direct=dict(type="session.thinking.append",delegation_id=None,content=text,
+                event_id="chat-5-end-"+"a"*32)
+            updates=[dict(type="session.thinking.append",delegation_id=None,content=str(i)+"X"*size)
+                     for i in range(count)]
+            with self.assertRaises(StopAsyncIteration):
+                await relay.incoming(AsyncMock(side_effect=[direct,*updates,StopAsyncIteration()]))
+            await relay.refresh_context()
+            cached,_,pins,_=relay.renderer_context
+            self.assertIn(text,cached)
+            self.assertEqual(pins[key],verified[key])
+            self.assertEqual(set(pins),{row["id"] for row in pins.bodies if "id" in row})
+            async def reply():
+                live.question=""
+                live._request=[dict(role="user",content="What is happening?")]
+                live._remember(live._request)
+                await live._reply(0)
+            await reply()
+            self.assertEqual(len(captured),1)
+            request=captured[0]
+            self.assertLessEqual(len(store.encode(request["input"]).encode()),64000)
+            self.assertEqual(text in str(request["input"]),visible)
+            self.assertEqual(text in request["instructions"],not visible)
+            if withdraw:
+                self.agent.consume_observations([key],retain=False)
+                await relay.refresh_context()
+                cached,_,pins,_=relay.renderer_context
+                self.assertNotIn(text,cached)
+                self.assertNotIn(key,pins)
+                self.assertIn("corrected or withdrawn",cached)
+                await reply()
+                self.assertEqual(len(captured),2)
+                self.assertNotIn(text,captured[1]["instructions"])
+                self.assertIn("corrected or withdrawn",captured[1]["instructions"])
+
+        with patch.object(agent_live,"_source",return_value=(None,())), \
+             patch.object(wire,"https",return_value=exchange):
+            for channel in ("private","meet"):
+                for count,size,visible in ((94,8,True),(95,8,False),(34,1775,True),(35,1775,False)):
+                    with self.subTest(channel=channel,count=count,size=size):
+                        asyncio.run(run(channel,count,size,visible))
+            # Native streaming still treats an already presented direct
+            # event as delivered, rather than re-streaming its raw text.
+            seen=agent_call_memory.ContextPins()
+            seen.presented=frozenset({key})
+            native=grant_for("private",False).live_context("",seen)
+            self.assertNotIn(text,native)
+            self.assertNotIn(key,{row.get("id") for row in seen.bodies})
+            self.assertIn(key,seen)
+            asyncio.run(run("private",95,8,False,withdraw=True))
+        self.assertFalse(self.agent.reflections())
+        with self.agent.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],0)
+
     def test_same_names_and_text_survive_recent_ranked_and_exact_restore(self):
         with self.agent.store() as db:
             for key,row in self.exact.items():

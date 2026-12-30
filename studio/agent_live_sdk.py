@@ -1392,9 +1392,11 @@ class _Relay:
         # lifetime queue. New direct inputs are checked below as before.
         events={key for key in ids if type(key) is int}
         prior=set()
-        if presented:
+        pending_keys={}
+        if presented or events:
             from . import agent_observation_turn as attention
             seat=[self.grant._record[k] for k in ("workspace","reference","member")]
+            pending_keys={event:attention.qualify("studio_chat",event,seat,{}) for event in events}
             prior={attention.qualify("studio_chat",event,seat,{}) for event in presented if event not in events}
             prior.intersection_update(self._chat_inputs)
         if prior.intersection(ambient):
@@ -1475,7 +1477,10 @@ class _Relay:
                         reminders=replace(frame,cards=tuple(selected))
                 # A current reminder can already include the exact source.
                 view,kinds,pins,needed=context,sources,ambient,shared
-                exclude=admitted|agent_context.projected_ids(selected,complete_only=True)
+                # Rejected pending inputs also cannot return through their
+                # cached ambient copies. Retain all other exact source pins.
+                denied={key for event,key in pending_keys.items() if event not in allowed}
+                exclude=admitted|denied|agent_context.projected_ids(selected,complete_only=True)
                 if exclude and ambient:
                     view,kinds,pins,needed=ambient.renderer_view(context,exclude)
                 accepted=view if (view and all(visible.get(key)==stamp for key,stamp in needed.items())
@@ -1855,7 +1860,7 @@ class _Relay:
         # A prepared renderer window itself is never a presented input.
         if renderer:
             self.context_seen={key:seen[key] for key in seen if key in seen.presented}
-            self.renderer_context=seen.renderer_view(context,self._chat_inputs)
+            self.renderer_context=seen.renderer_view(context)
             if not getattr(self.live,"private_input_context",None):
                 self.live.private_input_context=self.current_renderer_context
             self._context_read=None

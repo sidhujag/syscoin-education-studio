@@ -56452,3 +56452,56 @@ test("Knowledge · exact selected "+passage+" during "+mode+" evidence refresh a
   assert.ok(await detail.evaluate(el=>document.activeElement===el));
   assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
 });
+
+
+// Passive meeting status changes must not strand a focused control or
+// choose another meeting action. No meeting operation is sent.
+for(const width of [320,1180])for(const mode of ["withdraw","choice removed","expiry","same","newer draft"])
+test("Meet passive action retirement · "+mode+" at "+width,async t=>{
+ const {p,user,handlers,reads,posts,open}=await portal(t,{width,wheel:true});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
+ await open();await p.click('[data-member="coordinator"]');
+ const leave=p.locator("#meet-leave"),join=p.locator("#meet-return"),draft=p.locator("#draft"),status=p.locator("#meet-status");
+ await leave.waitFor();await join.waitFor();
+ await draft.fill("Keep this fictional private draft.");
+ const target=mode==="withdraw"?leave:join;
+ await target.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await target.evaluate(el=>document.activeElement===el&&el.matches(":focus-visible")));
+ const before=await target.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el);return {full:p?.full,hit:el.contains(document.elementFromPoint(p.rect.x+p.rect.width/2,p.rect.y+p.rect.height/2))};});
+ assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer draft"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
+ if(mode==="withdraw"||mode==="newer draft")meet=null;
+ else if(mode==="choice removed")meet={...meet,actions:["leave"]};
+ else if(mode==="expiry")meet={...meet,ends:now+3};
+ const n=reads.filter(op=>op==="messages").length;
+ const fresh=p.waitForResponse(r=>r.request().method()==="GET"&&new URL(r.url()).searchParams.get("op")==="messages");
+ await p.clock.fastForward(5100);await (await fresh).finished();
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ assert.ok(reads.filter(op=>op==="messages").length>n);
+ if(mode==="withdraw"||mode==="newer draft")await p.locator("#meet-bar").waitFor({state:"hidden"});
+ else if(mode==="choice removed")await join.waitFor({state:"hidden"});
+ else if(mode==="expiry")await p.waitForFunction(()=>document.getElementById("meet-return").disabled);
+ else await p.waitForFunction(()=>!document.getElementById("meet-return").disabled);
+ const landing=mode==="withdraw"||mode==="newer draft"?draft:mode==="same"?join:status;
+ const after=await landing.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el);
+  return {id:el.id,active:document.activeElement.id,focused:el===document.activeElement,full:p?.full,
+   hit:!!p&&el.contains(document.elementFromPoint(p.rect.x+p.rect.width/2,p.rect.y+p.rect.height/2))};});
+ console.log("MEET_PASSIVE_RETIRE",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
+ if(mode==="newer draft")assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
+ if(mode==="expiry"){
+  // The neutral status now owns the keyboard visit. If its bar vanishes
+  // on a later read, it needs the same safe retirement as the old action.
+  meet=null;
+  const next=p.waitForResponse(r=>r.request().method()==="GET"&&new URL(r.url()).searchParams.get("op")==="messages");
+  await p.clock.fastForward(5100);await (await next).finished();
+  await p.locator("#meet-bar").waitFor({state:"hidden"});
+  const landed=await draft.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el);
+   return {focused:el===document.activeElement,full:p?.full,hit:!!p&&el.contains(document.elementFromPoint(p.rect.x+p.rect.width/2,p.rect.y+p.rect.height/2))};});
+  assert.ok(landed.focused&&landed.full&&landed.hit,JSON.stringify(landed));
+ }
+ assert.deepEqual(posts,[]);
+});

@@ -53033,3 +53033,45 @@ test("Channel People receipt identifies the exact "+action+" target at "+width,a
   if(action==="remove")assert.equal(posts[0].body.id,other.id);
   else assert.equal(posts[0].body.name,other.name);
 });
+
+// Independent actual mounted QA only; no source extraction or application patch.
+for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"jobs",["clock offscreen"]]])for(const mode of modes)test("Independent owner activity mounted · "+width+" "+surface+" "+mode,async t=>{
+ const {p,handlers,open,reads,posts}=await portal(t,{width,wheel:true});
+ const snapshot=handlers.snapshot();snapshot.activity=Array.from({length:24},(_,i)=>({id:100+i,member_id:i%2?"eng":"dev-1",kind:"work",at:now-59}));
+ snapshot.projects=Array.from({length:24},(_,i)=>({id:200+i,lead_id:i%2?"eng":"dev-1",title:"Fictional current project "+i,status:"in_review",updated_at:now-59}));snapshot.cases=[];handlers.snapshot=()=>snapshot;
+ await pauseBeforeOpen(p,2);await p.setViewportSize({width,height:340});await open("/#activity");
+ const section=p.locator("#"+surface),key=surface==="timeline"?"event:110":"project:210",row=section.locator('[data-shared-row="'+key+'"]');await row.waitFor();
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const measure=()=>row.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:el===document.activeElement,active:document.activeElement.id||document.activeElement.dataset.sharedRow,top:r.top,bottom:r.bottom,y:scrollY,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),age:el.lastElementChild.textContent,member:el.dataset.member,title:el.querySelector("strong").textContent,name:el.querySelector(".copy small").textContent};});
+ const initial=await measure();assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=340&&initial.age==="Just now",JSON.stringify(initial));
+ const old=await row.elementHandle(),originals=await section.locator(".lineitem").elementHandles(),count=reads.filter(op=>op==="snapshot").length;
+ if(mode==="clock offscreen"){
+   await p.evaluate(()=>{window.ownerClockWheel=false;window.ownerClockEnd=false;window.addEventListener("wheel",e=>window.ownerClockWheel=e.isTrusted,{once:true,capture:true,passive:true});window.addEventListener("scrollend",()=>window.ownerClockEnd=true,{once:true});});
+   const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,650);
+   await p.waitForFunction(y=>scrollY>y+100&&window.ownerClockEnd,initial.y,{polling:20});
+   assert.ok(await p.evaluate(()=>ownerClockWheel));const parked=await measure();assert.ok(parked.focused&&!parked.hit&&parked.bottom<0,JSON.stringify(parked));
+ }
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(snapshot));handlers.snapshot=()=>{started.resolve();return pending.promise;};
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot"),previous=await p.textContent("#sync"),tick=p.clock.fastForward(5200);await started.promise;
+ if(mode==="newer focus"){await p.locator("#work-back").focus();assert.equal(await p.evaluate(()=>document.activeElement.id),"work-back");}
+ const chosen=await measure();snapshot.now=now+2;
+ if(mode==="metadata"){
+   if(surface==="timeline")snapshot.members.find(m=>m.id==="dev-1").name="Changed fictional member";
+   else snapshot.projects[10].title="Changed fictional project";
+ }
+ if(mode==="target change"){
+   if(surface==="timeline")snapshot.activity[10].member_id="coordinator";
+   else snapshot.projects[10].lead_id="coordinator";
+ }
+ pending.resolve(snapshot);await tick;await (await response).finished();await p.waitForFunction(v=>document.getElementById("sync").textContent.startsWith("Updated")&&document.getElementById("sync").textContent!==v,previous);
+ const after=await measure(),retained=(await Promise.all(originals.map(el=>el.evaluate(e=>e.isConnected)))).filter(Boolean).length;
+ console.log("OWNER_CLOCK_MOUNTED",JSON.stringify({width,surface,mode,initial,chosen,after,retained}));
+ assert.equal(after.age,"1m ago");assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.deepEqual(posts,[]);
+ if(mode==="metadata"){
+   assert.equal(await old.evaluate(el=>el.isConnected),false);assert.equal(after.member,chosen.member);assert.ok(after.focused&&after.hit&&after.top>=0&&after.bottom<=340);assert.equal(surface==="timeline"?after.name:after.title,surface==="timeline"?"Changed fictional member":"Changed fictional project · in review");
+ }else if(mode==="target change"){
+   assert.equal(await old.evaluate(el=>el.isConnected),false);assert.equal(after.member,"coordinator");assert.equal(after.active,surface==="timeline"?"shared-recent-heading":"shared-jobs-heading");
+ }else{
+   assert.equal(retained,24);assert.ok(await old.evaluate(el=>el.isConnected));assert.equal(after.y,chosen.y);assert.equal(after.active,chosen.active);assert.equal(after.hit,chosen.hit);assert.equal(after.member,chosen.member);assert.equal(after.title,chosen.title);
+ }
+});

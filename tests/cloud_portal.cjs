@@ -30267,6 +30267,30 @@ for(const width of [320,1180])test("History pager removal · empty older page re
   assert.equal(reads.filter(op=>op==="briefing").length,before+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["unrelated Work","changed thread"])test("History native selected preview · "+mode+" at "+width,async t=>{
+ const {p,threads,items,project,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:480});
+ const previewText="Fictional current preview words";
+ threads[0].preview=previewText;await passiveBriefingTick(p);await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="dm:eng"]'),preview=row.locator(".copy small");await preview.waitFor();
+ assert.equal(await preview.textContent(),previewText);await preview.scrollIntoViewIfNeeded();
+ const glyphs=await preview.evaluate(e=>{const n=e.firstChild,r=new Range(),rect=i=>{r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();return {x:b.left,y:b.top+b.height/2,right:b.right,hit:e.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2))}};return {first:rect(0),last:rect(8),style:getComputedStyle(e).userSelect};});
+ assert.ok(glyphs.first.hit&&glyphs.last.hit&&Math.abs(glyphs.first.y-glyphs.last.y)<1,JSON.stringify(glyphs));
+ await p.evaluate(()=>{window.historyDrag=[];for(const type of ["pointerdown","pointerup","pointermove"])document.addEventListener(type,e=>historyDrag.push({type,trusted:e.isTrusted,buttons:e.buttons}),{capture:true});});
+ await p.mouse.move(glyphs.first.x+.5,glyphs.first.y);await p.mouse.down();await p.mouse.move(glyphs.last.right-.5,glyphs.last.y,{steps:10});t.after(()=>p.mouse.up().catch(()=>{}));
+ const select=()=>preview.evaluate(el=>{const s=getSelection();return {text:s.toString(),owns:el.contains(s.anchorNode)&&el.contains(s.focusNode),range:s.rangeCount,open:document.getElementById("chat-history").open,focus:document.activeElement?.id||document.activeElement?.dataset?.thread,scroll:document.getElementById("chat-history").scrollTop};});
+ const before=await select(),input=await p.evaluate(()=>historyDrag);console.log("HISTORY_DRAG_BEFORE",JSON.stringify({width,glyphs,before,pointer:input}));
+ assert.ok(before.owns&&before.text.includes("Fictional")&&before.range===1&&before.open&&input.some(x=>x.type==="pointermove"&&x.buttons===1&&x.trusted),JSON.stringify(before));
+ const oldRow=await row.elementHandle(),oldPreview=await preview.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+ if(mode==="unrelated Work"){items[0].title="Fresh unrelated Work title";items[0].revision=2;}else threads[0].preview="Replacement current preview";
+ await passiveBriefingTick(p);if(mode==="unrelated Work")await project.getByText("Fresh unrelated Work title",{exact:true}).waitFor({state:"attached"});else await preview.getByText("Replacement current preview",{exact:true}).waitFor();await preview.waitFor();
+ const after=await select(),identity={row:await oldRow.evaluate(e=>e.isConnected),preview:await oldPreview.evaluate(e=>e.isConnected)};
+ console.log("HISTORY_DRAG_AFTER",JSON.stringify({width,before,after,identity,reads:reads.filter(op=>op==="briefing").length-count,posts}));
+ assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ await p.mouse.move(5,5);await p.mouse.up();
+ if(mode==="unrelated Work")assert.ok(identity.row&&identity.preview&&after.owns&&after.text===before.text&&after.open,JSON.stringify({before,after,identity}));else {assert.ok(!identity.row&&!identity.preview&&!after.owns&&!after.text.includes("Fictional")&&after.open,JSON.stringify({before,after,identity}));assert.equal(await preview.textContent(),"Replacement current preview");}
+});
+
 for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])
 test("History passive row removal · "+mode+" reader viewport at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});

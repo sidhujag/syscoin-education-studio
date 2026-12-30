@@ -106,11 +106,11 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const detail=$("knowledge-detail"),back=$("knowledge-back"),more=$("knowledge-more"),status=$("knowledge-status");
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
   let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus,composing=false;
-  // The input's existing limit is measured in Unicode codepoints, not UTF-16.
+  // The owner search route accepts 240 Unicode codepoints, including copied citations.
   const searchText=()=>trimUnicodeWhitespace(search.value);
   function searchProblem(){
     const problem=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(search.value)?
-      "Use plain text for knowledge search.":[...searchText()].length>128?"Use up to 128 characters for knowledge search.":"";
+      "Use plain text for knowledge search.":[...searchText()].length>240?"Use up to 240 characters for knowledge search.":"";
     if(problem)search.setAttribute("aria-invalid","true");else search.removeAttribute("aria-invalid");
     return problem;
   }

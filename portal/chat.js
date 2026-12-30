@@ -205,6 +205,13 @@ export function draftReader(input){
       if(input.scrollHeight>input.clientHeight)pageKey=e;
     }
   });
+  // Browsers reveal the caret, which can still leave parts of a tall
+  // character outside the field. Reveal the complete line after navigation.
+  input.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.isComposing||document.activeElement!==input)return;
+    if(!["Home","End","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key))return;
+    if(input.scrollHeight>input.clientHeight){reading=null;fit();}
+  });
   input.addEventListener("blur",stopFollowing);
   input.addEventListener("pointerdown",stopFollowing);
   input.addEventListener("scrollend",()=>{
@@ -288,7 +295,8 @@ export function draftReader(input){
       following=watchComposer(input,()=>document.activeElement===input?input:null);
       pageKey=null;
     }
-    const follow=reading||changed();
+    // Native scrolling can precede the scroll event during an edit.
+    const follow=reading||changed()||top!==input.scrollTop;
     reading=null;
     if(follow&&document.activeElement===input)fit();
   }

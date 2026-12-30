@@ -1,7 +1,7 @@
 import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
-import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
+import { chatPanel, roleGuidance, messageSize, checkChannelButton, draftReader } from "./chat.js";
 import { messageEdits, messageAt } from "./message-edits.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
@@ -202,7 +202,7 @@ const memberContact={
 const peers=peerPanel({api,contact:memberContact,library:()=>hasRail()?rail.reference:null,owner:()=>!retired&&owner()&&view==="activity"&&
   Date.now()<session.expires_at*1000?session:null});
 const portraits=workspacePortraits({api,refresh,owner,state:()=>state,member:id=>roster.get(id)});
-const edits=messageEdits({api,refresh,sameAudience,confirmed:editedReply,size:messageSize,
+const edits=messageEdits({api,draftReader,refresh,sameAudience,confirmed:editedReply,size:messageSize,
   scope(){
     if(!owner()||retired||!selected||!$("detail").open||Date.now()>=session.expires_at*1000)return null;
     if(thread?!audience||thread!=="group:"+audience.id:!roster.has(selected))return null;

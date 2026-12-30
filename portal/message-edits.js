@@ -39,11 +39,14 @@ export function editable(item){
 
 // The editor owns only plain text. Neither composer (nor a pending attachment,
 // citation, call, selected mention or quote) participates in an edit.
-export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
+export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,refresh}){
   const dialog=$("message-edit"),field=$("edit-body"),save=$("edit-save"),cancel=$("edit-cancel");
   const history=$("message-history"),versions=$("edit-versions"),more=$("versions-more");
   const restoreDraft=$("edit-restore");
   let active,returning,interrupted,changeLabel;
+  const draft=draftReader(field);
+  new ResizeObserver(draft.resize).observe(field);
+  draft.keepTabSelection(dialog,()=>active);
   // The composer also carries delivery and audience updates. Retire only
   // this editor's notice when its recovery offer is consumed or withdrawn.
   function changeNotice(target,message){
@@ -75,7 +78,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   function close(restore=true,saved){
     const s=active;
     if(!s)return;
-    active=null;s.historyReader?.close();
+    active=null;s.historyReader?.close();draft.reset();
     if(s.modal.open)s.modal.close();
     field.value="";field.hidden=$("edit-note").hidden=false;versions.replaceChildren();
     restoreDraft.hidden=true;
@@ -262,6 +265,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     ownedReader(field,{port:dialog,revealOrigin:true})?.follow();
   };
   field.oninput=()=>{
+    draft.edit();
     if(active){active.refusal="";active.draft=null;}
     controls();
   };
@@ -382,7 +386,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     if(s.modal===history)return close(false);
     s.verifying=null;
     if(!s.parked)s.parked={value:field.value,start:field.selectionStart,end:field.selectionEnd,direction:field.selectionDirection};
-    field.value="";field.hidden=$("edit-note").hidden=true;
+    draft.reset();field.value="";field.hidden=$("edit-note").hidden=true;
     save.disabled=true;text("edit-status","Checking message…");
   }
   return {open,inspect,observe,visibility,handoff,pending:id=>active?.id===id&&!!active.request,reset(){interrupted=null;changeNotice();release();close(false);},unavailable(error){

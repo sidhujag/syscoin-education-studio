@@ -1191,6 +1191,22 @@ function departmentControls(){
     host.replaceChildren(...controls);
   if(menu&&(host.value!==filter||host.dataset.group!==filter))host.dataset.group=host.value=filter;
 }
+// A native Tab may stop on a sliver of a filter in the compact strip.
+// Reveal only fresh keyboard navigation, not a passive focus restoration.
+document.addEventListener("keydown",event=>{
+  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+  const filters=$("filters");
+  if(filters.scrollWidth<=filters.clientWidth)return;
+  const reveal=({target})=>{
+    if(event.defaultPrevented||target.parentElement!==filters||!target.matches("button:focus-visible"))return;
+    const bounds=filters.getBoundingClientRect(),r=target.getBoundingClientRect();
+    if(!r.width||r.width>bounds.width)return;
+    const delta=r.left<bounds.left?Math.floor(r.left-bounds.left):r.right>bounds.right?Math.ceil(r.right-bounds.right):0;
+    if(delta)filters.scrollBy({left:delta,behavior:"instant"});
+  };
+  filters.addEventListener("focusin",reveal,{once:true});
+  setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
+});
 narrowRoster.addEventListener("change",()=>{
   if(!teamEnabled||!state)return;
   const anchor=teamDirectoryFocus();
@@ -1256,9 +1272,13 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const signature=JSON.stringify(rows.map(([key,person,title,when])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title,elapsed(when)]));
-  if(sharedRowsRendered.get(id)===signature&&target.childElementCount)return false;
+  const signature="owner:"+JSON.stringify(rows.map(([key,person,title])=>[
+    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
+    let changed=false;
+    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});
+    return changed;
+  }
   sharedRowsRendered.set(id,signature);
   target.replaceChildren(...(rows.length?rows.map(row=>listRow(...row)):[node("p","empty",empty)]));
   return true;

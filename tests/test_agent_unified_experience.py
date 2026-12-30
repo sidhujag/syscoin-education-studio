@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields,actual_functions
 
 from studio import agent_inference, agent_live, agent_messages, agent_models
 from studio import agent_observation_turn as attention, organization, org_store, client_agentmail
@@ -331,7 +332,7 @@ class UnifiedExperience(TestCase):
             with self.subTest(prior=prior,selector=lookup),ExitStack() as stack:
                 if prior:
                     stack.enter_context(patch.object(attention,"_item",side_effect=old_projection))
-                model=stack.enter_context(patch.object(agent_models,"complete"))
+                model=stack.enter_context(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
                 goal=self.agent.goal("Recall the selected local mail source.",
                     loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
                 model.return_value=(json.dumps(dict(action="reconsider",text=lookup,next="keep")),(30,8))
@@ -346,7 +347,7 @@ class UnifiedExperience(TestCase):
                 self.assertEqual(receipt["state"],"completed")
                 self.assertEqual(any("claimed_sender" in fields for fields in offer["history_page"]["labels"]),not prior)
                 self.assertEqual(model.call_count,2)
-            with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model call.")) as model:
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("No repeated model call.")) as model:
                 cold=Agent(self.slot)
                 result=cold.run(goal=goal)
                 self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
@@ -440,7 +441,7 @@ class UnifiedExperience(TestCase):
             with self.subTest(prior=prior,selector=lookup),ExitStack() as stack:
                 if prior:
                     stack.enter_context(patch.object(agent_memory,"_recalled_labels",return_value=[],create=True))
-                model=stack.enter_context(patch.object(agent_models,"complete"))
+                model=stack.enter_context(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
                 goal=self.agent.goal("Recall the selected local record.",loop=dict(
                     route=ROUTE,effort="low",steps=3,budget_micros=0))
                 model.return_value=(json.dumps(dict(action="reconsider",text=lookup,next="keep")),(30,8))
@@ -455,7 +456,7 @@ class UnifiedExperience(TestCase):
                 self.assertEqual(receipt["state"],"completed")
                 self.assertEqual(any("recalled_provenance" in fields for fields in offer["history_page"]["labels"]),not prior)
                 self.assertEqual(model.call_count,2)
-            with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model call.")) as model:
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("No repeated model call.")) as model:
                 cold=Agent(self.slot)
                 result=cold.run(goal=goal)
                 self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
@@ -523,7 +524,7 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db:
             goal,=db.execute("SELECT goal FROM agent_goal_loops WHERE json_extract(config,'$.local_attention')=1").fetchone()
         independent=self.agent.goal("Independent local work",text="Local evidence.",context="minimal",operation="last-call")
-        with patch.object(agent_models,"complete",return_value=("Independent local result.",(4,1))) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=("Independent local result.",(4,1))) as model:
             self.assertEqual(self.agent.run(goal=independent)["state"],"completed")
             held=self.agent.run()
             self.assertEqual((held["state"],held["goal"]),("ready",goal))
@@ -538,7 +539,7 @@ class UnifiedExperience(TestCase):
     def test_attention_rolling_quota_wait_keeps_exact_original_goal_after_restart(self):
         event,held=self._defer_attention_at_last_rolling_call()
         self.agent=Agent(self.slot)
-        with patch.object(agent_models,"complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(self.agent.run()["state"],"idle")
             self.assertEqual(attention.wake(self.agent),"idle")
             self.live.now=held["retry_at"]
@@ -551,7 +552,7 @@ class UnifiedExperience(TestCase):
             self.assertIn(DM,str(item))
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             self.assertEqual(attention.wake(self.agent),"idle")
             result=self.agent.run()
             self.assertEqual((result["state"],result["goal"]),("completed",held["goal"]))
@@ -572,7 +573,7 @@ class UnifiedExperience(TestCase):
         self.catch()
         self.assertEqual(attention.wake(self.agent),"ready")
         independent=self.agent.goal("Independent provider work",text="Local evidence.",context="minimal",operation="cooldown")
-        with patch.object(agent_models,"complete",side_effect=agent_model_pool.Refused("Rate limit fixture",delay=55)) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=agent_model_pool.Refused("Rate limit fixture",delay=55)) as model:
             self.assertEqual(self.agent.run(goal=independent)["state"],"failed")
             deferred=self.agent.run()
             self.assertEqual(deferred["state"],"ready")
@@ -581,7 +582,7 @@ class UnifiedExperience(TestCase):
         with self.agent.store() as db:
             self.assertIsNone(agent_inference.receipt(db,self.agent.actor,deferred["request_id"]))
         self.agent=Agent(self.slot)
-        with patch.object(agent_models,"complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(self.agent.run()["state"],"idle")
             model.assert_not_called()
         self.live.now=deferred["retry_at"]
@@ -590,7 +591,7 @@ class UnifiedExperience(TestCase):
             self.assertIn(DM,prompt)
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             result=self.agent.run()
             self.assertEqual((result["state"],result["goal"]),("completed",deferred["goal"]))
             self.assertEqual(model.call_count,1)
@@ -604,7 +605,7 @@ class UnifiedExperience(TestCase):
             agent_inference.revoke(db,self.agent.actor,ROUTE)
         self.live.now=held["retry_at"]
         self.agent=Agent(self.slot)
-        with patch.object(agent_models,"complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(self.agent.run()["state"],"held")
             self.assertEqual(attention.wake(self.agent),"idle")
             model.assert_not_called()
@@ -618,7 +619,7 @@ class UnifiedExperience(TestCase):
         self.catch()
         self.live.now=held["retry_at"]
         self.agent=Agent(self.slot)
-        with patch.object(agent_models,"complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(self.agent.run()["state"],"help")
             self.assertEqual(attention.wake(self.agent),"ready")
             model.assert_not_called()
@@ -630,7 +631,7 @@ class UnifiedExperience(TestCase):
             self.assertNotIn(DM,prompt)
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             result=self.agent.run()
             self.assertEqual(result["state"],"completed")
             self.assertNotEqual(result["goal"],held["goal"])
@@ -659,7 +660,7 @@ class UnifiedExperience(TestCase):
                 [dict(id=alias["id"],retain=False)])
             self.assertTrue(attention.open_observation(db,self.agent,attention.pin_item(callback),pending=True))
         self.assertIn(CALLBACK,str(self.agent.history("Cedar")))  # Passive private recall is unchanged.
-        with patch.object(agent_models,"complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(attention.wake(self.agent),"idle")
             model.assert_not_called()
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=2,budget_micros=0,
@@ -671,7 +672,7 @@ class UnifiedExperience(TestCase):
             self.assertEqual(item["coordination"]["facts"]["values"],{"status":CALLBACK})
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(attention.wake(self.agent),"ready")
             model.assert_not_called()
             self.assertEqual(self.agent.run()["state"],"completed")
@@ -982,7 +983,7 @@ class UnifiedExperience(TestCase):
                 if text in (own_voice,own_meet,unknown):
                     self.assertEqual(row["speech"],"playback_unconfirmed")
             return json.dumps(dict(action="answer",next="keep",text="I considered the experiences.")),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             self.assertEqual(model.call_count,1)
         self.assertFalse(any(text in str(self.team.sent) for text in (CAPTION,own_voice,heard_meet,own_meet,unknown,forwarded)))
@@ -1028,7 +1029,7 @@ class UnifiedExperience(TestCase):
                 raise TimeoutError
             return result
         lose.studio_origin=self.transport.studio_origin
-        with patch.object(agent_models,"complete",side_effect=[
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=[
             (json.dumps(dict(action="worklog",text="")),(20,12)),
             (json.dumps(dict(action="answer",text=text)),(20,12))]) as model:
             self.assertEqual(agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True),"ready")
@@ -1136,7 +1137,7 @@ class UnifiedExperience(TestCase):
             self.assertEqual(len({item["id"] for item in experience}),len(experience))
             self.assertFalse(any("reply_allowed" in item or "reply_purpose" in item for item in experience))
             return json.dumps(dict(action="answer",next="keep",text="Current observations considered.")),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             self.assertEqual(attention.wake(self.agent),"idle")
             self.assertEqual(model.call_count,1)
@@ -1161,7 +1162,7 @@ class UnifiedExperience(TestCase):
             for text in (CORRECTION,CALLBACK,CAPTION):
                 self.assertIn(text,str(recent))
             return json.dumps(dict(action="answer",text=reply)),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             result=agent_arrival_mail.idle(self.agent,self.transport,mail_tools=True)
             self.assertEqual(result,"completed")
             self.assertEqual(model.call_count,1)
@@ -1184,13 +1185,13 @@ class UnifiedExperience(TestCase):
         parent_text="Cobalt independent premise."
         child_text="Indigo method derived interpretation."
         def response(kw,topic,insight,used=()):
-            fields=kw["schema"]["properties"]["reflection"]["properties"]
-            draft=dict(topic=topic,insight=insight,summary="",importance="high",aspect="lesson",
-                       feeling="",performance=None,replaces=0,parents=[],used=list(used))
+            fields=reflection_fields(kw)
+            draft=dict(topic=topic,insight=insight,summary="",importance="high",
+                       feeling="",performance=None,replaces=0,used=list(used))
             return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in fields})),(40,12)
         def goal(title,operation,choose,state="completed"):
             key=self.agent.goal(title,operation=operation)
-            with patch.object(agent_models,"complete",side_effect=choose) as model:
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
                 self.assertEqual(self.agent.run(goal=key,route=ROUTE)["state"],state)
                 model.assert_called_once()
             return key
@@ -1220,7 +1221,7 @@ class UnifiedExperience(TestCase):
             self.assertIn(ident,[link["id"] for link in record["links"]])
             current=agent_recall.exact_record(db,ident,self.agent)
             self.assertEqual((current["source"],current["direction"]),("studio_chat","incoming"))
-        with patch.object(agent_models,"complete",side_effect=AssertionError("Do not repeat the settled model.")) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("Do not repeat the settled model.")) as model:
             self.assertEqual(Agent(self.slot).run(goal=done,route=ROUTE)["state"],"completed")
             model.assert_not_called()
         goal("Cobalt basis","scope-forget-parent",lambda route,prompt,**kw:response(kw,"Cobalt basis",parent_text))
@@ -1257,7 +1258,7 @@ class UnifiedExperience(TestCase):
             self.assertIn(CALLBACK,str(callback))
             self.agent.consume_observations([callback["id"]],retain=False)
             return json.dumps(dict(action="answer",next="keep",text="Callback-derived result.")),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"failed")
             self.assertEqual(self.agent.run(goal=goal)["state"],"failed")
             self.assertEqual(model.call_count,1)
@@ -1279,8 +1280,8 @@ class UnifiedExperience(TestCase):
             self.assertGreaterEqual(len(body["recent_observations"]),10)
             action="reconsider" if model.call_count==1 else "answer"
             return json.dumps(dict(action=action,text="Review complete.",next="keep",
-                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+                reflection=dict(topic="",insight="",summary="",importance="normal",used=[]))),(40,12)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
             with self.agent.store() as db:
                 sources=json.loads(db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?",(goal,)).fetchone()[0])
@@ -1302,9 +1303,9 @@ class UnifiedExperience(TestCase):
             goal=self.agent.goal("Review my information.")
             def model(route,prompt,**kw):
                 self.assertIn(CAPTION,prompt)
-                self.assertIn("reflection",kw["schema"]["properties"])
+                self.assertIn("remember_reflection",actual_functions(kw))
                 return json.dumps(dict(action="answer",text="Considered local source.",next="keep",
-                    reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
+                    reflection=dict(topic="",insight="",summary="",importance="normal",used=[]))),(30,8)
             agent=self.agent
             def commit(driver,*args,**kwargs):
                 with agent.store() as db:
@@ -1312,7 +1313,7 @@ class UnifiedExperience(TestCase):
                 if withdraw:
                     agent.consume_observations([item["id"]],retain=False)
                 return original(driver,*args,**kwargs)
-            with patch.object(agent_models,"complete",side_effect=model) as provider,patch.object(
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=model) as provider,patch.object(
                     agent_iterative.Iterative,"_commit",new=commit):
                 result=agent.run(goal=goal)
             self.assertEqual(result["state"],"held" if withdraw else "completed")
@@ -1323,14 +1324,14 @@ class UnifiedExperience(TestCase):
         def model(route,prompt,**kw):
             rows=json.loads(prompt)["local_observations"]
             self.assertTrue(any(row["source"]==source for row in rows))
-            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(kw)
             draft=dict(topic=topic,insight=f"I learned from the {topic} experience.",summary="",
-                       importance="high",aspect="lesson",feeling="",performance=None,
-                       parents=[],used=[],replaces=0)
+                       importance="high",feeling="",performance=None,
+                       used=[],replaces=0)
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                    consider=[dict(id=row["id"],retain=True) for row in rows],
                    reflection={k:draft[k] for k in fields})),(25,8)
-        with patch.object(agent_models,"complete",side_effect=model) as provider:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=model) as provider:
             self.assertEqual(attention.wake(self.agent),"ready")
             self.assertEqual(self.agent.run()["state"],"completed")
             provider.assert_called_once()
@@ -1339,8 +1340,8 @@ class UnifiedExperience(TestCase):
         if inherited:
             goal=self.agent.goal("Birch planning",text="Draft another independent planning note for Birch.")
             draft=dict(topic="Birch planning",insight="I planned before starting.",summary="",importance="high",
-                       aspect="lesson",feeling="",performance=None,parents=[],used=[],replaces=0)
-            with patch.object(agent_models,"complete",return_value=(json.dumps(dict(text="Planned.",reflection=draft)),(25,8))):
+                       feeling="",performance=None,used=[],replaces=0)
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(json.dumps(dict(text="Planned.",reflection=draft)),(25,8))):
                 self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0,
                        observation_sources=["studio_calls","personal_mail"],observation_wake=True))
@@ -1373,84 +1374,48 @@ class UnifiedExperience(TestCase):
         self.assertTrue(all(r["observations"] and not r["events"] for r in experiences))
         self.assertEqual(any(r["work"] for r in experiences),inherited)
         goal=self.agent.goal("Birch Spruce",text="Recall both independent experiences.")
-        eligible=second=="mail" or choose_work
         def model(route,prompt,**kw):
             cards=json.loads(prompt)["your_memory"]["reminders"]
-            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(kw)
             topics=("Birch planning","Birch") if choose_work else ("Birch","Spruce")
             refs=[c["number"] for c in cards if c.get("topic") in topics]
             self.assertEqual(len(refs),2)
-            self.assertEqual("identity" in fields["aspect"]["enum"],eligible or inherited)
-            self.assertTrue(set(refs)<=set(fields["parents"]["items"]["enum"]))
-            marker="Independent pairs of reminder numbers: "
-            if eligible or inherited:
-                pairs=json.loads(kw["instructions"].split(marker,1)[1].split(". Any additional",1)[0])
-                self.assertEqual(sorted(refs) in pairs,eligible)
-            else:
-                self.assertNotIn(marker,kw["instructions"])
-            # A stale or malformed optional identity choice must not become
-            # valid merely because the paid action itself completed.
-            draft=dict(topic="Outlook",insight="I changed after these two experiences.",summary="",
-                       importance="high",aspect="identity",feeling="",performance=None,
-                       parents=refs,used=[],replaces=0)
+            self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
+            self.assertTrue(set(refs)<=set(fields["used"]["items"]["enum"]))
+            draft=dict(topic="Outlook",insight="I changed after these experiences.",summary="",
+                       importance="high",feeling="",performance=None,used=refs,replaces=0)
             return json.dumps(dict(action="answer",text="Thoughtful answer.",next="keep",
                                     reflection={k:draft[k] for k in fields})),(25,8)
-        with patch.object(agent_models,"complete",side_effect=model) as provider:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=model) as provider:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             provider.assert_called_once()
-        result=self.agent.reflections(limit=10)
-        self.assertEqual(any(r.get("aspect")=="identity" and r["topic"]=="Outlook" for r in result),eligible)
+        learned,=[r for r in self.agent.reflections(limit=10) if r["topic"]=="Outlook"]
+        self.assertTrue(learned["parents"])
+        # A repeated or partial observation is still exactly what the agent
+        # observed; source labels do not prescribe what it may privately learn.
+        with self.agent.store() as db:
+            rows=[i for i in attention.iter_observations(db,self.agent,["studio_calls"],retained=True)]
+            self.assertEqual(len(rows),2 if second in ("fragment","outgoing") else 1)
+            if second=="outgoing":
+                self.assertTrue(any(i["body"].get("direction")=="outgoing" for i in rows))
         if second=="mail":
-            identity,=[r for r in result if r.get("aspect")=="identity"]
-            # The same two already used receipts, even with a new goal and
-            # different model prose, are not new identity experiences.
-            repeated=self.agent.goal("Birch Spruce reconsider",text="Compare the previous experiences again.")
+            repeated=self.agent.goal("Outlook Birch Spruce reconsider",text="Compare the previous experiences again.")
             def repeat_model(route,prompt,**kw):
                 cards=json.loads(prompt)["your_memory"]["reminders"]
-                fields=kw["schema"]["properties"]["reflection"]["properties"]
-                refs=[c["number"] for c in cards if c.get("topic") in ("Birch","Spruce")]
-                self.assertEqual(len(refs),2)
-                self.assertNotIn("identity",fields["aspect"]["enum"])
-                prior,=[c["number"] for c in cards if c.get("aspect")=="identity"]
-                draft=dict(topic="Outlook",insight="A new retelling.",summary="",importance="high",
-                           aspect="identity",feeling="",performance=None,parents=refs,used=[],replaces=prior)
+                fields=reflection_fields(kw)
+                prior,=[c["number"] for c in cards if c.get("source_id")=="reflection:"+learned["id"]]
+                self.assertIn(prior,fields["replaces"]["enum"])
+                draft=dict(topic="Outlook",insight="I reconsidered the same sources.",summary="",importance="high",
+                           feeling="",performance=None,used=[prior],replaces=prior)
                 return json.dumps(dict(action="answer",text="Thoughtful answer.",next="keep",
                                     reflection={k:draft[k] for k in fields})),(25,8)
-            with patch.object(agent_models,"complete",side_effect=repeat_model) as provider:
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=repeat_model) as provider:
                 self.assertEqual(self.agent.run(goal=repeated)["state"],"completed")
                 provider.assert_called_once()
-            self.assertEqual([r["id"] for r in self.agent.reflections(limit=10) if r.get("aspect")=="identity"],[identity["id"]])
-            # Reissuing the same exact observations as new private goals is
-            # not new independent identity evidence either.
-            for topic,body in (("Birch copied",CAPTION),("Spruce copied",EMAIL)):
-                copied=self.agent.goal(topic,text=body)
-                def copied_model(route,prompt,**kw):
-                    fields=kw["schema"]["properties"]["reflection"]["properties"]
-                    draft=dict(topic=topic,insight="I reconsidered the same input.",summary="",importance="high",
-                               aspect="lesson",feeling="",performance=None,parents=[],used=[],replaces=0)
-                    return json.dumps(dict(action="answer",text="Reviewed.",next="keep",
-                                       reflection={k:draft[k] for k in fields})),(25,8)
-                with patch.object(agent_models,"complete",side_effect=copied_model):
-                    self.assertEqual(self.agent.run(goal=copied)["state"],"completed")
-            attempted=self.agent.goal("Birch copied Spruce copied",text="Consider the same evidence again.")
-            def copied_identity(route,prompt,**kw):
-                fields=kw["schema"]["properties"]["reflection"]["properties"]
-                cards=json.loads(prompt)["your_memory"]["reminders"]
-                refs=[c["number"] for c in cards if c.get("topic") in ("Birch copied","Spruce copied")]
-                self.assertEqual(len(refs),2)
-                self.assertNotIn("identity",fields["aspect"]["enum"])
-                prior,=[c["number"] for c in cards if c.get("aspect")=="identity"]
-                draft=dict(topic="Outlook",insight="A new retelling.",summary="",importance="high",
-                           aspect="identity",feeling="",performance=None,parents=refs,used=[],replaces=prior)
-                return json.dumps(dict(action="answer",text="Thoughtful answer.",next="keep",
-                                    reflection={k:draft[k] for k in fields})),(25,8)
-            with patch.object(agent_models,"complete",side_effect=copied_identity):
-                self.assertEqual(self.agent.run(goal=attempted)["state"],"completed")
-            self.assertEqual([r["id"] for r in self.agent.reflections(limit=10) if r.get("aspect")=="identity"],[identity["id"]])
-            with self.agent.store() as db:
-                item,=attention.observations(db,self.agent,["studio_calls"])
-            self.agent.consume_observations([item["id"]],retain=False)
-            self.assertFalse(any(r.get("aspect")=="identity" for r in Agent(self.slot).reflections(limit=10)))
+            revised,=[r for r in self.agent.reflections(limit=10) if r["topic"]=="Outlook" and not r["revised"]]
+            self.assertEqual(revised["replaces"],learned["id"])
+            self.agent.consume_observations([rows[0]["id"]],retain=False)
+            self.assertFalse(any(r["topic"]=="Outlook" for r in Agent(self.slot).reflections(limit=10)))
 
     def _identity_typed_callback_pair(self, second, distinct):
         self.agent.continuation(dict(route=ROUTE,effort="low",steps=3,budget_micros=0,
@@ -1461,72 +1426,59 @@ class UnifiedExperience(TestCase):
         responder.respond(responder.card(key),"status",dict(status=second),operation="experience-second-reply")
         self.catch()
         self._consider_identity_experience("Cedar secondary","studio_callbacks")
-        from studio import agent_memory, agent_store
         with self.agent.store() as db:
             items=list(attention.iter_observations(db,self.agent,["studio_callbacks"],retained=True))
             saved=[json.loads(row[0]) for row in db.execute("SELECT origins FROM agent_insights WHERE scope='personal'")]
-            proofs=[]
             for item in items:
-                page={"items":[attention.pin_item(item)]}
-                card=dict(origins=dict(observations={agent_store.digest(page):page}))
-                # Exposure to the typed source alone cannot establish a direct experience.
-                incidental,exposed=agent_memory._observation_witnesses(db,card)
-                self.assertFalse(incidental)
                 direct,=[o for o in saved if item["id"] in o.get("direct_observations",{})]
                 self.assertEqual(direct["direct_observations"],{item["id"]:True})
-                support,all_exposed=agent_memory._observation_witnesses(db,dict(origins=direct))
-                self.assertLessEqual(support,all_exposed)
-                proof,=support
-                self.assertEqual(support,exposed)
-                self.assertEqual(proof[0],item["id"])
-                proofs.append(proof)
+                self.assertTrue(any(attention.open_observation(db,self.agent,pin)
+                    for page in direct["observations"].values() for pin in page["items"] if pin["id"]==item["id"]))
         self.assertEqual(sorted(i["body"]["coordination"]["facts"]["values"]["status"] for i in items),
                          sorted([CALLBACK,second]))
-        self.assertEqual(len({p[0] for p in proofs}),2)
-        # Each parent has its own directly observed typed value. Incidental
-        # exposure to the first is not a second independent observation.
-        self.assertEqual(len({p[2] for p in proofs})==2,distinct)
+        self.assertEqual(len({i["id"] for i in items}),2)
+        self.assertEqual(len({i["body"]["coordination"]["facts"]["values"]["status"] for i in items})==2,distinct)
         goal=self.agent.goal("Cedar primary secondary",text="Compare the two retained observations.")
-        offered=[]
         def model(route,prompt,**kw):
             cards=json.loads(prompt)["your_memory"]["reminders"]
-            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(kw)
             refs=[c["number"] for c in cards if c.get("topic") in ("Cedar primary","Cedar secondary")]
             self.assertEqual(len(refs),2)
-            offered.append("identity" in fields["aspect"]["enum"])
+            self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
             draft=dict(topic="Outlook",insight="I changed after these experiences.",summary="",importance="high",
-                       aspect="identity" if offered[-1] else "lesson",feeling="",performance=None,
-                       parents=refs,used=[],replaces=0)
+                       feeling="",performance=None,used=refs,replaces=0)
             return json.dumps(dict(action="answer",text="Reviewed.",next="keep",
                                     reflection={k:draft[k] for k in fields})),(25,8)
-        with patch.object(agent_models,"complete",side_effect=model) as provider:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=model) as provider:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             provider.assert_called_once()
-        learned=any(r.get("aspect")=="identity" for r in Agent(self.slot).reflections(limit=10))
-        self.assertEqual((offered,learned),([distinct],distinct))
+        learned,=[r for r in Agent(self.slot).reflections(limit=10) if r["topic"]=="Outlook"]
+        self.assertEqual(len(learned["parents"]),2)
+        self.agent.consume_observations([items[0]["id"]],retain=False)
+        self.assertFalse(any(r["topic"]=="Outlook" for r in Agent(self.slot).reflections(limit=10)))
 
-    def test_identity_cannot_count_exact_duplicate_typed_callback_twice(self):
+    def test_identical_typed_callbacks_keep_two_actual_source_ids(self):
         self._identity_typed_callback_pair(CALLBACK,False)
 
     def test_typed_callback_value_whitespace_is_distinct_evidence(self):
         self._identity_typed_callback_pair(CALLBACK.replace(" ","  ",1),True)
 
-    def test_identity_can_learn_from_two_genuine_retained_observation_sources(self):
+    def test_reflection_can_use_two_retained_observation_sources(self):
         self._identity_observation_pair()
 
-    def test_identity_cannot_count_duplicate_cross_channel_report_twice(self):
+    def test_duplicate_cross_channel_report_preserves_both_sources(self):
         self._identity_observation_pair("duplicate")
 
-    def test_identity_cannot_count_two_fragments_of_one_call_as_independent(self):
+    def test_two_fragments_keep_actual_observed_source_ids(self):
         self._identity_observation_pair("fragment")
 
-    def test_identity_cannot_count_unconfirmed_own_output_as_independent(self):
+    def test_unconfirmed_own_output_keeps_outgoing_source_label(self):
         self._identity_observation_pair("outgoing")
 
-    def test_identity_cannot_treat_inherited_work_as_direct_call_evidence(self):
+    def test_inherited_work_keeps_actual_direct_call_sources(self):
         self._identity_observation_pair("fragment",inherited=True)
 
-    def test_identity_can_combine_independent_work_and_call_experiences(self):
+    def test_private_reflection_can_combine_work_and_call_sources(self):
         self._identity_observation_pair("fragment",inherited=True,choose_work=True)
 
     def test_full_actor_sources(self):
@@ -1573,11 +1525,11 @@ class UnifiedExperience(TestCase):
                 self.assertIn(text,prompt)
             prompts.append(prompt)
             lesson=dict(topic="Unified experience",insight=LESSON,summary="Keep provenance.",
-                        importance="normal",aspect="lesson",feeling="")
+                        importance="normal",feeling="")
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                    consider=[dict(id=row["id"],retain=True) for row in rows],
                    reflection=lesson)),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(attention.wake(self.agent),"ready")
             model.assert_not_called()
             self.agent=Agent(self.slot)
@@ -1647,8 +1599,8 @@ class UnifiedExperience(TestCase):
         def decide(route,prompt,**kw):
             self.assertIn(CAPTION,prompt)
             return json.dumps(dict(action="answer",text="The original work reply stays in audit.",next="keep",
-                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+                reflection=dict(topic="",insight="",summary="",importance="normal",used=[]))),(30,8)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(self.agent.run(goal=work)["state"],"completed")
             model.assert_called_once()
         with self.agent.store(write=True) as db:
@@ -1730,8 +1682,8 @@ class UnifiedExperience(TestCase):
             self.assertEqual(observation["id"],item["id"])
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)],reflection=dict(topic="Pending call lesson",
-                    insight=insight,summary="",importance="high",aspect="lesson",feeling=""))),(30,8)
-        with patch.object(agent_models,"complete",side_effect=decide) as model,patch.object(
+                    insight=insight,summary="",importance="high",feeling=""))),(30,8)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model,patch.object(
                 agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Lost before checkpoint")):
             with self.assertRaisesRegex(RuntimeError,"Lost before checkpoint"):
                 self.agent.run(goal=goal)
@@ -1753,7 +1705,7 @@ class UnifiedExperience(TestCase):
             self.assertNotIn(insight.encode(),db.serialize())
             self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request='independent'").fetchone()[0],unrelated)
             self.assertEqual(db.execute("SELECT state FROM agent_model_runs WHERE request_id=?",(row["request"],)).fetchone()[0],"completed")
-        with patch.object(agent_models,"complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(cold.run(goal=goal)["state"],"completed")
             model.assert_not_called()
         self.assertFalse(cold.reflections("Pending call lesson"))
@@ -1779,7 +1731,7 @@ class UnifiedExperience(TestCase):
             return json.dumps(dict(action=action,text=body,next="keep",reflection=reflection or lesson("",""))),(30,8)
         pending="A private newly learned conclusion from the earlier source in this work."
         summary="Earlier-only private takeaway awaits review."
-        with patch.object(agent_models,"complete") as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             model.return_value=choice("reconsider",dict(query="",cursor="",open=[source]))
             self.assertEqual(self.agent.run(goal=goal,steps=1)["state"],"ready")
             def step2(route,prompt,**kw):
@@ -1803,7 +1755,7 @@ class UnifiedExperience(TestCase):
             def unrelated(route,prompt,**kw):
                 self.assertNotIn(source,prompt)
                 return choice("answer","Another original reply.",lesson("Independent lesson","An unrelated retained conclusion."))
-            with patch.object(agent_models,"complete",side_effect=unrelated) as independent_model,patch.object(
+            with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=unrelated) as independent_model,patch.object(
                     agent_iterative.Iterative,"_commit",side_effect=RuntimeError("Synthetic lost checkpoint")):
                 with self.assertRaisesRegex(RuntimeError,"lost checkpoint"):
                     Agent(self.slot).run(goal=other,steps=1)
@@ -1846,7 +1798,7 @@ class UnifiedExperience(TestCase):
             still_present=any(text.encode() in raw for text in (pending,summary,"Mixed work lesson"))
             self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request=?",(other_request,)).fetchone()[0],unrelated_raw)
             draft_fields=set(data["draft"])
-        with patch.object(agent_models,"complete",side_effect=AssertionError("No provider replay.")) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("No provider replay.")) as model:
             self.assertEqual(Agent(self.slot).run(goal=goal)["state"],"held")
             model.assert_not_called()
         self.assertFalse(still_present,"Pending learned text must be erased from the original local image.")
@@ -1865,8 +1817,8 @@ class UnifiedExperience(TestCase):
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                    consider=[dict(id=row["id"],retain=True)],
                    reflection=dict(topic="Quartz source",insight="Use the earlier Quartz estimate.",
-                                   summary="Quartz estimate.",importance="normal",aspect="lesson",feeling=""))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+                                   summary="Quartz estimate.",importance="normal",feeling=""))),(40,12)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(attention.wake(self.agent),"ready")
             self.assertEqual(self.agent.run()["state"],"completed")
             self.assertEqual(model.call_count,1)
@@ -1934,7 +1886,7 @@ class UnifiedExperience(TestCase):
             seen.append(answer)
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                    consider=[dict(id=row["id"],retain=True)],mail_reply=dict(id=row["id"],text=answer))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=reply) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=reply) as model:
             for _ in range(2):
                 self.assertEqual(attention.wake(self.agent),"ready")
                 self.agent=Agent(self.slot)

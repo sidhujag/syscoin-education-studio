@@ -606,11 +606,11 @@ function visibleGraphemePrefix(text,count){
   return result||prefix;
 }
 export function displayMark(name){return visibleGraphemePrefix(name,1).toUpperCase();}
-export function avatarInitials(name){
+export function avatarInitials(name,{compact=false}={}){
   const words=memberDisplayName(name).trim().split(/\s+/u);
   const visible=words.filter(visibleName),[first,second]=visible.length?visible:words;
-  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,2);
-  return graphemePrefix(letters.toUpperCase(),2);
+  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,compact?1:2);
+  return compact?letters:graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
   if(id==="coordinator")return 0;
@@ -1156,6 +1156,17 @@ export function matchesMember(p,term){
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }
 
+// Keep the first eight display matches without sorting or materializing the
+// roster. Exact IDs retain priority, even if they appear late in the list.
+function memberOptions(people,term){
+  const exact=[],ordinary=[],lower=term.toLowerCase();
+  for(const person of people){
+    if(person.id===term){exact.push(person);if(exact.length===8)break;}
+    else if(ordinary.length<8&&(person.id.toLowerCase().includes(lower)||matchesMember(person,term)))ordinary.push(person);
+  }
+  return [...exact,...ordinary].slice(0,8);
+}
+
 // Shared current Studio member selector. Callers supply only the locally
 // authorized roster; picking changes the exact input, never grants access.
 const memberFields=new WeakMap();
@@ -1206,9 +1217,7 @@ export function memberLookup(input,members){
     if(input.matches(":disabled")){close();return;}
     const previous=keep&&options[index]?.dataset.member;
     const roster=people(),term=input.value.trim();
-    const matches=[...(roster?.values()||[])].filter(person=>
-      person.id.toLowerCase().includes(term.toLowerCase())||matchesMember(person,term))
-      .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
+    const matches=memberOptions(roster?.values()||[],term);
     const signature=JSON.stringify([!!roster,matches.map(person=>[person.id,person.name,memberRole(person)])]);
     if(keep&&shown===signature)return;
     shown=signature;

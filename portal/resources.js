@@ -588,6 +588,12 @@ export function resourcePanel({api,visible,expires}){
           // alone. Only its refusal relocates the same current receipt.
           const next=reportStatus?(reportRefused&&!elementPlacement(status)?.full?status:null):same?origin:refresh;
           readFocus?.handoff(next);
+          // A later focus on the temporary Refresh status is a new reader
+          // choice. If success empties that exact label, keep keyboard
+          // context on the current Refresh without reviving its old reveal.
+          if(!action&&!poll&&readFocus&&resourceVisible()&&document.activeElement===status&&
+             !status.textContent&&!refresh.disabled&&refresh.getClientRects().length)
+            refresh.focus({preventScroll:true});
           // When the reader still owns a Check, keep its result and the
           // current action together whenever both fit in this viewport.
           const place=revealCheck&&document.activeElement===next&&elementPlacement(next);

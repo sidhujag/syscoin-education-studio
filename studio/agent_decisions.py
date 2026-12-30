@@ -9,6 +9,19 @@ from .client_connector import WorkspaceOffline
 from .agent_store import _reservations, database, digest, encode, identifier, local_only, next_goal, text
 
 
+def native_function(name, description, properties):
+    """A normal provider function whose arguments select an actual local operation."""
+    return dict(type="function",name=name,description=description,strict=True,parameters=dict(
+        type="object",properties=properties,required=list(properties),additionalProperties=False))
+
+
+def native_calls(turn):
+    calls=turn.call if isinstance(turn.call,tuple) else (turn.call,) if turn.call else ()
+    reflection=next((c["arguments"] for c in calls if c["name"]=="remember_reflection"),None)
+    actual=next((c for c in calls if c["name"]!="remember_reflection"),None)
+    return actual,reflection
+
+
 @dataclass(frozen=True)
 class Choices:
     methods: dict
@@ -66,6 +79,78 @@ class Choices:
             guide += (" Set next to keep or choose one offered model and effort for future inference on "
                       "this objective. This does not start another call.")
         return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
+
+    def native_enabled(self):
+        # Signed mailbox, peer review and other specialized subclasses retain
+        # their own real operation contracts.
+        return type(self) is Choices
+
+    def native_menu(self):
+        _,schema=self.contract()
+        fields=schema["properties"]
+        actions=[k for k in fields["action"]["enum"] if k not in ("answer","clarify","propose","decline")]
+        if not actions:
+            return ()
+        arguments={"choice":dict(type="string",enum=actions),"text":fields["text"]}
+        for name in ("line","next"):
+            if name in fields:
+                arguments[name]=fields[name]
+        return (native_function("work_tool",
+            "Use an actual offered method, source selection, private authoring, recall or scheduling action. "
+            "Choose exactly one available operation and its documented input; nothing runs merely because you describe it.",
+            arguments),)
+
+    def native_contract(self):
+        preference=()
+        if type(self) is Choices and self.preferences:
+            preference=(native_function("prefer_next_model",
+                "Optionally select a model and effort for future inference on this objective: "+", ".join(self.preferences)+
+                ". Your ordinary text stands independently. This does not start a call.",
+                {"route_effort":dict(type="string")}),)
+        return (*self.native_menu(),*preference,
+            native_function("request_input","Ask for missing evidence or clarification before continuing this local goal.",
+                            {"question":dict(type="string")}),
+            native_function("stop_goal","Stop this local goal; give the reason without performing another operation.",
+                            {"reason":dict(type="string")}))
+
+    def native_unpack(self,turn):
+        call,reflection=native_calls(turn)
+        _,schema=self.contract()
+        fields=schema["properties"]
+        keep=dict(next="keep") if "next" in fields else {}
+        if call is None:
+            # Exact-only work cannot claim a computed result just because a
+            # model ended its turn without selecting the required tool.
+            action="clarify" if self.exact else "answer"
+            return turn.text,dict(action=action,**keep,**({"reflected":True} if reflection is not None else {})),reflection
+        name,args=call["name"],call["arguments"]
+        if name=="prefer_next_model" and type(self) is Choices and self.preferences:
+            choice=args["route_effort"]
+            selection=dict(action="clarify" if self.exact else "answer",**keep)
+            if choice in self.preferences:
+                selection["next"]=choice
+            elif self.exact:
+                raise ValueError("Choose an offered preference.")
+            else:
+                selection["preference_held"]=True
+            if reflection is not None:
+                selection["reflected"]=True
+            return turn.text,selection,reflection
+        if name in ("request_input","stop_goal"):
+            body=args["question" if name=="request_input" else "reason"]
+            return text(body,64000),dict(action="clarify" if name=="request_input" else "decline",**keep,
+                **({"assistant_text":turn.text} if turn.text else {}),
+                **({"reflected":True} if reflection is not None else {})),reflection
+        if name=="work_tool":
+            value=dict(args)
+            value["action"]=value.pop("choice")
+            answer,selection=self.unpack(value)
+            if turn.text:
+                selection["assistant_text"]=turn.text
+            if reflection is not None:
+                selection["reflected"]=True
+            return answer,selection,reflection
+        raise ValueError("Choose an offered native function.")
 
     def unpack(self, value):
         body = value["text"]
@@ -179,6 +264,8 @@ def _save(db, agent, row, choices, receipt, key, objective):
     if action == "select":
         selected = "use:" + index
     outcome = dict(goal=row["id"], action=action, state="help", text=receipt["text"])
+    if proposal.get("assistant_text"):
+        outcome["assistant_text"]=proposal["assistant_text"]
     phase, step = row["phase"], row["step"]
     if selected == "answer":
         outcome.update(state="completed")
@@ -277,7 +364,8 @@ def _save(db, agent, row, choices, receipt, key, objective):
         outcome["next"] = dict(route=model, effort=effort)
     from . import agent_memory, agent_recall
     usage = agent_local.decision_usage(receipt)
-    if phase == "done" or selected in agent_recall._WORK_RESPONSE_TYPES:
+    if (phase=="done" or selected in agent_recall._WORK_RESPONSE_TYPES or proposal.get("assistant_text")
+            or proposal.get("reflected") is True):
         usage = agent_memory.work_receipt(db, row["id"], step, "decision", key, usage)
     db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                (row["id"], step, "decision", encode(outcome), encode(usage), now))
@@ -285,7 +373,10 @@ def _save(db, agent, row, choices, receipt, key, objective):
     db.execute("""UPDATE goals SET phase=?,step=?,state=?,reason=?,result=? WHERE id=?""",
                (phase, step + 1, state, outcome["text"] if state == "help" else "",
                 outcome["text"] if phase == "done" else "", row["id"]))
-    agent_memory.commit(db, key, now, accepted=phase == "done")
+    reflected = agent_memory.commit(db, key, now, accepted=phase=="done" or proposal.get("reflected") is True,
+                                    explicit=proposal.get("reflected") is True)
+    if phase == "done":
+        agent_local.require_completion(outcome["text"], reflected)
     return dict(outcome, receipt=usage)
 
 

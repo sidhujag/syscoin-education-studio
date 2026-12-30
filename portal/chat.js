@@ -505,7 +505,7 @@ export function messageSize(value){
     left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-const mentionName=value=>memberSearchText(value).replace(/\s+/gu," ");
+const mentionName=value=>memberSearchText(value).replace(/\p{White_Space}+/gu," ");
 const continuesName=text=>/^[\p{L}\p{M}\p{N}_'‘’‛ʼʻ-]/u.test(text);
 // Equivalent spellings can occupy different numbers of code units. Measure
 // the span in the draft and replace only a complete matching name.
@@ -516,7 +516,7 @@ function mentionSuffix(typed,rest,name){
   for(const ch of rest){
     if(ch==="\n")break;
     end+=ch.length;
-    if(/\s/u.test(ch)||continuesName(rest.slice(end)))continue;
+    if(/\p{White_Space}/u.test(ch)||continuesName(rest.slice(end)))continue;
     const candidate=mentionName(typed+rest.slice(0,end));
     if(candidate===full)return end;
     if(!full.startsWith(candidate))break;

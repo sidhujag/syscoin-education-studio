@@ -57072,3 +57072,39 @@ for(const width of [320,1180])for(const mode of ["original","revision"])test("Ow
  assert.equal(requests("message")[0].body.body,"Updated text");
  assert.equal(requests("message")[0].body.supersedes,mode==="original"?9:11);
 });
+
+for(const width of [320,1180])for(const surface of ["channel","discussion"])for(const separator of ["NEL","FEFF","normal"])test("Owner raw internal mention space · "+surface+" · "+separator+" at "+width,async t=>{
+ const fixture=await channelFixture(t,width),{p,state,handlers,posts}=fixture;
+ handlers.snapshot().members.find(m=>m.id==="eng").name="Alex Reed";
+ handlers.snapshot().members.find(m=>m.id==="dev-1").name="Alex Smith";
+ await fixture.enter();const discussion=surface==="discussion";
+ if(discussion)await p.click("#messages .thread-summary");
+ const field=p.locator(discussion?"#discussion-draft":"#draft"),post=p.locator(discussion?"#discussion-send":"#post");
+ const body="@Alex"+(separator==="NEL"?"\u0085":separator==="FEFF"?"\ufeff":" ")+"Reed please confirm.";
+ await field.fill(body);assert.equal(await field.inputValue(),body);
+ await p.keyboard.press("Escape");await field.press("Enter");
+ if(separator==="FEFF"){
+   await p.clock.runFor(150);
+   assert.equal(posts.length,0);assert.equal(await field.inputValue(),body);
+ }else{
+   await p.waitForFunction(id=>!document.getElementById(id).value,discussion?"discussion-draft":"draft",{timeout:2000});
+   assert.equal(posts.length,1);assert.equal(posts[0].body.body,body);assert.equal(posts[0].body.mentions,undefined);
+ }
+});
+
+for(const width of [320,1180])for(const surface of ["channel","discussion"])for(const separator of ["NEL","FEFF","normal"])test("Owner selected internal mention suffix · "+surface+" · "+separator+" at "+width,async t=>{
+ const fixture=await channelFixture(t,width),{p,handlers,posts}=fixture;
+ handlers.snapshot().members.find(m=>m.id==="eng").name="Alex Reed";
+ handlers.snapshot().members.find(m=>m.id==="dev-1").name="Alex Smith";
+ await fixture.enter();const discussion=surface==="discussion";
+ if(discussion)await p.click("#messages .thread-summary");
+ const field=p.locator(discussion?"#discussion-draft":"#draft"),menu=p.locator(discussion?"#discussion-mentions":"#mentions");
+ const rest=(separator==="NEL"?"\u0085":separator==="FEFF"?"\ufeff":" ")+"Reed please confirm.";
+ await field.fill(rest);await field.press("ControlOrMeta+Home");assert.equal(await field.evaluate(el=>el.selectionStart),0);
+ await p.keyboard.insertText("@Alex");await menu.getByRole("option",{name:"@Alex Reed",exact:true}).click();
+ const expected="@Alex Reed "+(separator==="FEFF"?rest:"please confirm.");
+ assert.equal(await field.inputValue(),expected);assert.deepEqual(posts,[]);
+ await p.locator(discussion?"#discussion-send":"#post").press("Enter");
+ await p.waitForFunction(id=>!document.getElementById(id).value,discussion?"discussion-draft":"draft",{timeout:2000});
+ assert.equal(posts.length,1);assert.equal(posts[0].body.body,expected);assert.deepEqual(posts[0].body.mentions,["eng"]);
+});

@@ -78,6 +78,28 @@ def _bound(db,offer,goal):
             and _goal(db,offer)==goal)
 
 
+def private_context(db, goal, *, experience=False):
+    """Recognition of the same active reserved work, not a new task grant."""
+    if not all(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(table,)).fetchone()
+               for table in ("reserved_goals","peer_initiative")):
+        return False
+    if not db.execute("SELECT 1 FROM reserved_goals WHERE goal=?",(goal,)).fetchone():
+        return False
+    if experience:
+        # The actor already recorded this accepted local work intent. A
+        # later remote task retirement cannot erase that private experience.
+        row=db.execute("""SELECT g.objective,g.brief,o.signature,l.config FROM goals g
+            JOIN goal_operations o ON o.goal=g.id JOIN agent_goal_loops l ON l.goal=g.id
+            WHERE g.id=?""",(goal,)).fetchone()
+        if not row:
+            return False
+        config=json.loads(row["config"])
+        return row["signature"]==digest(["iterative-local/v1",row["objective"],row["brief"],config,True])
+    active=db.execute("SELECT run FROM peer_initiative WHERE state='active'").fetchone()
+    offer=json.loads(active["run"]).get("work_offer") if active and active["run"] else None
+    return bool(offer and _bound(db,offer,goal))
+
+
 def _counts(db,actor,goal):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone():
         return 0,False

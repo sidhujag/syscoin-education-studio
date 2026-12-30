@@ -1650,6 +1650,14 @@ async function decisionFixture(t,width){
   return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
 }
 
+// WebKit rounds adjacent glyph ranges out to whole pixels. Compare their
+// physical order, requiring each midpoint to clear the other glyph's box.
+function periodFollowsNumber({number,period},rtl){
+  const [left,right]=rtl?[period,number]:[number,period];
+  return left.top<left.bottom&&right.top<right.bottom&&left.left<left.right&&right.left<right.right&&
+    (left.left+left.right)/2<right.left&&left.right<(right.left+right.right)/2;
+}
+
 for(const width of [320,1180])test("Pass35 passive multilingual chat results keep sentence-ending punctuation in reading order at "+width,async t=>{
   const {p,open,handlers,posts,reads}=await portal(t,{width});
   const examples=[
@@ -1686,7 +1694,7 @@ for(const width of [320,1180])test("Pass35 passive multilingual chat results kee
   assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="messages").length,1);
   assert.ok(found.every(row=>row.oneLine&&row.fits),JSON.stringify(found));
   const defects=found.flatMap((row,i)=>{
-    const correctlyPlaced=examples[i].direction==="rtl"?row.period.right<=row.number.left+.5:row.period.left>=row.number.right-.5;
+    const correctlyPlaced=periodFollowsNumber(row,examples[i].direction==="rtl");
     return correctlyPlaced?[]:[{text:examples[i].answer,...row}];
   });
   assert.deepEqual(defects,[]);
@@ -1722,7 +1730,7 @@ for(const width of [320,1180])test("PR194 passive multilingual chat results keep
       });
     },example.directions.length);
     for(const [j,row] of geometry.entries()){
-      const rtl=example.directions[j]==="rtl",correct=rtl?row.period.right<=row.number.left+.5:row.period.left>=row.number.right-.5;
+      const rtl=example.directions[j]==="rtl",correct=periodFollowsNumber(row,rtl);
       if(!row.oneLine||!row.fits||!correct)defects.push({record:i,line:j,direction:example.directions[j],...row});
     }
     all.push(...geometry);
@@ -5611,143 +5619,30 @@ for(const width of [320,1180])for(const mode of ["failed","removed","moved"])tes
   assert.ok(await p.waitForSelector("#resource-refresh:enabled"));assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test("Resources · live reports keep the open receipt provenance and keyboard focus at "+width,async t=>{
-  const {p,inventory,handlers,posts,reads}=await resourcesPage(t,{width});
+for(const width of [320,1180])test("Retired hosted results never become resource controls at "+width,async t=>{
+  const {p,inventory,reads,posts}=await resourcesPage(t,{width});
   Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
-  const receipt={device:"cpu",state:"completed",finished:now-10,artifact_sha256:"a".repeat(64),
-    purpose:"Check reproducibility",inputs:[1,2],output:"Original output",execution_id:1};
-  inventory.compute={jobs:[{...receipt,id:1},{...receipt,id:2,purpose:"Another run",execution_id:2}]};
-  await p.click("#resource-refresh");await p.waitForSelector('#compute-results [data-job="1"]',{state:"attached"});
-  await p.click("#compute-receipts>summary");
-  const row=p.locator('#compute-results [data-job="1"]'),provenance=row.locator("details"),summary=provenance.locator("summary");
-  await row.locator(":scope > summary").press("Enter");
-  await summary.press("Enter");await p.waitForSelector('#compute-results [data-job="1"] details[open]');
-  const focused=await summary.elementHandle();
-  const refresh=async()=>{
-    const count=reads.filter(op=>op==="resources").length;
-    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");
-    await p.clock.fastForward(31000);await response;
-    await p.waitForFunction(()=>document.getElementById("resource-refresh")&&!document.getElementById("resource-refresh").disabled);
-    assert.equal(reads.filter(op=>op==="resources").length,count+1);
-  };
-  await refresh();
-  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
-  inventory.compute.jobs[1].state="failed";
-  await refresh();await p.waitForSelector('#compute-results [data-job="2"]>summary:has-text("failed")');
-  assert.ok(await focused.evaluate(el=>el.isConnected&&document.activeElement===el&&el.parentElement.open));
-  assert.deepEqual(JSON.parse(await provenance.locator("code").textContent()).inputs,[1,2]);
-  // A display-only change to this receipt preserves its open, focused
-  // provenance while updating the actual contents.
-  inventory.compute.jobs[0].output="Updated receipt output";
-  await refresh();await row.locator(":scope > code:has-text('Updated receipt output')").waitFor();
-  assert.ok(await summary.evaluate(el=>document.activeElement===el&&el.parentElement.open));
-  // A different artifact is not the previously inspected provenance.
-  inventory.compute.jobs[0].artifact_sha256="b".repeat(64);
-  await refresh();assert.ok(await provenance.evaluate(el=>!el.open));
-  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
-  await summary.press("Enter");
-  inventory.compute.jobs.shift();await refresh();assert.equal(await row.count(),0);
-  assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
-  // A failed resource read removes stale receipts entirely. Keep an
-  // available launcher focused and let an explicit refresh recover.
-  const second=p.locator('#compute-results [data-job="2"]');
-  await second.locator(":scope > summary").press("Enter");
-  await second.locator("details > summary").press("Enter");
-  const read=handlers.resources;
-  handlers.resources=()=>({status:503,error:"Resources temporarily unavailable"});
-  await refresh();
-  assert.equal(await p.locator("#compute-results > details").count(),0);
-  assert.ok(await p.isVisible("#resources > summary:focus"));
-  handlers.resources=read;await p.click("#resource-refresh");await second.waitFor({state:"attached"});
-  assert.ok(await second.evaluate(el=>!el.open));
+  Object.assign(inventory.providers.clore,{configured:true,revision:2,hint:"…fixture"});
+  const receipt={id:1,device:"cpu",state:"completed",finished:now-10,
+    artifact_sha256:"a".repeat(64),purpose:"Retired receipt marker",inputs:[1,2],output:"Retired output marker"};
+  inventory.compute={jobs:[receipt]};
+  const before=reads.filter(op=>op==="resources").length;
+  const loaded=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="resources");
+  await p.click("#resource-refresh");await (await loaded).finished();
+  await p.waitForSelector("#resource-refresh:enabled");
+  assert.equal(reads.filter(op=>op==="resources").length,before+1);
+  await p.selectOption("#server","sequencer");
+  assert.match(await p.textContent("#server-state"),/4 CPUs/);
+  await p.selectOption("#provider","clore");
+  assert.ok(await p.isVisible("#compute-check"));
+  await p.selectOption("#server","new");await p.waitForSelector("#ssh");
+  assert.ok(await p.isVisible("#ssh-label"));
+  assert.ok(await p.isVisible("#server-mode"));
+  assert.deepEqual(posts,[]);
+  assert.equal(await p.locator("#compute-receipts,#compute-results").count(),0);
+  assert.equal(await p.getByText("Retired receipt marker",{exact:true}).count(),0);
+  assert.equal(await p.getByText("Retired output marker",{exact:true}).count(),0);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])for(const fail of [false,true])test("Resources · disappearing receipt section returns focused launcher at "+width+" ("+(fail?"failed read":"empty")+")",async t=>{
-  const {p,inventory,handlers,posts}=await resourcesPage(t,{width});
-  Object.assign(inventory.servers.sequencer,{configured:true,revision:1,online:true,last_seen:now,metrics:{cores:4}});
-  const item={id:1,device:"cpu",state:"completed",purpose:"Check reproducibility"};
-  inventory.compute={jobs:[item]};
-  const original=handlers.resources,removed=()=>fail?{status:503,error:"Resources unavailable"}:{...inventory,compute:{jobs:[]}};
-  const launcher=p.locator("#compute-receipts > summary");
-  const refresh=async()=>{handlers.resources=original;await p.click("#resource-refresh");await launcher.waitFor();};
-  await refresh();await launcher.focus();assert.ok(await p.isVisible("#compute-receipts > summary:focus"));
-  handlers.resources=removed;
-  await p.clock.fastForward(31000);await launcher.waitFor({state:"hidden"});
-  assert.ok(await p.isVisible("#resources > summary:focus"));
-  assert.equal(await p.locator("#compute-results > details").count(),0);
-  // Recover, then let the reader move focus elsewhere while a second
-  // report is outstanding. Hiding an inactive section must not steal it.
-  await refresh();await launcher.focus();
-  const entered=Promise.withResolvers(),release=Promise.withResolvers();
-  t.after(()=>release.resolve());
-  handlers.resources=async()=>{entered.resolve();await release.promise;return removed();};
-  await p.clock.fastForward(31000);await entered.promise;
-  await p.focus("#prefs");assert.ok(await p.isVisible("#prefs:focus"));
-  release.resolve();await launcher.waitFor({state:"hidden"});
-  assert.ok(await p.isVisible("#prefs:focus"));
-  assert.equal(await p.locator("#compute-results > details").count(),0);
-  assert.deepEqual(posts,[]);
-});
-
-test("Compute receipts preserve complete numeric output and label reuse without another run",async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width:320});
-  const output="["+Array(64).fill("1.2345678901234567e-12").join(",")+"]";
-  const item={device:"cpu",state:"completed",execution_id:1,finished:now-3600,seed:0,
-    purpose:"Compare two batches",output,artifact_sha256:"a".repeat(64)};
-  inventory.compute={jobs:[{...item,id:2,reused:true},{...item,id:1}]};
-  await p.click("#resource-refresh");
-  await p.click("#compute-receipts>summary");
-  await p.click('#compute-results [data-job="2"]>summary');
-  assert.match(await p.textContent('#compute-results [data-job="2"]>summary'),/reused #1/);
-  assert.equal(await p.textContent('#compute-results [data-job="2"]>code'),output);
-  assert.match(await p.textContent('#compute-results [data-job="2"]>p'),/Seed 0/);
-  await p.click('#compute-results [data-job="2"] details summary');
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.deepEqual(posts,[]);
-  await p.click('[data-view="team"]');
-  await p.waitForSelector("#team");
-  assert.equal(await p.textContent("#compute-results"),"");
-});
-
-test("Compute details distinguish a near miss and retain large input integers",async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width:320});
-  const item={device:"cpu",state:"completed",finished:now-1,artifact_sha256:"b".repeat(64)};
-  inventory.compute={jobs:[
-    {...item,id:2,purpose:"Compare",benchmark:"lookup-v1",inputs:[2],target:2,value:1.999999,outcome:"negative"},
-    {...item,id:1,purpose:"Numbers",inputs:["9007199254740993","-9007199254740993",0.125]}]};
-  await p.click("#resource-refresh");
-  await p.click("#compute-receipts>summary");
-  await p.click('#compute-results [data-job="2"]>summary');
-  assert.match(await p.textContent('#compute-results [data-job="2"]'),/negative · 1\.999999× speedup · target 2×/);
-  await p.click('#compute-results [data-job="1"]>summary');
-  await p.click('#compute-results [data-job="1"] details summary');
-  const details=await p.textContent('#compute-results [data-job="1"] details code');
-  assert.deepEqual(JSON.parse(details).inputs,inventory.compute.jobs[1].inputs);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.deepEqual(posts,[]);
-});
-
-test("Synthetic results show fixture matches and the supplied settings",async t=>{
-  const {p,inventory,posts}=await resourcesPage(t,{width:320});
-  const item={id:1,device:"cpu",state:"completed",purpose:"Check numerical sample",benchmark:"numeric-test-v1",
-    unit:"cases",value:10,target:16,outcome:"negative",inputs:[5],artifact_sha256:"c".repeat(64),
-    fixture:{scope:"synthetic",configured_size:5,expected_size:7},
-    failed_cases:["ordered","reversed","idle","zero","exact-limit","other-size"]};
-  inventory.compute={jobs:[item]};
-  await p.click("#resource-refresh");
-  await p.click("#compute-receipts>summary");
-  await p.click("#compute-results details>summary");
-  const text=await p.textContent("#compute-results");
-  assert.match(text,/negative · 10\/16 synthetic cases matched/);
-  assert.doesNotMatch(text,/speedup|×/);
-  await p.click("#compute-results details details summary");
-  const details=JSON.parse(await p.textContent("#compute-results details details code"));
-  assert.deepEqual(details.fixture,item.fixture);
-  assert.deepEqual(details.failed_cases,item.failed_cases);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  assert.deepEqual(posts,[]);
 });
 
 test("Pairing is scoped, shows once, expires and displays only current capacity",async t=>{

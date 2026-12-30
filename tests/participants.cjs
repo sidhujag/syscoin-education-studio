@@ -6415,3 +6415,33 @@ for(const width of [320,1280])for(const refocus of [false,true])test("Preview re
  assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
  assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);
 });
+
+for(const width of [320,1180])test("Public Tasks · parked reader survives prepended rows "+width,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ const p=await passiveTaskDirectory(t,width),pane=p.locator(".ph-main .ph-content"),selected=pane.locator('[data-anchor="task:peer:10"]');
+ await selected.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const first=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');assert.ok(first.focused&&first.top>=first.paneTop&&first.bottom<=Math.min(first.paneBottom,first.height),JSON.stringify(first));
+ // Real, settled wheel movement away from the current keyboard row.
+ const exact=await selected.elementHandle();await wheelReader(p,pane,310);
+ const before=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');
+ assert.ok(before.focused&&before.bottom<before.paneTop&&before.scroll>first.scroll,JSON.stringify({first,before}));
+ const marker=await pane.evaluate(e=>{
+   const b=e.getBoundingClientRect(),top=Math.max(0,b.top+e.clientTop),bottom=Math.min(innerHeight,b.top+e.clientTop+e.clientHeight),middle=(top+bottom)/2;
+   const rows=[...e.querySelectorAll(":scope > [data-anchor]")].map(x=>({x,r:x.getBoundingClientRect()})).filter(({x,r})=>r.top>=top&&r.bottom<=bottom&&x.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   rows.sort((a,b)=>Math.abs((a.r.top+a.r.bottom)/2-middle)-Math.abs((b.r.top+b.r.bottom)/2-middle));
+   const mark=rows[0];return mark&&{key:mark.x.dataset.anchor,top:mark.r.top,text:mark.x.textContent};
+ });assert.ok(marker&&marker.key!=="task:peer:10",JSON.stringify(marker));
+ const same=await pane.locator('[data-anchor="'+marker.key+'"]').elementHandle();
+ await p.evaluate(async()=>{
+   fixture.calls.length=0;
+   fixture.info.tasks.unshift(...Array.from({length:4},(_,i)=>({key:"peer:"+(101+i),title:"New public task "+i,state:"open",workers:[],links:[]})));
+   await home.refresh();
+ });
+ const after=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]'),current=await same.evaluate(e=>{
+   const r=e.getBoundingClientRect();return {connected:e.isConnected,text:e.textContent,top:r.top,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ console.log("PUBLIC_TASK_PARKED_PREPEND",JSON.stringify({width,first,before,after,marker,current}));
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.ok(after.bottom<after.paneTop&&current.connected&&current.text===marker.text&&current.hit&&Math.abs(current.top-marker.top)<=1,JSON.stringify({before,after,marker,current}));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);await noParticipantWrites(p);
+});

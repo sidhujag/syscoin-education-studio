@@ -1990,3 +1990,132 @@ for(const dir of ["ltr","rtl"])for(const mode of ["immediate typing","reader whe
  else {assert.ok(!final.focus&&await newer.evaluate(el=>el.isConnected&&el===document.activeElement)&&Math.abs(final.scroll-chosen.scroll)<=1,JSON.stringify({chosen,final}));await newer.dispose();}
  assert.equal((await calls(p,"catalog")).filter(d=>d.query==="B").length,1);assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const width of [320,1180])for(const mode of ["same page","later page"])
+test("App operation picker distinguishes coincident exact tools · "+width+" "+mode,async t=>{
+ const p=await mount(t,width,760);
+ await p.evaluate(mode=>{
+   const first={...fx.tool,name:"status_a",title:"Check current status",description:"Read the current result.",
+     inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope for A"}}}};
+   const second={...first,name:"status_b",inputSchema:{type:"object",properties:{scope:{type:"string",title:"Scope for B"}}}};
+   const ordinary={...first,name:"ordinary",title:"Ordinary view",description:"Read a separate result."};
+   const tools=[first,second,ordinary];
+   fx.hook=data=>{
+     if(data.action==="tools")return mode==="later page"?
+       (data.cursor?{items:[second],next:null}:{items:[first,ordinary],next:1}):{items:tools,next:null};
+     if(data.action==="describe")return {item:tools.find(tool=>tool.name===data.tool&&tool.version===data.version)};
+   };
+   fx.open();
+ },mode);
+ const panel=p.locator(".apps-host"),rows=panel.locator(".ap-list .ap-row"),ordinary=panel.getByRole("button",{name:"Ordinary view Read a separate result.",exact:true});
+ await ordinary.waitFor();const same=await ordinary.elementHandle(),oldText=await ordinary.innerText(),oldAX=await ordinary.ariaSnapshot();
+ if(mode==="later page"){
+   const first=panel.getByRole("button",{name:"Check current status Read the current result.",exact:true});
+   await first.waitFor();assert.equal(await first.locator(".ap-operation-key").count(),0);
+   await byName(p,"Show more").press("Enter");
+ }
+ await p.waitForFunction(()=>document.querySelectorAll(".ap-list .ap-row").length===3);
+ const marks=await rows.evaluateAll(els=>els.map(el=>({text:el.innerText,mark:el.querySelector(".ap-operation-key")?.textContent??null})));
+ const axis=await Promise.all((await rows.all()).map(row=>row.ariaSnapshot()));
+ console.log("APP_OPERATION_IDENTITY",JSON.stringify({width,mode,marks,axis}));
+ assert.equal(await panel.getByRole("button",{name:"Check current status Read the current result. status_a",exact:true}).count(),1);
+ const second=panel.getByRole("button",{name:"Check current status Read the current result. status_b",exact:true});
+ assert.equal(await second.count(),1);
+ assert.deepEqual(marks.map(m=>m.mark).filter(Boolean).sort(),["status_a","status_b"]);
+ assert.equal(await ordinary.innerText(),oldText);assert.equal(await ordinary.ariaSnapshot(),oldAX);
+ assert.ok(await same.evaluate(el=>el.isConnected));
+ await second.focus();
+ const visible=await second.locator(".ap-operation-key").evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {full:elementPlacement(el)?.full,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ assert.deepEqual(visible,{full:true,hit:true});
+ await p.keyboard.press("Enter");await p.getByLabel("Scope for B",{exact:true}).waitFor();
+ assert.deepEqual((await calls(p,"describe")).map(d=>[d.tool,d.version]),[["status_b","v1"]]);
+ assert.equal((await calls(p,"call")).length,0);
+ assert.equal((await calls(p,"preferences")).length,0);
+});
+
+for(const width of [320,1180])test("App operation picker reserves generated names and resets search marks · "+width,async t=>{
+ const p=await mount(t,width,760);
+ await p.evaluate(()=>{
+   const first={...fx.tool,name:"status_a",title:"Check current status",description:"Read the current result."};
+   const second={...first,name:"status_b"};
+   // This authored description already looks like the first generated label.
+   const reserved={...first,name:"reserved",description:"Read the current result. status_a"};
+   const ordinary={...first,name:"ordinary",title:"Ordinary view",description:"Read a separate result."};
+   const tools=[first,second,reserved,ordinary];
+   fx.hook=data=>data.action==="tools"?{items:data.query==="status_a"?[first]:tools,next:null}:undefined;
+   fx.open();
+ });
+ const panel=p.locator(".apps-host"),rows=panel.locator(".ap-list .ap-row"),search=panel.getByLabel("Find an operation");
+ const ordinary=panel.getByRole("button",{name:"Ordinary view Read a separate result.",exact:true});
+ const assertProjection=async()=>{
+   await p.waitForFunction(()=>document.querySelectorAll(".ap-list .ap-row").length===4);
+   for(const name of ["Check current status Read the current result. status_a",
+     "Check current status Read the current result. status_b",
+     "Check current status Read the current result. status_a reserved",
+     "Ordinary view Read a separate result."])
+     assert.equal(await panel.getByRole("button",{name,exact:true}).count(),1,name);
+   assert.equal(await ordinary.locator(".ap-operation-key").count(),0);
+   assert.deepEqual((await rows.locator(".ap-operation-key").allTextContents()).sort(),["reserved","status_a","status_b"]);
+ };
+ await ordinary.waitFor();await assertProjection();
+ const normal={text:await ordinary.innerText(),ax:await ordinary.ariaSnapshot(),
+   dimensions:await ordinary.evaluate(el=>{const r=el.getBoundingClientRect();return [r.width,r.height];})};
+ await search.fill("status_a");await search.press("Enter");
+ const only=panel.getByRole("button",{name:"Check current status Read the current result.",exact:true});
+ await only.waitFor();assert.equal(await rows.count(),1);assert.equal(await only.locator(".ap-operation-key").count(),0);
+ assert.ok(await search.evaluate(el=>el===document.activeElement));
+ await search.fill("");await search.press("Enter");await ordinary.waitFor();await assertProjection();
+ const reset={text:await ordinary.innerText(),ax:await ordinary.ariaSnapshot(),
+   dimensions:await ordinary.evaluate(el=>{const r=el.getBoundingClientRect();return [r.width,r.height];})};
+ console.log("APP_OPERATION_IDENTITY_RESET",JSON.stringify({width,normal,reset}));
+ assert.deepEqual(reset,normal);assert.ok(await search.evaluate(el=>el===document.activeElement));
+ assert.equal((await calls(p,"describe")).length,0);assert.equal((await calls(p,"call")).length,0);
+});
+
+for(const scale of [2,3])test("App operation picker exact enlarged RTL marker is fully readable · 320 "+scale+"x",async t=>{
+ const p=await mount(t,320,760);
+ const names=["status_for_current_linked_workspace_record_a","status_for_current_linked_workspace_record_b"];
+ await p.evaluate(names=>{
+   document.documentElement.dir="rtl";
+   const tools=names.map(name=>({...fx.tool,name,title:"Check current status",description:"Read the current result."}));
+   fx.hook=data=>data.action==="tools"?{items:tools,next:null}:undefined;
+   fx.open();
+ },names);
+ const panel=p.locator(".apps-host"),row=panel.locator(".ap-row").filter({hasText:names[1]}),marker=row.locator(".ap-operation-key");
+ await marker.waitFor();
+ await panel.evaluate((el,scale)=>{
+   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+   nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ await row.focus();
+ const actual=await marker.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),row=el.closest(".ap-row"),port=el.closest(".ap-scroll");
+   const n=el.firstChild,range=new Range(),rects=()=>[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);
+   let total=0,positive=0,full=0,hit=0;
+   for(let i=0;i<n.length;i++){
+     if(/\s/.test(n.data[i]))continue;
+     total++;range.setStart(n,i);range.setEnd(n,i+1);
+     let parts=rects();if(parts.length!==1)continue;positive++;
+     let g=parts[0],placement=elementPlacement(el);
+     port.scrollTop+=g.top+g.height/2-(placement.clip.top+placement.clip.bottom)/2;
+     parts=rects();if(parts.length!==1)continue;
+     g=parts[0];placement=elementPlacement(el);
+     const owner=el.getBoundingClientRect(),clip=placement.clip;
+     full+=Number(g.left>=Math.max(clip.left,owner.left)-.5&&g.right<=Math.min(clip.right,owner.right)+.5&&
+       g.top>=Math.max(clip.top,owner.top)-.5&&g.bottom<=Math.min(clip.bottom,owner.bottom)+.5);
+     hit+=Number(el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));
+   }
+   return {total,positive,full,hit,focused:row===document.activeElement,text:el.textContent,
+     rowWidth:row.clientWidth,rowScroll:row.scrollWidth,portWidth:port.clientWidth,portScroll:port.scrollWidth,
+     root:document.documentElement.scrollWidth,viewport:innerWidth};
+ });
+ console.log("APP_OPERATION_IDENTITY_RTL",JSON.stringify({scale,actual}));
+ assert.equal(actual.text,names[1]);assert.equal(actual.total,names[1].length);
+ assert.ok(actual.positive===actual.total&&actual.full===actual.total&&actual.hit===actual.total&&actual.focused&&
+   actual.rowScroll<=actual.rowWidth+1&&actual.portScroll<=actual.portWidth+1&&actual.root<=actual.viewport,JSON.stringify(actual));
+ assert.equal(await panel.getByRole("button",{name:"Check current status Read the current result. "+names[1],exact:true}).count(),1);
+ assert.equal((await calls(p,"describe")).length,0);assert.equal((await calls(p,"call")).length,0);
+});

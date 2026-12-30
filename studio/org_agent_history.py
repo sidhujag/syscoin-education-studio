@@ -442,7 +442,7 @@ def anchors(db, now, actor, event, ids, *, pending_after=None):
         raise ValueError("Choose up to eight distinct messages through the current question.")
     params = dict(placed=_placement(db, now, actor), now=now, search=False, actor=actor,
                   direct="dm:" + actor, thread="", direction="both", author="", before=2**63-1,
-                  exclude=0, ids=store.compact(ids))
+                  exclude=0, wire=True, ids=store.compact(ids))
     from . import org_meet_chat
     visit=org_meet_chat.context(db,actor,event)
     if visit:

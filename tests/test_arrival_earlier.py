@@ -78,15 +78,19 @@ class Earlier(TestCase):
                 self.assertIn(current["event"],[row["id"] for row in rows])
                 self.assertNotIn(other,[row["id"] for row in rows])
 
-    def test_ordinary_reply_keeps_delivery_rules_but_not_unsafe_history(self):
+    def test_ordinary_reply_preserves_reference_words_without_granting_authority(self):
         self.exchange("How is the build?", "The build is passing.")
         source = self.ask("Which project did you check?")
         lines, pending = self.early(source)
         self.assertTrue(lines)
-        answer = self.r.deliver(dict(pending, body="I checked Project #1."))
+        text = "I checked Project #1."
+        answer = self.r.deliver(dict(pending, body=text))
         later = self.ask("What next?")
-        self.assertNotIn(answer, [i["id"] for i in self.early(later)[0]])
-        self.assertEqual(self.r.recall(later, [answer])[0], [])
+        self.assertIn(answer, [i["id"] for i in self.early(later)[0]])
+        item, = self.r.recall(later, [answer])[0]
+        self.assertEqual(item["text"],text)
+        self.assertNotIn("work",item)
+        self.assertNotIn("attachment",item)
 
     def test_explicit_parent_preserved_once_and_no_future_or_other_chat(self):
         old, reply = self.exchange("Use the first archive.", "The first archive is ready.")
@@ -183,15 +187,25 @@ class Earlier(TestCase):
         self.assertIn("0.250", encode(lines))
 
 
-    def test_isolated_and_sensitive_lines_cannot_return_via_quote_or_answer(self):
+    def test_isolated_and_protected_lines_cannot_return_via_quote_or_answer(self):
         first, report = self.exchange("Read the hidden manifest.", "The hidden manifest is ready.")
-        self.exchange("Write to sample@example.test.", "The address is saved.")
+        contact, response = self.exchange("Write to sample@example.test.", "The address is saved.")
         with self.p.db() as db:
             org_personal.isolate(db, first, {})
-        self.assertEqual(self.early(self.ask("Check your records."))[0], [])
+        current = self.ask("Check your records.")
+        self.assertEqual([r["id"] for r in self.early(current)[0]],[contact,response])
+        # An ordinary authored contact sentence is not an authority boundary.
+        # A damaged historic row with a real protected-entry marker still is.
+        with self.p.db() as db:
+            org_personal.isolate(db,current["event"],{})
+            db.execute("UPDATE org_events SET body=%s WHERE id=%s",
+                       ("password=syntheticlongcredential123456",contact))
+        self.assertEqual(self.early(self.ask("Check your records again."))[0], [])
         self.recent()
-        source = self.ask("Is that correct?", report)
-        self.assertEqual(self.early(source)[0], [])
+        for parent in (report,contact,response):
+            source = self.ask("Is that correct?", parent)
+            self.assertEqual(self.early(source)[0], [])
+            self.assertEqual(self.r.recall(source,[first,report,contact,response])[0],[])
 
 
 

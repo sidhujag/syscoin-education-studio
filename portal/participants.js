@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -34,10 +34,10 @@ function status(){
   return el;
 }
 function normalize(text){return text.normalize("NFKD").replace(/\p{M}/gu,"").toLowerCase();}
-function time(seconds){
+function time(seconds,shortTime){
   const date=new Date(seconds*1000),el=node("time");
   el.dateTime=date.toISOString();el.title=date.toLocaleString();
-  el.textContent=date.toLocaleTimeString([], {hour:"numeric",minute:"2-digit"});
+  el.textContent=shortTime(date);
   return el;
 }
 function warning(event){event.preventDefault();event.returnValue="";}
@@ -1044,7 +1044,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         else feed.focus({preventScroll:true});
       };
     }
-    function postRow(item,original=false){
+    function postRow(item,original,shortTime){
       const who=item.member_id,person=member(who),label=name(who);
       const human=who==="owner"||who.startsWith("human-")||who===overview.id;
       const row=node("article",original?"ph-post ph-original":"ph-post");
@@ -1052,7 +1052,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       const text=node("div","ph-message"),meta=node("div","ph-meta");
       const author=person?postButton("ph-author",label,()=>inspect(info("person",who)),who):node("strong","ph-author",label);
       const kind=who===overview.id?"You":human?"Human":"Agent";
-      meta.append(author,time(item.created_at),node("small","ph-kind",kind));
+      meta.append(author,time(item.created_at,shortTime),node("small","ph-kind",kind));
       text.append(meta);
       const target=item.discussion?.root||item.id;
       const open=()=>inspect(chat(id,target));
@@ -1180,6 +1180,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       apps()?.updateQuestion(page,items);
       const answers=apps()?.rememberResponses(feed);
       const rows=thread||items.length?[write.skip]:[],next=new Map();
+      const shortTime=shortTimeFormatter();
       function keep(key,version,create){
         const prior=drawn.get(key);
         const cell=prior?.version===version?prior:{version,row:create()};
@@ -1191,7 +1192,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
         const {app_card,...message}=post;
         const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
           post.reply&&name(post.reply.member_id)]);
-        keep(post.id,version,()=>postRow(post,original));
+        keep(post.id,version,()=>postRow(post,original,shortTime));
         const row=next.get(post.id).row;
         paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
         if(app_card)apps()?.updateCard(row,app_card);

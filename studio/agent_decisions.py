@@ -79,7 +79,7 @@ class Choices:
                 raise ValueError("Supply a typed implementation.")
             proposal["implementation"] = body
             return "Private implementation proposed.", proposal
-        return text(body, 64000), proposal
+        return text(body, 64000,empty=action in ("use","practice","ask","pause","local_attention","reconsider")), proposal
 
 
 def _methods(db, actor, row, value):
@@ -275,9 +275,9 @@ def _save(db, agent, row, choices, receipt, key, objective):
         model, effort = choices.preferences[proposal["next"]]
         ai.prefer(db, agent.actor, route=model, effort=effort, objective=objective, now=now)
         outcome["next"] = dict(route=model, effort=effort)
-    from . import agent_memory
+    from . import agent_memory, agent_recall
     usage = agent_local.decision_usage(receipt)
-    if phase == "done":
+    if phase == "done" or selected in agent_recall._WORK_RESPONSE_TYPES:
         usage = agent_memory.work_receipt(db, row["id"], step, "decision", key, usage)
     db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                (row["id"], step, "decision", encode(outcome), encode(usage), now))

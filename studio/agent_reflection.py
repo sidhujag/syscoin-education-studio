@@ -109,6 +109,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)
+    from . import agent_recall
+    db=agent_recall._recall_read(db)
     original=prompt
     def recent_context(frame, reminders=None):
         if not route or getattr(decision,"local_ids",()):
@@ -144,6 +146,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if goal:
                 from . import agent_recall
                 # This goal already received its own settled tool results.
+                excluded.update(item["source"] for item in body.get("observations",())
+                                if agent_recall._work_observation_key(item.get("source","")))
                 excluded.update(agent_recall.work_observation_id(goal,int(index))
                     for item in body.get("observations",())
                     if (label:=item.get("source","")).startswith("result:")
@@ -169,7 +173,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             from . import agent_recall
             for row in page["items"]:
                 ident=row["id"]
-                exact,pin=agent_recall.record_evidence(db,ident)
+                exact,pin=agent_recall.record_evidence(db,ident,current_work=True)
                 if not pin:
                     continue
                 internal=row["source"] in ("reflection","note","transferred note","practice","work")

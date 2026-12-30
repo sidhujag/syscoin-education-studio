@@ -1276,6 +1276,12 @@ export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
 export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
+// Share lazy native short-time formatting for one synchronous reader draw.
+export function shortTimeFormatter(){
+  const options={hour:"numeric",minute:"2-digit"};
+  let format;
+  return date=>Number.isFinite(date.getTime())?(format??=new Intl.DateTimeFormat([],options).format)(date):date.toLocaleTimeString([],options);
+}
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
   month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
@@ -1331,7 +1337,7 @@ function linkEnd(raw){
   for(const c of raw)balance[c]=(balance[c]||0)+1;
   while(raw){
     const c=raw.at(-1),open=pairs[c];
-    if(!/[.,!?:;’”»'。，、！？]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
+    if(!/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
     balance[c]--;raw=raw.slice(0,-1);
   }
   return raw;
@@ -1343,7 +1349,9 @@ export function answerWithSources(answer){
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
   for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s<>"\x60]+)/gi)){
-    const raw=linkEnd(match[2]);
+    // A matched <…> marks the exact destination. Only infer where bare prose ends.
+    const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
+    const raw=explicit?match[2]:linkEnd(match[2]);
     const a=citation(raw);
     if(a){
       const start=match.index+match[1].length;

@@ -2921,3 +2921,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   #directory.team-operating :where(#team-map,#people) .copy strong{flex-basis:100%}
   #directory.team-operating :where(#team-map,#people) .copy small:has(+.person-structure)::after{content:" · ";white-space:pre}
 }
+
+/* Preserve the exact action name while fitting the visual label to short
+   enlarged profile readers. The tag remains directly below its control. */
+#copy-calendar-tag .compact-calendar-copy{display:none}
+@container chat (height < 8em){
+ #detail[data-side=profile] #copy-calendar-tag{padding-block:2px;line-height:1.25}
+ #detail[data-side=profile] #copy-calendar-tag>span:first-child{display:none}
+ #detail[data-side=profile] #copy-calendar-tag .compact-calendar-copy{display:inline}
+}

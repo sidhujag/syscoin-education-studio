@@ -1725,3 +1725,48 @@ test("Stored result Details reauthorization "+width+" "+mode,async t=>{
   assert.equal(await p.locator(".ap-info[open]").count(),0);assert.ok(await p.locator(".ap-heading").evaluate(e=>document.activeElement===e));
  }
 });
+
+for(const width of [320,1180])for(const mode of ["renew","withdraw","move away","return to heading"])
+test("Pending reader · overlapping checks "+width+" "+mode,async t=>{
+ const p=await mount(t,width,568);
+ await p.evaluate(()=>{
+  fx.app.view_stamp="first";
+  fx.records.set("fixture-result",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,
+   request_id:"fixture-result",state:"succeeded",summary:"Saved result",updated:1800000000,present:false,
+   data:{entries:[{title:"Reading",summary:"Current",key:"fixture-key"}]}});
+  fx.open();
+ });
+ await click(p,"My results");await p.locator(".ap-row").filter({hasText:"Saved result"}).press("Enter");
+ const summary=p.locator('.ap-info summary[aria-label="Details · Reading"]');
+ await summary.press("Enter");
+ assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+ await p.evaluate(()=>{
+  const previous=structuredClone(fx.records.get("fixture-result"));previous.data.entries[0].title="Stale reading";
+  fx.hook=d=>d.action==="receipt"&&!fx.release?new Promise(resolve=>fx.release=()=>resolve({item:previous})):null;
+  fx.app.view_stamp="second";fx.panel.refresh("second");
+ });
+ await p.waitForFunction(()=>!!fx.release&&document.activeElement.matches(".ap-heading"));
+ assert.equal(await summary.count(),0);
+ await p.evaluate(mode=>{
+  if(mode==="withdraw")fx.records.get("fixture-result").state="withheld";
+  if(mode==="move away"||mode==="return to heading"){
+   const heading=document.activeElement,other=document.createElement("button");other.id="outside";
+   document.body.appendChild(other);other.focus();
+   if(mode==="return to heading")heading.focus();
+  }
+  fx.app.view_stamp="third";fx.panel.refresh("third");
+ },mode);
+ if(mode==="withdraw")await p.getByText("The result isn’t available. Check the original receipt before taking another action.",{exact:true}).waitFor();
+ else await summary.waitFor();
+ await p.evaluate(async()=>{fx.release();await new Promise(requestAnimationFrame);});
+ assert.equal(await p.getByText("Stale reading").count(),0);
+ assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),Array(3).fill("fixture-result"));
+ assert.deepEqual(await calls(p,"call"),[]);
+ if(mode==="renew"){
+  assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+  await summary.press("Enter");assert.equal(await p.locator(".ap-info[open]").count(),0);
+ }else{
+  assert.equal(await p.locator(".ap-info[open]").count(),0);
+  assert.ok(await p.locator(mode==="move away"?"#outside":".ap-heading").evaluate(e=>e===document.activeElement));
+ }
+});

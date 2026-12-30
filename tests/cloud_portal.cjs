@@ -33458,26 +33458,39 @@ for(const width of [320,1180])test("Team tasks · explicit Message and search re
  assert.equal(await p.inputValue("#team-task input"),"wallet");
  await p.keyboard.press("Escape");await p.waitForSelector("#find:focus");assert.deepEqual(posts,[]);
 });
+async function taskRecoveryDescription(control,expected){
+  const details=await control.evaluate(el=>{
+    const id=el.getAttribute("aria-describedby"),note=id&&document.getElementById(id);
+    return {id,text:note?.textContent,local:!!note&&el.closest("#team-task-work,#side-work,#directory-work,#rail-board")?.contains(note),
+      unique:id?document.querySelectorAll("#"+CSS.escape(id)).length:0,visible:!!note?.getClientRects().length};
+  });
+  assert.ok(details.local&&details.unique===1&&details.visible,JSON.stringify(details));
+  assert.equal(details.text,expected);
+}
 for(const width of [320,1180])test("Team tasks · denied links and interrupted task reads clear the old view and recover at "+width,async t=>{
  const {p,open,posts,handlers,reads,user}=await chatDesk(t,width);
  const log=handlers.worklog,snapshot=handlers.snapshot;
  handlers.worklog=()=>({error:"Task unavailable.",status:503});
  await open();await p.click("#branches .task-jump");
  await p.waitForSelector("#team-task [data-work-control=retry]:focus");
+ for(const control of await p.locator("#team-task .task-error-actions button").all())await taskRecoveryDescription(control,"Task unavailable.");
  handlers.worklog=log;await p.keyboard.press("Enter");await p.waitForSelector("#team-task .task-title");
+ assert.equal(await p.locator("#team-task-work-read-error").count(),0);
  const source=p.locator("#team-task .task-conversation");
  await source.click();await p.waitForSelector("#team-task .task-open");
  const old=await p.locator("#team-task .task-open").elementHandle();
  handlers.conversation=()=>({error:"Discussion unavailable.",status:403});
  await p.clock.fastForward(5200);await p.waitForSelector("#team-task:has-text('Discussion unavailable.')");
+ await taskRecoveryDescription(p.locator("#team-task [data-work-control=retry]"),"Discussion unavailable.");
  assert.doesNotMatch(await p.innerText("#team-task"),/Test on Android/);
  await old.evaluate(b=>b.click());assert.ok(await p.isHidden("#detail"));
  await p.getByRole("button",{name:"‹ Back to task",exact:true}).click();await source.waitFor();
  handlers.snapshot=()=>"drop";
  await p.clock.fastForward(5200);await p.waitForSelector("#team-task [data-work-control=resume]");
+ await taskRecoveryDescription(p.locator("#team-task [data-work-control=resume]"),"Couldn’t check your access. Reconnecting…");
  assert.doesNotMatch(await p.innerText("#team-task"),/Test on Android|wallet upgrade/);
  handlers.snapshot=snapshot;await p.click("#team-task [data-work-control=resume]");
- await source.waitFor();user.conversations=false;
+ await source.waitFor();assert.equal(await p.locator("#team-task-work-read-error").count(),0);user.conversations=false;
  await p.clock.fastForward(5200);await p.waitForSelector("#team-task",{state:"hidden"});
  assert.equal(await p.textContent("#team-task-work"),"");assert.ok(!reads.includes("messages"));assert.deepEqual(posts,[]);
 });
@@ -39445,6 +39458,7 @@ test("Team roster recovery · Enter follows "+mode+" at "+width,async t=>{
   }
   handlers.snapshot=()=>({status:503,error:"Connection lost"});
   await p.clock.fastForward(5200);await retry.waitFor();
+ await taskRecoveryDescription(retry,"Couldn’t check your access. Reconnecting…");
   assert.equal(await ask.count(),0);
   assert.ok(await (mode==="Back before outage"?back:retry).evaluate(focused));
   if(mode==="Shift+Tab"){

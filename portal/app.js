@@ -1083,15 +1083,33 @@ const finder=toolbar.querySelector(".search"),results=document.querySelector(".d
 // Keep the existing history route beside the Team modes on a normal
 // viewport. Short screens retain the compact decision and blocker view.
 const shortTeamHistory=matchMedia("(max-height:460px)");
+// Match the layout viewport immediately, even before a queued media
+// query change has been delivered by the browser.
+const teamHistoryHost=()=>innerHeight<=460?$("team-all"):toolbar;
+let visibleHistoryHost=null;
+function rememberTeamHistory(){
+  if(!teamEnabled||view!=="team"||document.activeElement?.id!=="workspace-work"){
+    visibleHistoryHost=null;return;
+  }
+  const work=document.activeElement,host=teamHistoryHost();
+  // Resize can clip the previous toolbar before matchMedia moves it.
+  // Keep the last visibility sample from the layout the reader chose.
+  if(work.parentNode===host)visibleHistoryHost=elementPlacement(work)?.full?host:null;
+}
+document.addEventListener("focusin",rememberTeamHistory);
+document.addEventListener("keyup",event=>{if(event.key==="Tab")rememberTeamHistory();});
+window.addEventListener("scroll",rememberTeamHistory,{passive:true});
+window.addEventListener("resize",()=>{placeTeamHistory();rememberTeamHistory();});
 function placeTeamHistory(){
   if(!teamEnabled||view!=="team")return;
-  const work=$("workspace-work"),host=shortTeamHistory.matches?$("team-all"):toolbar;
+  const work=$("workspace-work"),host=teamHistoryHost();
   if(work.parentNode===host)return;
-  const focused=document.activeElement===work,retain=board.retainAction();
+  const focused=document.activeElement===work,retain=board.retainAction(focused&&visibleHistoryHost===work.parentNode?work:null);
   if(host===$("team-all"))host.prepend(work);else host.append(work);
   if(focused&&document.activeElement===document.body&&work.getClientRects().length)
     work.focus({preventScroll:true});
   retain?.();
+  rememberTeamHistory();
 }
 shortTeamHistory.addEventListener("change",placeTeamHistory);
 function teamLayout(enabled){

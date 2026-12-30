@@ -56381,3 +56381,32 @@ test("Inbox decision passive focus · exact current revision "+width+" "+mode,as
  assert.deepEqual(posts,[]);
  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
 });
+for(const width of [320,1180])for(const height of [180,240])for(const mode of ["stationary","parked","newer"])
+test("Team History severe height relocation · "+width+" "+height+" "+mode,async t=>{
+ const {p,ready,posts,reads}=await boardDesk(t,width,{wheel:true});p.setDefaultTimeout(10000);
+ const tall=width===320?760:560;await p.setViewportSize({width,height:tall});await ready();await pauseAfterSetup(p);
+ const all=p.locator("#workspace-work"),outside=p.locator("#team-work");
+ const state=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;
+   return {active:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!at?.full,
+   hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
+   host:e.parentElement.id||"toolbar",rect:r&&[r.top,r.bottom]};});
+ await all.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const first=await state(all);assert.ok(first.active&&first.full&&first.hit&&first.keyboard,JSON.stringify(first));
+ const old=await all.elementHandle(),count=reads.filter(op=>op==="worklog").length;
+ if(mode==="parked"){
+  await p.mouse.move(width/2,tall/2);await boardWheel(p,800);await p.clock.runFor(160);
+  assert.ok((await state(all)).active&&!(await state(all)).full,JSON.stringify(await state(all)));
+ }else if(mode==="newer")await outside.focus();
+ const target=mode==="newer"?outside:all,before=await state(target);
+ await resizeViewport(p,width,height);await p.clock.runFor(160);
+ const short=await state(target),placement=await state(all);
+ console.log("TEAM_HISTORY_SEVERE",JSON.stringify({width,height,mode,first,before,short,placement}));
+ assert.equal(placement.host,"team-all");assert.ok(short.active);assert.ok(await old.evaluate(e=>e.isConnected));
+ if(mode==="stationary")assert.ok(short.full&&short.hit,JSON.stringify(short));
+ if(mode==="parked")assert.ok(Math.abs(short.y-Math.min(before.y,short.max))<=1,JSON.stringify({before,short}));
+ await resizeViewport(p,width,tall);await p.clock.runFor(160);
+ const returned=await state(target);
+ assert.ok(returned.active);assert.equal((await state(all)).host,"toolbar");
+ if(mode==="stationary")assert.ok(returned.full&&returned.hit,JSON.stringify(returned));
+ assert.equal(reads.filter(op=>op==="worklog").length,count);assert.ok(posts.every(r=>r.op==="apps"));
+});

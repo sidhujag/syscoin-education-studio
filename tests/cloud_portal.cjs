@@ -54732,3 +54732,26 @@ for(const [width,dir] of [[320,"ltr"],[320,"rtl"],[568,"ltr"],[1180,"ltr"]])test
  assert.ok((await box.innerText()).includes(selected.text));assert.equal(selected.outline,"-3px");assert.equal(selected.overflow,"clip");
  second.name="Jay";await p.click("#hosting-refresh");await p.waitForFunction(()=>document.querySelector("#peer-compute select").selectedOptions[0]?.text==="Jay");assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["unchanged","managed","removed"])for(const method of ["Escape","Cancel"])test("Agent1 Profile portrait picker return "+width+" "+mode+" "+method,async t=>{
+ const f=await portal(t,{width}),{p,open,handlers,posts}=f;let changed=false;const retired=mode!=="unchanged";
+ const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,owner_portrait:"p01",members:snapshot.members.map(m=>({...m,portrait:changed&&mode==="removed"?"":"p02",appearance_managed:changed&&mode==="managed"}))});
+ await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Keep this unrelated draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const pane=p.locator("#person-more"),opener=pane.locator(".portrait-profile button");
+ await opener.waitFor();await p.setViewportSize({width,height:340});await opener.press("Enter");
+ const dialog=p.locator(".portrait-picker");await dialog.waitFor();assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p02");
+ await p.keyboard.press("ArrowRight");assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p03");
+ if(retired){changed=true;await p.clock.fastForward(16500);await opener.waitFor({state:"hidden"});}
+ assert.ok(await dialog.isVisible());
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const state=await p.evaluate(async()=>{const e=document.activeElement,g=(await import("/ui.js")).elementPlacement(e);return {tag:e.tagName,id:e.id,cls:e.className,aria:e.getAttribute("aria-label"),full:g?.full,text:e.textContent.slice(0,80),pane:document.querySelector("#person-more").hidden};});
+ console.log("PROFILE_PORTRAIT_RETURN",JSON.stringify({width,mode,method,state}));
+ assert.ok(!state.pane);
+ assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");assert.deepEqual(posts,[]);
+ if(retired)assert.ok(await pane.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+ else assert.ok(await opener.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+});

@@ -53591,3 +53591,44 @@ for(const width of [320,1180])test("Knowledge inline Evidence · native collapse
   assert.equal(reads.filter(op=>op==="knowledge").length,initialReads+6);
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["long","short","removed","failure","unchanged","newer focus","resize"])test("Shared Files text reader · "+mode+" at "+width,async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:340});
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
+ const files=[];p.on("download",file=>files.push(file));
+ const body=mode==="short"?"Synthetic short reading.":mode==="resize"?Array.from({length:7},(_,i)=>"Line "+(i+1)).join("\n"):Array.from({length:55},(_,i)=>"Fictional reading line "+(i+1)+": compare the two observations.").join("\n");
+ handlers.briefing=()=>({message_id:81,work:{...state.rows[0].work,body}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ const reader=row.locator(".shelf-work [role=region],.shelf-work [role=paragraph],.shelf-work p").first();
+ assert.equal(await reader.textContent(),body);
+ if(mode==="long"&&width===320){await p.emulateMedia({forcedColors:"active",colorScheme:"dark"});await reader.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));}
+ if(mode==="short"){assert.equal(await reader.getAttribute("tabindex"),null);await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));assert.deepEqual(files,[]);assert.deepEqual(posts,[]);return;}
+ await p.waitForFunction(()=>{const e=document.querySelector('.shelf-work [role=region]');return e?.tabIndex===0;});
+ assert.equal(await reader.getAttribute("aria-label"),"Text for "+state.rows[0].work.title);await p.keyboard.press("Tab");
+ const before=await reader.evaluate(e=>({focus:e===document.activeElement,visible:e.matches(":focus-visible"),y:e.scrollTop,limit:e.scrollHeight-e.clientHeight,outer:document.querySelector("#side-shared").scrollTop}));
+ assert.ok(before.focus&&before.visible&&before.limit>0,JSON.stringify(before));
+ const marked=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.setProperty("outline-style","none","important"));const bare=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.removeProperty("outline-style"));
+ const ring=await rasterChange(p,bare,marked);assert.ok(ring.sameSize&&ring.changed>3&&ring.maxRGB>2,JSON.stringify(ring));
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector('.shelf-entry[data-event="81"] .shelf-document');return e===document.activeElement&&e.scrollTop>0&&Math.abs(e.scrollHeight-e.clientHeight-e.scrollTop)<=1;});
+ assert.equal(await p.evaluate(()=>document.querySelector("#side-shared").scrollTop),before.outer);
+ if(mode==="resize"){
+   await p.setViewportSize({width,height:760});
+   await p.waitForFunction(()=>document.activeElement.getAttribute("tabindex")==="-1");
+   assert.equal(await reader.getAttribute("role"),"region");await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));
+   await p.waitForFunction(()=>{const e=document.querySelector(".shelf-work [role=paragraph]");return e&&!e.hasAttribute("tabindex");});
+   await p.setViewportSize({width,height:340});await p.waitForFunction(()=>document.querySelector(".shelf-work [role=region]")?.tabIndex===0);
+ }else if(mode!=="long"){
+   const record=await reader.elementHandle(),count=state.reads;
+   const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+   const tick=p.clock.fastForward(16000);await held.started.promise;
+   const outside=p.locator("#side-close");if(mode==="newer focus")await outside.focus();
+   state.held=null;held.response.resolve(mode==="failure"?{status:503,error:"Synthetic list unavailable."}:page("dm:eng",mode==="unchanged"?state.rows:[]));await tick;
+   await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   if(mode==="unchanged")assert.ok(await record.evaluate(e=>e.isConnected&&e===document.activeElement&&e.scrollTop>0));
+   else if(mode==="newer focus")assert.ok(await outside.evaluate(e=>e===document.activeElement));
+   else assert.ok(await (mode==="failure"?p.locator(".shelf-retry"):tab).evaluate(e=>e===document.activeElement));
+   assert.equal(state.reads,count+1);
+ }else{await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));}
+ assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
+});

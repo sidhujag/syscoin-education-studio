@@ -75,7 +75,7 @@ def settle(db, now, charge_ref, cost_micros):
         "SELECT state FROM org_cost_usage WHERE charge_ref=?", (_id(charge_ref),)).fetchone()
     if not source:
         raise ValueError("No usage is linked to that charge.")
-    if source[0] == "native" and charge_ref.startswith(("study:", "session:", "operation:")):
+    if source[0] == "native" and charge_ref.startswith(("study:", "operation:")):
         raise ValueError("Use the original receipt mechanism for this charge.")
     return _price(db, now, charge_ref, cost_micros)
 

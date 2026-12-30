@@ -274,7 +274,7 @@ _THREAD = rf"(?:pair:{MEMBER_ID.pattern}:{MEMBER_ID.pattern}|group:[1-9][0-9]{{0
 _TASK = r"task:(?:peer|project):[1-9][0-9]{0,18}"
 
 
-_KEY = re.compile(r"(peer|project|job|work|research|case|session):([1-9]\d{0,18})", re.ASCII)
+_KEY = re.compile(r"(peer|project|work|case):([1-9]\d{0,18})", re.ASCII)
 _LIMIT = 2**63 - 1
 
 

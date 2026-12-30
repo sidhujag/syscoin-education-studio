@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_tools as tools, agent_wasm, org_capacity, org_store
+from studio import agent_tools as tools, agent_wasm, org_store
 from studio import source_ref
 from studio.agent import Agent
 from tests.test_agent_tools import NOW, copy_tool, module

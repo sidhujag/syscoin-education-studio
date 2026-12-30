@@ -1,7 +1,6 @@
 """Ordinary project visibility across worker restarts and owner briefing pages."""
 from tests import historical_delivery_fixture as historical_delivery
 import json
-from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
 from studio import cloud_briefing, org_delivery, org_projects, org_store, org_work
@@ -116,16 +115,11 @@ class ProjectVisibility(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_projects").fetchone()[0],12)
             self.assertEqual(seen,[6,5,4,3,2,1])
 
-    def test_work_pages_keep_project_identity_without_exposing_withdrawn_fields(self):
+    def test_work_pages_keep_project_identity_without_exposing_body_in_summary(self):
         f = self.f
         with org_store.database(f.path,write=True) as db:
             for i in range(1,123):
                 self.assign(db,i)
-            from studio import org_project_sources
-            job,source=archived.reviewed(db,f.now,"coordinator")
-            org_project_sources._pin(db,122,"title",{job})
-            org_project_sources._pin(db,122,"body",{job})
-            archived.withdraw_review(db,f.now+1,source)
         f.restart()
         def page(**args):
             info = cloud_briefing.read(f.swarm,f.now+5,**args)
@@ -141,5 +135,5 @@ class ProjectVisibility(TestCase):
         self.assertEqual(page(project_page=4),([],False))
         self.assertEqual(cloud_briefing.details(f.swarm,"project:1",f.now+5)["body"],"Check release 1.")
         hidden=cloud_briefing.details(f.swarm,"project:122",f.now+5)
-        self.assertEqual(hidden["title"],"Project #122")
-        self.assertEqual(hidden["body"],"")
+        self.assertEqual(hidden["title"],"Course 122")
+        self.assertEqual(hidden["body"],"Check release 122.")

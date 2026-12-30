@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from studio import cloud, cloud_briefing, cloud_view, org_chat, org_growth, org_lineage, org_peer_dialogue as dialogue
+from studio import cloud, cloud_briefing, cloud_view, org_chat, org_lineage, org_peer_dialogue as dialogue
 from studio import org_store as store, org_worklog as log
 from studio.agent_resources import Client
 from tests.borrowed_fixture import setup_fixture
@@ -174,28 +174,7 @@ class Worklog(TestCase):
         self._title_search()
 
 
-    def _withheld_title_search(self):
-        from studio import org_project_sources
-        from tests import test_org_project_sources as sources
-        f=sources.ProjectSources();self.addCleanup(f.doCleanups);f.setUp()
-        job,source=f.t.result()
-        key=f.project(sources.create(title="Retained Café title"))
-        with store.database(f.f.path,write=True) as db:
-            entry=db.execute("SELECT last_update FROM org_projects WHERE id=%s",(key,)).fetchone()[0]
-            org_project_sources._pin(db,entry,"title",{job})
-        def search(value):
-            with store.database(f.f.path) as db:
-                self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
-                return log.View(db,f.f.now,"owner").page(search=value)["items"]
-        self.assertEqual([c["title"] for c in search("Cafe\u0301")],["Retained Café title"])
-        f.t.withdraw(source)
-        self.assertFalse(search("Retained Café title"))
-        safe,=search(f"Project #{key}")
-        self.assertEqual((safe["key"],safe["title"]),(f"project:{key}",f"Project #{key}"))
-        self.assertEqual(search(f"project:{key}"),[safe])
 
-    def test_withheld_project_title_search(self):
-        self._withheld_title_search()
 
 
     def _historical_title_search(self):
@@ -834,14 +813,6 @@ class Worklog(TestCase):
         self.assertFalse(last["before"])
         self.assertCountEqual([i["key"] for i in page["items"]+last["items"]],keys)
         self.assertEqual(self.aster.worklog(before=page["before"])["items"][0]["key"],last["items"][0]["key"])
-
-    def test_no_social_grade_changes_model_effort(self):
-        with self.p.db() as db:
-            who = store.member(db,self.person)
-            initial = org_growth.choose(db,who)
-            with patch("studio.org_reviews.level",return_value=3):
-                self.assertEqual(org_growth.baseline(db,who)[0],3)
-                self.assertEqual(org_growth.choose(db,who),initial)
 
     def test_invalid_filters_and_shutdown(self):
         for data in (dict(before="3"),dict(item="garbage"),dict(item="peer:123",before=True),

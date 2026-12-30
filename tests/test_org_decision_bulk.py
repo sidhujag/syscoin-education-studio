@@ -4,7 +4,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import org_decisions, org_store as store, org_work
-from tests import historical_hosted_receipts as archived, test_cloud_people as people
+from tests import shared_receipt_fixture as archived, test_cloud_people as people
 from tests.historical_workspace_fixture import BRIEF
 from tests.native_pg_metrics import trace_statements
 
@@ -120,9 +120,8 @@ class StableOwnerQuestions(TestCase):
             simulated=question(fake_work)
             db.execute("INSERT INTO org_simulated_work VALUES(%s)",(fake_work,))
             hidden_work=work()
+            work(hidden_work)
             hidden=question(hidden_work)
-            _,source=archived.reviewed(db,self.now,who["id"],work=[hidden_work])
-            archived.withdraw_review(db,self.now,source)
             stale_hidden=question(hidden_work)
             plain=question()
         revision=self.path.revision()

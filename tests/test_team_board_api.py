@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from tests import historical_hosted_receipts as archived, test_cloud_people as people
+from tests import shared_receipt_fixture as archived, test_cloud_people as people
 from tests.borrowed_fixture import setup_fixture
 from studio import cloud, org_projects, org_store, org_work
 

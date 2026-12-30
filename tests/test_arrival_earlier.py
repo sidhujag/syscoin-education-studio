@@ -3,7 +3,7 @@ from unittest import TestCase
 
 from studio import agent_arrival, agent_history, org_chat
 from studio import org_knowledge, org_meet_chat, org_personal
-from studio import org_review_links, org_store as store
+from studio import org_store as store
 from studio.agent_store import digest, encode
 from tests import test_org_arrival_recall as signed
 
@@ -216,20 +216,6 @@ class Earlier(TestCase):
 
 
 
-    def test_held_quote_cannot_reopen_its_repeated_answer(self):
-        first, report = self.exchange("Token metadata covers 12 fields.", "12 fields")
-        source = self.ask("How many fields does token metadata cover?",report)
-        _, pending = self.early(source)
-        repeated = self.r.deliver(dict(pending, body="12 fields"))
-        current = self.ask("Is that correct?", repeated)
-        lines, pending = self.early(current)
-        self.assertEqual([i["id"] for i in lines if i.get("quoted")], [repeated])
-        with self.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (report, self.p.now+60))
-        self.assertRaises(ValueError, self.r.deliver, pending)
-        self.assertEqual(self.early(current)[0], [])
-        self.assertEqual([i["id"] for i in self.r.recall(current, [first, report, repeated])[0]], [first])
-        self.assertEqual(self.f.request(self.f.bob, current["event"]), current)
 
 
 
@@ -288,24 +274,6 @@ class Earlier(TestCase):
         self.assertEqual([i["id"] for i in items if "earlier_check" in i], events[1:])
         self.assertLessEqual(len(encode(items).encode()), 54000)
 
-    def test_withdrawal_after_a_followup_still_holds_that_reply(self):
-        _, report = self.exchange("What did you verify?", "The archive check passed.")
-        with self.p.db() as db:
-            job, note = self.f.evidence(db)
-            org_review_links.bind(db, report, {job})
-        source = self.ask("Is that correct?", report)
-        _, reply = self.early(source)
-        echoed = self.r.deliver(dict(reply, body="Yes, the archive check passed."))
-        next_dm = self.ask("What next?")
-        lines, pending = self.early(next_dm)
-        self.assertIn(echoed, [r["id"] for r in lines])
-        with self.p.db() as db:
-            org_knowledge.withdraw(db, note, now=self.p.now+1)
-        self.p.now += 2
-        self.f.restart()
-        self.assertRaises(ValueError, self.r.deliver, pending)
-        self.assertEqual(self.r.recall(next_dm, [report, echoed])[0], [])
-        self.assertNotIn("archive check passed", encode(self.early(next_dm)[0]))
 
     def test_meet_paused_or_departed_seat_cannot_expand_a_quote(self):
         old, _ = self.exchange("Check the archive.", "I can do that.")

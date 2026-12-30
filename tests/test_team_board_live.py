@@ -48,7 +48,7 @@ class TeamBoardLive(TestCase):
         return reviewer
 
     def setUp(self):
-        from tests import historical_hosted_receipts as archived, test_cloud_people as people
+        from tests import shared_receipt_fixture as archived, test_cloud_people as people
         from studio import org_store, peer_participation
         from scripts.build_portal import ASSETS
 

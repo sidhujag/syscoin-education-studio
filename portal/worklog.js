@@ -1724,7 +1724,20 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
     const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
-    standing.replaceChildren(next);
+    // A current passive text row may still be selected when a neighboring
+    // receipt changes. Retain only an exact unique row, never an old action
+    // or a changed passage. Keep the actual native selection attached.
+    const selection=document.getSelection(),range=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+      [targets.profile,document.body,modal].includes(document.activeElement)?selection.getRangeAt(0):null;
+    const previous=[...standing.children],fresh=[...next.children];
+    const selected=range&&previous.find(row=>row.matches("div")&&row.children.length===1&&
+      row.firstElementChild.matches("small")&&row.contains(range.startContainer)&&row.contains(range.endContainer));
+    const same=selected&&fresh.filter(row=>row.isEqualNode(selected));
+    if(same?.length===1&&previous.filter(row=>row.isEqualNode(selected)).length===1){
+      const index=fresh.indexOf(same[0]);
+      for(const row of previous)if(row!==selected)row.remove();
+      for(const [i,row] of fresh.entries())if(i!==index)standing.insertBefore(row,i<index?selected:null);
+    }else standing.replaceChildren(next);
     let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))

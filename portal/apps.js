@@ -992,6 +992,7 @@ export function createApps(host){
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
+    v.destinationScroll=v.focus&&v.kind==="preview"&&focus.matches(".ap-destination")?focus.scrollTop:null;
     v.detailsOpen=!!v.focus&&focus.matches(".ap-info > summary")&&focus.parentElement.open;
     v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
@@ -1542,6 +1543,7 @@ export function createApps(host){
           try{control.focus({preventScroll:true});}
           finally{restoredOffscreen=null;}
           if(v.caret&&control.selectionStart!=null)control.setSelectionRange(...v.caret);
+          if(document.activeElement===control&&v.destinationScroll!=null&&control.matches(".ap-destination"))control.scrollTop=v.destinationScroll;
         }
       }
     });
@@ -3079,6 +3081,9 @@ export function createApps(host){
     const recipient=node("span","ap-destination","To "+view.audience);
     recipient.title=view.audience;
     recipient.tabIndex=0;recipient.setAttribute("role","region");recipient.setAttribute("aria-label","Reviewed destination");
+    // A reauthorized preview restores only the same reviewed destination,
+    // never a changed audience, result or confirmation stamp.
+    recipient.dataset.returnKey=JSON.stringify(["reviewed-destination",key,view.stamp,view.audience]);
     const confirmation=div("confirmation",recipient,send);
     if(v.blank)main.append(heading(view.title),help);
     else main.append(help,resultBody(item));

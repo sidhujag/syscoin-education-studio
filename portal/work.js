@@ -29,7 +29,7 @@ export function decisionWait(info,now,memberName){
     }
     return;
   }
-  watchWorkReader();
+  const reader=watchWorkReader();
   panel.hidden=false;
   const stats=[info.answered_30d+" answered"];
   if(info.mean_seconds_30d!=null)stats.push(waitTime(info.mean_seconds_30d)+" average wait");
@@ -59,7 +59,11 @@ export function decisionWait(info,now,memberName){
   }
   const heading="Owner decisions · "+(info.open?
     info.open+" waiting · oldest "+waitTime(now-info.oldest_at):"None waiting");
-  if(summary.textContent!==heading)summary.textContent=heading;
+  if(summary.textContent!==heading){
+    const reveal=summary===focusedDecisionSummary()&&visibleWorkRead(summary)&&reader.snapshot()!==summary;
+    summary.textContent=heading;
+    if(reveal&&document.activeElement===summary)focusWorkRead(summary,true);
+  }
   for(const label of $("initiatives").querySelectorAll("[data-wait]"))
     label.textContent="Waiting "+waitTime(now-Number(label.dataset.wait));
 }

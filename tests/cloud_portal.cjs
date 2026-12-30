@@ -33347,7 +33347,7 @@ for(const width of [320,1180])test("Shared download · exact keyboard failure an
  await p.keyboard.press("Enter");await started.promise;
  assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),"true");assert.match(await save.getAttribute("aria-label"),/^Downloading photo/);
  await p.keyboard.press("Enter");await p.keyboard.press("Space");assert.equal(count(),1);
- hold.resolve({status:503,error:"Synthetic file read unavailable."});await p.getByRole("button",{name:"Retry download",exact:true}).waitFor();
+ hold.resolve({status:503,error:"Synthetic file read unavailable."});await p.getByRole("button",{name:/^Retry download photo · \d+ KiB$/}).waitFor();
  assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),null);assert.equal(count(),1);
  handlers.media=body=>({data:body.part===-1?data.preview:data.original});
  const downloaded=p.waitForEvent("download");await p.keyboard.press("Enter");await syntheticDownload(await downloaded,Buffer.from(data.original,"base64"),"attachment-81-1.png");
@@ -33355,6 +33355,19 @@ for(const width of [320,1180])test("Shared download · exact keyboard failure an
  assert.ok(await active());assert.match(await save.getAttribute("aria-label"),/^Download photo/);
  assert.equal(count(),2);assert.ok(posts.every(r=>r.op==="media"));assert.ok(await photo.isHidden());
  const hit=await save.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return h===el||el.contains(h);});assert.ok(hit);
+});
+for(const width of [320,1180])test("Shared download · distinct failed attachments retain their retry context at "+width,async t=>{
+ const {p,handlers,data,posts,save,count}=await sharedDownloadFixture(t,width,340,page=>page.items.push({id:82,member_id:"owner",body:"Fictional audio attachment",created_at:now,media:[{id:"fixture-audio",mime:"audio/wav",size:12000}]}));
+ await save.nth(1).waitFor();assert.equal(await save.count(),2);
+ const before=await save.evaluateAll(rows=>rows.map(el=>({name:el.ariaLabel,title:el.title})));
+ assert.notEqual(before[0].name,before[1].name);assert.ok(before.some(x=>x.name.startsWith("Download photo"))&&before.some(x=>x.name.startsWith("Download audio")));
+ handlers.media=body=>body.part===-1?{data:data.preview}:{status:503,error:"Synthetic attachment unavailable."};
+ const downloads=[];p.on("download",d=>downloads.push(d));
+ for(let i=0;i<2;i++){const button=save.nth(i);await button.focus();await p.keyboard.press("Enter");await p.waitForFunction(i=>{const el=document.querySelectorAll("#side-shared .shelf-save")[i];return el?.ariaLabel.startsWith("Retry download")&&!el.hasAttribute("aria-disabled");},i);assert.ok(await button.evaluate(e=>e===document.activeElement));}
+ const after=await save.evaluateAll(rows=>rows.map(el=>({name:el.ariaLabel,title:el.title,focus:el===document.activeElement,visible:el.getBoundingClientRect().height>0})));
+ const ax=await p.locator("#side-shared").ariaSnapshot();console.log("SHARED_RETRY_CONTEXT",JSON.stringify({width,before,after,ax}));
+ for(let i=0;i<2;i++){const expected=before[i].name.replace(/^Download /,"Retry download ");assert.equal(after[i].name,expected);assert.equal(after[i].title,expected);assert.ok(after[i].visible&&ax.includes(expected));}
+ assert.ok(after[1].focus);assert.equal(count(),2);assert.deepEqual(posts.filter(r=>r.op==="media"&&r.body.part===0).map(r=>r.body.id),["fixture-audio","fixture-photo"]);assert.deepEqual(downloads,[]);
 });
 for(const width of [320,1180])for(const mode of ["newer focus success","newer focus failure","retired category"])test("Shared download · "+mode+" at "+width,async t=>{
  const {p,data,handlers,posts,save,count,active,photo}=await sharedDownloadFixture(t,width);
@@ -52438,7 +52451,25 @@ for(const width of [320,1180])for(const mode of ["long","short","removed","failu
    else if(mode==="newer focus")assert.ok(await outside.evaluate(e=>e===document.activeElement));
    else assert.ok(await (mode==="failure"?p.locator(".shelf-retry"):tab).evaluate(e=>e===document.activeElement));
    assert.equal(state.reads,count+1);
- }else{await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));}
+ }else{
+   // Holding a boundary key must not scroll the file list out from under
+   // the focused text. Check the actual first and last characters.
+   await p.clock.resume();await p.setViewportSize({width,height:180});
+   const edge=async key=>{
+     await p.keyboard.press(key);await p.waitForTimeout(400);
+     const state=await reader.evaluate((el,end)=>{
+       const pane=el.closest("#side-shared"),text=el.firstChild.firstChild,at=end?text.length-1:0;
+       const range=new Range();range.setStart(text,at);range.setEnd(text,at+1);
+       const glyph=range.getBoundingClientRect(),box=el.getBoundingClientRect(),outer=pane.getBoundingClientRect();
+       return {focus:el===document.activeElement,outer:pane.scrollTop,limit:el.scrollHeight-el.clientHeight,y:el.scrollTop,
+         visible:glyph.height>0&&glyph.top>=Math.max(0,box.top,outer.top)-.5&&glyph.bottom<=Math.min(innerHeight,box.bottom,outer.bottom)+.5};
+     },key==="End");
+     assert.ok(state.focus&&state.visible&&state.limit>0&&Math.abs(state.y-(key==="End"?state.limit:0))<=1,JSON.stringify({key,state}));
+     return state.outer;
+   };
+   for(const key of ["Home","End"])assert.equal(await edge(key),await edge(key));
+   await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));
+ }
  assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
 });
 
@@ -52909,4 +52940,86 @@ for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[118
  console.log("CHAT_SHARED_READER_APERTURE",JSON.stringify({width,height,scale,dir,measured}));
  assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
  const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing").length,1);await kept();assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen","same size"])test("History passive focused row grows "+width+" "+mode,async t=>{
+ const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+ const data={retired:[],items:[],threads:Array.from({length:18},(_,i)=>({thread:"group:"+(100+i),title:"Fictional discussion "+i,preview:"Short current reading",created_at:now-i}))};handlers.briefing=()=>data;
+ await open();await enterHistory(p);const row=p.locator('#conversations [data-thread="group:104"]');await row.waitFor();await p.locator("#chat-more").press("Enter");
+ await row.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const geometry=target=>target.evaluate(el=>{const d=el.closest("#chat-history"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect(),top=b.top+d.clientTop,bottom=top+d.clientHeight;return {focus:el===document.activeElement,scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,top:r.top,bottom:r.bottom,height:r.height,clipTop:top,clipBottom:bottom,clipHeight:d.clientHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await row.evaluate((el,mode)=>{const d=el.closest("#chat-history"),r=el.getBoundingClientRect(),b=d.getBoundingClientRect(),top=b.top+d.clientTop,bottom=top+d.clientHeight;d.scrollTop+=mode==="clipped"?r.top-top+8:mode==="offscreen"?r.bottom-top+10:r.bottom-(bottom-4);},mode);
+ const before=await geometry(row);console.log("HISTORY_GROWTH_BEFORE",JSON.stringify({width,mode,before}));
+ assert.ok(before.focus);
+ if(mode==="visible"||mode==="same size")assert.ok(before.hit&&before.top>=before.clipTop&&before.clipBottom-before.bottom>=0&&before.clipBottom-before.bottom<=5,JSON.stringify(before));
+ else assert.ok(before.top<before.clipTop&&(mode==="clipped"?before.bottom>before.clipTop:before.bottom<before.clipTop),JSON.stringify(before));
+ const count=reads.filter(op=>op==="briefing").length;
+ const item=data.threads.find(r=>r.thread==="group:104");
+ if(mode==="same size")data.threads[8].preview="Other reading changed";
+ else {item.concluded=true;item.preview="Current reading context ".repeat(5);}
+ await passiveBriefingTick(p);
+ if(mode==="same size")await p.getByText("Other reading changed",{exact:true}).waitFor();else await row.getByText("Concluded",{exact:true}).waitFor();
+ const after=await geometry(row);console.log("HISTORY_GROWTH_AFTER",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focus);assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="visible"){assert.ok(after.height>before.height+8&&after.height<=after.clipHeight,JSON.stringify({before,after}));assert.ok(after.hit&&after.top>=after.clipTop-.5&&after.bottom<=after.clipBottom+.5,JSON.stringify({before,after}));}
+ else if(mode==="same size")assert.ok(after.hit&&Math.abs(after.top-before.top)<=1&&Math.abs(after.height-before.height)<=1,JSON.stringify({before,after}));
+ else assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));
+});
+
+for(const [width,height,scale,dir,nextMeet] of [[320,180,2,"ltr",false],[320,180,3,"rtl",false],[568,180,3,"ltr",false],[1180,180,3,"rtl",false],[320,340,1,"ltr",false],[1180,760,1,"ltr",false],[320,240,2,"rtl",true],[1180,220,3,"ltr",true],[320,180,1,"ltr",false]])test("Meet warning · enlarged short reader reach "+[width,height,scale,dir,nextMeet].join(" "),async t=>{
+ const {p,user,handlers,posts,open}=await portal(t,{width:width<=568?320:1180,wheel:true});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
+ handlers.voice=()=>{meet=null;return "drop";};
+ await open();await p.click('[data-member="coordinator"]');await p.fill("#draft","Keep this private.");await p.click("#meet-leave");
+ const warning=p.locator("#meet-warning");await warning.waitFor();assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");assert.ok(await p.isHidden("#meet-bar"));
+ if(nextMeet){meet={reference:"different",state:"staying out",actions:["join"],ends:now+600};await p.clock.fastForward(5000);await p.waitForSelector('#meet-return:text-is("Join")');assert.ok(await warning.isVisible());}
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));d.scrollTop=0;},scale);
+ const observe=()=>warning.evaluate(el=>{const d=el.closest("dialog"),dr=d.getBoundingClientRect(),er=el.getBoundingClientRect(),n=el.firstChild,r=new Range(),chars=[];const c={left:Math.max(0,dr.left+d.clientLeft),right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth),top:Math.max(0,dr.top+d.clientTop),bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight)};
+ for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const b=r.getBoundingClientRect();if(b.width>0&&b.height>0&&b.top>=c.top-.5&&b.bottom<=c.bottom+.5&&b.left>=c.left-.5&&b.right<=c.right+.5&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))chars.push(m.index);}
+ return {chars,count:[...n.data.matchAll(/\S/gu)].length,scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight,clip:c,warning:er.toJSON(),outer:getComputedStyle(d).overflowY};});
+ let state=await observe(),seen=new Set(state.chars),first=state;
+ // Pointer stays in the visible warning or header, never a real meeting action.
+ for(let i=0;i<80&&seen.size<state.count&&state.scroll<state.max-.5;i++){
+  const y=Math.max(state.clip.top+4,Math.min(state.clip.bottom-4,state.warning.top+Math.min(state.warning.height,60)/2));
+  const x=Math.max(state.clip.left+4,Math.min(state.clip.right-4,state.warning.left+state.warning.width/2));
+  const old=state.scroll;await p.mouse.move(x,y);await p.mouse.wheel(0,Math.min(42,Math.max(18,(state.clip.bottom-state.clip.top)/4)));
+  try{await p.waitForFunction(old=>document.getElementById("detail").scrollTop>old+.5,old,{timeout:1000});}catch{break}
+  state=await observe();state.chars.forEach(x=>seen.add(x));
+ }
+ const close=p.locator("#meet-dismiss");await close.focus();const dismiss=await close.evaluate(el=>{const d=el.closest("dialog"),r=el.getBoundingClientRect(),s=d.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {focused:el===document.activeElement,full:r.top>=s.top+d.clientTop-.5&&r.bottom<=s.top+d.clientTop+d.clientHeight+.5&&r.left>=s.left&&r.right<=s.right,hit:el.contains(document.elementFromPoint(x,y)),h:r.height,w:r.width,coarse:matchMedia("(any-pointer:coarse)").matches,rect:r.toJSON(),dialog:s.toJSON(),scroll:d.scrollTop};});
+ console.log("MEET_WARNING_REACH",JSON.stringify({width,height,scale,dir,first,state,seen:seen.size,dismiss}));
+ assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));assert.ok(dismiss.focused&&dismiss.full&&dismiss.hit,JSON.stringify(dismiss));if(dismiss.coarse)assert.ok(dismiss.h>=44&&dismiss.w>=44,JSON.stringify(dismiss));
+ await close.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});assert.equal(await p.inputValue("#draft"),"Keep this private.");
+ const returned=await p.evaluate(()=>{const d=document.getElementById("detail"),a=document.activeElement,edit=document.getElementById("draft"),r=edit.getBoundingClientRect();return {focus:a?.id||a?.tagName,outer:d.scrollTop,draft:r.toJSON(),hit:edit.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),overflow:getComputedStyle(d).overflowY}});
+ console.log("MEET_WARNING_RETURN",JSON.stringify({width,height,scale,dir,nextMeet,returned}));assert.equal(returned.focus,"draft");assert.ok(returned.hit&&returned.overflow==="hidden",JSON.stringify(returned));
+ if(nextMeet){
+  const reached=new Map();
+  for(let i=0;i<26&&(!reached.has("meet-return")||!reached.has("close"));i++){
+   await p.keyboard.press("Shift+Tab");
+   const active=await p.evaluate(()=>{const e=document.activeElement;if(!e?.id)return null;const z=e.getBoundingClientRect();return{id:e.id,hit:e.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2)),visible:z.width>0&&z.height>0&&z.left>=0&&z.right<=innerWidth&&z.top>=0&&z.bottom<=innerHeight};});
+   if(active)reached.set(active.id,active);
+  }
+  console.log("MEET_RETURN_TAB",JSON.stringify({width,height,scale,dict:Object.fromEntries(reached)}));
+  assert.ok(reached.get("meet-return")?.hit&&reached.get("close")?.hit,JSON.stringify(Object.fromEntries(reached)));
+ }
+ await p.setViewportSize({width:1180,height:760});await p.locator("#draft").focus();assert.ok(await p.isVisible("#draft:focus"));
+ assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
+});
+
+for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[320,180,2,"ltr"],[1180,180,3,"rtl"]])test("Meet warning · former recipient Dismiss returns to Close "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,user,handlers,posts,open}=await portal(t,{width});user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});handlers.voice=()=>{meet=null;return "drop";};
+ await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');await p.waitForSelector("#meet-leave:enabled");
+ await p.fill("#draft","Keep this private.");await p.click("#meet-leave");await p.waitForSelector("#meet-warning");assert.equal(await p.textContent("#meet-warning"),"Earlier Meet Leave unconfirmed. Check Meet.");
+ const snapshot=handlers.snapshot();handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
+ await p.clock.fastForward(5100);await p.waitForSelector("#former-note");assert.ok(!await p.isEditable("#draft")&&await p.isDisabled("#post"));
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const dismiss=p.locator("#meet-dismiss");await dismiss.focus();assert.ok(await dismiss.evaluate(e=>e===document.activeElement));await dismiss.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});
+ const result=await p.locator("#close").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,active:document.activeElement?.id||document.activeElement?.tagName,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),draft:document.getElementById("draft").value}});
+ console.log("MEET_FORMER_RETURN",JSON.stringify({width,height,scale,dir,result}));assert.ok(result.focused&&result.full&&result.hit,JSON.stringify(result));assert.equal(result.draft,"Keep this private.");assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"dev-1",reference:"first"}]);
 });

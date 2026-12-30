@@ -2712,7 +2712,17 @@ function drawBriefing(next){
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
     current?.focus({preventScroll:true});
-    if(current&&top>=0&&top<innerHeight)$("chat-history").scrollTop+=current.getBoundingClientRect().top-top;
+    if(current&&top>=0&&top<innerHeight)dialog.scrollTop+=current.getBoundingClientRect().top-top;
+    // A surviving focused row can grow after an otherwise stationary read.
+    // Preserve a deliberately clipped row, but reveal one previously visible.
+    if(current&&focused.dataset.thread&&visible&&document.activeElement===current){
+      const innerTop=bounds.top+dialog.clientTop,clipTop=Math.max(0,innerTop),clipBottom=Math.min(innerHeight,innerTop+dialog.clientHeight);
+      const fresh=current.getBoundingClientRect();
+      if(rect.top>=clipTop&&rect.bottom<=clipBottom&&fresh.height>0&&fresh.height<=clipBottom-clipTop){
+        const delta=fresh.top<clipTop?Math.floor(fresh.top-clipTop):fresh.bottom>clipBottom?Math.ceil(fresh.bottom-clipBottom):0;
+        if(delta)dialog.scrollTop+=delta;
+      }
+    }
     if(!current&&focused.dataset.thread)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
   }
   if(revealChats){
@@ -3198,7 +3208,14 @@ function liveVisit(){
      meetRead.reference!==lastMeet.reference)return null;
   return lastMeet.reference;
 }
-$("meet-dismiss").onclick=()=>{$("meet-notice").hidden=true;chat.showDelivery();};
+$("meet-dismiss").onclick=()=>{
+  const owned=document.activeElement===$("meet-dismiss");
+  $("meet-notice").hidden=true;chat.showDelivery();
+  if(owned){
+    if(owner()&&!retired)chat.focusComposer();
+    if(document.activeElement===$("meet-dismiss")||document.activeElement===document.body)$("close").focus({preventScroll:true});
+  }
+};
 function clearMeetActions(){
   for(const button of [$("meet-leave"),$("meet-return")]){
     setButtonDestination(button,null);

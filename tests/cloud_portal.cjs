@@ -54202,3 +54202,75 @@ for(const [width,height] of [[1180,760],[320,1000]])for(const mode of ["stationa
  }
  assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
 });
+
+test("Team task short reader · wheel at the outer boundary cannot move Team behind modal",async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,320,{wheel:true});
+ await p.setViewportSize({width:320,height:640});await p.emulateMedia({reducedMotion:"reduce"});
+ const read=handlers.worklog;handlers.worklog=(...args)=>({...read(...args),summary:"Fictional long task overview. ".repeat(120)});
+ await open();await p.locator("#branches .task-jump").press("Enter");
+ await p.waitForSelector("#team-task .task-title");await p.setViewportSize({width:320,height:180});
+ await p.locator("#team-task,#team-task *").evaluateAll(els=>{const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.fontSize=sizes[i]*3+"px");});
+ const before=await p.evaluate(()=>{
+  const d=document.querySelector("#team-task"),w=document.querySelector("#team-task-work");
+  w.scrollTop=w.scrollHeight;d.scrollTop=Math.max(0,d.scrollHeight-d.clientHeight-60);
+  const r=w.getBoundingClientRect(),y=Math.min(innerHeight-12,(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2),x=innerWidth/2;
+  return {body:scrollY,bodyMax:document.scrollingElement.scrollHeight-innerHeight,outer:d.scrollTop,outerMax:d.scrollHeight-d.clientHeight,inner:w.scrollTop,innerMax:w.scrollHeight-w.clientHeight,x,y,hit:w.contains(document.elementFromPoint(x,y))};
+ });
+ assert.ok(before.bodyMax>before.body+20&&before.outerMax>0&&before.innerMax>0&&before.hit,JSON.stringify(before));
+ assert.ok(before.outer<before.outerMax-10&&Math.abs(before.inner-before.innerMax)<=1,JSON.stringify(before));
+ await p.mouse.move(before.x,before.y);await p.mouse.wheel(0,320);await p.waitForTimeout(350);
+ const chained=await p.evaluate(()=>({body:scrollY,outer:document.querySelector("#team-task").scrollTop,inner:document.querySelector("#team-task-work").scrollTop}));
+ assert.ok(chained.outer>before.outer&&Math.abs(chained.outer-before.outerMax)<=1&&chained.body===before.body&&chained.inner===before.inner,JSON.stringify({before,chained}));
+ await p.mouse.wheel(0,320);await p.waitForTimeout(350);
+ const after=await p.evaluate(()=>({body:scrollY,outer:document.querySelector("#team-task").scrollTop,inner:document.querySelector("#team-task-work").scrollTop}));
+ console.log("TEAM_TASK_OUTER_BOUNDARY",JSON.stringify({before,chained,after}));
+ assert.equal(after.body,before.body);assert.equal(after.outer,chained.outer);assert.equal(after.inner,before.inner);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,180,2],[320,180,3],[568,180,3]])test("Team task short reader · linked discussion returns exact outer and inner anchor "+[width,height,scale].join(" "),async t=>{
+ const {p,open,posts,reads,handlers}=await chatDesk(t,width);
+ await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
+ const log=handlers.worklog;
+ handlers.worklog=(...args)=>({...log(...args),summary:"Check the client with the same history. ".repeat(18),
+   commitments:[{member:"eng",state:"working",progress:{next_action:"Compare both clients.",blockers:"Pending review."},
+     progress_source:{id:18,at:now-10}}]});
+ handlers.inbox=()=>({unread:1,latest:[{thread:"dm:eng",id:78,title:"Sam",sender:"eng",count:1,kind:"dm"}]});
+ handlers.seen=()=>({ok:true});
+ await open();await p.click("#team-people");await p.fill("#find","Sam");
+ await p.click('#filters [data-group="engineering"]');
+ const origin=p.locator("#people .task-jump"),source=p.locator("#team-task .task-conversation");
+ await origin.scrollIntoViewIfNeeded();await origin.focus();const start=(await origin.boundingBox()).y;
+ await origin.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
+ await p.clock.fastForward(1100);
+ assert.deepEqual(reads.filter(op=>["worklog","messages","conversation"].includes(op)),["worklog"]);
+ assert.equal(await p.innerText("#chat-count"),"1");assert.deepEqual(posts,[]);
+ assert.deepEqual(await p.locator("#team-task .task-next > *").allTextContents(),["Blockers","Pending review.","Next action","Compare both clients."]);
+ await p.locator("#team-task>.row button").evaluateAll((els,scale)=>{
+   const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=sizes[i]*scale+"px");
+ },scale);
+ await p.click("#team-task .task-roles summary");
+ await source.scrollIntoViewIfNeeded();await source.focus();const top=(await source.boundingBox()).y;
+ const geometry=()=>source.evaluate(el=>{const d=el.closest("dialog"),w=el.closest("#team-task-work"),r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {top:r.top,outer:d.scrollTop,outerMax:d.scrollHeight-d.clientHeight,inner:w.scrollTop,focused:el===document.activeElement,hit:el.contains(document.elementFromPoint(x,y))};});
+ const before=await geometry();assert.ok(before.focused&&before.hit&&before.outer>0&&before.outerMax>0,JSON.stringify(before));
+ await source.press("Enter");await p.waitForSelector("#team-task .task-target:has-text('Test on Android')");
+ await p.keyboard.press("Escape");await p.waitForSelector("#team-task .task-conversation:focus");
+ await p.keyboard.press("Enter");await p.click("#team-task .task-open");
+ await p.waitForSelector("#messages [data-message='44']:focus");
+ assert.equal(await p.getAttribute("#close","aria-label"),"Back to task");
+ assert.equal(await p.textContent("#team-task-work"),"");
+ // Move the exact match down while chat is open, with room below to
+ // restore its original viewport offset even on a short landscape phone.
+ const roster=handlers.snapshot().members,developer=roster.find(m=>m.id==="dev-1");
+ roster.unshift({...developer,id:"sam-1",name:"Sam Lee"});
+ roster.push({...developer,id:"sam-2",name:"Sam Rivera"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#people [data-member=sam-1]",{state:"attached"});
+ await p.click("#close");await p.waitForSelector("#team-task .task-conversation:focus");
+ assert.ok(await p.isVisible("#team-task .task-roles[open]"));
+ const after=await geometry();console.log("TEAM_TASK_SHORT_RETURN",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(after.focused&&after.hit&&Math.abs(after.top-before.top)<2&&Math.abs(after.outer-before.outer)<=1&&Math.abs(after.inner-before.inner)<=1,JSON.stringify({before,after}));
+ assert.ok(Math.abs((await source.boundingBox()).y-top)<2);
+ await p.keyboard.press("Escape");await p.waitForSelector("#people .task-jump:focus");
+ assert.equal(await p.inputValue("#find"),"Sam");assert.equal(await p.getAttribute('#filters [data-group="engineering"]',"aria-pressed"),"true");
+ assert.ok(Math.abs((await origin.boundingBox()).y-start)<2);
+ assert.ok(!reads.includes("messages"));assert.ok(!posts.some(({op,body})=>op==="seen"&&body.thread==="dm:eng"));
+});

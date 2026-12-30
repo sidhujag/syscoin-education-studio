@@ -2352,3 +2352,40 @@ test("Find contributor · Back restores exact launcher "+mode+" at "+width,async
    assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
  }finally{held.resolve();duplicate.resolve();}
 });
+
+for(const width of [320,1180])for(const mode of ["stationary","newer focus"])
+test("Find contributor · Back from Find everything "+mode+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,button,calls,state}=await mount(t,width,760,false,false,15000);
+ await directory();await find();await pick("Sam Ray").press("Enter");
+ await button("Published references").press("Enter");
+ await pick("Release helper").waitFor();
+ const everything=button("Find everything");
+ await everything.press("Enter");
+ const search=panel.getByLabel("Find in Studio",{exact:true});
+ await search.waitFor();assert.ok(await search.evaluate(e=>e===document.activeElement));
+ await pick("Release calendar").waitFor();
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),duplicate=Promise.withResolvers();
+ t.after(()=>{held.resolve();duplicate.resolve();});
+ let returned=0;
+ state.hook=async data=>{
+   if(data.action==="discover"&&data.author==="sam"){
+     returned++;
+     if(returned===1){started.resolve();await held.promise;}
+     else await duplicate.promise;
+   }
+ };
+ const close=button("Close Apps");
+ try{
+   await button("Back").press("Enter");await started.promise;
+   if(mode==="newer focus"){await close.focus();assert.ok(await close.evaluate(e=>e===document.activeElement));}
+   held.resolve();await pick("Release helper").waitFor();await everything.waitFor();
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const actual=await p.evaluate(()=>({text:document.activeElement.textContent,key:document.activeElement.dataset.returnKey??null,
+     cls:document.activeElement.className}));
+   console.log("FIND_EVERYTHING_RETURN",JSON.stringify({width,mode,actual,returned}));
+   assert.ok(await (mode==="newer focus"?close:everything).evaluate(e=>e===document.activeElement),JSON.stringify({width,mode,actual}));
+   assert.equal(returned,1);
+   assert.deepEqual(calls.filter(d=>d.author).at(-1),{action:"discover",query:"",cursor:0,author:"sam",kinds:["method","tool","note"]});
+   assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
+ }finally{held.resolve();duplicate.resolve();}
+});

@@ -163,7 +163,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     counts.hidden=!total&&kind!=="contested";
     text("knowledge-summary",total+(total===1?" result":" results")+" · Studio");
     issues.hidden=!disputes&&kind!=="contested";
-    issues.setAttribute("aria-pressed",String(kind==="contested"));
+    // The changing command name identifies the available action.
     issues.replaceChildren(icon("question"),kind==="contested"?"Show all":disputes+" disputed");
   }
   function present(b,item){

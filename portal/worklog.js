@@ -703,13 +703,13 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const headingText=node(team?"h2":"h4","task-title",card.title);
     headingText.tabIndex=-1;headingText.dataset.workControl="detail:title:"+card.key;
     if(team){
-      const meta=title(card,now);
+      const meta=title(card,now,true);
       const refresh=nav.querySelector(".task-refresh");
       refresh.title=refresh.ariaLabel="Refresh task";
       refresh.replaceChildren(pathIcon("M20 11a8 8 0 1 0-2 6M20 5v6h-6"));
       nav.classList.add("task-context");
       meta.append(status(card));refresh.before(meta);box.append(headingText);
-    }else box.append(title(card,now),headingText,status(card));
+    }else box.append(title(card,now,true),headingText,status(card));
     currentProgress(box,data);
     box.append(...memberFacts(card,names,contacts));
     if(card.historical)box.append(node("p","task-caption","Previous coordination · record retained. Start fresh work with a current assignment."));

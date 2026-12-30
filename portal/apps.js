@@ -483,15 +483,16 @@ function field(schema,required,native,textBytes=0){
       exact(v)&&exact(schema.default)&&v.rawJSON===schema.default.rawJSON);
     if(index>=0)input.value=String(index);
     const value=()=>input.value===""?undefined:choices[Number(input.value)];
-    // A closed native select can clip the distinguishing final digits of
-    // a lossless numeric choice. Render its exact selected value as text.
-    const exactChoice=choices.some(exact)?node("small","ap-detail ap-exact-choice"):null;
+    // A closed native select can clip a distinguishing suffix. Keep the
+    // selected text label or lossless numeric value fully readable.
+    const exactChoice=choices.some(v=>exact(v)||typeof v==="string")?node("small","ap-detail ap-exact-choice"):null;
     if(exactChoice){
       exactChoice.setAttribute("aria-hidden","true"); // already the select's accessible value
       const sync=()=>{
-        const current=value(),raw=exact(current);
-        exactChoice.hidden=!raw;
-        exactChoice.textContent=raw?"Selected exact value: "+current.rawJSON:"";
+        const current=value(),raw=exact(current),text=typeof current==="string";
+        exactChoice.hidden=!raw&&!text;
+        exactChoice.textContent=raw?"Selected exact value: "+current.rawJSON:
+          text?"Selected value: "+(input.selectedOptions[0].label||JSON.stringify(current)):"";
       };
       input.addEventListener("input",sync);input.addEventListener("change",sync);sync();
     }

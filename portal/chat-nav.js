@@ -409,6 +409,11 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     if(!request)load();
     return request;
   });
+  // The rail can scroll while the search stays focused. A newer reader
+  // gesture supersedes a delayed Down just as in other search readers.
+  for(const type of ["wheel","touchstart","pointerdown"])rail.addEventListener(type,e=>{
+    if(e.isTrusted)resultFocus.cancel();
+  },{capture:true,passive:true});
   async function load(next=stack){
     if(!visible())return;
     clearTimeout(timer);

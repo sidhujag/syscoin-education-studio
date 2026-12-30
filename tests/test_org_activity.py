@@ -82,6 +82,49 @@ class Activity(TestCase):
         self.p.work("engineering", previous=key)
         self.assertFalse(self.keys())
 
+    def test_pages_skip_superseded_submitted_revisions(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+
+        def submit(author, previous=0):
+            key = self.p.work(author, previous=previous)
+            archived.owner_update(self.db, self.p.now, self.p.person(author), {},
+                                  dict(to="owner", subject="Results", body="Private update text.", attach_work=-1), key)
+            return key
+
+        retired = 0
+        for _ in range(12):
+            retired = submit("engineering", retired)
+        private = self.p.work("engineering", previous=retired)
+        current = 0
+        for _ in range(12):
+            current = submit("engineering", current)
+        other = submit("protocol")
+
+        def read(expected, actor="", **filters):
+            with trace_statements() as statements:
+                result = activity.cards(self.db, self.p.now, actor, **filters)
+            assert_read_only(statements)
+            self.assertEqual([card["key"] for card in result], expected)
+            lookups = [q for q in statements if
+                       "SELECT id,title,member_id,kind,created_at,body,ok FROM org_work w" in q]
+            self.assertEqual(len(lookups), len(expected),
+                             "Do not open cards for retired attached work")
+            return result
+
+        keys = [f"work:{other}", f"work:{current}"]
+        items = read(keys)
+        read(keys, search="validation example")
+        read(keys[1:], "engineering")
+        read(keys[1:], "engineering", search="validation example")
+        read(keys[:1], limit=1)
+        read(keys[1:], before=(items[0]["updated"], items[0]["key"]), limit=1)
+        cursor = (items[-1]["updated"], items[-1]["key"])
+        read([], before=cursor)
+        read([], "engineering", before=cursor, search="validation example")
+        self.assertIsNone(activity.card(self.db, self.p.now, f"work:{retired}"))
+        self.assertIsNone(activity.card(self.db, self.p.now, f"work:{private}"))
+
     def test_manager_change_preserves_the_actual_proposer_and_current_supervisor(self):
         self.p.decide("protocol", title="Keep receipt", lead="auxpow")
         successor = self.p.depart("protocol", replace=True)

@@ -711,11 +711,21 @@ export function createApps(host){
   // A fixed footer must leave room for the whole focused control, including
   // a wrapped disclosure. Measure from the panel so moving the actions into
   // the form cannot itself create enough apparent room to pin them again.
-  let footerFrame;
+  let footerFrame,footerFocus;
+  const footerMotion=watchReaderScroll({events:body,focused:()=>bar.parentElement===frame&&
+    bar.contains(document.activeElement)?document.activeElement:null,position:()=>body.scrollTop,
+    limit:()=>Math.max(0,body.scrollHeight-body.clientHeight)});
+  const footerLayout=()=>[innerWidth,innerHeight,frame.clientWidth,frame.clientHeight].join("/");
+  function rememberFooterFocus(){
+    const target=document.activeElement,layout=footerLayout();
+    if(bar.parentElement!==frame||!bar.contains(target)){footerFocus=null;return;}
+    if(footerFocus?.target===target&&footerFocus.layout!==layout)return;
+    footerFocus={target,layout,full:!!elementPlacement(target)?.full};
+  }
   function placeFormActions(){
     const box=main.querySelector(".ap-settings");
     const reading=main.querySelector(":scope>.ap-reading");
-    if((!box&&!reading)||!frame.clientHeight||bar.contains(document.activeElement))return;
+    if((!box&&!reading)||!frame.clientHeight)return;
     // A reading view that needed a single scrollport keeps its actions in
     // reading order until navigation, including after a pending status changes.
     if(reading&&!box&&bar.parentElement===body)return;
@@ -730,8 +740,36 @@ export function createApps(host){
     const footerClips=reading&&Array.from(bar.querySelectorAll("button")).some(el=>
       Math.ceil(el.getBoundingClientRect().height)>bar.clientHeight);
     const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
+    const active=document.activeElement,focused=bar.contains(active);
+    // Do not reparent controls on a normal press or while reading the
+    // footer. A previously fully visible keyboard action that is clipped
+    // by the new form layout can move into the same reader without
+    // changing its action, draft, or focus.
+    const relocate=focused&&box&&pane===body&&bar.parentElement===frame&&
+      active.matches("button:focus-visible")&&footerFocus?.target===active&&footerFocus.full&&
+      footerFocus.layout!==footerLayout()&&!footerMotion.focused()&&
+      (!elementPlacement(active)?.full||active.scrollHeight>active.clientHeight+1);
+    if(focused&&!relocate)return;
     if(bar.parentElement!==pane){
-      pane.append(bar);
+      if(relocate){
+        movingFocus=active;
+        try{
+          if(pane.moveBefore)pane.moveBefore(bar,null);
+          else{
+            pane.append(bar);
+            if(active.isConnected&&document.activeElement===document.body)active.focus({preventScroll:true});
+          }
+        }finally{movingFocus=null;}
+        footerFocus=null;
+        if(document.activeElement===active){
+          stopSettingsReader();
+          // A tall label can exceed even the reading aperture: reveal
+          // its beginning, leaving the rest to native reader scrolling.
+          if(!elementPlacement(active)?.full)revealInPane(active,body);
+          settingsReader=ownedReader(active,{port:body,revealOrigin:true,current:()=>body.contains(active)});
+          settingsReader?.follow();
+        }
+      }else pane.append(bar);
       settingsReader?.resize();
     }
   }
@@ -833,8 +871,15 @@ export function createApps(host){
     }finally{movingFocus=before;directoryLayout=directorySizeKey();sampleDirectoryReader();}
   }
   const formOpen=new MutationObserver(placeFormActions);
-  // Reparenting a button during a key press would discard its focus.
-  bar.addEventListener("focusout",scheduleFormLayout);
+  // Preserve the current reader sample across layout changes, not a
+  // stale focus from an earlier footer.
+  bar.addEventListener("focusin",()=>{
+    footerFocus=null;footerMotion.reset();rememberFooterFocus();
+    const target=document.activeElement;
+    requestAnimationFrame(()=>{if(document.activeElement===target)rememberFooterFocus();});
+  });
+  bar.addEventListener("scroll",rememberFooterFocus,{passive:true});
+  bar.addEventListener("focusout",()=>{footerFocus=null;scheduleFormLayout();});
   let settingsReader,movingFocus=null,restoredOffscreen=null;
   // A focused save notice can grow without resizing the panel. Reuse the
   // same reader so a deliberate scroll away still takes precedence.

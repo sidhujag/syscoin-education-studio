@@ -278,7 +278,6 @@ def group_post(db, now, group, sender, event, body, reply, *, question=None, ope
             return []
     for member in assigned:
         _save(db,event,member,group["id"],question)
-        db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s",(now,member))
     return assigned
 
 
@@ -295,12 +294,7 @@ def _answered(db,now,event,member,answer):
         return
     row=db.execute("""UPDATE org_chat_routes SET answer=%s,report=NULL WHERE event=%s AND member=%s AND answer IS NULL
                      RETURNING question,voice""",(answer,event,member)).fetchone()
-    if row and any(row):
-        sender=db.execute("SELECT member_id FROM org_events WHERE id=%s",(event,)).fetchone()[0]
-        wake=next_wake(db,sender,now)
-        if wake is not None:
-            db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s",(wake,sender))
-    elif row:
+    if row and not any(row):
         _linked_answer(db,now,event,member,answer)
     return row is not None
 
@@ -335,7 +329,6 @@ def _linked_answer(db,now,event,member,answer):
         VALUES(%s,%s,%s,%s,%s,%s) ON CONFLICT(event,member) DO UPDATE SET answer=excluded.answer,report=NULL
         WHERE org_chat_routes.answer IS NULL OR org_chat_routes.answer<excluded.answer""",
         (origin["event"],member,post["room"],origin["question"],origin["voice"],answer))
-    db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s",(now,origin["member_id"]))
 
 
 def inbox_routes(db, now, actor, limit, position, events):
@@ -444,12 +437,6 @@ def pending(db,now,*,owner_only=False,actor=None,include_waiting=False,group_sta
                                               if r["sender"].startswith("human-")})
     return [r for r in rows if (not r["sender"].startswith("human-") or (r["event"],r["sender"]) in current)
             and (not r["reader"] or org_readers._neutral(r["body"]))]
-
-
-def next_wake(db,actor,now):
-    """A nested check can delay an answer only up to its own expiry, even across restarts."""
-    return min((r["waiting_until"] or now for r in pending(db,now,actor=actor,include_waiting=True)),
-               default=None)
 
 
 def group_target(db,now,actor):

@@ -10,7 +10,7 @@ class InboxTests(TestCase):
         self.f = scripted.History()
         self.addCleanup(self.f.doCleanups)
         self.f.setUp()
-        self.f.update("UPDATE org_minds SET next_at=%s,review_at=0", self.f.now+store.DAY)
+        self.f.update("UPDATE org_minds SET review_at=0")
         self.f.update("""INSERT INTO org_accounts(member_id,channel,provider,account_id,handle,key_ref)
             VALUES('rpc','email','botsinbox','stub','office@example.invalid','historical')""")
 

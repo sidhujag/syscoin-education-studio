@@ -23,7 +23,7 @@ class AgendaTests(TestCase):
                 VALUES(12,'engineering',%s,%s,0)""",("Current retained reminder",NOW+7200))
             db.execute("INSERT INTO org_chat_trash VALUES(%s,%s,0,0,%s)",
                 ("archive",NOW,store.compact(dict(messages=[],members=[],agenda=archived))))
-            before=tuple(db.execute("SELECT id,next_at FROM org_minds ORDER BY id"))
+            before=tuple(db.execute("SELECT id,unread FROM org_events ORDER BY id"))
         with self.assertRaises(InterruptedError),store.database(workspace,write=True) as db:
             self.assertEqual(org_chat_cleanup.move(db,NOW,dict(restore="archive")),{"restored":True})
             raise InterruptedError
@@ -40,7 +40,7 @@ class AgendaTests(TestCase):
                 self.assertEqual(tuple(row),("Current retained reminder",NOW+7200,0)
                                  if actor=="engineering" else (title,NOW+3600,0))
                 self.assertTrue(all(other not in row[0] for member,other in plans.items() if actor!=member))
-            self.assertEqual(tuple(db.execute("SELECT id,next_at FROM org_minds ORDER BY id")),before)
+            self.assertEqual(tuple(db.execute("SELECT id,unread FROM org_events ORDER BY id")),before)
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
             self.assertFalse(db.execute("SELECT 1 FROM org_chat_trash WHERE id='archive'").fetchone())
         with self.assertRaises(store.Conflict),store.database(workspace,write=True) as db:

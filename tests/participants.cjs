@@ -5995,7 +5995,8 @@ for(const width of [320,1180])test("Participant channel local dates after a time
 });
 
 test("Participant cached channel regroups days on a zone change without reading again",async t=>{
-  const p=await mount(t,1180,"UTC"),client=await p.context().newCDPSession(p);
+  const p=await mount(t,1180),client=await p.context().newCDPSession(p);
+  await client.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
   await p.evaluate(async()=>{
     fixture.messages[1].find(m=>m.id===42).created_at=Date.parse("2027-01-16T00:30:00Z")/1000;
     fixture.info.channels[0].revision++;

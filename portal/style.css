@@ -124,7 +124,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
  #work-tools>details[data-work-tool]:not([open]){padding-block:0}
@@ -163,7 +163,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative strong{font-size:17px;line-height:1.35;letter-spacing:-.02em}
 .initiative .buttons{flex-wrap:wrap;gap:7px}
 .initiative button{padding:7px 12px;font-size:13px}
-@media(any-pointer:coarse){#initiatives .initiative>.buttons>button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#initiatives .initiative>.buttons>button,#briefing #project-back,#briefing #show-more{min-width:44px;min-height:44px}}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
@@ -246,7 +246,10 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
  main.shell:has(>#alert>#logout){min-height:100dvh;align-content:safe center;padding-block:5px}
 }
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
-.delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+/* Keep the warning beside Dismiss at ordinary sizes, but give enlarged
+   text a full reading line instead of fragmenting short words. */
+.delivery-notice>span{flex:1 1 min(8em,100%)}
 #alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}
 .dismiss-notice{flex:none;min-height:44px}
 .field button{white-space:nowrap;flex:none}
@@ -480,6 +483,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{flex-wrap:wrap}
 #organize{border-top:1px solid var(--hair);margin-top:20px;padding-top:14px}
 #organize summary{cursor:pointer;font-size:14px}
+@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}}
 #cleanup-results .trash-row{display:flex;align-items:baseline;gap:10px;padding-block:7px}
 #cleanup-results input{width:auto;flex:none}
 #cleanup-results details,#cleanup-results button{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -1141,6 +1145,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
 #people-form label,#people-note{margin:0}
+/* A large focused button can fill the People scrollport; keep the ring inside it. */
+#people-form button:focus-visible{outline-offset:-2px}
 #people-note{font-size:14px;line-height:1.45;color:var(--muted)}
 #people-list .contact{gap:10px;justify-content:space-between}
 #people-list strong{overflow-wrap:anywhere;white-space:normal}
@@ -1250,7 +1256,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peer-records .peer-text{unicode-bidi:plaintext}
 .peer-contact{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 @media(any-pointer:coarse){.peer-contact{min-height:44px}}
-@media(any-pointer:coarse){.learn-pages>button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){.learn-pages>button,#peer-newer,#peer-older,#peer-refresh{min-width:44px;min-height:44px}}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}
@@ -1448,6 +1454,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-card{display:flex;text-align:left;flex-direction:column;align-items:stretch;gap:8px;padding:13px;
  background:var(--bg);border-color:#344f45;border-radius:13px}
 .task-card>strong{font-size:15px;font-weight:550;line-height:1.35;flex:1}
+/* Keep authored task punctuation with its own paragraph direction without moving the heading or card layout. */
+.task-title,.task-card>strong{unicode-bidi:plaintext}
+.task-title:dir(ltr){text-align:left}
+.task-title:dir(rtl){text-align:right}
 .task-card :is(strong,.task-byline span){scroll-margin-block:4px}
 .task-card .task-state,.task-state{font-size:12px;color:#bcf8d8;padding:3px 8px;border-radius:12px;background:#24493b}
 .task-state.closed{color:#c5c9c3;background:#293832}
@@ -1525,6 +1535,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #team-task .task-page>.task-nav:first-child button{padding-inline:0}
 @media(max-width:660px),(max-height:460px){
  #team-task[open]{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}
+}
+/* In a short viewport the enlarged header must not squeeze the reader
+   below a readable line. Keep its existing scrollport and let the modal
+   scroll when both cannot fit together. */
+@media(max-height:460px){
+ #team-task[open]{overflow:auto;overscroll-behavior:contain}
+ #team-task>.row{flex:none;flex-wrap:wrap}
+ #team-task-work{min-height:min(100dvh,max(112px,4em));overscroll-behavior:auto}
 }
 @media(any-pointer:coarse){
  #team-task :is(button,summary){min-width:44px;min-height:44px}
@@ -1749,8 +1767,8 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-pages button,#rail-retry,#rail-contacts,#rail-expand,.rail-empty{font-size:13px;color:#a2b4ac;padding:6px 12px}
 #rail-notice:empty,#rail-outcome:empty{display:none}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
-/* A short fixed reconnecting notice belongs to the outer rail scroll. */
-#rail-stale{flex:none;max-height:none}
+/* Short rail notices belong to the outer rail scroll. */
+#rail-notice,#rail-stale,#rail-outcome{flex:none;max-height:none}
 #rail-outcome{color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}
@@ -1947,7 +1965,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open] #manage-group{padding-inline:4px;font-size:12px}
 }
 @media(any-pointer:coarse){
- #detail:not(.view-only) .chat-head button,#detail #side-close,#detail #profile-work,#pages button{min-width:44px;min-height:44px}
+ #detail:not(.view-only) .chat-head button,#detail.view-only .chat-head #close,#detail #side-close,#detail #profile-work,#pages button{min-width:44px;min-height:44px}
  #detail .chat-head #top-knowledge,#detail .chat-head #call{min-width:44px;min-height:44px}
  /* Size the profile target around both lines, including enlarged status text. */
  #detail:not(.view-only) .chat-head .identity{min-height:44px;display:grid;grid-template-columns:fit-content(100%);grid-template-rows:auto max-content}
@@ -2746,7 +2764,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
-@media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button,#chat-history #chat-back,#chat-history #chat-more{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}

@@ -121,13 +121,14 @@ class Community(TestCase):
             return result
         report={p["id"]:p for p in read(self.a,2)}
         self.assertEqual(set(report),{project,other})
-        # The standalone evidence path still reads its own complete member lists.
+        # Standalone evidence batches exact aggregate fields in its snapshot.
         with trace_statements() as statements, store.database(self.path) as db:
             evidence=human.evidence(db,self.now)
         assert_read_only(statements)
         direct=[q for q in statements if "FROM org_community_members WHERE project=" in q]
-        self.assertEqual(len(direct),2)
-        self.assertTrue(all("AND (%s OR identity=%s)" not in q for q in direct))
+        self.assertEqual(len(direct),1)
+        self.assertIn("project=ANY(%s::text[])",direct[0])
+        self.assertIn("SELECT project,state,updated,first_action,returned",direct[0])
         for key,p in report.items():
             self.assertEqual(p["evidence"],[row for row in evidence if row["subject"]==key])
         members=report[project]["members"]
@@ -152,6 +153,47 @@ class Community(TestCase):
         invited=read(self.viewers[5],1)
         self.assertEqual(invited[0]["members"],[members[-1]])
         self.assertEqual(read(self.viewers[7],0),[])
+
+    def test_repeatable_evidence_preserves_windows_with_bounded_project_reads(self):
+        from tests.native_pg_metrics import trace_statements
+        from tests.native_signed_checks import assert_read_only
+
+        # Disposable relational fixture: cross the 128-key batch boundary,
+        # mix all participation states, missing/future observations and posts.
+        start=self.now-3*human.WEEK
+        with store.database(self.path,write=True) as db:
+            self.assertFalse(db.repeatable_snapshot)
+            projects=[f"{i:032x}" for i in range(130)]
+            db.executemany("INSERT INTO org_community_projects VALUES(%s,%s,%s,%s,%s,%s)",
+                           [(key,"Fictional cohort","Aggregate only","general",self.now+1 if i==129 else start,None)
+                            for i,key in enumerate(projects)])
+            for i,key in enumerate(projects):
+                for j in range(6):
+                    state=("invited" if i==0 else "withdrawn" if i==1 else "revoked" if j==5 else "active")
+                    member=db.execute("""INSERT INTO org_community_members(project,identity,state,updated,first_action,returned)
+                        VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",
+                        (key,f"fictional-{j}",state,self.now+1 if j==4 and i%2 else self.now,
+                         start+1 if j else None,start+human.WEEK+1 if j%2 else None)).fetchone()[0]
+                    if state=="active":
+                        for kind,decided,confirmed,repeated in (("question",start+2,1,0),
+                            ("question",None,None,0),("question",start+2*human.WEEK,0,1),("proposal",None,None,0)):
+                            db.execute("""INSERT INTO org_community_posts(author,kind,body,source,created,confirmed,decided,repeated)
+                                VALUES(%s,%s,%s,%s,%s,%s,%s,%s)""",
+                                (member,kind,"Synthetic prose is not evidence","",start+1,confirmed,decided,repeated))
+            with trace_statements() as old_queries:
+                expected=human.evidence(db,self.now)
+            self.assertGreater(len(expected),128)
+        with trace_statements() as statements, store.database(self.path) as db:
+            self.assertTrue(db.repeatable_snapshot)
+            self.assertEqual(human.evidence(db,self.now),expected)
+        assert_read_only(old_queries);assert_read_only(statements)
+        members=[q for q in statements if "FROM org_community_members WHERE project=" in q]
+        questions=[q for q in statements if "FROM org_community_posts q JOIN" in q]
+        self.assertEqual(len(members),2)
+        self.assertEqual(len(questions),2)
+        self.assertTrue(all("project=ANY(%s::text[])" in q for q in members+questions))
+        self.assertTrue(all("SELECT m.project,q.author,q.decided,q.confirmed,q.repeated" in q for q in questions))
+        self.assertGreater(len(old_queries),250)
 
     def test_general_project_accepts_exact_external_github_source(self):
         project=self.invite(self.b,kind="general")

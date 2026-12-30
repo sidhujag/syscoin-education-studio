@@ -1400,7 +1400,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     offered=0;showQuestion();
     viewer.reset();signature="";
   }
-  function renderPost(item,list,container,files,allowReply,shortTime){
+  function renderPost(item,list,container=box,files=viewer,allowReply=false,shortTime=shortTimeFormatter()){
     const display=id=>Object.hasOwn(list.names||{},id)?list.names[id]:author(id);
     const direction=item.direction||list.directions?.[item.id];
     const mine=item.member_id==="owner",article=node("article",mine?"mine":"");

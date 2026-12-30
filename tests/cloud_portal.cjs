@@ -53681,3 +53681,44 @@ test(`Community passive viewport · restored replacement ${mode} at ${width}`,as
   }
   assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale,mode] of [[390,240,2,"stationary"],[390,240,2,"wheel"],[390,240,2,"refocus"],[390,240,2,"clipped"],[390,240,2,"newer focus"],[320,240,2,"unchanged height"],[1180,340,1,"unchanged height"]])
+test(`Work decision report · passive label growth respects ${mode} at ${width}`,async t=>{
+  const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+  const project={id:7,category:"Project",lead_id:"eng",title:"Fictional educational notes",status:"active",updated_at:now};
+  const owner_wait={open:1,oldest_at:now-59,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,history:[{id:9,status:"answered",route:"direct",title:"Fictional reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+  handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
+  await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await open("/#activity");
+  const summary=p.locator("#owner-wait > summary"),outside=p.locator("#work-back");await summary.waitFor();await summary.press("Enter");
+  if(scale===2)await summary.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
+  const park=()=>summary.evaluate(e=>{e.scrollIntoView({block:"end",behavior:"instant"});scrollBy({top:10,behavior:"instant"});});
+  await park();
+  const geometry=()=>summary.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {text:e.textContent,focus:e===document.activeElement,full:elementPlacement(e)?.full,top:r.top,bottom:r.bottom,w:r.width,h:r.height,y:scrollY,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.id}});
+  const initial=await geometry(),old=await summary.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+  assert.ok(initial.focus&&initial.full&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+  if(mode==="wheel"||mode==="refocus"){
+    await p.evaluate(()=>{window.workReportWheel=[];window.addEventListener("wheel",e=>workReportWheel.push([e.isTrusted,e.deltaY]),{capture:true});});
+    await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-8);await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(200);
+    assert.deepEqual(await p.evaluate(()=>workReportWheel),[[true,-8]]);
+    if(mode==="refocus"){await nextAction(p,true);assert.ok(!await summary.evaluate(e=>e===document.activeElement));await nextAction(p);assert.ok(await summary.evaluate(e=>e===document.activeElement));await park();}
+  }
+  if(mode==="clipped")await p.evaluate(()=>scrollBy({top:-20,behavior:"instant"}));
+  if(mode==="newer focus")await outside.focus();
+  const before=await geometry();
+  if(mode==="clipped")assert.ok(before.focus&&!before.full&&before.bottom>height);
+  else if(mode!=="newer focus")assert.ok(before.focus&&before.full&&before.hit&&before.top>=0&&before.bottom<=height,JSON.stringify(before));
+  if(mode==="wheel")assert.ok(before.y<initial.y);
+  if(mode==="newer focus")assert.equal(before.active,"work-back");
+  await p.evaluate(()=>{window.workReportReveals=0;const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches("#owner-wait > summary"))workReportReveals++;return native.apply(this,args);};});
+  owner_wait.oldest_at=now-((12*24+23)*3600+59*60);
+  await p.clock.fastForward(31000);await summary.getByText(/12d 23h 59m/).waitFor();
+  const after=await geometry(),reveals=await p.evaluate(()=>workReportReveals);
+  console.log("WORK_REPORT_LABEL_OWNERSHIP",JSON.stringify({width,height,scale,mode,initial,before,after,reveals}));
+  assert.ok(await old.evaluate(e=>e.isConnected&&e.parentElement.open));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+  if(mode==="newer focus"){assert.equal(after.active,"work-back");assert.equal(reveals,0);return;}
+  assert.ok(after.focus);if(mode==="unchanged height")assert.equal(after.h,before.h);else assert.ok(after.h>before.h);
+  if(mode==="wheel"||mode==="clipped")assert.ok(!after.full&&after.y===before.y&&reveals===0,JSON.stringify({before,after,reveals}));
+  else if(mode==="unchanged height")assert.ok(after.full&&after.hit&&after.y===before.y&&reveals===0,JSON.stringify({before,after,reveals}));
+  else assert.ok(after.full&&after.hit&&reveals===1,JSON.stringify({before,after,reveals}));
+});

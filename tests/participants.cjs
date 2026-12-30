@@ -5989,3 +5989,53 @@ for(const width of [320,1180])test("Participant channel local dates after a time
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
   await client.detach();
 });
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])
+test("Public task identity · exact collision, literal marker, filtered detail and removal "+width+" "+dir,async t=>{
+ const p=await mount(t,width,undefined,{height:600}),title="Review educational notes",
+   rows=[{key:"peer:3",title,state:"open",workers:["ana"],links:[{id:39,thread:"group:1"}]},
+     {key:"peer:4",title,state:"open",workers:["ana"],links:[{id:40,thread:"group:1"}]},
+     {key:"peer:5",title:title+" · peer:3",state:"open",workers:["kai"],links:[]},
+     {key:"peer:6",title:"Read the glossary",state:"open",workers:[],links:[]}];
+ await p.evaluate(async ({rows,dir})=>{document.documentElement.dir=dir;fixture.info.tasks=rows;await home.refresh();fixture.calls.length=0;},{rows,dir});
+ await menu(p,width);await p.locator('.ph-list [data-anchor="tasks"]').press("Enter");
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),sidebar=p.locator(".ph-sidebar"),task=(pane,id)=>pane.locator('[data-anchor="task:peer:'+id+'"]');
+ await task(main,3).waitFor();
+ const titles=await main.locator(".ph-task strong").allTextContents(),expected=[title+" · peer:3",title+" · peer:4",title+" · peer:3 · peer:5","Read the glossary"];
+ const ax=await main.ariaSnapshot();
+ console.log("PUBLIC_TASK_IDENTITY",JSON.stringify({width,dir,titles,ax}));
+ assert.deepEqual(titles,expected);
+ for(const [index,id] of [3,4,5].entries()){
+   const strong=task(main,id).locator("strong");
+   assert.equal(await strong.locator("bdi").first().textContent(),rows[index].title);
+   assert.equal(await strong.locator("bdi").last().textContent(),"peer:"+id);
+   assert.equal(await strong.locator("bdi").last().getAttribute("dir"),"ltr");
+   assert.equal(await main.getByRole("button",{name:"Open "+expected[index]+" "+(id===5?"Kai Lee":"Ana Cruz"),exact:true}).count(),1);
+ }
+ assert.equal(await task(main,6).locator("strong bdi").count(),0);
+ for(const [id,link] of [[3,39],[4,40]]){
+   const row=task(main,id);
+   await row.press("Enter");await side.locator(".ph-title").waitFor();
+   assert.equal(await side.locator(".ph-title").textContent(),title+" · peer:"+id);
+   assert.equal(await side.locator(".ph-link").getAttribute("data-anchor"),"discussion:1:"+link);
+   await side.getByRole("button",{name:"Back",exact:true}).press("Enter");
+   assert.ok(await row.evaluate(el=>el===document.activeElement));
+ }
+ // The member's filtered subset must reserve an authored collision
+ // outside that subset, including the other member's literal suffix.
+ await menu(p,width);await sidebar.locator('[data-anchor="member:ana"]').press("Enter");
+ assert.deepEqual(await side.locator(".ph-task strong").allTextContents(),expected.slice(0,2));
+ await task(side,3).press("Enter");await side.locator(".ph-title").waitFor();
+ assert.equal(await side.locator(".ph-title").textContent(),expected[0]);
+ const back=side.getByRole("button",{name:"Back",exact:true});assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await p.evaluate(async()=>{fixture.info.tasks=fixture.info.tasks.filter(t=>t.key!=="peer:4");await home.refresh();});
+ assert.equal(await side.locator(".ph-title").textContent(),title);assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await back.press("Enter");
+ assert.equal(await task(side,3).locator("strong").textContent(),title);
+ assert.ok(await task(side,3).evaluate(el=>el===document.activeElement));
+ await side.getByRole("button",{name:"Back",exact:true}).press("Enter");
+ await menu(p,width);const search=sidebar.getByRole("searchbox");await search.fill(title);
+ assert.equal(await task(sidebar,3).locator("strong").textContent(),title);
+ assert.equal(await task(sidebar,5).locator("strong").textContent(),rows[2].title);
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});

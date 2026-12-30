@@ -56381,16 +56381,165 @@ test("Inbox decision passive focus · exact current revision "+width+" "+mode,as
  assert.deepEqual(posts,[]);
  assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
 });
+for(const width of [320,1180])for(const height of [180,240])for(const mode of ["stationary","parked","newer"])
+test("Team History severe height relocation · "+width+" "+height+" "+mode,async t=>{
+ const {p,ready,posts,reads}=await boardDesk(t,width,{wheel:true});p.setDefaultTimeout(10000);
+ const tall=width===320?760:560;await p.setViewportSize({width,height:tall});await ready();await pauseAfterSetup(p);
+ const all=p.locator("#workspace-work"),outside=p.locator("#team-work");
+ const state=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;
+   return {active:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!at?.full,
+   hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
+   host:e.parentElement.id||"toolbar",rect:r&&[r.top,r.bottom]};});
+ await all.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const first=await state(all);assert.ok(first.active&&first.full&&first.hit&&first.keyboard,JSON.stringify(first));
+ const old=await all.elementHandle(),count=reads.filter(op=>op==="worklog").length;
+ if(mode==="parked"){
+  await p.mouse.move(width/2,tall/2);await boardWheel(p,800);await p.clock.runFor(160);
+  assert.ok((await state(all)).active&&!(await state(all)).full,JSON.stringify(await state(all)));
+ }else if(mode==="newer")await outside.focus();
+ const target=mode==="newer"?outside:all,before=await state(target);
+ await resizeViewport(p,width,height);await p.clock.runFor(160);
+ const short=await state(target),placement=await state(all);
+ console.log("TEAM_HISTORY_SEVERE",JSON.stringify({width,height,mode,first,before,short,placement}));
+ assert.equal(placement.host,"team-all");assert.ok(short.active);assert.ok(await old.evaluate(e=>e.isConnected));
+ if(mode==="stationary")assert.ok(short.full&&short.hit,JSON.stringify(short));
+ if(mode==="parked")assert.ok(Math.abs(short.y-Math.min(before.y,short.max))<=1,JSON.stringify({before,short}));
+ await resizeViewport(p,width,tall);await p.clock.runFor(160);
+ const returned=await state(target);
+ assert.ok(returned.active);assert.equal((await state(all)).host,"toolbar");
+ if(mode==="stationary")assert.ok(returned.full&&returned.hit,JSON.stringify(returned));
+ assert.equal(reads.filter(op=>op==="worklog").length,count);assert.ok(posts.every(r=>r.op==="apps"));
+});
+
+
+// A newer inline read may legitimately refresh metadata without replacing
+// the exact body or example the detail reader is currently copying.
+for(const width of [1180,1320])for(const passage of ["body","example"])for(const mode of ["metadata","changed","revision"])
+test("Knowledge · exact selected "+passage+" during "+mode+" evidence refresh at "+width,async t=>{
+  const {p,handlers,open,user,posts}=await portal(t,{width});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const note={key:"note:17",kind:"note",scope:"Studio",title:"Fictional reference",status:"local",
+    summary:"Earlier state",body:"Distinct body passage",example:"Distinct example passage",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
+  const current={...note,summary:"Current metadata",checks:1,uses:2};
+  if(mode==="changed")current[passage]="New current passage";
+  if(mode==="revision")current.revision=1;
+  const reply=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+  t.after(()=>reply.resolve({item:current}));
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+    reads.push(q.get("item"));
+    if(reads.length===1)return {item:note};
+    started.resolve();return reply.promise;
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+  const evidence=row.getByRole("button",{name:"Evidence",exact:true}),text=detail.locator(passage==="body"?".kb-text":".kb-example");
+  await row.locator(".kb-card").press("Enter");await text.waitFor();
+  await evidence.press("Enter");await started.promise;await detail.focus();
+  const old=await text.elementHandle(),selected=await text.evaluate(el=>{
+    const r=document.createRange();r.setStart(el.firstChild,0);r.setEnd(el.firstChild,"Distinct".length);
+    getSelection().removeAllRanges();getSelection().addRange(r);return getSelection().toString();
+  });
+  assert.equal(selected,"Distinct");assert.ok(await detail.evaluate(el=>document.activeElement===el));
+  reply.resolve({item:current});await row.getByText(current.summary,{exact:true}).waitFor();
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  const observed=await old.evaluate(el=>({attached:el.isConnected,selection:getSelection().toString(),
+    owned:el.contains(getSelection().anchorNode)&&el.contains(getSelection().focusNode)}));
+  assert.equal(await text.textContent(),current[passage]);
+  if(mode==="metadata")assert.deepEqual(observed,{attached:true,selection:"Distinct",owned:true});
+  else assert.ok(!observed.attached&&!observed.owned&&observed.selection!=="Distinct",JSON.stringify(observed));
+  assert.ok(await detail.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,zoom,mode] of [
+  ...[[320,180],[320,240],[1180,240]].flatMap(([w,h])=>[1,2].map(z=>[w,h,z,"retired"])),
+  ...["parked","newer","retained"].map(m=>[320,180,1,m])
+])test(`Inbox · current keyboard retirement and remaining rows ${width}x${height} ${zoom}x ${mode}`,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height});
+ let latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Fictional reference "+i,sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length+76,latest});await open("/#activity");await p.click("#open-inbox");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),row=list.locator('[data-thread="group:1"]');
+ await dialog.evaluate((e,zoom)=>{const els=[e,...e.querySelectorAll("*")],sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=sizes[i]*zoom+"px");},zoom);
+ const focus=()=>p.evaluate(()=>{const e=document.activeElement,d=document.querySelector("#chat-inbox"),l=document.querySelector("#inbox-items"),r=e.getBoundingClientRect(),b=d.getBoundingClientRect(),lb=l.getBoundingClientRect();
+  const clip={top:Math.max(0,b.top+d.clientTop,l.contains(e)?lb.top+l.clientTop:0),bottom:Math.min(innerHeight,b.bottom-d.clientTop,l.contains(e)?lb.bottom-l.clientTop:innerHeight)};
+  const top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom);return {thread:e.dataset.thread,id:e.id,outer:d.scrollTop,inner:l.scrollTop,top:r.top,bottom:r.bottom,clip,hit:top<bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,(top+bottom)/2)),keyboard:e.matches(":focus-visible")};});
+ await p.keyboard.press("Tab");const initial=await focus();assert.equal(initial.thread,"group:1");assert.ok(initial.keyboard&&initial.hit,JSON.stringify(initial));
+ const original=await row.elementHandle();let marker;
+ if(mode==="parked"){
+  await list.evaluate(e=>{window.inboxParkWheel=false;window.inboxParkEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted)inboxParkWheel=true;},{once:true,passive:true});function end(ev){if(ev.isTrusted&&inboxParkWheel&&e.scrollTop>100){inboxParkEnd=true;e.removeEventListener("scrollend",end);}}e.addEventListener("scrollend",end);});
+  const point=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,d.top,r.top)+Math.min(innerHeight,d.bottom,r.bottom))/2};});
+  await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,220);await p.waitForFunction(()=>inboxParkEnd);
+  marker=await list.evaluate((e,point)=>{const n=document.elementFromPoint(point.x,point.y)?.closest("[data-thread]");return {point,thread:n?.dataset.thread,top:n?.getBoundingClientRect().top};},point);
+  assert.ok(marker.thread&&marker.thread!=="group:1",JSON.stringify(marker));
+ }else if(mode==="newer")await p.keyboard.press("Tab");
+ const before=await focus();assert.equal(before.thread,mode==="newer"?"group:2":"group:1");
+ if(mode==="parked")assert.ok(!before.hit&&before.inner>100,JSON.stringify(before));else assert.ok(before.keyboard&&before.hit,JSON.stringify(before));
+ if(mode==="retained")latest[1].title="Updated independent reference";else latest=latest.filter(r=>r.thread!=="group:1");
+ await p.clock.fastForward(5500);await p.waitForFunction(el=>!el.isConnected,original);
+ const after=await focus();assert.equal(await list.locator("button").count(),mode==="retained"?24:23);
+ if(mode==="retired"){
+  assert.equal(after.id,"inbox-close");assert.ok(after.keyboard&&after.hit&&after.top>=after.clip.top&&after.bottom<=after.clip.bottom,JSON.stringify({before,after}));
+ }else if(mode==="parked"){
+  assert.equal(after.id,"inbox-close");assert.equal(after.outer,before.outer);
+  const kept=await list.locator(`[data-thread="${marker.thread}"]`).evaluate((e,m)=>({top:e.getBoundingClientRect().top,hit:e.contains(document.elementFromPoint(m.point.x,m.point.y))}),marker);
+  assert.ok(kept.hit&&Math.abs(kept.top-marker.top)<=1,JSON.stringify({before,after,marker,kept}));
+ }else{assert.equal(after.thread,before.thread);assert.ok(after.keyboard&&after.hit,JSON.stringify({before,after}));}
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const width of [320,1180])for(const mode of ["retired","retained","newer"])test(`Inbox · outer dialog reader motion ${width} ${mode}`,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:180});
+ let latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Fictional reference "+i,sender:"eng",count:1,kind:"mention"}));handlers.inbox=()=>({unread:latest.length+76,latest});await open("/#activity");await p.click("#open-inbox");
+ const dialog=p.locator("#chat-inbox"),list=p.locator("#inbox-items"),row=list.locator('[data-thread="group:1"]');
+ await p.keyboard.press("Tab");if(mode==="retained")await p.keyboard.press("Tab");
+ const sample=()=>p.evaluate(()=>{const e=document.activeElement,d=document.querySelector("#chat-inbox"),l=document.querySelector("#inbox-items"),r=e.getBoundingClientRect(),b=d.getBoundingClientRect(),lb=l.getBoundingClientRect();const top=Math.max(r.top,b.top+d.clientTop,l.contains(e)?lb.top+l.clientTop:0),bottom=Math.min(r.bottom,b.bottom-d.clientTop,l.contains(e)?lb.bottom-l.clientTop:innerHeight);return {thread:e.dataset.thread,id:e.id,outer:d.scrollTop,inner:l.scrollTop,max:d.scrollHeight-d.clientHeight,rect:r.toJSON(),top,bottom,hit:top<bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,(top+bottom)/2)),keyboard:e.matches(":focus-visible")};});
+ const initial=await sample();assert.equal(initial.thread,mode==="retained"?"group:2":"group:1");assert.ok(initial.hit&&initial.keyboard,JSON.stringify(initial));
+ // Native input on the dialog padding, not the inner list, must actually
+ // move that scrollport while the exact keyboard row remains visible.
+ const point=await dialog.evaluate(e=>{const b=e.getBoundingClientRect();const x=b.left+e.clientLeft+8,y=(Math.max(0,b.top)+Math.min(innerHeight,b.bottom))/2;return {x,y,exact:document.elementFromPoint(x,y)===e};});assert.ok(point.exact,JSON.stringify({point,initial}));
+ const delta=initial.max-initial.outer>=18?18:-18;assert.ok(initial.outer+delta>=0);
+ await dialog.evaluate((e,{start,delta})=>{window.inboxOuterWheel=false;window.inboxOuterEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted&&ev.target===e&&Math.sign(ev.deltaY)===Math.sign(delta))inboxOuterWheel=true;},{once:true,passive:true});function done(ev){if(ev.isTrusted&&ev.target===e&&inboxOuterWheel&&Math.abs(e.scrollTop-start-delta)<=1){inboxOuterEnd=true;e.removeEventListener("scrollend",done);}}e.addEventListener("scrollend",done);},{start:initial.outer,delta});
+ await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>inboxOuterEnd);
+ const parked=await sample();assert.ok(parked.hit&&parked.keyboard&&parked.thread===initial.thread&&parked.inner===initial.inner&&Math.abs(parked.outer-initial.outer-delta)<=1,JSON.stringify({initial,parked}));
+ if(mode==="newer")await p.keyboard.press("Tab");
+ const before=await sample();assert.equal(before.thread,mode==="retired"?"group:1":"group:2");assert.ok(before.hit&&before.keyboard,JSON.stringify(before));
+ const old=await row.elementHandle();latest=latest.filter(r=>r.thread!=="group:1");await p.clock.fastForward(5500);await p.waitForFunction(e=>!e.isConnected,old);const after=await sample();
+ assert.equal(mode==="retired"?after.id:after.thread,mode==="retired"?"inbox-close":"group:2");
+ if(mode==="newer")assert.ok(after.hit&&after.keyboard,JSON.stringify({before,after}));
+ else{assert.equal(after.outer,before.outer,JSON.stringify({before,after}));assert.equal(after.inner,before.inner,JSON.stringify({before,after}));}
+ assert.equal(await list.locator("button").count(),23);assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+
+for(const [which,width,target] of [["work",840,"#draft"],["work",320,"#messages"],["shared",840,"#messages .message-more"],["shared",320,"#draft"],["work",320,"#side-close"],["shared",1000,"#draft"]])test("Owner side rotation focus "+[which,width,target].join(" "),async t=>{
+ const {p,posts,kept}=await taskChat(t,1180,true);
+ await p.locator(which==="work"?"#open-work":"#open-shared").press("Enter");
+ await p.waitForSelector("#side-"+which);
+ const source=p.locator(target).first();
+ await p.locator("#draft").evaluate(e=>e.setSelectionRange(2,9,"backward"));
+ if(target==="#messages")await p.evaluate(async()=>{const {focusChatReader}=await import("/ui.js");focusChatReader();});
+ else await source.focus();
+ assert.equal(await source.evaluate(e=>document.activeElement===e),true);
+ const before=await source.evaluate(e=>({width:e.clientWidth,rect:e.getBoundingClientRect().toJSON()}));assert.ok(before.width);
+ await p.setViewportSize({width,height:760});await p.clock.runFor(200);
+ const result=await p.evaluate(async target=>{const {elementPlacement}=await import("/ui.js");const a=document.activeElement,d=document.getElementById("draft"),s=document.getElementById("chat-side"),b=elementPlacement(a);return {active:a.id||a.className,source:document.querySelector(target)===a,hidden:!document.getElementById("chat").clientWidth,side:s.clientWidth,full:b?.full,hit:a.contains(document.elementFromPoint(b?.rect.x+b?.rect.width/2,b?.rect.y+b?.rect.height/2)),draft:[d.selectionStart,d.selectionEnd,d.selectionDirection]};},target);
+ console.log("OWNER_SIDE_ROTATION",JSON.stringify({which,width,target,result}));
+ await kept();assert.deepEqual(result.draft,[2,9,"backward"]);assert.deepEqual(posts,[]);
+ if(target==="#side-close"||width>840)assert.ok(result.source,JSON.stringify(result));
+ else assert.ok(result.hidden&&result.active==="chat-side"&&result.full&&result.hit,JSON.stringify(result));
+});
 
 for(const width of [320,1180])for(const mode of ["rail","group"])
 test("Member discovery · Unicode casefold aliases preserve exact colleague "+mode+" "+width,async t=>{
  const {p,start,open,handlers,posts,reads}=await chatDesk(t,width);
  const people=handlers.snapshot().members;
- const samples=[{id:"eng",name:"Straße Müller"},{id:"dev-1",name:"Νίκος Παππάς"},{id:"tr-sample",name:"Işık"}];
+ const samples=[{id:"eng",name:"Straße Müller"},{id:"dev-1",name:"Νίκος Παππάς"},{id:"tr-sample",name:"Işık"},{id:"cy-historical",name:"Аᲀтора"},{id:"cy-ordinary",name:"Автор Б"}];
  for(const sample of samples){const person=people.find(m=>m.id===sample.id);if(person)Object.assign(person,{name:sample.name,role:"Reader",sector:"education"});else people.push({...sample,role:"Reader",sector:"education"});}
  if(mode==="rail")await start();else {await open();await enterNewChannel(p);await p.locator("#group-people .contact").first().waitFor();}
  const field=p.locator(mode==="rail"?"#rail-search":"#group-find"),rows=p.locator(mode==="rail"?"#rail-dms [data-thread]":"#group-people [data-member]");
- const queries=[["Straße Müller","eng"],["STRASSE MULLER","eng"],["Strasse","eng"],["Μίλα",""],["Νίκος","dev-1"],["Νίκοσ","dev-1"],["Işık","tr-sample"],["Isik",""],["eng","eng"],["dev-1","dev-1"]];
+ const queries=[["Straße Müller","eng"],["STRASSE MULLER","eng"],["Strasse","eng"],["Μίλα",""],["Νίκος","dev-1"],["Νίκοσ","dev-1"],["Işık","tr-sample"],["Isik",""],["Автора","cy-historical"],["Аᲀтор Б","cy-ordinary"],["Аᲀтора","cy-historical"],["Автор Б","cy-ordinary"],["eng","eng"],["dev-1","dev-1"]];
  const seen=[];const expected=[];
  for(const [term,id] of queries){
   await field.fill(term);

@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import json
 import re
 
-from . import agent_arrival, agent_history, agent_inference as ai, agent_local, agent_store
+from . import agent_arrival, agent_history, agent_inference as ai, agent_local, agent_mailbox, agent_store
 from .agent_decisions import Choices
 from .agent_store import digest, encode
 from .client_dialogue import _TASK, _THREAD, mail_text as _text, task_key, reply_evidence, reply_current
@@ -17,6 +17,7 @@ class _Mail(Choices):
     can_acknowledge: bool = False
     message: str = ""
     local_memory: bool = False
+    mailbox: str = ""  # Private route and local approval at the time of this offer.
     history_parent: str = ""
     event: int = 0  # Already supplied exact signed message, not another recent observation.
     destination: str = ""  # Current explicit owner-selected external visit, if offered.
@@ -120,6 +121,9 @@ class _Mail(Choices):
             field=dict(anyOf=[*field.get("anyOf",[field]),agent_recall.SELECTION_SCHEMA])
             guide += (" Choose history with the typed local memory selector to inspect another page "
                       "before responding." + agent_recall.READ_GUIDE)
+            if self.mailbox:
+                field["anyOf"].append(agent_mailbox.READ_SCHEMA)
+                guide+=agent_mailbox.read_guide("history")
         if self.channel and self.can_acknowledge:
             guide += " Use read with empty text to listen without posting."
             actions.append("read")
@@ -154,6 +158,9 @@ class _Mail(Choices):
             from .agent_app_tools import intent
             return "Check available Studio apps.", intent(action, text, self.message)
         if action == "history":
+            if self.mailbox and isinstance(text,dict) and "mailbox" in text:
+                choice=dict(agent_mailbox.read_selection(text),allowance=self.mailbox)
+                return "Private memory lookup requested.",dict(local_history=choice,history_parent=self.history_parent)
             if self.local_memory and isinstance(text,dict) and set(text)=={"query","cursor","open"}:
                 from . import agent_recall
                 return "Private memory lookup requested.",dict(local_history=agent_recall.selection(text),
@@ -300,12 +307,21 @@ def _draft(db, agent, msg, prompt, now):
     return replace(frame, scope=memory.owner(db), event=event, source=encode(origins))
 
 
-def _offer(db, msg, methods, *, card, sender, pin="", check="", local_check=False):
+def _private_route(msg,private_text,route):
+    if (private_text and msg["sender"]=="owner" and msg["kind"]=="message"
+            and not msg.get("reply_audience") and not msg.get("conversation_only")):
+        return route
+    return ""
+
+
+def _offer(db, agent, msg, methods, *, card, sender, mail_route, pin="", check="", local_check=False):
     from . import agent_memory
+    local=bool(agent_memory.settings(db)) and (not check or local_check)
     return _Mail(methods, {}, {}, 0, 0, pin, media="media" in msg, channel=msg["kind"]=="group",
                  can_acknowledge=bool(msg.get("can_acknowledge")),
                  message=msg["body"] if "apps" in methods else "",
-                 local_memory=bool(agent_memory.settings(db)) and (not check or local_check),
+                 local_memory=local,
+                 mailbox=agent_mailbox.read_allowance(db,agent,mail_route) if local and mail_route else "",
                  history_parent=check if local_check else "", event=msg["id"],
                  destination=msg.get("reply_audience",{}).get("reference",""), card=card,
                  signed_sender=sender is not None)
@@ -314,7 +330,8 @@ def _offer(db, msg, methods, *, card, sender, pin="", check="", local_check=Fals
 def price(db, agent, msg, seat, options, frame, *, route, sender, mail_tools, resources, private_text, apps):
     """Quote the same decision and eligible preview slots that a fresh turn would use."""
     methods = _methods(msg, seat, False, resources, private_text, apps, mail_tools=mail_tools)
-    offer = _offer(db, msg, methods, sender=sender, card=msg.get("reply_card",""))
+    offer = _offer(db, agent, msg, methods, sender=sender, card=msg.get("reply_card",""),
+                   mail_route=_private_route(msg,private_text,route))
     prompt = _question(msg, sender)
     slots = ()
     if offer.media:
@@ -364,7 +381,15 @@ def _memory_receipts(db, actor, key, check):
         check=parent
 
 
-def _memory_chain(db,agent,key,check,*,private_text,validate=True):
+def _original_pin(db,agent,route,selector):
+    allowance=agent_mailbox.read_allowance(db,agent,route)
+    if not allowance or selector.get("allowance")!=allowance:
+        raise ValueError("Review the current private mailbox allowance.")
+    source=agent_mailbox.read_source(db,agent,selector["mailbox"])
+    return digest([selector,source])
+
+
+def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True):
     """One existing private receipt chain: selector in model receipt, page pin only in arrival_reads."""
     from . import agent_recall, agent_memory_mail
     requests=[]
@@ -374,7 +399,13 @@ def _memory_chain(db,agent,key,check,*,private_text,validate=True):
         if validate:
             if not agent_memory_mail.current(db,request,private_text=private_text):
                 raise ValueError("A private memory source changed.")
-            page=agent_recall.restore_page(db,agent,selector,agent_recall.decode_page_pin(stamp))
+            pin=agent_recall.decode_page_pin(stamp)
+            if "mailbox" in selector:
+                if _original_pin(db,agent,mail_route,selector)!=pin:
+                    raise ValueError("Review the original mailbox reference.")
+                page=dict(selector,purpose=agent_mailbox._policy(db)["purpose"])
+            else:
+                page=agent_recall.restore_page(db,agent,selector,pin)
             if latest is None:
                 latest=page
     return latest,requests
@@ -388,6 +419,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     key, check = turn["stamp"], turn["evidence"]
     channel = msg["kind"] == "group"
     local_check=check.startswith("local1|")
+    mail_route=_private_route(msg,private_text,choice["route"])
     selector = (turn["reference"], event, key, check)
     initial = "mail-choose:" + key
     request = _memory_request(key,check) if local_check else ("mail-answer:" if check else "mail-choose:")+key
@@ -435,7 +467,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return False
         if local_check:
             try:
-                _memory_chain(db,agent,key,check,private_text=private_text)
+                _memory_chain(db,agent,key,check,private_text=private_text,mail_route=mail_route)
             except ValueError:
                 return False
         return True
@@ -490,15 +522,22 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     if local_check:
         try:
             with agent.store() as db:
-                local_page,previous=_memory_chain(db,agent,key,check,private_text=private_text)
+                local_page,previous=_memory_chain(db,agent,key,check,private_text=private_text,mail_route=mail_route)
                 # Delivery compacts the page selectors before ordinary cleanup.
                 # Bind every intermediate page to the same exact receipt now.
                 substeps+=tuple(item for item in previous if item!=initial)
         except ValueError:
             return result("held",block=True)
-        prompt["local_history"]=local_page
         if not receipt:
-            frame=recall.resume(agent,msg,initial,local=local_page)
+            # Only the next fresh inference gets the requested page. Replaying
+            # a paid result and checking earlier links never reopens the inbox.
+            try:
+                if "mailbox" in local_page:
+                    local_page=agent_mailbox.read_page(agent,local_page,local_page["purpose"])
+                prompt["local_history"]=local_page
+                frame=recall.resume(agent,msg,initial,local=local_page)
+            except (OSError,ValueError):
+                return result("held",block=True)
     elif check:
         if not first or not (lookup:=(first["proposal"] or {}).get("lookup")):
             return result("held",block=True)
@@ -557,8 +596,8 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
 
         with agent.store() as db:
             frame = frame or _draft(db, agent, msg, prompt, agent_local.now())
-            offer = _offer(db, msg, methods, sender=sender, card=card_choice, pin=digest([key,check]),
-                           check=check, local_check=local_check)
+            offer = _offer(db, agent, msg, methods, sender=sender, card=card_choice, pin=digest([key,check]),
+                           check=check, local_check=local_check, mail_route=mail_route)
         with agent_store.database(agent.path,detached=True) as db:
             receipt = ai.infer(db,agent.actor,encode(prompt),objective=options["objective"],
                                peer_reply=msg["sender"]!="owner",
@@ -656,7 +695,10 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             with agent.store(write=True) as db:
                 if not current(db) or not memory.settings(db):
                     return result("held")
-                _,pin=agent_recall.capture_page(db,agent,lookup_local)
+                if "mailbox" in lookup_local:
+                    pin=_original_pin(db,agent,mail_route,lookup_local)
+                else:
+                    _,pin=agent_recall.capture_page(db,agent,lookup_local)
                 marker=_memory_marker(request,pin)
                 db.execute("""UPDATE arrival_reads SET evidence=?
                     WHERE reference=? AND event=? AND stamp=? AND evidence=?""",(marker,*selector))

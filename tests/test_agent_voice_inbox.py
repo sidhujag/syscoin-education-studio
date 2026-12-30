@@ -6,6 +6,7 @@ from studio import cloud_voice as voice
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests import test_independent_voice_mail as room
 from tests.test_agent_mail_context import decision
+from tests.native_work_fixture import actual_functions
 
 
 ASK = "what about that?"
@@ -75,7 +76,9 @@ class Inbox(TestCase):
         self.v.pump()
         self.v.reply("Please clarify.")
         memory=self.w.packet()["your_memory"]
-        rows=sorted(memory.get("recent_dialogue",[])+memory.get("your_previous_replies",[]),key=lambda row:row["id"])
+        rows=memory.get("recent_dialogue",[])
+        self.assertNotIn("your_previous_replies",memory)
+        self.assertEqual([r["speaker"] for r in rows],["owner","you","owner","you"])
         self.assertEqual([r["text"] for r in rows],[text,"Noted.","Unrelated later visit message.","Noted."])
         self.assertEqual([r["id"] for r in rows if r.get("quoted")],[quoted])
         self.assertEqual(rows[2]["id"],later)
@@ -141,7 +144,7 @@ class Inbox(TestCase):
         initial,=[m for m in agent_messages.poll(self.w.f.a,self.p.exchange)["result"]["messages"] if m["id"]==event]
         card={"title":"Checks","text":"Ready.","data":{"ready":True}}
         def choose(*args,**kwargs):
-            self.assertIn("answer_card",kwargs["schema"]["properties"]["action"]["enum"])
+            self.assertIn("reply_card",actual_functions(kwargs))
             self.open()
             return mail.offer(json.dumps(card),action="answer_card")
         self.model.side_effect=choose

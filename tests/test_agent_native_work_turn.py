@@ -45,6 +45,11 @@ class NativeTurn(TestCase):
             self.assertNotIn("text",wire)
             self.assertNotIn("Return only one JSON object",str(wire))
             self.assertTrue(wire["tools"])
+            parallel=any(t["name"] in ("remember_reflection","manage_observations") for t in functions)
+            if provider=="anthropic":
+                self.assertEqual(wire["tool_choice"]["disable_parallel_tool_use"],not parallel)
+            else:
+                self.assertEqual(wire["parallel_tool_calls"],parallel)
             self.assertGreater(usage[0],0)
             return turn
 
@@ -81,6 +86,46 @@ class NativeTurn(TestCase):
                             self.invoke(provider,response,functions)
         with self.assertRaises(ValueError):
             models.native_turn(TEXT,[task,dict(private,id=task["id"])],functions)
+
+    def test_optional_local_management_and_reflection_can_accompany_one_actual_effect(self):
+        def offer(name,field):
+            return dict(type="function",name=name,strict=True,description="Use the offered actual function.",
+                parameters=dict(type="object",properties={field:dict(type="string")},required=[field],additionalProperties=False))
+        manage=offer("manage_observations","discard")
+        reflection=offer("remember_reflection","insight")
+        other=offer("another_effect","body")
+        functions=(*FUNCTIONS,manage,reflection,other)
+        task=dict(id="call-1",name="task_update",arguments=ARGS)
+        local=dict(id="local-1",name="manage_observations",arguments=dict(discard="source:one"))
+        note=dict(id="local-2",name="remember_reflection",arguments=dict(insight="Own lesson."))
+        external=dict(id="call-2",name="another_effect",arguments=ARGS)
+        def response(provider,extras):
+            answer=self.response(provider,"task_update")
+            for call in extras:
+                if provider=="openai":
+                    answer["output"].append(dict(type="function_call",status="completed",call_id=call["id"],
+                        name=call["name"],arguments=json.dumps(call["arguments"])))
+                elif provider=="anthropic":
+                    answer["content"].append(dict(type="tool_use",id=call["id"],name=call["name"],input=call["arguments"]))
+                else:
+                    answer["choices"][0]["message"]["tool_calls"].append(dict(type="function",id=call["id"],
+                        function=dict(name=call["name"],arguments=json.dumps(call["arguments"]))))
+            return answer
+        for provider in ("openai","anthropic","llama"):
+            with self.subTest(provider=provider):
+                self.assertEqual(self.invoke(provider,response(provider,[local,note]),functions),
+                    models.NativeTurn(TEXT,(task,local,note)))
+                self.assertEqual(self.invoke(provider,response(provider,[local]),(*FUNCTIONS,manage)),
+                    models.NativeTurn(TEXT,(task,local)))
+                malformed=dict(local,arguments=dict(discard=21))
+                self.assertEqual(self.invoke(provider,response(provider,[malformed,note]),functions),
+                    models.NativeTurn(TEXT,(task,note)))
+                for extras,offered in (([local,note,external],functions),
+                                       ([local,dict(local,id="local-3")],functions),
+                                       ([dict(local,id=task["id"])],functions),
+                                       ([local],FUNCTIONS)):
+                    with self.assertRaises(model.StepError):
+                        self.invoke(provider,response(provider,extras),offered)
 
     def test_malformed_optional_reflection_does_not_cancel_valid_task_or_text(self):
         reflection=dict(type="function",name="remember_reflection",strict=True,description="Keep a private lesson.",

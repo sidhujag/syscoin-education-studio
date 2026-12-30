@@ -4,6 +4,7 @@ import json
 from threading import Event
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_inference as ai, org_peers, org_shared_work, org_store
 from studio.agent_peers import Client
@@ -86,7 +87,7 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"ready")
         self.assertTrue(self.wire()[0]["team_only"])
         self.assertNotIn(records.need()["body"],str(self.wire()))
-        self.assertEqual(set(self.wire()[1]),{"accept_2","decline_2","skip"})
+        self.assertEqual(set(self.wire()[1]),{"accept_2","decline_2"})
         self.assertEqual(self.history()["task"]["state"],"offered")
         self.respond(1)
         self.assertEqual(self.wake(),"ready")
@@ -132,7 +133,7 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"ready")
         prompt,actions=self.wire()
         self.assertEqual(prompt["records"],[])
-        self.assertEqual(set(actions),{"skip","idea","new_need"})
+        self.assertEqual(set(actions),{"idea","new_need"})
         def own_memory(packet):
             cards=packet["your_memory"]["reminders"]
             self.assertEqual([card["source_id"] for card in cards],[key])
@@ -149,7 +150,7 @@ class Personal(TestCase):
         invite,actions=self.wire()
         self.assertTrue(invite["team_only"])
         self.assertEqual(set(invite["records"][0]),{"id","task"})
-        self.assertEqual(set(actions),{"accept_1","decline_1","skip"})
+        self.assertEqual(set(actions),{"accept_1","decline_1"})
         self.assertNotIn("Ultraviolet launch",str(invite))
         own_memory(invite)
         self.assertEqual(self.history()["task"]["commitments"][0]["state"],"declined")
@@ -170,7 +171,7 @@ class Personal(TestCase):
         self.manage(1,"useful")
         self.respond(1)
         self.assertEqual(self.wake(),"ready")
-        self.assertEqual(set(self.wire()[1]),{"accept_1","decline_1","skip"})
+        self.assertEqual(set(self.wire()[1]),{"accept_1","decline_1"})
         self.assertNotIn("indigo",str(self.wire()).lower())
         self.answer(personal.SKIP)
         self.assertEqual(self.wake(),"ready")
@@ -200,7 +201,7 @@ class Personal(TestCase):
         self.answer(decision("submit","Both sample profiles passed."))
         self.assertEqual(self.wake(),"ready")
         card, actions = self.wire()
-        self.assertEqual(set(actions),{"submit_1","update_1","update_continue_1","decline_1","skip"})
+        self.assertEqual(set(actions),{"submit_1","update_1","update_continue_1","decline_1"})
         self.assertTrue(card["team_only"])
         self.assertIn("indigo",str(card))
         self.assertEqual(card["records"][0]["task"]["assignment_note"],"Can you try an ochre example?")
@@ -255,7 +256,7 @@ class Personal(TestCase):
         self.answer(decision("accept","I can check the print run."))
         self.assertEqual(self.wake(),"ready")
         invite,actions=self.wire()
-        self.assertEqual(set(actions),{"accept_1","decline_1","skip"})
+        self.assertEqual(set(actions),{"accept_1","decline_1"})
         self.assertTrue(invite["team_only"])
         self.assertNotIn("Ultraviolet launch",str(invite))
         self.assertNotIn(retained,str(invite))
@@ -267,7 +268,7 @@ class Personal(TestCase):
         self.assertEqual(self.wake(),"ready")
         prompt,actions=self.wire()
         self.assertTrue(prompt["team_only"])
-        self.assertEqual(set(actions),{"submit_1","update_1","update_continue_1","decline_1","skip"})
+        self.assertEqual(set(actions),{"submit_1","update_1","update_continue_1","decline_1"})
         self.assertEqual(prompt["records"][0]["title"],"Ultraviolet launch")
         self.assertNotIn("onboarding_context",prompt)
         self.assertNotIn("services",prompt)
@@ -729,7 +730,7 @@ class Personal(TestCase):
         self.answer(decision("decline","I cannot cover that today."))
         self.assertEqual(self.wake(),"ready")
         packet, choices = self.wire()
-        self.assertEqual(set(choices),{"accept_1","decline_1","skip"})
+        self.assertEqual(set(choices),{"accept_1","decline_1"})
         for word in ("indigo","Ultraviolet","ochre",personal.FOCUS):
             self.assertNotIn(word,str(packet))
         self.assertEqual(self.history()["events"][0]["step"],"decline")
@@ -1028,8 +1029,8 @@ class Supervised(TestCase):
         self.assertEqual([r["id"] for r in prompt["records"]],[1])
         self.assertIn("Which private pilot case",str(prompt))
         self.assertNotIn("Unrelated public activity",str(prompt))
-        choices=self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"]
-        self.assertEqual(set(choices),{"answer_1","skip"})
+        choices=actual_functions(self.model.call_args.kwargs)["board_action"]["properties"]["choice"]["enum"]
+        self.assertEqual(set(choices),{"answer_1"})
         count=self.model.call_count
         self.assertEqual(author(),"waiting")
         self.assertEqual(self.model.call_count,count)
@@ -1076,7 +1077,7 @@ class Supervised(TestCase):
         self.assertNotIn("teal",self.model.call_args.args[1])
         self.assertEqual(self.wake(decision("question","Is this a repeat or a new version?")),"ready")
         self.assertIn("teal",self.model.call_args.args[1])
-        actions = self.model.call_args.kwargs["schema"]["properties"]["action"]["enum"]
+        actions = actual_functions(self.model.call_args.kwargs)["board_action"]["properties"]["choice"]["enum"]
         self.assertIn("question_1",actions)
         self.assertFalse(set(actions)&{"new_need","idea","contribute_1","reply_1","volunteer_1"})
         task = self.staff.sync()["records"][0]["task"]

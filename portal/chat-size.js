@@ -257,7 +257,7 @@ export function sizeChat({resize}){
     // Shared and Work own their reading position, including focus restored
     // without scrolling after an update. Only follow the active chat.
     if(!main.contains(target)&&target!==$("close"))return;
-    if(!main.querySelector(":scope > .row:not([hidden])")||getComputedStyle(modal).overflowY!=="auto")return;
+    if(getComputedStyle(modal).overflowY!=="auto"||(!side.hidden&&!main.querySelector(":scope > .row:not([hidden])")))return;
     const top=modal.getBoundingClientRect().top+modal.clientTop,box=target.getBoundingClientRect();
     if(box.top<top||box.bottom>top+modal.clientHeight)
       target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
@@ -424,6 +424,7 @@ export function sizeChat({resize}){
   // WebKit may deliver visual viewport resize and measure the picker
   // before window resize. Use the current header for those measurements.
   view?.addEventListener("resize",placeExit);
+  view?.addEventListener("resize",revealFocus);
   view?.addEventListener("scroll",keyboard);
   if(view)keyboard();
   // Desktop grips and the compact rail header retire at different widths.

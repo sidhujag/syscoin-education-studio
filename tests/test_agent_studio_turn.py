@@ -905,8 +905,9 @@ class ContactPreference(TestCase):
             key,=[k for k,v in packet["methods"].items() if v["name"]=="preference"]
             self.assertEqual(set(packet["methods"]),{key})
             self.assertEqual(packet["methods"][key]["contract"]["properties"]["member"]["enum"],[self.target])
-            self.assertEqual(kw["schema"]["properties"]["next"]["enum"],["keep"])
-            self.assertNotIn("reconsider",kw["schema"]["properties"]["action"]["enum"])
+            self.assertIsNone(kw["schema"])
+            self.assertIn("studio_action",actual_functions(kw))
+            self.assertNotIn("prefer_next_model",actual_functions(kw))
             seen.extend(packet["local_observations"])
             received=[item for item in seen if item["direction"]=="incoming"]
             self.assertEqual(len(received),2)
@@ -951,7 +952,7 @@ class ContactPreference(TestCase):
         self.assertEqual([a["operation"] for a in actions if a["action"]=="receipt"],[writes[0]["operation"]])
         self.assertEqual(next(c for c in self.chat.contacts()["items"] if c["id"]==self.target)["preference"],"blocked")
 
-    def test_inbox_reflection_waits_for_exact_effect_receipt_and_reuses_source(self):
+    def test_inbox_reflection_is_independent_of_exact_effect_receipt_and_reuses_source(self):
         from studio import agent_messages, agent_observation_turn as attention
         self.agent.memory(enabled=True,profile="Learn from attributable observations.")
         agent_messages.post(self.other,self.chat.member,"Atlas checksum should match.",self.team.exchange,operation="atlas-note")
@@ -962,16 +963,16 @@ class ContactPreference(TestCase):
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
             key,=[k for k,v in packet["methods"].items() if v["name"]=="preference"]
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             return json.dumps(dict(action=key,text=dict(member=self.target,mode="muted"),next="keep",
                 consider=[dict(id=packet["local_observations"][0]["id"],retain=True)],
                 reflection=dict(topic="Atlas checksum",insight="Check Atlas checksum.",summary="Verify the checksum.",
                                 importance="normal",feeling=""))),(50,14)
         self.models.side_effect=choose
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
-        self.assertEqual(self.agent.reflections("Atlas checksum"),[])
+        self.assertEqual([i["insight"] for i in self.agent.reflections("Atlas checksum")],["Check Atlas checksum."])
         with self.agent.store() as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
         def delayed(packet):
             result=self.team.exchange(packet)
             if packet["action"]=="chat" and packet["data"]["action"] in ("preference","receipt"):
@@ -983,7 +984,7 @@ class ContactPreference(TestCase):
         for when in (now,now+31):
             with patch.object(agent_local,"now",return_value=when):
                 self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
-            self.assertEqual(self.agent.reflections("Atlas checksum"),[])
+            self.assertEqual([i["insight"] for i in self.agent.reflections("Atlas checksum")],["Check Atlas checksum."])
         self.wire.return_value=self.team.exchange
         with patch.object(agent_local,"now",return_value=now+100):
             self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
@@ -993,7 +994,7 @@ class ContactPreference(TestCase):
         agent_messages.consume_observations(self.agent,[item["id"]],retain=False)
         self.assertEqual(self.agent.reflections("Atlas checksum"),[])
 
-    def test_native_read_then_preference_commits_only_exact_terminal_lesson(self):
+    def test_native_read_then_preference_remembers_actual_observed_read_before_effect(self):
         from studio import agent_messages,agent_observation_turn as attention
         self.agent.memory(enabled=True,profile="Learn from attributable observations.")
         app=app_native.App("studio.measurement","Measurement","Read current count.",lambda ctx:[])
@@ -1020,18 +1021,20 @@ class ContactPreference(TestCase):
                     importance="normal",feeling="",performance=None))),(30,8)
         self.models.side_effect=preference
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
-        self.assertEqual(self.agent.reflections("Notification experience"),[])
+        self.assertEqual(len(self.agent.reflections("Notification experience")),1)
         final=Agent(self.agent.path).run(steps=1)
         self.assertEqual(final["state"],"completed")
         self.assertEqual(self.models.call_count,2)
         self.assertEqual(len(self.agent.reflections("Notification experience")),1)
         with self.agent.store() as db:
-            proof=agent_studio_turn.attention_origin(db,final["goal"])
-            from studio import agent_local
-            self.assertEqual(proof["request"],agent_local.decision_key(self.agent.identity,final["goal"],2))
+            from studio import agent_recall
+            ref=agent_recall.work_observation_id(final["goal"],2)
+            proof=agent_studio_turn.attention_origin(db,ref)
+            origins=json.loads(db.execute("SELECT origins FROM agent_insights WHERE topic='Notification experience'").fetchone()[0])
+            self.assertEqual(origins["studio_reads"],{ref:proof["stamp"]})
             self.assertEqual(db.execute("SELECT count(*) FROM agent_pending_insights").fetchone()[0],0)
 
-    def test_rejected_inbox_preference_keeps_source_but_not_provisional_lesson(self):
+    def test_rejected_inbox_preference_does_not_erase_observed_source_lesson(self):
         from studio import agent_messages, agent_observation_turn as attention
         self.agent.memory(enabled=True,profile="Learn from observed messages.")
         agent_messages.post(self.other,self.chat.member,"Read the Quartz manifest.",self.team.exchange,operation="quartz-note")
@@ -1060,7 +1063,7 @@ class ContactPreference(TestCase):
             result=Agent(self.agent.path).run(steps=1)
         self.assertEqual(result["state"],"unknown")
         self.assertEqual(self.models.call_count,1)
-        self.assertEqual(self.agent.reflections("Quartz manifest"),[])
+        self.assertEqual([i["insight"] for i in self.agent.reflections("Quartz manifest")],["Read Quartz first."])
         self.assertTrue(any("Quartz manifest" in i["text"] and not i["pending"]
                             for i in agent_messages.observations(self.agent,pending=False)["items"]))
         with self.team.db() as db:
@@ -1143,8 +1146,7 @@ class AssignedStudio(TestCase):
             f.approve()
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=(kw.get("schema") or {}).get("properties",{})
-            actions=fields.get("action",{}).get("enum",[])
+            actions=assignments.native_actions(kw)
             if "accept_1" in actions:
                 value=peers.decision("accept","I can investigate.")
             elif "work_1" in actions:
@@ -1255,8 +1257,7 @@ class AssignedStudio(TestCase):
         progress=dict(peer_participation.unknown_progress(),evidence_outstanding="Independent validation")
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=(kw.get("schema") or {}).get("properties",{})
-            actions=fields.get("action",{}).get("enum",[])
+            actions=assignments.native_actions(kw)
             if "accept_1" in actions:
                 value=peers.decision("accept","I can investigate.")
             elif "work_1" in actions:
@@ -1434,7 +1435,7 @@ class ObservationStudio(TestCase):
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
         def finish(route,prompt,**kw):
             packet=json.loads(prompt)
-            self.assertIn("reflection",kw["schema"]["properties"])
+            self.assertIn("remember_reflection",actual_functions(kw))
             self.assertEqual(packet["studio_observations"][-1]["kind"],"catalog")
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True) for item in packet["local_observations"]],
@@ -1448,8 +1449,11 @@ class ObservationStudio(TestCase):
         self.assertEqual(lesson["insight"],"Use the available Measurement catalogue to investigate the count.")
         with self.agent.store() as db:
             origins=json.loads(db.execute("SELECT origins FROM agent_insights").fetchone()[0])
-            proof=agent_studio_turn.attention_origin(db,result["goal"])
-            self.assertEqual(origins["studio_reads"],{result["goal"]:proof["stamp"]})
+            from studio import agent_recall
+            step=db.execute("SELECT step FROM goals WHERE id=?",(result["goal"],)).fetchone()[0]-1
+            ref=agent_recall.work_observation_id(result["goal"],step)
+            proof=agent_studio_turn.attention_origin(db,ref)
+            self.assertEqual(origins["studio_reads"],{ref:proof["stamp"]})
             self.assertTrue(origins["observations"])
         self.assertIn("studio_app",str(lesson["provenance"]))
         # This completed signed native read produced a valid actor-local lesson.
@@ -1564,18 +1568,21 @@ class ObservationStudio(TestCase):
         self.assertEqual(self.model.call_count,5)
         self.assertEqual(len(self.agent.reflections("Measurement experience")),1)
         with self.agent.store() as db:
-            proof=agent_studio_turn.attention_origin(db,result["goal"])
+            from studio import agent_recall
+            step=db.execute("SELECT step FROM goals WHERE id=?",(result["goal"],)).fetchone()[0]-1
+            ref=agent_recall.work_observation_id(result["goal"],step)
+            proof=agent_studio_turn.attention_origin(db,ref)
             self.assertTrue(proof)
         self.agent.consume_observations(source_ids,retain=False)
         self.assertEqual(self.agent.reflections("Measurement experience"),[])
         with self.agent.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE topic='Measurement experience'").fetchone())
             self.assertNotIn(b"The observed measurement was 42 at the time of that inquiry.",db.serialize())
-            self.assertEqual(agent_studio_turn.attention_origin(db,result["goal"]),proof)
+            self.assertEqual(agent_studio_turn.attention_origin(db,ref),proof)
             self.assertEqual(db.execute("SELECT state FROM goals WHERE id=?",(result["goal"],)).fetchone()[0],"completed")
         self.assertEqual(self.calls,[{}])
 
-    def test_deferred_original_observation_does_not_become_native_lesson(self):
+    def test_deferred_original_observation_may_still_support_native_lesson(self):
         self.agent.memory(enabled=True,profile="Learn from attributable experiences.")
         self.assertEqual(self.choose("catalog")["state"],"ready")
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"ready")
@@ -1583,7 +1590,7 @@ class ObservationStudio(TestCase):
             reflection=dict(topic="Deferred observation",insight="A lesson without retaining the original source.",summary="Do not retain.",
                 importance="normal",feeling="",performance=None))),(30,8))
         self.assertEqual(Agent(self.agent.path).run(steps=1)["state"],"completed")
-        self.assertEqual(self.agent.reflections("Deferred observation"),[])
+        self.assertEqual([i["insight"] for i in self.agent.reflections("Deferred observation")],["A lesson without retaining the original source."])
         with self.agent.store() as db:
             self.assertTrue(db.execute("SELECT pending FROM arrival_observations WHERE event=?",(self.event,)).fetchone()[0])
 
@@ -1784,8 +1791,10 @@ class ObservationStudio(TestCase):
         # Explicit trusted settlement of the exact known result releases a
         # reviewed-generation fence, without replaying the old operation.
         with self.agent.store(write=True) as db:
+            authored,=db.execute("SELECT text FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()
+            self.assertEqual(authored,"I considered the local observations.")
             receipt=agent_inference.reconcile(db,self.agent.actor,request,now=agent_local.now(),
-                evidence="synthetic-confirmed-completed-receipt",spent_micros=0,text="Local consideration complete.")
+                evidence="synthetic-confirmed-completed-receipt",spent_micros=0,text=authored)
             self.assertEqual(receipt["state"],"completed")
         self.assertEqual(attention.wake(self.agent),"ready")
         def reconsider(route,prompt,**kw):

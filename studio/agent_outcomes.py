@@ -363,6 +363,36 @@ def _cost(row):
     return price, price if price is not None else estimate, row["elapsed_ms"]
 
 
+def mail_operation_pointer(request, proposal):
+    return (request.startswith(("mail-answer:","mail-tool:")) and isinstance(proposal,dict)
+            and set(proposal)=={"operation"} and isinstance(proposal["operation"],str)
+            and bool(re.fullmatch(r"action-[0-9a-f]{64}",proposal["operation"])))
+
+
+def _mail_compacted(row, root):
+    """The signed archive settles transport, independently of remembered words."""
+    if row["state"]!="completed":
+        return False
+    raw=row["proposed"]
+    if raw is None:
+        return not row["text"]
+    if row["request_id"]==root and raw==APP_STATUS:
+        return not row["text"]
+    try:
+        proposal=json.loads(raw)
+    except (ValueError,TypeError):
+        return False
+    if isinstance(proposal,dict) and proposal.get("mail_compacted") is True:
+        from .agent_inference import operation_proposal
+        public=operation_proposal(proposal)
+        # This marker is written only by the exact signed archive, retaining
+        # private intermediate words but no longer an executable selection.
+        return isinstance(proposal.get("own_context"),dict) and (
+            not public or mail_operation_pointer(row["request_id"],public)
+            or row["request_id"]==root and public=={"status_only":True})
+    return not row["text"] and mail_operation_pointer(row["request_id"],proposal)
+
+
 def _mail_turns(rows):
     # All choices in a signed turn share one answer, even for a plain
     # response, a lookup or a resource handoff. Never join across payers.
@@ -389,13 +419,13 @@ def _mail_turns(rows):
     for turn in pending.values():
         # Only compact() after the exact signed receipt clears every draft.
         # It can retain an operation pointer on the resource step.
-        local=any(r["mail_turn"] is not None for r in turn)
-        delivered = all(r["state"] == "completed" and not r["text"] and (not local or not r["proposed"])
-                        for r in turn)
+        delivered=all(_mail_compacted(r,turn[0]["request_id"]) for r in turn)
         failed = any(r["state"] == "failed" and r["reason"] not in DISCARDED for r in turn)
         # A status-only reply is a delivery. The app couldn't provide a
         # usable result, so it gives no evidence for choosing between models.
-        eligible = failed or (delivered and turn[0]["proposed"] != APP_STATUS)
+        from .agent_inference import operation_proposal
+        eligible = failed or (delivered and operation_proposal(
+            json.loads(turn[0]["proposed"] or "null"))!={"status_only":True})
         yield turn[0], Attempt([_cost(r) for r in turn], delivered, eligible)
 
 

@@ -167,11 +167,11 @@ class Worker(TestCase):
         self.assertIn("Violet",request)
         self.assertIn("agent_private",request)
         self.assertNotIn("Violet",str(w.requests("deliver")))
-        fields = packet["text"]["format"]["schema"]["properties"]
-        self.assertEqual(set(fields),{"action","text","reflection"})
-        # A history action can open only its local memory. No shared tool or
-        # original media access was granted; read still acknowledges silently.
-        self.assertEqual(fields["action"]["enum"],["answer","history","read"])
+        self.assertNotIn("text",packet)
+        # Natural prose answers the post. Only local memory, reflection
+        # and silent acknowledgement can accompany this turn.
+        self.assertEqual({tool["name"] for tool in packet["tools"]},
+                         {"local_recall","remember_reflection","listen"})
         sent, = w.requests("deliver")
         self.assertEqual(set(sent),{"event","source","body"})
         self.assertEqual(sent["event"],event)

@@ -43,9 +43,11 @@ function baselineContext(select,projectNames){
   select.parentElement.after(context);
   const sync=()=>{
     const selected=select.selectedOptions.length&&projectNames.get(select.value),mark=selected?.marker;
-    context.hidden=!mark;
-    if(mark){
-      context.replaceChildren("Selected cohort · ",node("bdi","",mark)," · ",node("bdi","",selected.description));
+    context.hidden=!selected;
+    if(selected){
+      context.replaceChildren("Selected cohort · ");
+      if(mark)context.append(node("bdi","",mark)," · ");
+      context.append(node("bdi","",selected.description));
       select.setAttribute("aria-describedby",context.id);
     }else{
       context.textContent="";select.removeAttribute("aria-describedby");

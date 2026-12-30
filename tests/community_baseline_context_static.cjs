@@ -51,28 +51,31 @@ async function pageFor(t,width,dir,list){
  return p;
 }
 async function settled(p){await p.evaluate(()=>document.fonts.ready.then(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok)))));}
-async function contextState(p,expected){
+async function contextState(p,expected,marked=expected!==ids[2]){
  const select=p.locator('select[name="baseline"]'),context=p.locator(".community-baseline-context");
  assert.equal(await select.inputValue(),expected);
- if(!expected||expected===ids[2]){
+ if(!expected){
   assert.equal(await context.count(),1);assert.ok(!await context.isVisible());
   assert.equal(await context.textContent(),"");assert.equal(await select.getAttribute("aria-describedby"),null);
   return;
  }
- const mark="Project "+expected,label=await select.evaluate(e=>e.selectedOptions[0].label);
- assert.equal(await context.textContent(),"Selected cohort · "+mark+" · "+label.slice(0,-mark.length-3));
- assert.equal(await context.locator("bdi").first().textContent(),mark);
+ const mark=marked?"Project "+expected:"",label=await select.evaluate(e=>e.selectedOptions[0].label);
+ const description=marked?label.slice(0,-mark.length-3):label;
+ assert.equal(await context.textContent(),"Selected cohort · "+(marked?mark+" · ":"")+description);
+ assert.equal(await context.locator("bdi").first().textContent(),marked?mark:description);
+ assert.equal(await context.locator("bdi").last().textContent(),description);
  assert.ok(await context.isVisible());
  assert.equal(await select.getAttribute("aria-describedby"),"community-baseline-context");
- const geometry=await context.evaluate((e,id)=>{
+ const geometry=await context.evaluate((e,{id,marked})=>{
   const r=e.getBoundingClientRect(),n=e.querySelector("bdi").firstChild,range=new Range(),letters=[];
-  const offset=n.length-id.length;
+  const offset=marked?n.length-id.length:0;
   for(let i=offset;i<n.length;i++){
+   if(/\s/.test(n.data[i]))continue;
    range.setStart(n,i);range.setEnd(n,i+1);const q=range.getBoundingClientRect();
    letters.push({x:q.x,y:q.y,w:q.width,h:q.height,hit:e.contains(document.elementFromPoint(q.x+q.width/2,q.y+q.height/2))});
   }
   return {r:r.toJSON(),letters,doc:document.documentElement.scrollWidth,viewport:innerWidth,scroll:e.scrollWidth,client:e.clientWidth};
- },expected);
+ },{id:expected,marked});
  assert.ok(geometry.doc===geometry.viewport&&geometry.scroll===geometry.client,JSON.stringify(geometry));
  assert.ok(geometry.letters.every(q=>q.w>0&&q.h>0&&q.x>=geometry.r.left-.5&&q.x+q.w<=geometry.r.right+.5&&q.hit),JSON.stringify(geometry));
 }
@@ -112,4 +115,44 @@ test("Native selected exact cohort remains visible "+[width,dir,long].join(" "),
  assert.equal(await p.locator('input[name="label"]').inputValue(),"Fictional draft");
  assert.ok(!(await select.locator("option").evaluateAll(es=>es.map(e=>e.value))).includes(ids[0]));
  await p.evaluate(list=>fixtureDraw(list,true),list);await settled(p);await contextState(p,"");
+});
+
+
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])
+test("Native selected full distinct suffix remains visible "+[width,dir].join(" "),async t=>{
+ const list=projects(true).map((row,i)=>i<2?{...row,label:"W".repeat(79)+(i?"Y":"X")}:row);
+ const p=await pageFor(t,width,dir,list),select=p.locator('select[name="baseline"]'),context=p.locator(".community-baseline-context");
+ assert.deepEqual(await select.locator("option").evaluateAll(es=>es.map(e=>e.value)),["",...ids]);
+ await contextState(p,"");
+ await select.focus();
+ const shots=[],closed=[];
+ for(const id of [ids[0],ids[1],ids[0]]){
+  await select.selectOption(id);await settled(p);
+  const label=await select.evaluate(e=>e.selectedOptions[0].label);
+  assert.ok(label.startsWith(list.find(row=>row.id===id).label)&&!label.includes("Project "+id));
+  // Native closed text may clip the one distinguishing suffix on either
+  // width. The entire ordinary selected identity must still visibly wrap.
+  closed.push(await select.screenshot({scale:"css",caret:"hide"}));
+  await contextState(p,id,false);
+  assert.ok(await select.evaluate(e=>e===document.activeElement));
+  shots.push(await context.screenshot({scale:"css",caret:"hide"}));
+ }
+ console.log("ClosedDistinct",JSON.stringify({width,dir,identical:closed[0].equals(closed[1])}));
+ assert.ok(!shots[0].equals(shots[1]),"The full wrapped distinct X/Y identity must paint differently");
+ assert.ok(shots[0].equals(shots[2]));
+ assert.ok(closed[0].equals(closed[2]));
+ // Keep the current ordinary selection and draft after reorder; on
+ // withdrawal and reappearance it must not silently select the old ID.
+ await p.locator('input[name="label"]').fill("Fictional draft");await select.focus();
+ await p.evaluate(list=>fixtureDraw(list,true),list.slice().reverse());await settled(p);await contextState(p,ids[0],false);
+ assert.equal(await p.locator('input[name="label"]').inputValue(),"Fictional draft");
+ assert.deepEqual(await select.locator("option").evaluateAll(es=>es.map(e=>e.value)),["",...ids.slice().reverse()]);
+ assert.ok(await select.evaluate(e=>e===document.activeElement));
+ await p.evaluate(list=>fixtureDraw(list,true),list.filter(row=>row.id!==ids[0]));await settled(p);await contextState(p,"");
+ assert.equal(await p.locator('input[name="label"]').inputValue(),"Fictional draft");
+ await p.evaluate(list=>fixtureDraw(list,true),list);await settled(p);await contextState(p,"");
+ await select.selectOption(ids[1]);await settled(p);await contextState(p,ids[1],false);
+ await select.selectOption("");await settled(p);await contextState(p,"");
+ await p.evaluate(list=>fixtureDraw(list,true),list.map(row=>({...row,end:2000001})));await settled(p);
+ await contextState(p,"");assert.ok(!await select.isVisible());
 });

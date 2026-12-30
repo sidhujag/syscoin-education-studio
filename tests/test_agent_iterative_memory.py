@@ -1712,7 +1712,7 @@ class Boundaries(TestCase):
         original=f.model.side_effect
         seen=[]
         def model(route,prompt,**kw):
-            if not kw.get("functions"):
+            if "task_update" not in actual_functions(kw):
                 return original(route,prompt,**kw)
             self.assertIsNone(kw["schema"])
             body=json.loads(prompt)
@@ -1829,7 +1829,7 @@ class Boundaries(TestCase):
         original=f.model.side_effect
         seen=[]
         def model(route,prompt,**kw):
-            if not kw.get("functions"):
+            if "task_update" not in actual_functions(kw):
                 return original(route,prompt,**kw)
             self.assertIn(private,str(json.loads(prompt)["your_memory"]))
             seen.append(prompt)

@@ -6,6 +6,7 @@ from studio import agent_arrival as wire, agent_arrival_mail as mail, agent_mess
 from studio import agent_observation_turn as attention, agent_recall, agent_mail_context, agent_local
 from tests import test_agent_owner_unified as owner
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import actual_functions
 
 
 class SharedLearning(TestCase):
@@ -30,10 +31,10 @@ class SharedLearning(TestCase):
         self.source = attention.qualify("studio_chat", 25, w.scope, {})
 
     def decide(self, route, prompt, **options):
-        fields = options["schema"]["properties"]
-        self.offers.append(fields)
+        functions = actual_functions(options)
+        self.offers.append(functions)
         result = dict(action=self.action, text="" if self.action == "read" else "I will check.")
-        if "reflection" in fields:
+        if "remember_reflection" in functions:
             draft, _ = self.w.private_answer(route, prompt, **options)
             result["reflection"] = json.loads(draft)["reflection"]
         return json.dumps(result), (30, 10)
@@ -81,7 +82,7 @@ class SharedLearning(TestCase):
         self.assertEqual(self.run_mail(), "completed")
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(len(self.offers), 1)
-        self.assertCountEqual(self.offers[0]["action"]["enum"], ["answer", "history"])
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection"])
         self.lesson()
         self.w.agent.consume_observations([self.source], retain=False)
         self.assertEqual(self.w.agent.reflections("Marigold"), [])
@@ -91,7 +92,7 @@ class SharedLearning(TestCase):
         self.action = "read"
         self.assertEqual(self.run_mail(), "completed")
         self.assertEqual(len(self.offers), 1)
-        self.assertCountEqual(self.offers[0]["action"]["enum"], ["answer", "history", "read"])
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection", "listen"])
         self.lesson()
 
     def test_conversation_only_keeps_the_speakers_own_message_without_authorizing_lookups(self):
@@ -100,7 +101,7 @@ class SharedLearning(TestCase):
         self.source = attention.qualify("studio_chat", w.msg["id"], w.scope, {})
         self.assertEqual(self.run_mail(), "completed")
         self.assertEqual(len(self.offers), 1)
-        self.assertCountEqual(self.offers[0]["action"]["enum"], ["answer", "history"])
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection"])
         self.lesson()
 
     def test_optional_quote_is_context_and_removing_it_preserves_the_current_source(self):
@@ -169,5 +170,16 @@ class SharedLearning(TestCase):
         agent_messages.poll(self.w.agent, self.send, observe=True)
         self.w.agent.consume_observations([self.source], retain=False)
         self.assertEqual(self.run_mail(), "completed")
-        self.assertNotIn("reflection", self.offers[0])
+        # The generic optional private tool is not a source or permission.
+        # Even when the simulated model proposes a reflection, a fresh poll
+        # of the same explicitly discarded event cannot restore its lesson.
+        self.assertEqual(len(self.offers), 1)
+        self.assertCountEqual(self.offers[0], ["local_recall", "remember_reflection"])
+        self.assertEqual(self.w.model.call_count, 1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(self.w.agent.open_observations([self.source]), {"items": []})
+        self.assertFalse(self.w.agent.reflections("Marigold"))
+        agent_messages.catch_up(self.w.agent, self.send)
+        agent_messages.poll(self.w.agent, self.send, observe=True)
+        self.assertEqual(self.w.agent.open_observations([self.source]), {"items": []})
         self.assertFalse(self.w.agent.reflections("Marigold"))

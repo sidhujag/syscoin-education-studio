@@ -3,6 +3,7 @@ import json
 import os
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_arrival, agent_appearance, appearance_bytes as image, cloud_appearance
 from studio import client_live, org_appearance, org_portraits, org_store
@@ -538,7 +539,7 @@ class Appearance(TestCase):
         def defer(route,prompt,**kw):
             self.assertNotIn("proposed_media",json.loads(prompt)["candidate"])
             return json.dumps({"action":"defer","text":"Wait for a better opportunity."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=defer) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=defer) as model:
             with patch.object(org_appearance,"_view",side_effect=previous):
                 self.assertIn(placement.idle(self.team.agent,self.team.exchange),("ready","completed"))
                 self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
@@ -561,7 +562,7 @@ class Appearance(TestCase):
         def decide(route,prompt,**kwargs):
             self.assertIn(SPEECH,prompt)
             return json.dumps(dict(action="accept",text="Reviewed.")),(15,30)
-        with patch.object(agent_models,"complete",side_effect=decide) as model,patch.object(agent_inference,"infer",side_effect=infer):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model,patch.object(agent_inference,"infer",side_effect=infer):
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
             model.assert_called_once()
         self.assertEqual(self.client.status()["candidate"]["sha256"],candidate["sha256"])
@@ -582,7 +583,7 @@ class Appearance(TestCase):
             self.assertEqual(public[0].source,chosen["sha256"])
             self.assertNotIn("previews",kwargs)
             return json.dumps({"action":"accept","text":"Reviewed recognizable appearance."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             model.assert_called_once()
@@ -623,7 +624,7 @@ class Appearance(TestCase):
                 self.assertEqual(cloud_presence.reported(db,self.team.now)["coordinator"]["state"],"working")
             return json.dumps(dict(action="accept",text="Reviewed.")),(15,30)
         with (patch.object(agent_arrival,"report_activity",side_effect=signed),
-              patch.object(agent_models,"complete",side_effect=decide) as model):
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model):
             track=agent_activity.begin(self.team.agent,self.team.exchange)
             state="check slot"
             try:
@@ -640,7 +641,7 @@ class Appearance(TestCase):
         self.place()
         self.client.propose(self.first,rights="self",previous=0)
         placement=self.model(allowed=False)
-        with patch.object(agent_models,"complete") as mock:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as mock:
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             mock.assert_not_called()
         self.assertEqual(self.client.status()["candidate"]["state"],"pending")
@@ -666,7 +667,7 @@ class Appearance(TestCase):
             self.assertIsNone(body["candidate"])
             self.assertEqual(body["choices"][0]["media"],pair)
             return json.dumps({"action":"choose-0","text":"Choose this approved saved appearance."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             model.assert_called_once()
@@ -697,7 +698,7 @@ class Appearance(TestCase):
             self.assertEqual(body["application"],self.application)
             if not body["candidate"]:
                 self.assertNotIn("public_visuals",kwargs)
-                self.assertIn("generate",kwargs["schema"]["properties"]["action"]["enum"])
+                self.assertIn("generate",actual_functions(kwargs)["review_appearance"]["properties"]["choice"]["enum"])
                 return json.dumps({"action":"generate","text":"A fictional human with friendly expression."}),(15,30)
             visual,=kwargs["public_visuals"]
             inspected.append(visual.source)
@@ -711,7 +712,7 @@ class Appearance(TestCase):
                 lost.append(True)
                 raise OSError("Lost signed response after durable candidate")
             return result
-        with patch.object(agent_models,"complete",side_effect=decide) as model, patch.object(
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model, patch.object(
                 agent_image,"_provider",return_value=(self.first,(10,100))) as generator, patch.object(
                 agent_appearance.Client,"propose",dropped):
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"held")
@@ -770,7 +771,7 @@ class Appearance(TestCase):
             raise OSError("The provider reply was lost.")
         agent=self.team.agent
         with (patch.object(agent_arrival,"report_activity",side_effect=signed),
-              patch.object(agent_models,"complete",return_value=(
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(
                    json.dumps({"action":"generate","text":"A fictional owl."}),(15,30))) as model,
               patch.object(agent_image,"_provider",side_effect=lost) as generator):
             track=agent_activity.begin(agent,self.team.exchange)
@@ -806,7 +807,7 @@ class Appearance(TestCase):
             ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=2,
                      key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
                      tools=("public_visuals","image_generation"))
-        with patch.object(agent_models,"complete") as model, patch.object(agent_image,"_provider") as generator:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model, patch.object(agent_image,"_provider") as generator:
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             model.assert_not_called()
             generator.assert_not_called()
@@ -826,7 +827,7 @@ class Appearance(TestCase):
             ai.grant(db,self.team.agent.actor,route=profile["route"],private=True,calls=4,
                      key_env="FAKE_MODEL",budget_micros=100000,input_rate=1000,output_rate=1000,
                      tools=("public_visuals","image_generation"))
-        with patch.object(agent_models,"complete",return_value=(
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(
                 json.dumps({"action":"generate","text":""}),(15,30))) as model, patch.object(
                 agent_image,"_provider") as generator:
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
@@ -860,7 +861,7 @@ class Appearance(TestCase):
                 lost.append(True)
                 raise OSError("Lost first part reply")
             return result
-        with patch.object(agent_models,"complete",side_effect=decide) as model, patch.object(
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model, patch.object(
                 agent_image,"_provider",return_value=(self.first,(10,100))) as generator, patch.object(
                 agent_appearance.Client,"_call",dropped):
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"held")
@@ -889,7 +890,7 @@ class Appearance(TestCase):
             self.assertEqual(json.loads(prompt)["application"],self.application)
             agent_arrival.call(self.staff,"leave",{},self.team.exchange)
             return json.dumps({"action":"generate","text":"A fictional portrait."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=decide) as model, patch.object(
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model, patch.object(
                 agent_image,"_provider") as generator:
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
             self.assertEqual(placement.status(self.team.agent,"visual")["last"],{"appearance_superseded":True})
@@ -1049,7 +1050,7 @@ class Appearance(TestCase):
         placement=self.model()
         def defer(route,prompt,**kw):
             return json.dumps({"action":"defer","text":"No decision yet."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=defer) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=defer) as model:
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
             model.assert_called_once()
@@ -1061,7 +1062,7 @@ class Appearance(TestCase):
                 dropped.append(True)
                 raise TimeoutError("Lost reply after commit")
             return result
-        with patch.object(agent_models,"complete",return_value=(json.dumps({"action":"accept","text":"Okay"}),(15,30))) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(json.dumps({"action":"accept","text":"Okay"}),(15,30))) as model:
             self.assertEqual(placement.idle(self.team.agent,transport),"ready")
             self.assertEqual(self.client.status()["canonical"]["sha256"],latest["sha256"])
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"idle")
@@ -1076,7 +1077,7 @@ class Appearance(TestCase):
         def stale(route,prompt,**kw):
             self.client.propose(self.second,rights="synthetic",previous=current["revision"])
             return json.dumps({"action":"accept","text":"Approved old image."}),(15,30)
-        with patch.object(agent_models,"complete",side_effect=stale):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=stale):
             self.assertEqual(placement.idle(self.team.agent,self.team.exchange),"ready")
         self.assertIsNone(self.client.status()["canonical"])
         self.assertEqual(self.client.status()["candidate"]["sha256"],image.check(self.second))

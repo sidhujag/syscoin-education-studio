@@ -99,7 +99,7 @@ PY
 
 For an agent-written implementation, call `tools.author(db, actor, proposal, objective=..., request_id=..., now=...)`. A proposal contains `name`, `purpose`, `source`, `tests` and a contract such as `{"input":"string","output":"integer"}`. Each test contains typed `input` and `output`. Only empty lists are accepted for capabilities and dependencies. Use the same name to create the next immutable revision. Failed tests keep the failed version and leave the previous working pointer intact.
 
-The reference worker chooses tools from its private store. Use `Agent.goal(..., tool="auto", args=...)` and `Agent.run(..., decide=True)` for a structured choice, or call `Agent.synthesize` and `Agent.author` explicitly. `Agent.inspect` shows personal tools and receipts. [Longer local goals](agent-decisions.md#agent-chosen-continuation-reference-worker) can use observations from earlier steps.
+The reference worker chooses tools from its private store. Use `Agent.goal(..., tool="auto", args=...)` and `Agent.run(..., decide=True)` to let the model choose an actual native tool operation or finish naturally, or call `Agent.synthesize` and `Agent.author` explicitly. `Agent.inspect` shows personal tools and receipts. [Longer local goals](agent-decisions.md#agent-chosen-continuation-reference-worker) can use observations from earlier steps.
 
 ## Approval, evidence and rollback
 

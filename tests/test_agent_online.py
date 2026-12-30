@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from studio import agent_arrival as wire, agent_cloud, agent_inference, agent_model_pool
 from studio import agent_models, agent_online as online, agent_worker
 from tests import test_agent_team as team, test_agent_hiring as hiring, test_agent_resource_turn as resources
+from tests.native_work_fixture import NativeMemoryFixture, actual_functions
 
 
 class Wake(TestCase):
@@ -23,7 +24,8 @@ class Wake(TestCase):
         self.argv = [hiring.PARENT, "--parallel", "2", "--serve-resources", str(t.f.root / "team.json")]
         self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(t.f.fleet)))
         self.enterContext(patch.object(wire, "https", return_value=t.send))
-        self.model = self.enterContext(patch.object(agent_models, "complete", return_value=("Checking.", (4, 2))))
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                                                    return_value=("Checking.", (4, 2))))
 
     def test_passive_chat_hint_replays_natural_memory_without_standing_wake(self):
         from studio import agent_messages
@@ -319,12 +321,14 @@ class Wake(TestCase):
                     states = online.Inbox().respond(self.argv, {slot: source})
                 self.assertEqual(states, ["completed"])
                 self.model.assert_called_once()
-                schema = self.model.call_args.kwargs.get("schema")
+                options = self.model.call_args.kwargs
+                self.assertIsNone(options.get("schema"))
+                functions = actual_functions(options)
                 if source == "cli":
-                    self.assertIsNone(schema)
+                    self.assertEqual(functions, {})
                 else:
-                    self.assertIsNotNone(schema)
-                    self.assertIn("read", schema["properties"]["action"]["enum"])
+                    self.assertIn("listen", functions)
+                    self.assertEqual(functions["listen"]["properties"], {})
                 self.assertEqual([(m["data"]["event"], m["data"]["body"]) for m in self.t.f.sent
                                   if m["action"] == "deliver"], [(event, body)])
         self.assertEqual(self.t.sweep(exclude=self.t.slots[1:]), ["idle"])
@@ -664,7 +668,7 @@ class PaidWake(TestCase):
             self.rejoin(t, child)
             return infer(*args, **kwargs)
 
-        answer = json.dumps(dict(action="answer", text="Build 14.", next="keep"))
+        answer = agent_models.NativeTurn("Build 14.")
         with patch.object(agent_inference, "infer", side_effect=moved) as decision, \
                 patch.object(agent_models, "complete", return_value=(answer, hiring.pool.USAGE)) as model:
             self.assertEqual(t.sweep(), ["held"])
@@ -691,7 +695,7 @@ class PaidWake(TestCase):
                 if i == 0:
                     self.rejoin(t, t.workers[i])
                 raise agent_model_pool.Refused("Busy", retry=True)
-            return json.dumps(dict(action="answer", text="Checked.", next="keep")), pool.USAGE
+            return agent_models.NativeTurn("Checked."), pool.USAGE
 
         with patch.object(agent_models, "complete", side_effect=send):
             self.assertEqual(t.sweep(parallel=1), ["failed", "completed"])

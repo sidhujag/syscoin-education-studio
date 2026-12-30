@@ -29,7 +29,7 @@ class LocalPin(NamedTuple):
 def source(ident):
     # Work uses the existing opaque goal ID. All other automatic entries
     # use a qualified source prefix.
-    return ident.partition(":")[0] if ":" in ident else "work"
+    return "work" if ident.startswith("model:") else ident.partition(":")[0] if ":" in ident else "work"
 
 
 def families(pins):

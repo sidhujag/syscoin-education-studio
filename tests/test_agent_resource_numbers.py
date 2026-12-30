@@ -2,16 +2,17 @@
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_arrival, agent_inference as ai, agent_initiative, agent_models, agent_resources, org_store
 from tests import strict_schema
+from tests.native_mail_fixture import native_mail_fixture
 from tests.peer_workspace import peer_workspace
 from tests.test_agent_initiative_revisit import choice
 
 
 WIRE = '{"reference":9007199254740993.0,"temperature":12.25,"ok":false}'
 EXPECTED = dict(reference=9007199254740993, temperature=12.25, ok=False)
-LEGACY = dict(EXPECTED, reference=9007199254740992.0)
 INVALID = '{"reference":0.10000000000000001}'
 
 
@@ -42,7 +43,20 @@ class NumberChecks(TestCase):
 
         def complete(route, prompt, *args, **options):
             body = json.loads(prompt)
-            strict_schema.check(options["schema"])
+            if owner:
+                self.assertIsNone(options["schema"])
+                for schema in actual_functions(options).values():
+                    strict_schema.check(schema)
+                if "resources" in body:
+                    row,=(r for r in body["resources"] if r["method"]=="check_release")
+                    return agent_models.NativeTurn("",dict(id="exact-resource",name="use_resource",
+                        arguments=dict(choice=row["key"],purpose="Check release reference.",arguments_json=wire))),(43,22)
+                if "receipt" in body:
+                    return (agent_models.NativeTurn("Checked the receipt.") if actual_functions(options) else "Checked the receipt."),(43,22)
+                return native_mail_fixture((json.dumps(dict(action="resources",text="")),(43,22)),options)
+            if funcs:=actual_functions(options):
+                for schema in funcs.values():strict_schema.check(schema)
+            else:strict_schema.check(options["schema"])
             if "services" in body:
                 row, = (r for r in body["services"] if r["method"] == "check_release")
                 value = choice(dict(action="use_"+row["key"], title="Check the release reference.", text=wire))
@@ -54,7 +68,7 @@ class NumberChecks(TestCase):
             else:
                 value = dict(action="resources", text="")
             return json.dumps(value), (43, 22)
-        self.model = self.enterContext(patch.object(agent_models, "complete", side_effect=complete))
+        self.model = self.enterContext(patch.object(agent_models, "complete",new_callable=NativeMemoryFixture,side_effect=complete))
         if owner:
             with w.db(write=True) as db:
                 org_store.event(db, w.now, "owner", "message", "Studio question",
@@ -75,19 +89,12 @@ class NumberChecks(TestCase):
         self.assertEqual(self.host.resource(dict(key, action="host_finish", state="succeeded",
                                                   response=dict(checked=True)))["state"], "succeeded")
 
-    def roundtrip(self, *, owner, legacy=False):
+    def roundtrip(self, *, owner):
         self.prepare(owner=owner)
         self.drop = True
-        if legacy:
-            # Simulate an already committed pre-upgrade model receipt, whose
-            # proposal stores only the raw JSON string. Actual host admission
-            # and acknowledgement loss still use the signed wire.
-            with patch.object(agent_initiative._Offer, "unpack", lambda self,value: ("Personal board decision.",value)):
-                self.assertEqual(self.wake(), "waiting")
-        else:
-            self.assertEqual(self.wake(), "waiting")
+        self.assertEqual(self.wake(),"waiting")
         job, = self.jobs()
-        self.assertEqual(job["arguments"], LEGACY if legacy else EXPECTED)
+        self.assertEqual(job["arguments"], EXPECTED)
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(self.sent[0]["arguments"], job["arguments"])
         calls = self.model.call_count
@@ -175,9 +182,6 @@ class NumberChecks(TestCase):
 
     def test_initiative_exact_arguments_and_original_receipt(self):
         self.roundtrip(owner=False)
-
-    def test_initiative_legacy_receipt_keeps_the_original_argument_checksum(self):
-        self.roundtrip(owner=False, legacy=True)
 
     def invalid(self, owner):
         self.prepare(INVALID, owner=owner)

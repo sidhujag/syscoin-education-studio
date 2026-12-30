@@ -255,6 +255,8 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
  main.shell:has(>#alert>#logout){min-height:100dvh;align-content:safe center;padding-block:5px}
 }
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
+#alert.delivery-flow:has(.delivery-notice){position:static;max-height:none;overflow:visible}
+#alert.delivery-flow .dismiss-notice{scroll-margin-block:6px}
 .delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 /* Keep the warning beside Dismiss at ordinary sizes, but give enlarged
    text a full reading line instead of fragmenting short words. */
@@ -1094,6 +1096,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  background:#0c171754;text-align:start;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
 #quote{border-radius:10px;margin:0 0 4px}
 #quote .icon{flex:none}
+#detail #quote .icon{grid-template:minmax(0,1fr)/minmax(0,1fr)}
+/* Keep the cancel mark centered in its existing hit target as the quote grows. */
+#detail #quote .icon svg{display:block;width:min(1em,calc(100% - 8px));height:auto;aspect-ratio:1;
+ fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round}
 .quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1326,6 +1332,9 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn fieldset label:not(.consent){display:grid;gap:5px}
 .learn fieldset .consent{display:flex;gap:9px;margin:0}
 .learn fieldset button{justify-self:start}
+/* A long native option can extend beyond a correctly sized select in WebKit. */
+#peer-compute fieldset label:has(>select){overflow:clip}
+#peer-compute select:focus-visible{outline-offset:-3px}
 /* Keep the fixed footer when it fits, but retain a readable body and
    native outer scrolling when enlarged text or a short screen cannot fit it. */
 .review-editor{--inset:clamp(16px,4vw,26px);padding:0;overflow:auto;overscroll-behavior:contain;scroll-padding:4px}
@@ -1365,7 +1374,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-link{display:block;text-decoration:none}
 .shelf-link:hover strong{text-decoration:underline}
 .shelf-link small,.shelf-work small{display:block;margin-top:3px}
-.shelf-link small{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .shelf-work summary{cursor:pointer;color:var(--mint)}
 .shelf-document{white-space:pre-wrap;max-height:max(32dvh,1lh + 6px);overflow:auto;margin:10px 0;color:var(--fg)}
 .shelf-document>span{display:block;padding:3px;unicode-bidi:plaintext}
@@ -1480,7 +1488,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-filter button{border:1px solid var(--hair);color:var(--muted);border-radius:24px;padding:6px 12px}
 .task-filter [aria-pressed=true]{color:var(--fg);background:#28503f;border-color:#42755f}
 .task-byline{justify-content:space-between;font-size:12px;color:var(--muted)}
-.task-byline time{flex:none;font-variant-numeric:tabular-nums}
+.task-byline time{flex:none;max-width:100%;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .task-byline strong{color:var(--fg);font-size:14px;font-weight:550}
 .task-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(275px,100%),1fr));gap:10px;margin-bottom:14px}
 .task-card{display:flex;text-align:left;flex-direction:column;align-items:stretch;gap:8px;padding:13px;
@@ -1747,7 +1755,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  border-radius:9px;font-size:13px;font-weight:500;white-space:nowrap}
 .rail-find{display:flex;align-items:center;flex:none;margin-bottom:4px;border-radius:9px;border:1px solid #3c554c;background:var(--bg)}
 .rail-search{display:flex;flex:1;align-items:center;gap:8px;padding-inline:12px;cursor:text}
-#rail-search{height:40px;padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
+/* Native search controls can clip fallback-script ink even at one line-height. Reserve
+   a larger font-relative editing box while retaining the ordinary tap size. */
+#rail-search{height:max(40px,2.25em);padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
 #rail-search::placeholder,.rail-search svg{color:var(--muted);opacity:1}
 .rail-find:hover,#rail-home:hover:enabled{background:#ffffff0f}
 .rail-find:has(input:focus-visible){outline:2px solid #82ebbe;outline-offset:-2px}
@@ -1851,7 +1861,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail.with-rail{--rail-width:222px}
  /* Leave room for enlarged text. The narrow rail keeps the labelled magnifier
     when its hint would run under the native clear control. */
- #rail-search{height:max(40px,1.3em)}
+ #rail-search{height:max(40px,2.25em)}
  @container chat-list (width < 5.5lh){
   #rail-search::placeholder{opacity:0}
  }
@@ -1899,7 +1909,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     row. Keep the logo when both full header labels cannot fit. */
  #chat-rail{flex:1;border:0;scroll-padding-block:1px}
  @container chat-list (width < 11lh){
-  #rail-search{height:1lh;line-height:1.2}
+  #rail-search{height:max(40px,2.25em);line-height:1.2}
  }
  /* Give the compact search field room for enlarged text. */
  @container chat-list (width < 5.5lh){
@@ -2452,12 +2462,23 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
    Compact the header when this vertical text budget would be too tight. */
 @container chat (height < 5em){
  #detail[open]:not(.view-only,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]) .chat-head:not(:has(#rail-toggle:not([hidden]))){
-  padding-block:0;
+  padding:0 min(16px,2cqi);
   & .identity{display:flex;align-items:center;gap:2px;min-width:0}
   & .identity h2{flex:0 1 auto;min-width:0;display:block}
   & #profile-toggle{display:flex;align-items:center;max-width:100%;gap:2px;margin-block-end:0}
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
  }
+}
+/* A repeated identity can wrap without hiding the current composer. */
+#detail[open]:not(.view-only,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]):has(#chat-member-key:not([hidden])):not(:has(#rail-toggle:not([hidden]))){
+ overflow-y:auto;overscroll-behavior-y:contain;
+ & :is(#chat-body,#chat-main,#chat){min-height:min-content}
+ & #draft{scroll-margin-block:2px}
+ & #messages{contain:size}
+ & #person{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+}
+@media (width > 560px){
+ #detail[open]:not(.view-only,.maximized,.sized,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]):has(#chat-member-key:not([hidden])):not(:has(#rail-toggle:not([hidden]))){min-height:min(var(--visible-height,100dvh),6em);max-height:var(--visible-height,100dvh)}
 }
 /* A second header would crowd out the reader beside a reply and its status. */
 #detail[data-side=discussion]{--thread-open:1}

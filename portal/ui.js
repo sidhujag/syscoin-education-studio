@@ -1288,7 +1288,12 @@ export function memberLookup(input,members){
       // A single wrapped result may be taller than the popup; read it
       // without changing the highlighted member or sending the form.
       e.preventDefault();fitPopup();list.scrollIntoView({block:"nearest",inline:"nearest"});
-      pageListOption(list,options[index],e.key==="PageDown"?1:-1);
+      const option=options[index],label=option?.getBoundingClientRect().height>list.clientHeight?{
+        getClientRects:()=>[...option.children].flatMap(child=>{
+          const range=new Range();range.selectNodeContents(child);return [...range.getClientRects()];
+        }).filter(rect=>rect.width&&rect.height)
+      }:null;
+      pageListOption(list,option,e.key==="PageDown"?1:-1,label);
     }else if(e.key==="Enter"&&!e.defaultPrevented&&!list.hidden&&index>=0){
       e.preventDefault();options[index].click();revealField();
     }

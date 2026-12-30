@@ -4,9 +4,10 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, agent_cloud, agent_inference, agent_initiative as initiative
-from studio import agent_shared, org_peer_compute
+from studio import agent_models, agent_shared, org_peer_compute
 from studio.agent import Agent
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import actual_functions
 from tests import test_agent_initiative as board, test_agent_mail_context as context, test_agent_worker_mail as worker
 from tests import test_peer_compute as cpu, test_peer_placement as setup
 
@@ -195,11 +196,17 @@ class Scheduling(TestCase):
 
         def choose(route,prompt,**options):
             entry, = (e for e in json.loads(prompt)["resources"] if e["method"]=="calculate")
-            return json.dumps(dict(action=entry["key"], text=cpu.PURPOSE,
-                                   arguments=json.dumps(dict(program=cpu.PROGRAM)))), (50,22)
+            self.assertIsNone(options["schema"])
+            operation = actual_functions(options)["use_resource"]
+            self.assertIn(entry["key"], operation["properties"]["choice"]["enum"])
+            return agent_models.NativeTurn("", dict(id="sample-counts", name="use_resource",
+                arguments=dict(choice=entry["key"], purpose=cpu.PURPOSE,
+                               arguments_json=json.dumps(dict(program=cpu.PROGRAM))))), (50,22)
 
         self.model.side_effect = choose
         self.assertEqual(self.poll(),"waiting")
+        submitted, = (r["data"] for r in self.c.p.sent if r["data"].get("action") == "submit")
+        self.assertEqual((submitted["purpose"], submitted["program"]), (cpu.PURPOSE, cpu.PROGRAM))
         self.model.side_effect = None
         self.assertEqual(self.decisions(),0)
         self.assertEqual(self.model.call_count,2)
@@ -228,11 +235,12 @@ class Scheduling(TestCase):
             self.assertEqual(job["program"],cpu.PROGRAM)
             self.assertTrue(org_peer_compute.preflight(db,p.now,cpu.SLOT,1,job,deployment="offline"))
             self.assertTrue(org_peer_compute.finish(db,p.now,cpu.SLOT,1,job,"[10,4]"))
-        self.model.return_value = json.dumps(dict(text="The counts were 10 and 4.")),(24,6)
+        self.model.return_value = "The counts were 10 and 4.", (24,6)
         self.assertEqual(self.poll(),"completed")
         self.assertEqual(self.poll(),"idle")
         self.assertEqual(self.model.call_count,5)
         self.assertEqual([r["event"] for r in self.c.requests("deliver")],[second,first])
+        self.assertEqual(self.c.requests("deliver")[-1]["body"], "The counts were 10 and 4.")
         self.assertEqual(len([r for r in p.sent if r["data"].get("action")=="submit"]),1)
 
     def test_uncertain_wait_or_disabled_resource_lane_never_yields(self):

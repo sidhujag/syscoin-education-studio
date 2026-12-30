@@ -18164,11 +18164,18 @@ test("Shared goal overview · End and Home expose the actual text on a short scr
  await p.locator("#jump-goal").focus();await nextAction(p,true);
  assert.ok(await reader.evaluate(el=>document.activeElement===el));
  for(const key of ["End","Home"]){
+   // The final offset can arrive before the browser accepts another scroll key.
+   const motion=await reader.evaluateHandle(el=>{
+     const state={done:!("onscrollend" in el)};
+     if(!state.done)el.addEventListener("scrollend",()=>{state.done=true;},{once:true});
+     return state;
+   });
    await p.keyboard.press(key,{delay:100});
-   await p.waitForFunction(key=>{
+   await p.waitForFunction(({key,motion})=>{
      const el=document.getElementById("shared-overview");
-     return (key==="End"?el.scrollHeight-el.clientHeight-el.scrollTop:el.scrollTop)<=2;
-   },key);
+     return motion.done&&(key==="End"?el.scrollHeight-el.clientHeight-el.scrollTop:el.scrollTop)<=2;
+   },{key,motion});
+   await motion.dispose();
    const edge=await reader.evaluate((el,key)=>{
      const text=document.createTreeWalker(el,NodeFilter.SHOW_TEXT).nextNode(),at=key==="Home"?0:text.length-1;
      const range=document.createRange();range.setStart(text,at);range.setEnd(text,at+1);

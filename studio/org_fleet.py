@@ -3,7 +3,7 @@
 from . import org_roster
 import json
 
-from . import org_compute, org_store as store
+from . import org_store as store
 
 
 _OVERDUE = "Capacity report overdue"
@@ -14,6 +14,7 @@ def installed(db):
 
 
 def install(db):
+    db.execute("""CREATE TABLE org_compute_hosts(slot TEXT PRIMARY KEY, revision BIGINT, seen BIGINT)""")
     db.execute("""CREATE TABLE org_servers(
         slot TEXT PRIMARY KEY, revision BIGINT, label TEXT, created BIGINT, seen BIGINT DEFAULT 0,
         service TEXT DEFAULT '', metrics TEXT DEFAULT '{}', issue TEXT DEFAULT '', since BIGINT DEFAULT 0,

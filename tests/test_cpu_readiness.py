@@ -221,52 +221,41 @@ class Reporter(TestCase):
         with patch.object(sys,"path",sys.path.copy()):
             from scripts import studio_reporter as reporter
         self.enterContext(patch.object(reporter,"metrics",return_value=SAMPLE))
-        self.enterContext(patch.object(reporter.time,"sleep"))
-        self.pair = self.enterContext(patch.object(reporter,"pairing",return_value=object()))
-        self.send = self.enterContext(patch.object(reporter,"exchange"))
-        self.run_job = self.enterContext(patch.object(reporter,"run_job",return_value="7"))
-        self.main = reporter.main
+        self.sleep=self.enterContext(patch.object(reporter.time,"sleep"))
+        self.pair=self.enterContext(patch.object(reporter,"pairing",return_value=object()))
+        self.send=self.enterContext(patch.object(reporter,"exchange"))
+        self.main=reporter.main
 
-    def run_reporter(self,results,*args):
-        argv = ["reporter","--slot","server-2222222222222222",*args]
-        with (patch.object(sys,"argv",argv), patch.object(subprocess,"check_output",side_effect=results) as inspect,
-              redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out):
-            status = self.main()
+    def run_reporter(self,*args):
+        argv=["reporter","--slot","server-2222222222222222",*args]
+        with (patch.object(sys,"argv",argv),patch.object(subprocess,"check_output",side_effect=AssertionError("Capacity only.")) as inspect,
+              redirect_stderr(StringIO()) as err,redirect_stdout(StringIO()) as out):
+            status=self.main()
         self.assertNotIn("private-detail",out.getvalue()+err.getvalue())
         self.assertNotIn(IMAGE,out.getvalue()+err.getvalue())
-        self.assertEqual(inspect.call_count,len(results))
-        return status,err.getvalue()
+        inspect.assert_not_called()
+        return status,out.getvalue(),err.getvalue()
 
-    def test_local_checks_and_failed_startup_never_pair(self):
-        self.assertEqual(self.run_reporter([],"--check"),(0,""))
-        self.assertEqual(self.run_reporter([IMAGE],"--check","--jobs"),(0,"Local python:3.12-slim image confirmed\n"))
-        for mode in (("--check",),("--origin","https://fixture.invalid")):
-            status,error = self.run_reporter([FileNotFoundError("private-detail")],"--jobs",*mode)
-            self.assertEqual(status,2)
-            self.assertIn("Docker CLI not found",error)
-            self.assertNotIn("HTTPS",error)
+    def test_local_check_never_pairs_and_job_option_is_gone(self):
+        status,out,error=self.run_reporter("--check")
+        self.assertEqual((status,error),(0,""))
+        self.assertEqual(json.loads(out),dict(slot="server-2222222222222222",**SAMPLE))
+        with self.assertRaises(SystemExit) as error:
+            self.run_reporter("--check","--jobs")
+        self.assertEqual(error.exception.code,2)
         self.pair.assert_not_called()
         self.send.assert_not_called()
 
-    def test_recheck_at_dispatch_and_return_receipt_after_image_disappears(self):
-        new = "sha256:"+"b"*64
-        for checked, output in ((IMAGE,"7"),(new,"failed")):
-            with self.subTest(output=output):
-                offers, receipts = [], []
-                def exchange(origin,token,data,op):
-                    if op=="heartbeat":
-                        offers.append(data["offer"])
-                        return {"unpaired":True} if len(offers)==4 else {"ok":True}
-                    if "job" in data:
-                        receipts.append(data)
-                        return {"ok":True}
-                    return dict(ok=True,job=1,program="print(7)")
-                self.send.side_effect = exchange
-                self.run_job.reset_mock()
-                status,error = self.run_reporter([IMAGE,checked,FileNotFoundError(),FileNotFoundError(),new],
-                                                 "--jobs","--origin","https://fixture.invalid")
-                self.assertEqual(status,1)
-                self.assertEqual(offers,[True,False,False,True])
-                self.assertEqual(error.count("Docker CLI not found"),1)
-                self.assertEqual(self.run_job.call_count,int(checked==IMAGE))
-                self.assertEqual(receipts,[dict(slot="server-2222222222222222",job=1,output=output,image=IMAGE)])
+    def test_reports_only_capacity_and_stops_after_revocation(self):
+        samples=[]
+        def exchange(origin,token,data,op):
+            self.assertEqual(op,"heartbeat")
+            samples.append(data)
+            return {"unpaired":True} if len(samples)==3 else {"ok":True}
+        self.send.side_effect=exchange
+        status,out,error=self.run_reporter("--origin","https://fixture.invalid")
+        self.assertEqual((status,error),(1,""))
+        self.assertEqual(samples,[dict(slot="server-2222222222222222",**SAMPLE)]*3)
+        self.assertEqual(out.splitlines(),["Capacity report accepted","Capacity report accepted","Capacity report unpaired"])
+        self.pair.assert_called_once()
+        self.assertEqual([call.args for call in self.sleep.call_args_list],[(45,),(45,)])

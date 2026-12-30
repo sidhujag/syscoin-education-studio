@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
+import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -8,7 +8,7 @@ import { displayPosts, editable, messageAt, revision } from "./message-edits.js"
 export function roleGuidance(api,member){
   const panel=$("member-guidance"),field=$("role-brief"),save=$("role-save");
   const undo=$("role-reset"),keep=$("role-keep"),compare=$("role-conflict");
-  const note=$("role-note"),pane=$("person-more"),summary=panel.querySelector(":scope > summary");
+  const note=$("role-note"),draftHint=$("role-draft-error"),pane=$("person-more"),summary=panel.querySelector(":scope > summary");
   note.tabIndex=-1;
   let saved=null,pending=null,uncertain=null,conflict=false,parked=null;
   note.onblur=()=>{parked=null;};
@@ -22,15 +22,23 @@ export function roleGuidance(api,member){
   }
   const valid=row=>row&&row.member===member()&&row.member&&typeof row.assignment==="string"&&
     !!row.assignment&&Number.isSafeInteger(row.revision)&&row.revision>=0&&typeof row.text==="string";
-  const editing=()=>!!saved&&!!(pending||uncertain||conflict||field.value.trim()!==saved.text);
+  const draftText=()=>trimUnicodeWhitespace(field.value);
+  const draftError=body=>/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(field.value)?
+    "Use plain text for role guidance.":[...body].length>800?"Use up to 800 characters for role guidance.":"";
+  const editing=()=>!!saved&&!!(pending||uncertain||conflict||draftText()!==saved.text);
   function controls(message=""){
     const focused=document.activeElement,onSave=focused===save,park=!!pending&&onSave;
     const enter=(onSave||focused===undo||focused===keep)&&visible(focused);
     const returnFocus=!pending&&parked&&focused===note;
     // Compare before changing the layout, not after the browser anchors it.
     const reveal=returnFocus&&parked.reveal&&Math.abs(pane.scrollTop-parked.scroll)<2;
-    save.disabled=!!pending||conflict||!editing();
-    save.textContent=saved?.text&&!field.value.trim()?"Clear guidance":"Save guidance";
+    const body=draftText(),error=draftError(body);
+    field.setCustomValidity(error);
+    if(error)field.setAttribute("aria-invalid","true");else field.removeAttribute("aria-invalid");
+    field.setAttribute("aria-describedby",error?"role-hint role-draft-error":"role-hint");
+    statusText(draftHint,error);draftHint.hidden=!error;
+    save.disabled=!!pending||conflict||!editing()||!!error;
+    save.textContent=saved?.text&&!body?"Clear guidance":"Save guidance";
     undo.hidden=!!pending||!editing();
     compare.hidden=!conflict;
     text("role-current",conflict?saved.text||"No saved guidance.":"");
@@ -78,7 +86,7 @@ export function roleGuidance(api,member){
     if(row.revision===saved.revision)return;
     const sent=pending||uncertain;
     const confirmed=sent&&sent.text===row.text;
-    const dirty=editing()&&field.value.trim()!==row.text;
+    const dirty=editing()&&draftText()!==row.text;
     saved=row;pending=uncertain=null;
     conflict=dirty&&!confirmed;
     if(!dirty&&field.value!==row.text&&(!confirmed||document.activeElement!==field))field.value=row.text;
@@ -93,7 +101,8 @@ export function roleGuidance(api,member){
   keep.onclick=()=>{if(conflict){conflict=false;controls("Draft kept. Save to replace the current guidance.");}};
   save.onclick=async()=>{
     if(!saved||saved.member!==member()||!panel.open||panel.hidden||save.disabled)return;
-    const request=pending={...saved,text:field.value.trim()};
+    const body=draftText();if(draftError(body)){controls();return;}
+    const request=pending={...saved,text:body};
     uncertain=null;controls();
     try{
       const {role_brief:row}=await api("role-brief",request);

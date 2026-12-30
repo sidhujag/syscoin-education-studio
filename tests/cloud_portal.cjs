@@ -37263,6 +37263,32 @@ for(const width of [320,1180])test("Channel labels · history separates matching
   assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])test("Channel labels · Retry restores the exact history marker until a confirmed rename at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});user.briefing=true;
+  const threads=["Archive","# Archive"].map((title,i)=>({thread:"group:"+(81+i),title,preview:"Same post",created_at:now}));
+  handlers.briefing=()=>({items:[],retired:[],threads});
+  let title=threads[1].title,unavailable=false;
+  handlers.conversation=thread=>unavailable?{status:404,error:"Unavailable"}:{
+    thread,group:{id:82,title,revision:2,members:["eng"]},
+    items:[{id:93,member_id:"eng",body:"Release notes",created_at:now}]};
+  await pauseBeforeOpen(p,2);await open();await enterHistory(p);
+  await p.locator('#conversations button[data-thread="group:82"]').press("Enter");
+  const message=p.locator('#messages [data-message="93"]'),key=p.locator("#chat-member-key");
+  await message.waitFor();await p.fill("#draft","Check the release date");
+  assert.equal(await key.innerText(),"Channel #82");assert.ok(await key.isVisible());
+  for(const next of [title,"Winter reading"]){
+    unavailable=true;await p.clock.fastForward(5200);
+    const retry=p.locator("#messages .read-retry button");await retry.waitFor();
+    assert.equal(await p.textContent("#person"),"Channel #82");assert.ok(await key.isHidden());
+    title=next;unavailable=false;await retry.press("Enter");await message.waitFor();
+    assert.equal(await p.textContent("#person"),title);
+    assert.equal(await key.isVisible(),title===threads[1].title);
+    if(await key.isVisible())assert.equal(await key.innerText(),"Channel #82");
+    assert.equal(await p.inputValue("#draft"),"Check the release date");
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Channel labels · an unlisted linked channel carries its identity through Team and chat at "+width,async t=>{
  const {p,open,handlers,posts}=await chatDesk(t,width);
  const channel=handlers.conversation("group:7");

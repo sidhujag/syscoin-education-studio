@@ -412,7 +412,7 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
   },
   identifyChannel(room,identity){
     if(thread==="group:"+room.id&&audience?.id===room.id&&audience.title===room.title)
-      chat.channelIdentity(room.title,identity);
+      chat.markChannel(room.title,identity);
   },
   choose(row){if(canLeaveChat())showConversation(row);},
   focusComposer:chat.focusComposer,

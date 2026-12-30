@@ -5491,6 +5491,55 @@ test("Public task directory · dismiss rotated drawer with existing detail "+wid
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
 });
 
+for(const width of [320,568])for(const mode of ["held","composing","legacy","prevented"])
+test("Public task directory · "+(mode==="held"?"held Escape clears search without dismissing rotated detail":"synthetic "+mode+" Escape preserves rotated detail")+" at "+width,async t=>{
+  const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+  const title="Review accessible wetland maps";
+  await p.evaluate(title=>{fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]}];return home.refresh();},title);
+  const main=p.locator('.ph-main [data-anchor="task:peer:11"]'),detail=p.locator(".ph-side"),search=p.locator(".ph-search input"),drawer=p.locator(".ph-sidebar");
+  await main.click();await detail.locator(".ph-title").waitFor();const heading=await detail.locator(".ph-title").elementHandle();
+  await search.fill("accepted");await p.evaluate(()=>fixture.calls.length=0);
+  await p.setViewportSize({width,height:300});await drawer.waitFor();
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.ok(await search.evaluate(el=>el===document.activeElement));assert.equal(await search.inputValue(),"accepted");
+  await p.evaluate(()=>{window.directoryEscapeKeys=[];document.addEventListener("keydown",e=>{
+    if(e.key==="Escape")directoryEscapeKeys.push({repeat:e.repeat,trusted:e.isTrusted});
+  },true);});
+  const state=()=>search.evaluate(el=>({value:el.value,focused:el===document.activeElement,drawer:!document.querySelector(".ph-sidebar").hidden&&!!document.querySelector(".ph-sidebar").getClientRects().length,
+    active:document.activeElement.id||document.activeElement.textContent?.slice(0,80)}));
+  let keys;
+  if(mode==="held"){
+    await p.keyboard.down("Escape");const first=await state();
+    const webkit=browser.browserType().name()==="webkit";
+    // WebKit may leave native search text unchanged on Escape. Exercise
+    // the same held key across an empty input, keeping Chromium's native
+    // clearing requirement intact.
+    if(webkit&&first.value==="accepted")await search.fill("");
+    try{await p.keyboard.down("Escape");}finally{await p.keyboard.up("Escape");}
+    const repeated=await state();console.log("PARTICIPANT_DIRECTORY_ESCAPE",JSON.stringify({width,mode,first,repeated,keys:await p.evaluate(()=>directoryEscapeKeys)}));
+    keys=[{repeat:false,trusted:true},{repeat:true,trusted:true}];assert.deepEqual(await p.evaluate(()=>directoryEscapeKeys),keys);
+    assert.ok((first.value===""||webkit&&first.value==="accepted")&&first.focused&&first.drawer,JSON.stringify(first));
+    assert.ok(repeated.value===""&&repeated.focused&&repeated.drawer,JSON.stringify(repeated));
+  }else{
+    await search.fill("");const event=await search.evaluate((el,mode)=>{
+      const e=new KeyboardEvent("keydown",{key:"Escape",bubbles:true,cancelable:true,isComposing:mode==="composing",keyCode:mode==="legacy"?229:27});
+      if(mode==="prevented")e.preventDefault();el.dispatchEvent(e);
+      return {trusted:e.isTrusted,composing:e.isComposing,keyCode:e.keyCode,prevented:e.defaultPrevented};
+    },mode);
+    const after=await state();console.log("PARTICIPANT_DIRECTORY_ESCAPE",JSON.stringify({width,mode,event,after}));
+    assert.deepEqual(event,{trusted:false,composing:mode==="composing",keyCode:mode==="legacy"?229:27,prevented:mode==="prevented"});
+    keys=[{repeat:false,trusted:false}];assert.deepEqual(await p.evaluate(()=>directoryEscapeKeys),keys);
+    assert.ok(after.value===""&&after.focused&&after.drawer,JSON.stringify(after));
+  }
+  assert.ok(await heading.evaluate(el=>el.isConnected));
+  await p.keyboard.press("Escape");await drawer.waitFor({state:"hidden"});
+  assert.deepEqual(await p.evaluate(()=>directoryEscapeKeys),[...keys,{repeat:false,trusted:true}]);
+  const back=detail.getByRole("button",{name:"Back",exact:true});
+  assert.equal(await detail.locator(".ph-title").innerText(),title);assert.ok(await heading.evaluate(el=>el.isConnected));
+  assert.ok(await back.evaluate(el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&r.top>=0&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"});assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
 for(const width of [320,568])test("Public task directory · guard a draft on compact reselect "+width,async t=>{
   const p=await mount(t,1180,undefined,{passiveDirectory:true});
   const side=p.locator(".ph-side"),drawer=p.locator(".ph-sidebar"),search=drawer.locator("input");

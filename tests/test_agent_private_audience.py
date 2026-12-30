@@ -99,7 +99,7 @@ class PrivateAudience(TestCase):
             selector=dict(query="",cursor="",open=ids)
             with self.subTest(exact=bool(ids)),a.store() as db:
                 fresh,pin=agent_recall.capture_page(db,a,selector)
-                self.assertEqual(pin["labels"],["audience"])
+                self.assertEqual(pin["labels"],[["audience"] for _ in fresh["items"]])
                 self.assertEqual(agent_recall.restore_page(db,a,selector,pin),fresh)
                 self.assertEqual({r["audience"] for r in fresh["items"]},{"agent_private"})
                 # Reconstruct the original digests independently, before private
@@ -109,12 +109,14 @@ class PrivateAudience(TestCase):
                 old=dict(fresh,items=[original(r) for r in fresh["items"]])
                 old_rows=[[r["id"],agent_store.digest(original(agent_recall.exact_record(db,r["id"],a)))]
                           for r in old["items"]]
-                old_view=agent_store.digest([agent_store.digest(r) for r in old["items"]])
-                self.assertEqual((pin["rows"],pin["view"]),(old_rows,old_view))
-                prior=dict(pin,labels=[],rows=old_rows,view=old_view)
+                self.assertEqual((pin["rows"],pin["view"]),(old_rows,agent_store.digest(fresh)))
+                with patch.object(agent_recall,"model_page",return_value=old):
+                    _,prior=agent_recall.capture_page(db,a,selector)
+                self.assertEqual(prior["view"],agent_store.digest(old))
                 self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
                 prior.pop("labels")
-                self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
+                with self.assertRaises(ValueError):
+                    agent_recall.restore_page(db,a,selector,prior)
         with a.store(write=True) as db:
             db.execute("DELETE FROM memories WHERE id=?",(self.note,))
         with a.store() as db:
@@ -141,15 +143,18 @@ class SharedAudience(TestCase):
             self.assertIn("supersedes",page["items"][1])
             # Removing only the private note's derived audience must not
             # change any part of either shared observation.
-            labels=[key for key in pin["labels"] if key!="audience"]
-            saved=agent_recall.restore_page(db,a,selector,dict(pin,labels=labels))
-            self.assertEqual(saved["items"][:2],page["items"][:2])
-            self.assertNotIn("audience",saved["items"][2])
-            # A page saved before predecessor links keeps both audiences
-            # and its original direction-only display.
-            legacy=agent_recall.restore_page(db,a,selector,dict(pin,labels=["direction"]))
-            self.assertEqual(legacy["items"],[{k:v for k,v in row.items() if k!="supersedes"}
-                                             for row in saved["items"]])
+            saved=dict(page,items=[*page["items"][:2],{k:v for k,v in page["items"][2].items() if k!="audience"}])
+            with patch.object(agent_recall,"model_page",return_value=saved):
+                _,prior=agent_recall.capture_page(db,a,selector)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,prior),saved)
+            # A prior genuine presentation keeps its exact room audiences
+            # without displaying a link acquired later.
+            earlier=dict(saved,items=[{k:v for k,v in row.items() if k!="supersedes"} for row in saved["items"]])
+            with patch.object(agent_recall,"model_page",return_value=earlier):
+                _,previous=agent_recall.capture_page(db,a,selector)
+            self.assertEqual(agent_recall.restore_page(db,a,selector,previous),earlier)
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,dict(pin,labels=prior["labels"]))
             for row in page["items"][:2]:
                 self.assertNotEqual(agent_recall._record_stamp(row),
                                     agent_recall._record_stamp(dict(row,audience="agent_private")))

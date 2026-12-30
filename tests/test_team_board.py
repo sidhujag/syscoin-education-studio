@@ -8,7 +8,7 @@ from studio import org_activity, org_cases, org_decisions, org_knowledge
 from studio import org_peer_access, org_peers, org_tool_review
 from studio import org_peer_tasks, org_projects, org_store as store, org_team_board, org_worklog
 from studio.peer_participation import unknown_progress
-from tests import historical_hosted_receipts as archive, test_org_cases as cases
+from tests import shared_receipt_fixture as archive, test_org_cases as cases
 from tests import test_org_projects as projects, test_peer_tasks as tasks
 from tests.native_pg_metrics import trace_statements
 from tests.borrowed_fixture import setup_fixture
@@ -737,79 +737,3 @@ class Assignments(TestCase):
         owner = org_worklog.View(p.db, p.now+93, "owner")
         self.assertEqual(owner.read(dict(item=item["key"], before=1))["current"],
                          dict(next_action=cases.BRIEF["next_action"]))
-
-
-class AssignmentHistory(TestCase):
-    def test_current_project_fields_recheck_exact_sources_without_hosted_review(self):
-        from tests import test_org_project_sources as sources
-        f = setup_fixture(self, sources.ProjectSources())
-        f.project(sources.create())
-        f.review(sources.update(sources.QUOTE, status="blocked", title=sources.FACT))
-        with store.database(f.f.path, write=True) as db:
-            db.execute("UPDATE org_quality SET status='pending', reviewed=NULL")
-        with store.database(f.f.path) as db:
-            result = board(db, f.f.now)
-            self.assertEqual(list(cards(result)), ["project:1"])
-            previous = org_activity.card(db, f.f.now, "session:1")
-            self.assertEqual((previous["supervisor"], previous["state"], previous["closed"]),
-                             (f.boss, "completed", True))
-            detail = org_worklog.View(db, f.f.now, "owner").read(dict(item="session:1"))
-            self.assertEqual(detail["card"]["state"], previous["state"])
-            self.assertNotIn("work_state", detail["card"])
-            item, = lane(result, "attention")["items"]
-            self.assertEqual((item["title"], item["blocker"], item["update"]),
-                             (sources.FACT, sources.QUOTE, sources.QUOTE))
-        f.t.withdraw(f.source)
-        with store.database(f.f.path) as db:
-            result = board(db, f.f.now)
-            self.assertNotIn(sources.FACT, str(result))
-            self.assertEqual(list(cards(result)), ["project:1"])
-            item, = lane(result, "attention")["items"]
-            self.assertEqual((item["title"], item["blocker"], item["update"]), ("Project #1", "", ""))
-            self.assertNotIn("reporter", item)
-            self.assertNotIn("reported_at", item)
-            detail = org_worklog.View(db, f.f.now, "owner").read(dict(item=item["key"]))
-            self.assertNotIn(sources.QUOTE, str(detail.get("current")))
-            self.assertNotIn(sources.FACT, str(detail.get("current")))
-
-    def test_hosted_sessions_remain_history_even_when_answered_today(self):
-        from tests import historical_session_fixture as sessions, seeded_roster
-        now = 1_800_000_000
-        path = seeded_roster.init(self, now)
-        with store.database(path, write=True) as db:
-            for state in ("completed", "failed", "cancelled", "rejected", "allowance", "limit"):
-                key, note = sessions.seed_completed(db, now, "auxpow", "Private result", title=state)
-                db.execute("UPDATE org_sessions SET state=%s WHERE id=%s", (state, key))
-                if state == "completed":
-                    completed = note
-        with store.database(path) as db:
-            result = board(db, now)
-            self.assertFalse(cards(result))
-            self.assertEqual(org_activity.card(db, now, "session:1")["state"], "completed")
-            self.assertNotIn("Private result", str(result))
-        with store.database(path, write=True) as db:
-            org_knowledge.withdraw(db, completed, now=now + 1)
-        with store.database(path) as db:
-            self.assertFalse(cards(board(db, now+1)))
-
-    def test_hosted_research_scope_remains_history_with_source_controls(self):
-        from tests import seeded_roster, org_quality_fixture as quality
-        from studio import org_research
-        now = quality.NOW
-        path = seeded_roster.init(self, now)
-        with store.database(path, write=True) as db:
-            actor = store.member(db, quality.AUTHOR)
-            source = store.remember(db, now, "owner", "personal", actor,
-                                    "note", "Source", "Private experiment.", "Owner")
-            org_research._create(db, now, actor, "Review samples", quality.BRIEF, quality.CRITERION,
-                                 ["Red", "Blue", "Green", "Amber"], notes=[source], rule=None)
-        with store.database(path) as db:
-            result = board(db, now)
-            self.assertFalse(cards(result))
-            self.assertNotIn("Private experiment", str(result))
-            self.assertEqual(org_activity.detail(db, now, "research:1")["card"]["title"], "Review samples")
-        with store.database(path, write=True) as db:
-            org_knowledge.withdraw(db, source, now=now+1)
-        with store.database(path) as db:
-            self.assertFalse(cards(board(db, now+1)))
-            self.assertIsNone(org_activity.card(db, now+1, "research:1"))

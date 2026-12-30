@@ -76,13 +76,13 @@ class NativeInboxBuffer(TestCase):
             advance_fixture_identity(db,"org_events")
         inbox([original,*range(tail+1,tail+12)],12,len(original_text.encode())+11*len(body.encode()))
 
-        # Exact visibility checks reject the first 25 candidates. The cursor
-        # must continue to the original 12 eligible messages without loading
-        # every retained body or silently truncating the signed page.
+        # A damaged stored control character is rejected by current mail
+        # validation, even when the raw event is still an unread candidate.
+        # Preserve byte sizes and require the same bounded visible-page walk.
         with f.team.db() as db:
             db.execute("SELECT set_config('studio.watch','off',true)")
-            db.executemany("INSERT INTO org_held_events VALUES(%s,%s)",
-                ((key,f.team.now+300) for key in [original,*range(tail+1,tail+25)]))
+            db.executemany("UPDATE org_events SET body=chr(1)||substr(body,2) WHERE id=%s",
+                ((key,) for key in [original,*range(tail+1,tail+25)]))
         first=tail+25
         page=inbox(list(range(first,first+12)),48,len(original_text.encode())+47*len(body.encode()))
 

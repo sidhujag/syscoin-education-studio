@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from studio import cloud, cloud_identity, cloud_updates, guide_sources, org_chat
 from studio import org_library_view as library, org_meet_chat
-from studio import org_steering, org_store as store, organization
+from studio import org_store as store, organization
 from tests import test_org_agent_library as signed
 from tests.native_pg_fixture import reopen_workspace
 from tests.test_peer_records import evidence, need, recipe
@@ -189,7 +189,6 @@ class Composer(TestCase):
 
     def test_removed_hosted_steer_never_enqueues_direction(self):
         payload = dict(self.dm,task_id=1,**cited(self.starter()))
-        self.assertFalse(hasattr(org_steering,"queue"))
         self.post("steer",payload,404)
         with self.f.p.db() as db:
             self.assertFalse(db.table_exists("org_steers"))

@@ -23,8 +23,6 @@ def _protected(db, ids):
         ("org_delivery", ("event_id",)),
         ("org_chat_routes", ("event", "question", "answer", "report")),
         ("org_chat_update_work", ("message",)),
-        ("org_held_events", ("event_id",)),
-        ("org_review_events", ("event",)),
         ("org_mail_support", ("event_id",)),
     ):
         if not db.table_exists(table):
@@ -40,7 +38,7 @@ def candidates(db, rooms):
     # Do not assume that a missing reply in the chat index means no work was done.
     selected = [g for g in rooms.values() if g["archived"] and g["count"] <= 1
                 and g["creator"] != "owner" and not g["owner"] and not g["pending"]
-                and not g["held"] and not g["last_held"] and not g["checks"]]
+                and not g["checks"]]
     if not selected:
         return []
     ids = [g["last"] for g in selected if g["last"]]

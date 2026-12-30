@@ -8,7 +8,6 @@ from unittest import TestCase
 
 from studio import cloud_learning, org_expenses, org_outcome_costs
 from studio import org_cost_sources, org_store as store
-from tests import test_org_compute as compute
 from tests import historical_workspace_fixture as scripted
 from tests.native_pg_fixture import reopen_workspace
 
@@ -179,24 +178,6 @@ class RetainedUsage(TestCase):
             obj,=cloud_learning.view(db,NOW+12)["objectives"]
             self.assertEqual((obj["reported_micros"],obj["attempts"],obj["charges"]),(6,3,3))
             self.assertEqual(obj["kinds"],dict(ordinary=2,helper=1))
-
-    def test_cached_compute_and_unsent_queue_are_not_billed(self):
-        case=self.fixture(compute.NumericTrials)
-        job=case.seed()
-        with store.database(case.path,write=True) as db:
-            org_expenses.bind(db,NOW,f"compute:{job}","compute",compute.ACTOR)
-        case.exchange(NOW+1,job=job,output="4")
-        alias=case.alias(job)
-        queued=case.seed(state="queued",now=NOW+5)
-        self.cold(case)
-        with store.database(case.path,write=True) as db:
-            refs=org_expenses.identities(db)
-            self.assertEqual(set(refs),{f"compute:{job}"})
-            self.assertEqual({ref for ref,_,_,_ in org_cost_sources.measured(db,NOW+6,refs)},{f"compute:{job}"})
-            self.price(db,f"compute:{job}",200)
-            for ident in (alias,queued):
-                with self.assertRaises(store.Conflict):
-                    self.price(db,f"compute:{ident}")
 
     def test_only_opened_voice_receipts_can_be_priced(self):
         case=self.fixture(scripted.History)

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from studio import org_knowledge, org_standing, org_store as store, org_worklog
 from tests import test_library_citations as composer
-from tests import historical_award_fixture as historical_awards, seeded_roster, test_peer_tasks as tasks
+from tests import seeded_roster, test_peer_tasks as tasks
 from tests import test_peer_records as records
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_pg_metrics import measure_reads, trace_statements, index_exists, advance_fixture_identity
@@ -489,41 +489,6 @@ class Standing(TestCase):
         self.assertTrue(compare()["outputs"][0]["contested"])
         c.dan.withdraw(output, grant=c.dan.sync()["grant"], operation="remove")
         self.assertFalse(compare()["outputs"])
-
-    def test_manager_review_withdrawn_proof_requires_reassessment(self):
-        actor,manager,now="auxpow","protocol",1_800_000_000
-        quote="Red v12 returned a block hash from the measured example."
-        path=seeded_roster.init(self,now)
-        with store.database(path,write=True) as db:
-            self.assertEqual(store.member(db,actor)["parent_id"],manager)
-            job,source,proof,award=historical_awards.verified(db,actor,manager,now,quote)
-            view=org_standing.view(db,actor,now)
-            self.assertEqual(view["assessment"],dict(manager=manager,at=now,outcome="advance"))
-            self.assertEqual((view["advances"],view["reassessment"]),(1,0))
-            before=tuple(db.execute("SELECT * FROM org_advances WHERE id=%s",(award,)))
-            receipt=json.loads(db.execute("SELECT receipt FROM org_task_outcomes WHERE job=%s",(job,)).fetchone()[0])
-            for field in ("session_id","turn_id"):
-                with self.subTest(field=field),db.transaction(force_rollback=True):
-                    db.execute("UPDATE org_task_outcomes SET receipt=%s WHERE job=%s",
-                               (store.compact(dict(receipt,**{field:"unrelated-archived-proof"})),job))
-                    held=org_standing.view(db,actor,now)
-                    self.assertEqual((held["advances"],held["reassessment"]),(0,1))
-            with db.transaction(force_rollback=True):
-                db.execute("UPDATE org_quality SET reviewer=%s WHERE job=%s",(actor,job))
-                held=org_standing.view(db,actor,now)
-                self.assertEqual((held["advances"],held["reassessment"]),(0,1))
-            self.assertEqual(org_standing.view(db,actor,now),view)
-            self.assertEqual(tuple(db.execute("SELECT * FROM org_advances WHERE id=%s",(award,))),before)
-            self.assertTrue(org_knowledge.withdraw(db,source,now=now+5))
-        cold=reopen_workspace(self,path)
-        path.pool.close()
-        with store.database(cold) as db:
-            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
-            view=org_standing.view(db,actor,now+10)
-            self.assertEqual((view["advances"],view["reassessment"]),(0,1))
-            self.assertEqual(view["assessment"],dict(manager=manager,at=now,outcome="advance"))
-            self.assertEqual(tuple(db.execute("SELECT * FROM org_advances WHERE id=%s",(award,))),before)
-            self.assertNotIn(quote,str(view))
 
     def test_profile_is_an_owner_only_read_with_no_simulated_or_retired_members(self):
         c = self.fixture(composer.Composer)

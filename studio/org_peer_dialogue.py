@@ -10,7 +10,7 @@ import re
 import unicodedata
 
 from . import org_chat, org_chat_cleanup, org_conversation, org_delivery
-from . import org_group_sources, org_meet_history, org_people, org_personal, org_replies, org_review_links
+from . import org_meet_history, org_people, org_personal, org_replies
 from . import org_store as store
 from .client_dialogue import _TASK, _TECHNICAL, _THREAD, reference_confidential, technical_topic
 
@@ -79,12 +79,7 @@ def _messages(db, now, thread, before, query, *, ids=None):
     # to its own delivery flow. Use the actual group title or its held mask.
     restrictions = " AND "+org_chat.empty_or("org_simulated_events",
         "e.id NOT IN (SELECT id FROM org_simulated_events)")
-    if org_review_links.installed(db):
-        restrictions += " AND "+org_chat.empty_or("org_review_events",
-            "NOT "+org_review_links.unavailable(db,installed_here=True))
     restrictions += org_chat.replay_filter(db,guard_empty=True)
-    restrictions += " AND "+org_chat.empty_or("org_held_events",
-        "NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)")
     args = dict(now=now)
     # The role confers oversight from succession onward, never the former
     # member's private history. Event IDs also fence a same-second cutover.
@@ -94,14 +89,14 @@ def _messages(db, now, thread, before, query, *, ids=None):
     if thread:
         args["before"] = before or 2**63-1
     names, human_names, rooms = {}, {}, {}
-    room_query = title_query = None
+    room_query = None
     def name_of(member):
         if member not in names:
             row = db.execute("SELECT name FROM org_members WHERE id=%s",(member,)).fetchone()
             names[member] = row[0] if row else None
         return names[member]
     def rooms_for(ids):
-        nonlocal room_query, title_query
+        nonlocal room_query
         needed = {key for key in ids if key not in rooms and 0<key<2**63}
         if not needed:
             return
@@ -109,10 +104,6 @@ def _messages(db, now, thread, before, query, *, ids=None):
             room_query = ("SELECT id,title,title AS original,created_at FROM org_chat_groups g"
                           " WHERE g.id=ANY(%s::bigint[])"+org_chat_cleanup.exclude_closed(db,"g.id"))
         found = {row["id"]:dict(row) for row in db.execute(room_query,(sorted(needed),))}
-        if found:
-            if title_query is None:
-                title_query = org_group_sources._link_query(db)
-            org_group_sources.mask(db,found,query=title_query)
         rooms.update((key,found.get(key)) for key in needed)
 
     def room_for(key):
@@ -442,17 +433,6 @@ class View:
     def isolate(self, db, event, delivery):
         """Do not replay this answer. Carry the shown sources' withdrawal rules."""
         org_personal.isolate(db,event,delivery)
-        if not org_review_links.installed(db):
-            return
-        ids = [item["id"] for item in self.page["items"]]
-        jobs = {r[0] for r in db.execute("""SELECT job FROM org_review_events
-                WHERE event = ANY(%s)""",(ids,))}
-        rooms = {int(item["thread"][6:]):item["title"] for item in self.page["items"]
-                 if item["thread"].startswith("group:")}
-        jobs.update(job for room,job,title,held in org_group_sources._links(db,rooms)
-                    if not held and rooms[room]==title)
-        org_review_links.bind(db,event,jobs)
-
     def reply(self, result):
         """Project the private result before any new work, handoffs or reads are staged."""
         messages = []

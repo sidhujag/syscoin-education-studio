@@ -4301,7 +4301,7 @@ for(const [width,height,scale,forced] of [[320,340,1,false],[568,320,1,false],[1
     if(process.env.STUDIO_PASS54_CAPTURE&&i===0)await row.screenshot({path:"/tmp/studio-perf-pass54-fixed-"+width+"-"+height+"-text"+scale+"-"+forced+".png"});
   }
   if(process.env.STUDIO_PASS54_CAPTURE)console.log("PASS54 channel labels "+JSON.stringify({width,height,scale,forced,evidence}));
-  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.every(Boolean))),JSON.stringify(evidence));
+  assert.ok(evidence.every(e=>e.focus&&e.horizontal&&e.noOverlap&&e.fields.every((f,i)=>(i===0||f.within)&&f.splits.length===0&&f.hit.length>0&&f.hit.every(Boolean))),JSON.stringify(evidence));
   assert.ok((await p.evaluate(()=>fixture.calls)).every(c=>c.op==="channel-list"));
 });
 
@@ -5086,7 +5086,7 @@ for(const [width,height] of [[320,340],[320,500],[568,340],[1180,340]])for(const
  await menu(p,width);
  const row=p.locator('.ph-nav[data-anchor="channel:2"]');
  await row.locator("span").evaluateAll(els=>els.forEach(el=>el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*2+"px","important")));
- const hitSuffix=loc=>loc.evaluate(e=>{const text=e.firstChild,range=new Range();range.setStart(text,text.length-10);range.setEnd(text,text.length);return [...range.getClientRects()].every(r=>r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));});
+ const hitSuffix=loc=>loc.evaluate(e=>{const text=e.firstChild,range=new Range();range.setStart(text,text.length-10);range.setEnd(text,text.length);const rects=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0);return rects.length>0&&rects.every(r=>r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));});
  const exact=duplicate?row.locator("bdi").last():row.locator("span").last();
  await row.focus();await row.scrollIntoViewIfNeeded();
  if(!await hitSuffix(exact)){await exact.evaluate(e=>e.scrollIntoView({block:"end"}));}
@@ -5109,7 +5109,7 @@ for(const [width,height] of [[320,340],[320,500],[568,340],[1180,340]])for(const
  assert.equal(await p.locator(".ph-main textarea").getAttribute("aria-label"),"Message #"+title.toUpperCase());
  const geo=await subtitle.evaluate(e=>{const t=e.firstChild,r=new Range();r.setStart(t,0);r.setEnd(t,10);const box=n=>n.getBoundingClientRect().toJSON();return {glyphs:[...r.getClientRects()].map(b=>({rect:b.toJSON(),hit:e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))})),header:box(e.closest(".ph-head")),draft:box(document.querySelector(".ph-main textarea")),feed:box(document.querySelector(".ph-main .ph-feed")),height:innerHeight};});
  console.log("PARTICIPANT_LONG_CHANNEL",JSON.stringify({width,geo}));
- assert.ok(geo.glyphs.every(({rect:b,hit})=>b.top>=0&&b.bottom<=geo.height&&hit)&&geo.feed.height>25,JSON.stringify(geo));
+ assert.ok(geo.glyphs.length>0&&geo.glyphs.every(({rect:b,hit})=>b.width>0&&b.height>0&&b.top>=0&&b.bottom<=geo.height&&hit)&&geo.feed.height>25,JSON.stringify(geo));
  assert.ok(await p.locator(".ph-main textarea").evaluate(e=>{const r=e.getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight;}));
  const draft=p.locator(".ph-main textarea");await draft.fill("Keep exact long channel draft");await draft.evaluate(e=>e.setSelectionRange(5,10));
  const reads=await p.evaluate(()=>fixture.calls.length);
@@ -5756,6 +5756,47 @@ for(const status of [401,403])test("Participant terminal authorization notice is
  assert.ok(result.positive===27&&result.full===27&&result.hit===27&&result.inner===0&&result.scroll<=result.client+1&&result.doc<=320,JSON.stringify(result));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
  assert.equal(await p.locator("#participant-home button").count(),0);
+});
+
+for(const width of [320,900,1180])for(const change of ["removed","readded","pending","refused"])test("People return after membership change · "+change+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480});
+ const side=p.locator(".ph-side"),people=p.locator(".ph-main .ph-people");
+ await people.press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ await p.evaluate(change=>{
+   fixture.calls.length=0;
+   fixture.groupMembers=["kai"];
+   fixture.info.channels[0].revision++;
+   if(change==="readded"){fixture.groupMembers.push("ana");fixture.info.channels[0].revision++;}
+   fixture.wait=change==="pending";
+   if(change==="refused")fixture.channelError=403;
+   fixture.refreshing=home.refresh();
+ },change);
+ if(change==="pending")await p.waitForFunction(()=>fixture.release);
+ else await p.evaluate(()=>fixture.refreshing);
+ assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await back.press("Enter");
+ if(change==="pending"||change==="refused"){
+   assert.ok(await side.isHidden());
+   assert.ok(await p.locator("#ph-current").evaluate(el=>el===document.activeElement));
+   assert.equal(await people.count(),0);
+   if(change==="pending"){
+     await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+   }else{
+     await p.getByText("This conversation is no longer available.",{exact:true}).waitFor();
+     await p.evaluate(async()=>{fixture.channelError=0;await home.refresh();});
+   }
+   await people.press("Enter");
+ }else{
+   const target=change==="removed"?side.locator("h2"):side.locator('[data-anchor="member:ana"]');
+   assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list","channel-read"]);
+ }
+ assert.equal(await side.locator("h2").innerText(),"People");
+ const members=await side.locator("button.ph-member").evaluateAll(rows=>rows.map(r=>r.dataset.anchor));
+ assert.deepEqual(members,change==="readded"?["member:kai","member:ana"]:["member:kai"]);
+ await noParticipantWrites(p);
 });
 
 for(const width of [320,1180])for(const [surface,mode] of [["task","same"],["task","reordered"],["task","removed"],["people","same"]])test("Nested member Back restores invoking row · "+[surface,mode,width].join(" "),async t=>{

@@ -8,6 +8,7 @@ import os
 import sys
 import time
 
+MAX_WORKERS = 8
 _LIMIT = 65536
 _EXPIRES = 90
 _UNKNOWN = (2, "Worker status unavailable")
@@ -39,12 +40,11 @@ def check(status, now):
 
 def _database(env):
     # Do not construct Service or Workspace. Both can initialize persistent state.
-    from . import org_capacity
     deployment = env["VERCEL_DEPLOYMENT_ID"].strip()
     expected = ""  # Coordination-plane presence key, not model configuration.
     capacity = int(env.get("CLOUD_WORKERS", "8"))
     if (env["VERCEL_ENV"] != "production" or not deployment
-            or not 1 <= capacity <= len(org_capacity.SLOTS)):
+            or not 1 <= capacity <= MAX_WORKERS):
         return _NO_SAMPLE
 
     from psycopg import connect

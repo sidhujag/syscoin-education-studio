@@ -4,7 +4,7 @@ from unittest.mock import patch
 import re
 
 from studio import org_chat as chat, org_conversations as rail, org_store as store
-from tests import test_empty_archives, test_org_group_sources
+from tests import test_empty_archives
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 from tests.native_signed_checks import measured,assert_read_only
@@ -205,17 +205,3 @@ class NavigationVisibility(TestCase):
         self.assertEqual(listed(), [])
         f.f.owner_action("group_message", group_id=room, revision=2, body="Reopen here.")
         self.assertEqual(listed(), [room])
-
-    def test_source_withdrawal_masks_title_before_search(self):
-        f = test_org_group_sources.GroupSources()
-        self.addCleanup(f.doCleanups)
-        f.setUp()
-        f.launch(test_org_group_sources.room())
-        with store.database(f.f.path) as db:
-            self.assertEqual(len(rail.page(db, search="Result")["channels"]), 1)
-        f.correct()
-        with store.database(f.f.path) as db:
-            self.assertEqual(rail.page(db, search="Result")["channels"], [])
-            item, = rail.page(db, search="source on hold")["channels"]
-            self.assertEqual(item["title"], "Group #1 · source on hold")
-            self.assertEqual(rail.page(db)["channels"], [item])

@@ -1,23 +1,22 @@
 """Exact already committed guest receipt, independent of later withdrawn source display."""
 import os
 from unittest import TestCase,skipUnless
-from studio import org_people_chat,org_people_view,org_review_links,org_store as store,org_knowledge
-from tests import test_org_people_view as channels,test_cloud_direct_review as archive
+from studio import org_people_chat,org_people_view,org_store as store
+from tests import test_org_people_view as channels,historical_workspace_fixture as history
 from tests.native_signed_checks import schema, stored_text
 
 class ReplyReceipt(TestCase):
     def exercise(self,postgres):
-        case=archive.DirectReview();self.addCleanup(case.doCleanups);case.setUp()
+        case=history.History();self.addCleanup(case.doCleanups);case.setUp()
         if postgres:
-            case.f.restart()
-        path=case.f.path;now=case.f.now+5
+            case.restart()
+        path=case.path;now=case.now+5
         with store.database(path,write=True) as db:
             room=channels.create(db,'Review discussion')
             actor=channels.add(db,room)
             other=channels.create(db,'Second room')
             self.assertEqual(channels.add(db,other),actor)
-            parent=channels.post(db,room,archive.FACT,now=now)
-            org_review_links.bind(db,parent,{case.job})
+            parent=channels.post(db,room,"Current observation.",now=now)
         def send(data,who=actor):
             with store.database(path,write=True) as db:return org_people_chat.post(db,now,who,data)
         request=dict(group_id=room,revision=2,body='Synthetic acknowledgement.',request_id='same-request',reply_to=parent)
@@ -35,10 +34,10 @@ class ReplyReceipt(TestCase):
             page=org_people_view.conversation(db,now,actor,room,root=first['event_id'])
             self.assertEqual(page['root']['id'],parent)
             self.assertEqual(page['items'][0]['id'],first['event_id'])
-        case.f.now=now+1
+        case.now=now+1
         with store.database(path,write=True) as db:
-            self.assertTrue(org_knowledge.withdraw(db,case.note,now=case.f.now+1))
-        now=case.f.now+1
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(parent,))
+        now=case.now+1
         with store.database(path) as db:
             self.assertEqual(org_people_view.conversation(db,now,actor,room)['items'],[])
             self.assertRaises(store.Conflict,org_people_view.verify_reply,db,now,actor,room,parent)
@@ -71,6 +70,6 @@ class ReplyReceipt(TestCase):
             self.assertEqual(channels.add(db,room),actor)
         with self.assertRaises(store.Conflict):send(request)
 
-    def test_current_stay_recovers_committed_reply_after_source_withdrawal(self):self.exercise(False)
+    def test_current_stay_recovers_committed_reply_after_parent_becomes_simulated(self):self.exercise(False)
     @skipUnless(os.getenv('STUDIO_TEST_PG_URL'),'Use isolated loopback PG')
-    def test_current_stay_recovers_committed_reply_after_source_withdrawal_postgres(self):self.exercise(True)
+    def test_current_stay_recovers_committed_reply_after_parent_becomes_simulated_postgres(self):self.exercise(True)

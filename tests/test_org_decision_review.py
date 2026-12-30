@@ -1,9 +1,8 @@
-"""Historical reviewed questions and their recommendations preserve exact source pins."""
-from tests import historical_hosted_receipts as archived, historical_session_fixture as receipts
-from types import SimpleNamespace
+"""Current decision routing and independent owner approval receipts."""
 from unittest import TestCase
-from studio import cloud_briefing, org_chat, org_decisions, org_knowledge, org_store as store
-from tests import org_quality_fixture as q, test_org_decisions as route
+from studio import cloud_briefing, org_chat, org_decisions, org_store as store, org_work
+from tests import test_org_decisions as route
+from tests.historical_workspace_fixture import BRIEF
 
 QUESTION="Should I prepare a client comparison?"
 RECOMMEND="Keep this guide internal until the sources have been checked."
@@ -15,25 +14,9 @@ class DecisionReview(TestCase):
         self.addCleanup(self.route.doCleanups)
         self.route.setUp()
         self.f=self.route.f
-        with store.database(self.f.path) as db:
-            self.tasks=SimpleNamespace(boss=store.member(db,q.AUTHOR)["parent_id"])
 
-    def result(self,actor=q.AUTHOR):
-        with store.database(self.f.path,write=True) as db:
-            return receipts.seed_completed(db,self.f.now,actor,q.REPORT)
-
-    def withdraw(self,source):
-        with store.database(self.f.path,write=True) as db:
-            self.assertTrue(org_knowledge.withdraw(db,source,now=self.f.now+1))
-
-    def request(self,actor="marketing",*,quality=None):
-        return self.route.request(actor,body=QUESTION,job=quality.get("task_id") if quality else None)
-
-    def recommend(self,event,vote,action="escalate"):
-        # Reconstruct prior persisted review and recommendation together.
-        # No model-call or scheduling fixture is used.
-        job=vote.get("task_id") or None
-        return self.route.recommend(event,RECOMMEND,action=action,job=job)
+    def recommend(self,event,action="escalate"):
+        return self.route.recommend(event,RECOMMEND,action=action)
 
     def work(self):
         return self.route.work()
@@ -51,37 +34,30 @@ class DecisionReview(TestCase):
             self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
             self.assertNotIn(item["revision"],[i["id"] for i in org_chat.inbox(db,f.now)["latest"]
                                               if i["kind"]=="decision"])
-            rows=[{"id":item["id"]}]
-            snapshot=org_decisions.snapshot(db,rows,f.now)
-            self.assertNotIn("escalation",rows[0])
-            self.assertNotIn(item["id"],[r["id"] for r in snapshot["history"]])
         with self.assertRaises(store.Conflict):
             cloud_briefing.details(f.swarm,"decision:"+str(item["id"]),f.now)
         with self.assertRaises(store.Conflict):
             self.submit(item)
         self.assertFalse(f.rows("SELECT id FROM org_events WHERE member_id='owner' AND reply_to=%s",item["id"]))
 
-
-    def test_withdrawal_after_recommendation_rejects_a_previously_open_card(self):
-        job,source=self.result("engineering")
-        ident=self.request()
-        answer=self.recommend(ident,q.vote(job))
+    def test_current_recommendation_can_be_answered_once_after_restart(self):
+        ident=self.route.request("marketing",body=QUESTION)
+        answer=self.recommend(ident)
         item,=self.work()
         self.assertEqual((item["id"],item["revision"],item["recommendation"]),(ident,answer,RECOMMEND))
-        self.assertEqual(tuple(self.f.one("SELECT event,job,source FROM org_decision_reviews")),
-                         (answer,job,source))
-        self.withdraw(source)
-        self.stale(item)
+        self.f.restart()
+        self.assertEqual(self.work(),[item])
+        self.assertTrue(self.submit(item)["ok"])
+        self.assertFalse(self.work())
+        with self.assertRaises(store.Conflict):
+            self.submit(item)
 
-
-    def test_linked_question_review_withdrawal_in_bulk(self):
-        job,source=self.result("engineering")
+    def test_linked_question_newer_work_is_unavailable_in_bulk(self):
         ident=self.route.request("marketing",draft=True,body=QUESTION)
-        answer=self.recommend(ident,q.vote(job))
+        answer=self.recommend(ident)
         item,=self.work()
         self.assertEqual((item["id"],item["revision"],item["work_version"]),(ident,answer,1))
         self.assertTrue(item["work_id"])
-        self.assertEqual(tuple(self.f.one("SELECT event,job,source FROM org_decision_reviews")),(answer,job,source))
         plain=self.route.request("engineering",direct=True)
         with store.database(self.f.path) as db:
             self.assertEqual(db.execute("SHOW transaction_isolation").fetchone()[0],"repeatable read")
@@ -90,94 +66,41 @@ class DecisionReview(TestCase):
             scalar=[org_decisions._card(db,row) for row in rows if row["id"] in visible]
             self.assertEqual(list(org_decisions.owner_requests(db,self.f.now)),scalar)
             self.assertEqual({card["id"] for card in scalar},{ident,plain})
-        self.withdraw(source)
+        with store.database(self.f.path,write=True) as db:
+            change=org_work.prepare(dict(BRIEF,revision_of=item["work_id"]),{})
+            org_work.save(db,self.f.now,store.member(db,"marketing"),change,[])
         self.stale(item)
         self.assertEqual([card["id"] for card in self.work()],[plain])
 
-
-    def paired(self):
-        first,one=self.result()
-        second,two=self.result("engineering")
-        ident=self.request(self.tasks.boss,quality=q.vote(first))
-        answer=self.recommend(ident,q.vote(second))
-        self.assertCountEqual([tuple(r) for r in self.f.rows("SELECT event,job,source FROM org_decision_reviews")],
-                              [(ident,first,one),(answer,second,two)])
-        item,=self.work()
-        return item,one,two
-
-
-    def test_current_pair_can_be_answered_once_after_restart(self):
-        item,_,_=self.paired()
-        self.f.restart()
-        self.assertEqual(self.work(),[item])
-        self.assertTrue(self.submit(item)["ok"])
-        self.assertFalse(self.work())
-        with self.assertRaises(store.Conflict):
-            self.submit(item)
-
-
-    def test_withdrawn_original_cannot_be_rescued_by_current_recommendation(self):
-        item,one,_=self.paired()
-        self.withdraw(one)
-        self.stale(item)
-
-
-    def test_current_original_cannot_rescue_superseded_recommendation(self):
-        item,_,two=self.paired()
-        with store.database(self.f.path,write=True) as db:
-            org_knowledge.supersede(db,two,title="Later checks",body="The manual was for a different version.",
-                                    source="Correction",now=self.f.now)
-        self.stale(item)
-
-
-    def test_deferred_vote_does_not_bind_an_independent_identical_decision(self):
-        job,source=self.result("engineering")
-        first=self.request()
-        self.recommend(first,q.vote(0,outcome="",reason="",complete=False,evidence=[]))
-        other=self.request()
-        self.recommend(other,q.vote(job))
+    def test_simulated_recommendation_does_not_bind_independent_identical_question(self):
+        first=self.route.request("marketing",body=QUESTION)
+        self.recommend(first)
+        other=self.route.request("marketing",body=QUESTION)
+        answer=self.recommend(other)
         cards={r["id"]:r for r in self.work()}
         self.assertEqual(set(cards),{first,other})
-        self.withdraw(source)
+        self.f.update("INSERT INTO org_simulated_events VALUES(%s)",answer)
         self.stale(cards[other])
         self.assertEqual(self.work(),[cards[first]])
         self.assertTrue(self.submit(cards[first])["ok"])
 
-
-    def test_binding_uses_the_selected_review_not_the_first_visible_result(self):
-        other,unrelated=self.result("engineering")
-        job,source=self.result("community")
-        ident=self.request()
-        self.recommend(ident,q.vote(job))
-        self.assertNotEqual(other,job)
-        item,=self.work()
-        self.withdraw(unrelated)
-        self.assertEqual(self.work(),[item])
-        self.withdraw(source)
-        self.stale(item)
-
-
-    def test_internal_direction_has_its_own_pin_and_no_owner_decision(self):
-        job,source=self.result("engineering")
-        ident=self.request()
-        answer=self.recommend(ident,q.vote(job),action="resolve")
-        self.assertEqual(tuple(self.f.one("SELECT event,job,source FROM org_decision_reviews")),
-                         (answer,job,source))
+    def test_internal_direction_has_no_owner_decision(self):
+        ident=self.route.request("marketing",body=QUESTION)
+        answer=self.recommend(ident,action="resolve")
         self.assertFalse(self.work())
         with store.database(self.f.path) as db:
             self.assertEqual(org_decisions.snapshot(db,[],self.f.now)["history"][0]["body"],RECOMMEND)
-        self.withdraw(source)
+        self.f.update("INSERT INTO org_simulated_events VALUES(%s)",answer)
         with store.database(self.f.path) as db:
             self.assertFalse(org_decisions.snapshot(db,[],self.f.now)["history"])
 
-
-    def test_owner_approval_forced_to_escalate_also_pins_the_recommendation(self):
-        job,source=self.result("engineering")
+    def test_owner_approval_forced_to_escalate_remains_owner_decision(self):
         ident=self.route.request("marketing",direct=True,body=QUESTION)
         with store.database(self.f.path,write=True) as db:
             org_decisions.queue(db,self.f.now,ident)
-        answer=self.recommend(ident,q.vote(job),action="resolve")
+        answer=self.recommend(ident,action="resolve")
         item,=self.work()
         self.assertEqual((item["id"],item["revision"]),(ident,answer))
-        self.withdraw(source)
-        self.stale(item)
+        self.assertEqual(item["route"],"escalate")
+        self.assertTrue(self.submit(item)["ok"])
+        self.assertFalse(self.work())

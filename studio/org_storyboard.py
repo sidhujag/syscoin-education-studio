@@ -9,7 +9,7 @@ import re
 import time
 from urllib.parse import urlsplit
 
-from . import org_cases, org_lineage, org_store as store
+from . import org_cases, org_store as store
 
 
 SCENES = ("studio", "workshop", "conversation", "outdoors")
@@ -200,9 +200,7 @@ def _load(db,now,project_id,work_id,pin=None):
               AND NOT EXISTS (SELECT 1 FROM org_work next WHERE next.root=w.root AND next.version>w.version)
               AND NOT EXISTS (SELECT 1 FROM org_work v JOIN org_simulated_work s ON s.id=v.id
                               WHERE v.root=w.root)""",(project_id,work_id)).fetchone()
-    checks=org_lineage.Inputs()
-    if (not row or not checks.projects(db,now,[row]) or checks.filter(db,now,"work",
-            (r[0] for r in db.execute("SELECT id FROM org_work WHERE root=%s",(row["root"],))))):
+    if not row:
         raise store.Conflict("This storyboard is no longer current.")
     story=normalize(json.loads(row["story"]))
     sources=_sources(row["sources"])

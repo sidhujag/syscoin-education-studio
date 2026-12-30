@@ -1371,6 +1371,9 @@ for(const width of [320,1180])for(const mode of ["removed clipped","removed offs
   if(mode==="removed clipped")await target.evaluate(el=>scrollBy({top:el.getBoundingClientRect().bottom-8,behavior:"instant"}));
   if(mode==="removed offscreen"||mode==="duplicate visible anchor")await marker.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
   const before=await passiveProjectGeometry(target),markerBefore=await passiveProjectGeometry(marker);
+  const markerIdentity=()=>marker.evaluate(el=>{const r=el.getBoundingClientRect();return {text:el.textContent,top:r.top,bottom:r.bottom,full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  const visibleMarker=mode==="removed offscreen"?await markerIdentity():null;
+  if(visibleMarker)assert.ok(visibleMarker.full&&visibleMarker.hit,JSON.stringify(visibleMarker));
   assert.ok(before.focus);
   if(mode==="removed clipped")assert.ok(before.top<0&&before.bottom>0,JSON.stringify(before));
   if(mode==="removed offscreen"||mode==="duplicate visible anchor")assert.ok(before.bottom<0&&markerBefore.top>=0&&markerBefore.bottom<=340,JSON.stringify({before,markerBefore}));
@@ -1389,7 +1392,12 @@ for(const width of [320,1180])for(const mode of ["removed clipped","removed offs
   }else{
     assert.equal(after.text,"Refresh projects");
     if(mode==="duplicate focused ID")assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));
-    else assert.equal(after.y,before.y,JSON.stringify({before,after}));
+    else if(mode==="removed offscreen"){
+      // The current visible project is the anchor when an earlier reader
+      // retires. Raw scroll must compensate for the removed row.
+      const retained=await markerIdentity();
+      assert.ok(retained.text===visibleMarker.text&&retained.full&&retained.hit&&Math.abs(retained.top-visibleMarker.top)<=1,JSON.stringify({before,after,visibleMarker,retained}));
+    }else assert.equal(after.y,before.y,JSON.stringify({before,after}));
   }
   assert.equal(reads.filter(op=>op==="community").length,calls+1);assert.deepEqual(posts,[]);
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
@@ -34069,8 +34077,8 @@ for(const mode of ['wheel','wheel offscreen','held added','held removed'])test(`
 });
 
 
-async function pausedPermissionFocus(t,width){
- const page=await learningPage(t,width,"settings"),{p,handlers,config,inspect}=page;
+async function pausedPermissionFocus(t,width,{wheel=false}={}){
+ const page=await learningPage(t,width,"settings",()=>{},{wheel}),{p,handlers,config,inspect}=page;
  await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep the exact permission draft");
  const shared=config.shared_work;shared.enabled=false;const {host}=hostingFixture(handlers);
  host.slot="faucet";host.state="waiting";
@@ -34080,7 +34088,7 @@ async function pausedPermissionFocus(t,width){
  return {...page,draft,shared,host,action};
 }
 for(const width of [320,1180])for(const mode of ["retired","newer focus","reader wheel"])test("Paused permission CTA · current retirement preserves "+mode+" at "+width,async t=>{
- const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width);
+ const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width,{wheel:mode==="reader wheel"});
  await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const measured=()=>action.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
  const before=await measured();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
@@ -56874,7 +56882,19 @@ test(`Community passive viewport · retired reader exact surviving marker ${widt
  assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
  let marker;
  if(mode!=="stationary retirement"){
-  await p.evaluate(()=>{window.communityRetireWheel=false;window.communityRetireEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)communityRetireWheel=true;},{once:true,capture:true,passive:true});function end(e){if(e.isTrusted&&communityRetireWheel){communityRetireEnd=true;window.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end,{once:true});});
+  await p.evaluate(y=>{
+    window.communityRetireWheel=false;window.communityRetireEnd=false;
+    window.addEventListener("wheel",e=>{
+      if(e.isTrusted&&e.deltaY>0)window.communityRetireWheel=true;
+    },{once:true,capture:true,passive:true});
+    // The initial scrollIntoView can finish after this listener is armed.
+    // Only consume the completion of the reader's actual downward scroll.
+    document.addEventListener("scrollend",function end(e){
+      if(!e.isTrusted||e.target!==document||!window.communityRetireWheel||scrollY<=y)return;
+      document.removeEventListener("scrollend",end);
+      window.communityRetireEnd=true;
+    });
+  },initial.y);
   await p.mouse.move(width/2,170);await p.mouse.wheel(0,220);
   await p.waitForFunction(y=>window.communityRetireWheel&&window.communityRetireEnd&&scrollY>y,initial.y);
   const chosen=await passiveProjectGeometry(target);assert.ok(chosen.focus&&chosen.bottom<0&&chosen.y>initial.y,JSON.stringify(chosen));
@@ -57014,6 +57034,132 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  else assert.ok(after.full&&after.hit,JSON.stringify(after));
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["report FEFF","invoice FEFF","invoice FEFF only","report control","invoice control","invoice control only","NEL"])test("Learning reference edge integrity · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts}=await learningPage(t,width,"activity");
+ await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice or allocation");
+ const form=p.locator("#experiments form:has([name=numerator])"),field=name=>form.locator("[name="+name+"]"),report=field("source_ref"),invoice=field("expense_ref"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+ await field("numerator").fill("2");await field("denominator").fill("10");await field("cost").fill("1.25");
+ await report.fill("report-17");await invoice.fill("invoice-07");
+ const edit=async(input,value)=>{await input.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);assert.equal(await input.inputValue(),value);};
+ const record=async()=>{let question;p.once("dialog",d=>{question=d.message();return d.accept();});await submit.click();await p.getByText(/Observation recorded/).waitFor();return question;};
+ if(mode==="NEL"){
+   await edit(report,"\u0085  report-17  \u0085");await edit(invoice,"\u0085  invoice-07  \u0085");
+   assert.ok(await submit.isEnabled(),JSON.stringify({report:await report.evaluate(el=>el.validationMessage),invoice:await invoice.evaluate(el=>el.validationMessage)}));
+   const question=await record();assert.equal(posts.length,1);
+   assert.deepEqual(posts[0].body,{action:"observe",id:7,revision:2,numerator:2,denominator:10,source_ref:"report-17",cost_micros:1250000,expense_ref:"invoice-07",request_id:posts[0].body.request_id});
+   assert.ok(question.includes("report-17")&&question.includes("invoice-07"));return;
+ }
+ const input=mode.startsWith("report")?report:invoice,base=mode.startsWith("report")?"report-17":"invoice-07";
+ const raw=mode.endsWith("FEFF only")?"\ufeff":mode.endsWith("control only")?"\x0c":mode.endsWith("FEFF")?"\ufeff"+base:"\x0b"+base;
+ await edit(input,raw);
+ const disabled=await submit.isDisabled();
+ if(!disabled)await record();
+ assert.ok(disabled&&posts.length===0,JSON.stringify({mode,raw,disabled,posted:posts.map(r=>({source_ref:r.body.source_ref,expense_ref:r.body.expense_ref}))}));
+ const hint=p.locator("#"+await input.getAttribute("aria-describedby"));
+ assert.equal(await input.getAttribute("aria-invalid"),"true");assert.ok(await hint.isVisible());
+ assert.match(await hint.innerText(),mode.includes("control")?/plain text/:/Start with|2–100/);
+ await edit(input,base);assert.ok(await submit.isEnabled());assert.ok(await hint.isHidden());assert.deepEqual(posts,[]);
+});
+
+// A passive shared-work pause disables only the existing draft controls.
+// Retire their keyboard focus to the same editor's neutral disclosure.
+for(const width of [320,1180])for(const mode of ["paused","wheel","newer","same"])
+test("Paused permission draft · passive field focus "+width+" "+mode,async t=>{
+ const page=await learningPage(t,width,"settings",()=>{},{wheel:mode==="wheel"}),{p,handlers,config,inspect,posts,reads}=page;
+ await p.setViewportSize({width,height:340});await inspect("New permission");await pauseAfterSetup(p);
+ const field=p.locator('#service-permission [name="evidence"]'),summary=p.locator("#service-permission > summary"),outside=p.locator("#permissions > summary");
+ await field.fill("Keep this fictional permission draft.");
+ await field.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await field.evaluate(el=>{el.setSelectionRange(3,12,"backward");el.scrollIntoView({block:"center",behavior:"instant"});});
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,disabled:el.matches(":disabled")};});
+ const before=await measure(field);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const prior=await field.elementHandle();
+ if(mode==="wheel"){
+   const target=before.y-12;
+   await p.evaluate(()=>{window.permissionFieldWheel=[];window.permissionFieldEnd=[];window.permissionFieldScroll=[];
+     window.addEventListener("wheel",e=>permissionFieldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});
+     // A prior native Tab/centering scroll can still end before this wheel.
+     // Keep all end witnesses and qualify only the intended trusted wheel.
+     window.addEventListener("scrollend",e=>permissionFieldEnd.push([e.isTrusted,scrollY,permissionFieldWheel.some(([trusted,delta])=>trusted&&delta===-12)]));
+     document.addEventListener("scroll",e=>{if(e.target===document||e.target===document.scrollingElement)permissionFieldScroll.push([e.isTrusted,scrollY]);},{capture:true,passive:true});});
+   await p.mouse.move(5,170);await p.mouse.wheel(0,-12);
+   try{
+     await p.waitForFunction(y=>scrollY===y&&permissionFieldEnd.some(([trusted,at,intended])=>trusted&&intended&&at===y),target);
+   }finally{
+     console.log("PAUSED_PERMISSION_WHEEL_WITNESS",JSON.stringify({width,target,actual:await p.evaluate(()=>({y:scrollY,wheel:permissionFieldWheel,end:permissionFieldEnd,scroll:permissionFieldScroll}))}));
+   }
+   assert.deepEqual(await p.evaluate(()=>permissionFieldWheel),[[true,-12]]);
+ }
+ const chosen=await measure(field);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="wheel")assert.equal(chosen.y,before.y-12);
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ const shared=config.shared_work,{host}=hostingFixture(handlers);
+ host.slot="faucet";host.state="waiting";
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:shared.enabled,goal:"Review the release."}});
+ const count=reads.filter(r=>r==="learning").length,assemblyCount=reads.filter(r=>r==="assembly").length;
+ if(mode!=="same")shared.enabled=false;
+ await p.clock.runFor(5100);
+ if(mode!=="same"){await p.getByRole("button",{name:"Review shared work",exact:true}).waitFor();await p.waitForFunction(()=>document.querySelector('#service-permission [name="evidence"]').matches(":disabled"));}
+ else assert.equal(await field.isEnabled(),true);
+ const after=await measure(mode==="same"?field:mode==="newer"?outside:summary);
+ console.log("PAUSED_PERMISSION_DRAFT_FOCUS",JSON.stringify({width,mode,before,chosen,after,active:await p.evaluate(()=>document.activeElement.tagName)}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="wheel")assert.equal(after.y,chosen.y);else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.ok(await prior.evaluate(el=>el.isConnected));assert.equal(await field.inputValue(),"Keep this fictional permission draft.");
+ assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[3,12,"backward"]);
+ assert.equal(reads.filter(r=>r==="learning").length,count);assert.ok(reads.filter(r=>r==="assembly").length>=assemblyCount);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const stage of ["read","digest"])for(const mode of ["stale failure","current failure","stale success","cleared failure"])test("Learning service evidence file completion identity · "+stage+" · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts}=await learningPage(t,width,"settings",board=>{
+   board.service_reviews=[{id:1,actor:"eng",connection:"docs",operation:"read",grant_id:7,state:"unknown",action:"service_read",created:now,updated:now,max_micros:120,spent_micros:null,binding:"attempt-1"}];
+ });
+ await inspect("Unconfirmed service requests");await inspect("Request #1 ·");
+ const card=p.locator("#permissions summary").filter({hasText:"Request #1 ·"}).first().locator("..");
+ await card.getByText("Record a local observation").click();
+ await card.locator("select").selectOption("recorded");
+ const file=card.locator("input[type=file]"),confirm=card.locator("input[type=checkbox]"),submit=card.locator("form button");
+ await p.evaluate(stage=>{
+   const original=File.prototype.arrayBuffer;
+   const digest=crypto.subtle.digest.bind(crypto.subtle);
+   if(stage==="digest"){
+     crypto.subtle.digest=(algorithm,bytes)=>{
+       if(new TextDecoder().decode(bytes)!=="old provider record")return digest(algorithm,bytes);
+       window.oldReadStarted=true;
+       return new Promise((resolve,reject)=>{window.completeOldRead=success=>success?digest(algorithm,bytes).then(resolve,reject):reject(new DOMException("Selected record digest failed","OperationError"));});
+     };
+     return;
+   }
+   File.prototype.arrayBuffer=function(){
+     if(this.name!=="deferred.txt")return original.call(this);
+     window.oldReadStarted=true;
+     return new Promise((resolve,reject)=>{window.completeOldRead=success=>success?original.call(this).then(resolve,reject):reject(new DOMException("Selected file could not be read","NotReadableError"));});
+   };
+ },stage);
+ await file.setInputFiles({name:"deferred.txt",mimeType:"text/plain",buffer:Buffer.from("old provider record")});
+ await p.waitForFunction(()=>window.oldReadStarted);
+ if(mode==="cleared failure")await file.setInputFiles([]);
+ else if(mode!=="current failure"){
+   await file.setInputFiles({name:"replacement.txt",mimeType:"text/plain",buffer:Buffer.from("new provider record")});
+   await card.getByText(/SHA-256 · [0-9a-f]{64}/).waitFor();
+   await confirm.check();
+ }
+ const before=await card.innerText();
+ await p.evaluate(ok=>window.completeOldRead(ok),mode==="stale success");
+ await p.clock.runFor(100);
+ const after=await card.innerText();
+ if(mode==="current failure"){assert.match(after,/Could not read the record/);assert.ok(await submit.isDisabled());}
+ else if(mode==="cleared failure"){assert.match(after,/Select a nonempty provider record/);assert.ok(await submit.isDisabled());assert.equal(await file.evaluate(el=>el.files.length),0);}
+ else{
+   assert.match(before,/SHA-256 · d8f20599ca639c271f78fb0b90f5722c30194c18c67539b7a7e4ba6001687998/);
+   assert.equal(after,before);assert.equal(await file.evaluate(el=>el.files[0].name),"replacement.txt");
+   assert.ok(await confirm.isChecked());assert.ok(await submit.isEnabled());
+ }
+ assert.deepEqual(posts,[]);
 });
 
 for(const [width,height,scale,mode] of [
@@ -57375,6 +57521,271 @@ for(const [width,height,scale] of [[320,240,3],[1180,240,3]])test("Shared Links 
   });
   console.log("SHARED_DELAYED_TAB_ORDER",JSON.stringify({width,start,position,after}));
   assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.equal(state.first,count+1);assert.deepEqual(posts,[]);await kept();
+});
+
+for(const width of [320,1180])for(const mode of ["decline","resolve","reopen","withdraw","join","contribute","return","revision","removed-post","removed-project","wheel same","wheel retired","wheel rebound","wheel refocus","newer","newer-pending"])test("Community authorized viewer action passive update "+width+" "+mode,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width,wheel:mode.startsWith("wheel ")});user.community=true;
+ const invited=["decline","join"].includes(mode),a={id:901,revision:3,state:invited?"invited":"active",credit:"",first_action:mode==="return"?now-2*86400:now-60,posts:invited||mode==="return"?[]:[{id:71,ticket:51,kind:"question",body:"Fictional first question.",reply:"Fictional reply.",state:"replied",created:now-50}]};
+ const b={id:902,revision:4,state:"active",credit:"",first_action:now-50,posts:[{id:72,ticket:52,kind:"question",body:"Other fictional question.",state:"pending",created:now-40}]};
+ const project=(id,member)=>({id,label:"Project "+id,brief:"Fictional educational cohort.",kind:"general",start:now-100,initial_end:now+604700,end:now+1209500,members:[member]});
+ const projects=[project("first",a),project("second",b)];
+ if(mode==="return")Object.assign(projects[0],{start:now-604900,initial_end:now-100,end:now+604700});
+ const fresh=()=>({owner:false,can_invite:false,now,projects});
+ handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),first=panel.locator("[data-project=first]"),second=panel.locator("[data-project=second]"),summary=first.locator(":scope > summary");
+ await summary.click();await second.locator(":scope > summary").click();
+ const label=({decline:"Decline",withdraw:"Withdraw",reopen:"I still need help",join:"Join voluntarily",contribute:"Share with the owner",return:"I returned to this project"})[mode]||"That resolved it";
+ const prior=mode==="join"?first.locator("[name=credit]"):mode==="contribute"?first.locator("[name=source]"):mode==="return"?summary:
+   first.getByRole("button",{name:mode==="decline"?"Join voluntarily":mode==="withdraw"?"I still need help":mode==="reopen"?"That resolved it":"Share with the owner",exact:true});
+ const target=first.getByRole("button",{name:label,exact:true});
+ if(mode==="join")await prior.fill("Preserved optional credit");
+ if(mode==="contribute")await first.locator("[name=body]").fill("Preserved fictional draft");
+ await prior.focus();await p.keyboard.press("Tab");assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const old=await target.elementHandle(),measure=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return {text:e.tagName==="BODY"?"":e.textContent,id:e.id,tag:e.tagName,project:e.closest("[data-project]")?.dataset.project,focusVisible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,y:scrollY,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ let before=await measure();assert.equal(before.project,"first");assert.ok(before.hit);
+ if(mode.startsWith("wheel ")){
+   const initial=before.y,move=async delta=>{
+     await p.evaluate(()=>{window.communityActionWheel=[];window.communityActionEnd=[];window.addEventListener("wheel",e=>communityActionWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});window.communityActionEndSample=e=>communityActionEnd.push([e.isTrusted,scrollY]);document.addEventListener("scrollend",communityActionEndSample);});
+     const y=(await measure()).y+delta;await p.mouse.move(5,170);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&communityActionEnd.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);
+     await p.evaluate(()=>document.removeEventListener("scrollend",communityActionEndSample));
+     assert.deepEqual(await p.evaluate(()=>communityActionWheel),[[true,delta]]);
+   };
+   await move(20);
+   if(mode==="wheel rebound")await move(-20);
+   if(mode==="wheel refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await prior.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");}
+   before=await measure();assert.equal(before.project,"first");assert.equal(before.text,label);assert.ok(before.hit&&before.focusVisible);
+   if(mode==="wheel rebound")assert.equal(before.y,initial);
+ }
+ const n=reads.filter(op=>op==="community").length,outside=p.locator("#work-back");
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ const pending=mode==="newer-pending"?Promise.withResolvers():null,started=pending&&Promise.withResolvers();
+ let tick;
+ if(pending){handlers.community=()=>{started.resolve();return pending.promise;};tick=p.clock.fastForward(23000);await started.promise;await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ b.posts[0].state="replied";b.posts[0].reply="Second project newly received its own reply.";b.revision++;
+ if(["revision","wheel retired","wheel rebound","wheel refocus"].includes(mode))a.revision++;
+ if(mode==="removed-post"){a.posts[0].state="resolved";a.revision++;}
+ if(mode==="removed-project")projects.shift();
+ if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
+ await second.getByText(b.posts[0].reply,{exact:true}).waitFor();await p.waitForFunction(e=>!e.isConnected,old);
+ const after=await measure();console.log("COMMUNITY_AUTHORIZED_ACTION",JSON.stringify({width,mode,before,after}));
+ assert.equal(reads.filter(op=>op==="community").length,n+1);assert.deepEqual(posts,[]);
+ if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
+ else if(mode==="removed-project")assert.ok(await panel.getByRole("button",{name:"Refresh projects"}).evaluate(e=>e===document.activeElement));
+ else if(["revision","removed-post","wheel retired","wheel rebound","wheel refocus"].includes(mode))assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ else{assert.ok(await target.evaluate(e=>e===document.activeElement));assert.ok(after.hit&&after.focusVisible,JSON.stringify(after));}
+ if(["wheel same","wheel retired","wheel rebound"].includes(mode))assert.equal(after.y,before.y,JSON.stringify({before,after}));
+ else if(!mode.startsWith("newer"))assert.ok(after.hit,JSON.stringify(after));
+ if(mode==="join")assert.equal(await first.locator("[name=credit]").inputValue(),"Preserved optional credit");
+ if(mode==="contribute")assert.equal(await first.locator("[name=body]").inputValue(),"Preserved fictional draft");
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])test(`Community passive schedule projection · same-data ${change} ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,reads,posts}=await portal(t,{role:"viewer",width});
+ user.community=true;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const project={id:"reading-clock",label:"Fictional schedule",kind:"general",brief:"Fictional reading notes",start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),box=panel.locator('[data-project="reading-clock"]'),summary=box.locator(":scope > summary");
+ await summary.waitFor();assert.ok(await box.evaluate(el=>el.open));
+ const schedule=()=>box.locator(":scope > small").allTextContents();
+ const expected=()=>p.evaluate(project=>{
+  const stamp=t=>new Date(t*1000).toLocaleString(),{locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();
+  return {locale,timeZone,labels:["Initial week · "+stamp(project.start)+" – "+stamp(project.initial_end),"Follow-up · "+stamp(project.initial_end)+" – "+stamp(project.end)]};
+ },project);
+ const before=await expected();assert.equal(before.locale,"en-US");assert.equal(before.timeZone,"UTC");assert.deepEqual(await schedule(),before.labels);
+ await panel.locator("[data-community-refresh]").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const original=await summary.elementHandle(),brief=box.locator(".answer"),selected=await brief.elementHandle();
+ const passage=await selected.evaluate(el=>{getSelection().setBaseAndExtent(el.firstChild,0,el.firstChild,el.textContent.length);return getSelection().toString();});assert.equal(passage,project.brief);
+ const prior=reads.filter(x=>x==="community").length;
+ await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+1);assert.deepEqual(await schedule(),before.labels);
+ assert.ok(await original.evaluate(el=>el===document.activeElement&&el.isConnected));
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notDeepEqual(after.labels,before.labels);
+ assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
+ await passiveCommunityPulse(p);assert.equal(reads.filter(x=>x==="community").length,prior+2);assert.deepEqual(await schedule(),after.labels);
+ assert.ok(await original.evaluate(el=>el===document.activeElement&&el.isConnected));
+ assert.ok(await selected.evaluate((el,text)=>el.isConnected&&getSelection().anchorNode===el.firstChild&&getSelection().toString()===text,passage));
+ assert.ok(await box.evaluate(el=>el.open));assert.equal(await box.locator(".answer").innerText(),project.brief);
+ const current=await summary.elementHandle();await passiveCommunityPulse(p);
+ assert.deepEqual(await schedule(),after.labels);assert.ok(await current.evaluate(el=>el===document.activeElement&&el.isConnected));
+ assert.equal(reads.filter(x=>x==="community").length,prior+3);assert.deepEqual(posts,[]);assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])test(`Community owner cohort date projection · same-data ${change} ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,reads,posts}=await portal(t,{width});user.community=true;
+ const cdp=await p.context().newCDPSession(p);
+ await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const project={id:"clock-old",label:"Fictional baseline cohort",kind:"general",brief:"Fictional prior notes",start:now-1210000,initial_end:now-605200,end:now-400,members:[],evidence:[]};
+ handlers.community=()=>({owner:true,can_invite:true,now,projects:[project]});
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel");await panel.getByText("Start an opt-in project",{exact:true}).click();
+ const select=panel.locator('select[name="baseline"]'),context=panel.locator(".community-baseline-context"),draft=panel.locator('[name="label"]');
+ await draft.fill("Fictional unsent draft");await select.focus();await p.keyboard.press("ArrowDown");assert.equal(await select.inputValue(),project.id);
+ const expected=()=>p.evaluate(project=>{const {locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();return {locale,timeZone,option:project.label+" · "+new Date(project.start*1000).toLocaleString()};},project);
+ const verify=async option=>{assert.equal(await select.inputValue(),project.id);assert.equal(await select.evaluate(el=>el.selectedOptions[0].label),option);assert.equal(await context.textContent(),"Selected cohort · "+option);assert.equal(await draft.inputValue(),"Fictional unsent draft");assert.ok(await select.evaluate(el=>el===document.activeElement));};
+ const before=await expected();assert.equal(before.locale,"en-US");assert.equal(before.timeZone,"UTC");await verify(before.option);
+ const original=await select.elementHandle(),prior=reads.filter(x=>x==="community").length;await passiveCommunityPulse(p);await verify(before.option);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));assert.equal(reads.filter(x=>x==="community").length,prior+1);
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notEqual(after.option,before.option);assert.equal(after.locale,change==="locale"?"fr-FR":before.locale);assert.equal(after.timeZone,change==="zone"?"America/Los_Angeles":before.timeZone);
+ await passiveCommunityPulse(p);await verify(after.option);assert.equal(reads.filter(x=>x==="community").length,prior+2);
+ const current=await select.elementHandle();await passiveCommunityPulse(p);await verify(after.option);assert.ok(await current.evaluate(el=>el.isConnected&&el===document.activeElement));assert.equal(reads.filter(x=>x==="community").length,prior+3);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])test("Community authorized viewer action and current local schedule "+width+" "+change,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native zone/locale transition requires Chromium CDP");return;}
+ const {p,user,handlers,open,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const cdp=await p.context().newCDPSession(p);await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+ const member={id:901,revision:3,state:"active",credit:"",first_action:now-70,posts:[{id:71,ticket:51,kind:"question",body:"Fictional question.",reply:"Fictional reply.",state:"replied",created:now-50}]};
+ const project={id:"action-clock",label:"Fictional action schedule",brief:"Fictional cohort.",kind:"general",start:now-100,initial_end:now+604700,end:now+1209500,members:[member]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),box=panel.locator("[data-project=action-clock]"),share=box.getByRole("button",{name:"Share with the owner"}),target=box.getByRole("button",{name:"That resolved it"});
+ const expected=()=>p.evaluate(p=>{const d=t=>new Date(t*1000).toLocaleString();return ["Initial week · "+d(p.start)+" – "+d(p.initial_end),"Follow-up · "+d(p.initial_end)+" – "+d(p.end)];},project);
+ const schedule=()=>box.locator(":scope > small").allTextContents();
+ await box.locator("[name=body]").fill("Unsent fictional draft.");await share.focus();await p.keyboard.press("Tab");assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const before=await expected();assert.deepEqual(await schedule(),before);const original=await target.elementHandle(),n=reads.filter(op=>op==="community").length;
+ await passiveCommunityPulse(p);assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await schedule(),before);
+ if(change==="zone")await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});else await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ const after=await expected();assert.notDeepEqual(after,before);
+ await passiveCommunityPulse(p);assert.deepEqual(await schedule(),after);assert.ok(await target.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ assert.ok(await original.evaluate(e=>!e.isConnected));assert.equal(await box.locator("[name=body]").inputValue(),"Unsent fictional draft.");
+ const current=await target.elementHandle();await passiveCommunityPulse(p);assert.ok(await current.evaluate(e=>e.isConnected&&e===document.activeElement));assert.deepEqual(await schedule(),after);
+ assert.equal(reads.filter(op=>op==="community").length,n+3);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const [action,mode] of [
+ ["invite","same"],["answer","same"],["revoke","same"],["new","same"],["new","baseline same"],
+ ["answer","revision"],["answer","answered"],["revoke","revision"],["revoke","removed"],
+ ["invite","closed"],["invite","authority"],["new","authority"],["new","baseline retired"],
+ ["answer","newer"],["invite","newer pending"],["answer","wheel same"],["answer","wheel revision"],["answer","wheel refocus"]
+])test("Community authorized owner action passive update "+width+" "+action+" "+mode,async t=>{
+ const {p,user,handlers,open,posts,reads}=await portal(t,{width,wheel:mode.startsWith("wheel ")});user.community=true;
+ const make=(id,n)=>({id,label:"Fictional project "+id,kind:"general",brief:"Fictional owner notes "+id,start:now-100,initial_end:now+604700,end:now+1209500,evidence:[],members:[{id:n,state:"active",revision:2,credit:"Reader",first_action:now-40,returned:0,posts:[{id:n*10,ticket:n,kind:"question",body:"Fictional question "+id,state:"pending",reply:"",source:"",created:now-30}]}]});
+ const projects=[make("first",1),make("second",2)],priorProject={id:"prior",label:"Earlier cohort",kind:"general",brief:"Earlier reading",start:now-1210000,initial_end:now-605200,end:now-400,members:[],evidence:[]};
+ if(mode.startsWith("baseline "))projects.push(priorProject);
+ let can_invite=true,clock=now;
+ const fresh=()=>({owner:true,can_invite,now:clock,projects});handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),first=panel.locator(action==="new"?':scope > [data-key="new"]':'[data-project="first"]'),summary=first.locator(":scope > summary");
+ await summary.click();if(action==="invite")await first.getByText("Invite one more viewer",{exact:true}).click();
+ const target=first.getByRole("button",{name:action==="invite"||action==="new"?"Invite in Studio":action==="answer"?"Share reply":"Remove invitation",exact:true}).first();
+ const field=action==="invite"||action==="new"?first.locator('input[name="email"]').first():first.locator('textarea[name="body"]').first();
+ const draft=action==="answer"?"Fictional unsent answer":"reader@example.invalid";
+ if(action==="new"){await first.locator('[name="label"]').fill("Fictional new project");await first.locator('[name="brief"]').fill("Fictional unsent description");if(mode.startsWith("baseline "))await first.locator('[name="baseline"]').selectOption("prior");}
+ const previous=action==="revoke"?first.getByRole("button",{name:"Share reply",exact:true}):field;
+ if(action!=="revoke")await field.fill(draft);
+ await previous.focus();await p.keyboard.press("Tab");
+ assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const old=await target.elementHandle(),measure=()=>p.evaluate(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return {text:e.tagName==="BODY"?"":e.textContent,tag:e.tagName,id:e.id,y:scrollY,project:e.closest("[data-project]")?.dataset.project,hit:r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focusVisible:e.matches(":focus-visible")};});
+ let before=await measure();assert.ok(before.hit&&before.focusVisible,JSON.stringify(before));
+ if(mode.startsWith("wheel ")){
+   await p.evaluate(()=>{window.ownerWheel=[];window.ownerWheelEnd=[];window.addEventListener("wheel",e=>ownerWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});window.ownerWheelEndSample=e=>ownerWheelEnd.push([e.isTrusted,scrollY]);document.addEventListener("scrollend",ownerWheelEndSample);});
+   const y=before.y+20;await p.mouse.move(5,170);await p.mouse.wheel(0,20);
+   await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&ownerWheelEnd.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);
+   await p.evaluate(()=>document.removeEventListener("scrollend",ownerWheelEndSample));
+   assert.deepEqual(await p.evaluate(()=>ownerWheel),[[true,20]]);
+   if(mode==="wheel refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await previous.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");}
+   before=await measure();assert.ok(before.hit&&before.focusVisible);
+ }
+ const outside=p.locator("#work-back"),count=reads.filter(x=>x==="community").length;
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ const pending=mode==="newer pending"?Promise.withResolvers():null,started=pending&&Promise.withResolvers();let tick;
+ if(pending){handlers.community=()=>{started.resolve();return pending.promise;};tick=p.clock.fastForward(23000);await started.promise;await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));}
+ const other=projects[1].members[0];other.posts.push({id:21,ticket:3,kind:"question",state:"pending",body:"New fictional question",reply:"",source:"",created:now-1});other.revision++;
+ const current=projects[0].members[0];
+ if(["revision","wheel revision","wheel refocus"].includes(mode)){current.posts.push({id:11,ticket:4,kind:"question",state:"pending",body:"Another current question",reply:"",source:"",created:now});current.revision++;}
+ if(mode==="answered"){current.posts[0].state="replied";current.posts[0].reply="An owner answer from another client";current.revision++;}
+ if(mode==="removed")projects[0].members=[];
+ if(mode==="closed")clock=projects[0].initial_end;
+ if(mode==="authority")can_invite=false;
+ if(mode==="baseline retired")projects.pop();
+ if(pending){handlers.community=fresh;pending.resolve(fresh());await tick;}else await passiveCommunityPulse(p);
+ await p.waitForFunction(e=>!e.isConnected,old);
+ const after=await measure();
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+ if(mode.startsWith("newer"))assert.equal(after.id,"work-back");
+ else if(action==="new"&&["authority","baseline retired"].includes(mode))assert.ok(await panel.getByRole("button",{name:"Refresh projects"}).evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ else if(["revision","answered","removed","closed","authority","wheel revision","wheel refocus"].includes(mode))assert.ok(await summary.evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ else assert.ok(await target.evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ if(["wheel same","wheel revision"].includes(mode))assert.equal(after.y,before.y,JSON.stringify({before,after}));else if(!mode.startsWith("newer"))assert.ok(after.hit&&after.focusVisible,JSON.stringify(after));
+ if(action!=="revoke"&&!["answered","closed","authority"].includes(mode))assert.equal(await field.inputValue(),draft);
+ if(action==="new"&&mode!=="authority"){
+   assert.equal(await first.locator('[name="label"]').inputValue(),"Fictional new project");
+   assert.equal(await first.locator('[name="brief"]').inputValue(),"Fictional unsent description");
+   assert.equal(await first.locator('[name="baseline"]').inputValue(),mode==="baseline same"?"prior":"");
+ }
+});
+
+// A small real reader move can leave a decision fully visible. A passive
+// revision/withdrawal retires its exact keyboard stop, not the reader's place.
+for(const [width,mode] of [...[320,1180].flatMap(width=>["changed","removed","stationary","same","newer"].map(mode=>[width,mode])),[320,"refocus"],[320,"clipped"]])
+test("Team decision · passive retirement after reader gesture "+width+" "+mode,async t=>{
+ const {p,board,ready,question,cards,data,handlers,posts,reads}=await boardDesk(t,width,{wheel:true});
+ const second={...question,id:41,revision:46,title:"Second fictional question"},
+       third={...question,id:42,revision:47,title:"Third fictional question"};
+ Object.assign(data.decisions,{count:3,items:[question,second,third]});
+ await ready();await p.setViewportSize({width,height:480});await pauseAfterSetup(p);
+ await board.locator('[data-board-action="decisions-expand"]').press("Enter");
+ const prior=board.locator('[data-decision-id="42"]'),previous=board.locator('[data-decision-id="41"]'),
+       neutral=p.locator("#team-work"),outside=p.locator("#team-people");
+ await previous.focus();await nextAction(p);
+ await prior.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {
+   focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,y:scrollY};});
+ const start=await measure(prior);assert.ok(start.focus&&start.keyboard&&start.full&&start.hit&&start.y>20,JSON.stringify(start));
+ if(mode!=="stationary"){
+   const delta=mode==="clipped"?380:20,target=Math.min(start.y+delta,await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight));
+   await p.evaluate(({delta,target})=>{window.teamRetireWheel=[];window.teamRetireEnd=[];
+     window.addEventListener("wheel",e=>teamRetireWheel.push([e.isTrusted,e.deltaY]),{once:true});
+     // A native focus/scrollIntoView may leave an earlier scrollend queued.
+     // Wait for the document's actual settled wheel, not that earlier event.
+     document.addEventListener("scrollend",e=>{
+       if(e.isTrusted&&e.target===document&&Math.abs(scrollY-target)<=1&&
+          teamRetireWheel.some(([trusted,dy])=>trusted&&dy===delta))
+         teamRetireEnd.push([e.isTrusted,scrollY]);
+     },{capture:true,passive:true});
+   },{delta,target});
+   await p.mouse.move(width/2,240);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(target=>Math.abs(scrollY-target)<=1&&teamRetireEnd.some(([trust,at])=>trust&&Math.abs(at-target)<=1),target);
+   assert.deepEqual(await p.evaluate(()=>teamRetireWheel),[[true,delta]]);
+   assert.notEqual(target,start.y);
+   if(mode==="refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await previous.evaluate(el=>el===document.activeElement));await nextAction(p);}
+ }
+ const chosen=await measure(prior);
+ assert.ok(chosen.focus&&chosen.keyboard&&(mode==="clipped"?!chosen.full:chosen.full&&chosen.hit),JSON.stringify({start,chosen,mode}));
+ const marker=()=>board.evaluate(el=>[...el.querySelectorAll(".team-card,.board-decision")].filter(row=>row!==document.activeElement&&row.dataset.decisionId!=="42").map(row=>({id:row.dataset.decisionId||row.dataset.taskKey,top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom})).find(r=>r.bottom>0&&r.top<innerHeight));
+ const anchor=await marker();assert.ok(anchor,JSON.stringify({chosen,anchor}));
+ if(["changed","removed","clipped"].includes(mode))assert.ok(!(await measure(neutral)).full,"Neutral launcher was already visible before the passive read");
+ const count=reads.filter(op=>op==="team-board").length,privateReads=reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op));
+ const original=handlers["team-board"],entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers["team-board"]=async(...args)=>{entered.resolve();await held.promise;return original(...args);};
+ await p.clock.fastForward(5200);await entered.promise;
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ if(mode==="removed"){data.decisions.items.splice(2,1);data.decisions.count--;}
+ else if(mode!=="same"){third.revision++;}
+ cards[0].update="Updated progress.";
+ handlers["team-board"]=original;held.resolve();
+ await board.getByText(cards[0].update,{exact:true}).waitFor();await p.waitForSelector("#team-board:not([aria-busy])");
+ const expected=mode==="same"?prior:mode==="newer"?outside:neutral,after=await measure(expected);
+ const retained=await board.evaluate((el,id)=>{const row=[...el.querySelectorAll(".team-card,.board-decision")].find(row=>(row.dataset.decisionId||row.dataset.taskKey)===id);return row&&{top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom};},anchor.id);
+ console.log("TEAM_DECISION_READER_RETIRE",JSON.stringify({width,mode,start,chosen,anchor,after,retained}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(["changed","removed","clipped","same"].includes(mode))assert.ok(retained&&Math.abs(retained.top-anchor.top)<=1,JSON.stringify({anchor,retained,after}));
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(reads.filter(op=>op==="team-board").length,count+1);assert.deepEqual(reads.filter(op=>["briefing","conversation","messages","worklog"].includes(op)),privateReads);
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
 });
 
 for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"stationary"],[1180,180,3,"stationary"],[1180,240,3,"stationary"],...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","wheel return","raw","raw return","newer","unchanged"].map(m=>[w,h,s,m]))])test("Learning · native partial Study summary retirement "+width+"x"+height+" "+scale+" "+mode,async t=>{

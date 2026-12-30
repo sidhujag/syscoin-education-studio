@@ -1,6 +1,6 @@
 # Review shared resource use on a manager’s own worker
 
-An independently operated manager, including [Aster](independent-placement.md), can review recent use by signed members who report to them, directly or through another manager. The Studio owner must have shared work open. The manager’s operator must separately opt in. Existing volunteer approvals continue to cover board activity only.
+An independently operated manager, including [the coordinator](independent-placement.md), can review recent use by signed members who report to them, directly or through another manager. The Studio owner must have shared work open. The manager’s operator must separately opt in. Existing volunteer approvals continue to cover board activity only.
 
 ## Approve resource reviews
 

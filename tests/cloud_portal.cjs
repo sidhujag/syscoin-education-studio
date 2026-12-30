@@ -56982,10 +56982,16 @@ test("Team decision · passive retirement after reader gesture "+width+" "+mode,
  const start=await measure(prior);assert.ok(start.focus&&start.keyboard&&start.full&&start.hit&&start.y>20,JSON.stringify(start));
  if(mode!=="stationary"){
    const delta=mode==="clipped"?380:20,target=Math.min(start.y+delta,await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight));
-   await p.evaluate(()=>{window.teamRetireWheel=[];window.teamRetireEnd=[];
+   await p.evaluate(({delta,target})=>{window.teamRetireWheel=[];window.teamRetireEnd=[];
      window.addEventListener("wheel",e=>teamRetireWheel.push([e.isTrusted,e.deltaY]),{once:true});
-     window.addEventListener("scrollend",e=>teamRetireEnd.push([e.isTrusted,scrollY]),{once:true});
-   });
+     // A native focus/scrollIntoView may leave an earlier scrollend queued.
+     // Wait for the document's actual settled wheel, not that earlier event.
+     document.addEventListener("scrollend",e=>{
+       if(e.isTrusted&&e.target===document&&Math.abs(scrollY-target)<=1&&
+          teamRetireWheel.some(([trusted,dy])=>trusted&&dy===delta))
+         teamRetireEnd.push([e.isTrusted,scrollY]);
+     },{capture:true,passive:true});
+   },{delta,target});
    await p.mouse.move(width/2,240);await p.mouse.wheel(0,delta);
    await p.waitForFunction(target=>Math.abs(scrollY-target)<=1&&teamRetireEnd.some(([trust,at])=>trust&&Math.abs(at-target)<=1),target);
    assert.deepEqual(await p.evaluate(()=>teamRetireWheel),[[true,delta]]);

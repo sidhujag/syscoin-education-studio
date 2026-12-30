@@ -34524,6 +34524,52 @@ for(const width of [320,1180])test("Chats rail · local filters reuse the curren
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen","newer focus"])
+test("Chats rail · passive local result removal respects "+mode+" reader at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});
+ const roster=handlers.snapshot().members,samples=Array.from({length:28},(_,i)=>({id:"reading-sample-"+i,name:"Reading Sample "+i,role:"Researcher",sector:"education"}));roster.push(...samples);
+ await p.setViewportSize({width,height:460});await start();await pauseAfterSetup(p);
+ const query=p.locator("#rail-search"),heading=p.locator('[aria-controls="rail-person-list"]'),row=i=>p.locator('#rail-dms [data-thread="dm:reading-sample-'+i+'"]'),first=row(0);
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversations"&&new URL(r.url()).searchParams.get("search")==="Reading Sample");
+ await query.fill("Reading Sample");await p.clock.fastForward(200);await (await response).finished();await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ await query.press("ArrowDown");await first.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+ const geometry=target=>target.evaluate(el=>{
+  const s=document.querySelector("#rail-scroll"),r=el.getBoundingClientRect(),b=s.getBoundingClientRect();
+  const anchor=[...s.querySelectorAll("[data-thread]")].find(n=>n.getClientRects().length&&n.getBoundingClientRect().bottom>b.top);
+  return {focus:el===document.activeElement,active:document.activeElement.dataset.thread||document.activeElement.getAttribute("aria-controls")||document.activeElement.tagName,
+   scroll:s.scrollTop,max:s.scrollHeight-s.clientHeight,top:r.top,bottom:r.bottom,height:r.height,clipTop:b.top,clipBottom:b.bottom,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),anchor:anchor?.dataset.thread,anchorTop:anchor?.getBoundingClientRect().top};
+ });
+ const initial=await geometry(first),oldHeading=await geometry(heading);
+ assert.ok(initial.focus&&initial.hit&&initial.top>=initial.clipTop-1&&initial.bottom<=initial.clipBottom+1&&oldHeading.bottom<=initial.clipTop+1,JSON.stringify({initial,oldHeading}));
+ if(mode==="clipped"||mode==="offscreen"){
+  await p.evaluate(()=>{window.railRemovalWheel=false;document.addEventListener("wheel",e=>window.railRemovalWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+  const box=await first.boundingBox(),delta=Math.ceil(initial.top-initial.clipTop+(mode==="clipped"?8:initial.height+100));
+  await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,delta);
+  await p.waitForFunction(y=>Math.abs(document.querySelector("#rail-scroll").scrollTop-y)<=1,initial.scroll+delta,{polling:20});assert.ok(await p.evaluate(()=>railRemovalWheel));
+ }
+ if(mode==="newer focus")await row(4).evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const before=await geometry(mode==="newer focus"?row(4):first),headingBefore=await geometry(heading),count=reads.filter(op=>op==="conversations").length;
+ assert.ok(before.focus,JSON.stringify(before));
+ if(mode==="clipped"||mode==="offscreen")assert.ok(before.top<before.clipTop-1&&(mode==="clipped"?before.bottom>before.clipTop:before.bottom<before.clipTop),JSON.stringify(before));
+ await p.evaluate(()=>{window.railRemovalReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+  if(this.closest("#rail-scroll"))railRemovalReveals.push(this.dataset.thread||this.getAttribute("aria-controls")||this.id);return original.apply(this,args);
+ };});
+ samples[0].name="Another fictional label";await p.clock.fastForward(5200);await first.waitFor({state:"detached"});
+ const target=mode==="newer focus"?row(4):heading,after=await geometry(target),reveals=await p.evaluate(()=>railRemovalReveals);
+ console.log("RAIL_LOCAL_READER_REMOVAL",JSON.stringify({width,mode,before,headingBefore,after,reveals}));
+ assert.ok(after.focus,JSON.stringify({before,after}));assert.equal(await query.inputValue(),"Reading Sample");assert.equal(await p.locator("#rail-dms [data-thread]").count(),27);
+ assert.equal(reads.filter(op=>op==="conversations").length,count);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="visible")assert.ok(after.hit&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1&&reveals.includes("rail-person-list"),JSON.stringify({before,after,reveals}));
+ else{
+  assert.deepEqual(reveals,[]);
+  if(before.anchor==="dm:reading-sample-0")assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));
+  else assert.ok(after.anchor===before.anchor&&Math.abs(after.anchorTop-before.anchorTop)<=1,JSON.stringify({before,after}));
+  if(mode!=="newer focus")assert.ok(after.bottom<after.clipTop,JSON.stringify(after));
+  else assert.ok(after.hit&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify(after));
+ }
+});
+
 for(const width of [320,1180])test("Chats rail · same-role collision follows current roster and preserves exact focused unread identity at "+width,async t=>{
  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
  const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");

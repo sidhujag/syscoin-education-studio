@@ -6,7 +6,6 @@ from .agent_store import digest, encode
 
 class _Options(Choices):
     remember_own_text=True
-    literal_text=True
 
     def native_enabled(self):
         return True
@@ -204,7 +203,7 @@ def step(study):
         with agent_store.database(agent.path,detached=True) as db:
             receipt=ai.infer(db,agent.actor,prompt,objective=study.goal,request_id=run["key"],
                 now=study.now,route=run["route"],effort=run["effort"],context="private",
-                personal=_Options(actions,{},{},0,0,stamp),before_send=approved)
+                personal=_Options(actions,{},{},0,0,stamp),before_send=approved,literal_text=True)
     if receipt["state"]=="unknown":
         return "unknown"
     if receipt["state"]=="held":

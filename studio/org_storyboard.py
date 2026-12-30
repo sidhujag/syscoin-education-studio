@@ -209,7 +209,7 @@ def _load(db,now,project_id,work_id,pin=None):
     from . import story_render
     binding=[story_render.VERSION,project_id,row["last_update"],row["updated_at"],row["status"],
              row["manager_id"],row["lead_id"],work_id,row["version"],row["prior"],row["member_id"],
-             row["title"],story,sources,sorted(checks.seen.items())]
+             row["title"],story,sources]
     digest=sha256(store.compact(binding).encode()).hexdigest()
     if pin is not None and pin!=digest:
         raise store.Conflict("Refresh the storyboard before using this revision.")

@@ -90,9 +90,14 @@ class CloudView(TestCase):
             db.execute("""INSERT INTO org_cases(revision,lead_id,title,criteria,next_action,due_at,
                           call_budget,remaining_calls,status,created_at,updated_at)
                           VALUES(1,'engineering',%s,%s,%s,1,5,5,'unanswered',%s,%s)""", (PRIVATE,PRIVATE,PRIVATE,NOW,NOW))
+            unrelated = org_store.event(db, NOW-10, "engineering", "progress", "Ordinary progress", "Independent report.")
             event = org_store.event(db, NOW, "engineering", "progress", PRIVATE, PRIVATE)
             from tests import historical_hosted_receipts as archived
             _,source=archived.reviewed(db,NOW,"engineering",events=[event])
+        current = self.read()
+        self.assertEqual([r["id"] for r in current["activity"]],[event,unrelated])
+        self.assertEqual(next(m["last_at"] for m in current["members"] if m["id"]=="engineering"),NOW)
+        with org_store.database(self.path,write=True) as db:
             archived.withdraw_review(db,NOW,source)
         data = self.read()
         self.assertEqual({p["id"] for p in data["projects"]},{shared,child})
@@ -100,7 +105,8 @@ class CloudView(TestCase):
             self.assertEqual(p["title"],f'Project #{p["id"]}')
         self.assertEqual(data["cases"], [dict(id=case,title=f"Case #{case}",status="unanswered",
                                              lead_id="engineering",updated_at=NOW)])
-        self.assertEqual(data["activity"], [])
+        self.assertEqual(data["activity"],[dict(id=unrelated,member_id="engineering",kind="progress",at=NOW-10)])
+        self.assertEqual(next(m["last_at"] for m in data["members"] if m["id"]=="engineering"),NOW-10)
 
     def test_only_shared_events_set_member_activity(self):
         with org_store.database(self.path, write=True) as db:

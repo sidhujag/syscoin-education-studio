@@ -121,7 +121,7 @@ def work_pin(db, now, artifact, *, actor=None):
         if info["issues"] or info["review"] not in ("manager","owner"):
             raise store.Conflict("A storyboard needs a current, cleared media review.")
         proof.extend([info["pin"],info["review_id"]])
-    return _digest([proof,sorted(checks.seen.items())])
+    return _digest(proof)
 
 
 def owner_details(db, report):

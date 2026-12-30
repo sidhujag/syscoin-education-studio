@@ -91,6 +91,7 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
  /* System colors erase the ordinary selected fill. Keep a distinct
     non-color selection marker separate from the keyboard focus outline. */
  #nav button[aria-current="page"],
+ .segments button[aria-pressed=true],
  .roster-mode button[aria-pressed=true],
  .task-filter button[aria-pressed=true],
  #chat-filter button[aria-pressed=true],

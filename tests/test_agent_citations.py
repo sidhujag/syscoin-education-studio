@@ -150,6 +150,9 @@ class Citations(TestCase):
             self.read(query)
 
     def test_topic_guide_lookup_and_exact_citation_use_same_public_projection(self):
+        # This is exactly the member-note projection. Public starter cards
+        # can legitimately match the topic as the deployment catalog evolves.
+        self.enterContext(patch.object(guide_sources, "OFFICIAL", ()))
         with self.p.db() as db:
             author = org_store.member(db, self.library.ada)
             for i in range(8):

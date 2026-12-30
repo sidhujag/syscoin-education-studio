@@ -34069,8 +34069,8 @@ for(const mode of ['wheel','wheel offscreen','held added','held removed'])test(`
 });
 
 
-async function pausedPermissionFocus(t,width){
- const page=await learningPage(t,width,"settings"),{p,handlers,config,inspect}=page;
+async function pausedPermissionFocus(t,width,{wheel=false}={}){
+ const page=await learningPage(t,width,"settings",()=>{},{wheel}),{p,handlers,config,inspect}=page;
  await inspect("New permission");const draft=p.locator('#service-permission [name="evidence"]');await draft.fill("Keep the exact permission draft");
  const shared=config.shared_work;shared.enabled=false;const {host}=hostingFixture(handlers);
  host.slot="faucet";host.state="waiting";
@@ -34080,7 +34080,7 @@ async function pausedPermissionFocus(t,width){
  return {...page,draft,shared,host,action};
 }
 for(const width of [320,1180])for(const mode of ["retired","newer focus","reader wheel"])test("Paused permission CTA · current retirement preserves "+mode+" at "+width,async t=>{
- const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width);
+ const {p,draft,shared,action,reads,posts}=await pausedPermissionFocus(t,width,{wheel:mode==="reader wheel"});
  await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const measured=()=>action.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
  const before=await measured();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
@@ -57014,6 +57014,132 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  else assert.ok(after.full&&after.hit,JSON.stringify(after));
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["report FEFF","invoice FEFF","invoice FEFF only","report control","invoice control","invoice control only","NEL"])test("Learning reference edge integrity · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts}=await learningPage(t,width,"activity");
+ await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice or allocation");
+ const form=p.locator("#experiments form:has([name=numerator])"),field=name=>form.locator("[name="+name+"]"),report=field("source_ref"),invoice=field("expense_ref"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+ await field("numerator").fill("2");await field("denominator").fill("10");await field("cost").fill("1.25");
+ await report.fill("report-17");await invoice.fill("invoice-07");
+ const edit=async(input,value)=>{await input.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);assert.equal(await input.inputValue(),value);};
+ const record=async()=>{let question;p.once("dialog",d=>{question=d.message();return d.accept();});await submit.click();await p.getByText(/Observation recorded/).waitFor();return question;};
+ if(mode==="NEL"){
+   await edit(report,"\u0085  report-17  \u0085");await edit(invoice,"\u0085  invoice-07  \u0085");
+   assert.ok(await submit.isEnabled(),JSON.stringify({report:await report.evaluate(el=>el.validationMessage),invoice:await invoice.evaluate(el=>el.validationMessage)}));
+   const question=await record();assert.equal(posts.length,1);
+   assert.deepEqual(posts[0].body,{action:"observe",id:7,revision:2,numerator:2,denominator:10,source_ref:"report-17",cost_micros:1250000,expense_ref:"invoice-07",request_id:posts[0].body.request_id});
+   assert.ok(question.includes("report-17")&&question.includes("invoice-07"));return;
+ }
+ const input=mode.startsWith("report")?report:invoice,base=mode.startsWith("report")?"report-17":"invoice-07";
+ const raw=mode.endsWith("FEFF only")?"\ufeff":mode.endsWith("control only")?"\x0c":mode.endsWith("FEFF")?"\ufeff"+base:"\x0b"+base;
+ await edit(input,raw);
+ const disabled=await submit.isDisabled();
+ if(!disabled)await record();
+ assert.ok(disabled&&posts.length===0,JSON.stringify({mode,raw,disabled,posted:posts.map(r=>({source_ref:r.body.source_ref,expense_ref:r.body.expense_ref}))}));
+ const hint=p.locator("#"+await input.getAttribute("aria-describedby"));
+ assert.equal(await input.getAttribute("aria-invalid"),"true");assert.ok(await hint.isVisible());
+ assert.match(await hint.innerText(),mode.includes("control")?/plain text/:/Start with|2–100/);
+ await edit(input,base);assert.ok(await submit.isEnabled());assert.ok(await hint.isHidden());assert.deepEqual(posts,[]);
+});
+
+// A passive shared-work pause disables only the existing draft controls.
+// Retire their keyboard focus to the same editor's neutral disclosure.
+for(const width of [320,1180])for(const mode of ["paused","wheel","newer","same"])
+test("Paused permission draft · passive field focus "+width+" "+mode,async t=>{
+ const page=await learningPage(t,width,"settings",()=>{},{wheel:mode==="wheel"}),{p,handlers,config,inspect,posts,reads}=page;
+ await p.setViewportSize({width,height:340});await inspect("New permission");await pauseAfterSetup(p);
+ const field=p.locator('#service-permission [name="evidence"]'),summary=p.locator("#service-permission > summary"),outside=p.locator("#permissions > summary");
+ await field.fill("Keep this fictional permission draft.");
+ await field.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await field.evaluate(el=>{el.setSelectionRange(3,12,"backward");el.scrollIntoView({block:"center",behavior:"instant"});});
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,disabled:el.matches(":disabled")};});
+ const before=await measure(field);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const prior=await field.elementHandle();
+ if(mode==="wheel"){
+   const target=before.y-12;
+   await p.evaluate(()=>{window.permissionFieldWheel=[];window.permissionFieldEnd=[];window.permissionFieldScroll=[];
+     window.addEventListener("wheel",e=>permissionFieldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});
+     // A prior native Tab/centering scroll can still end before this wheel.
+     // Keep all end witnesses and qualify only the intended trusted wheel.
+     window.addEventListener("scrollend",e=>permissionFieldEnd.push([e.isTrusted,scrollY,permissionFieldWheel.some(([trusted,delta])=>trusted&&delta===-12)]));
+     document.addEventListener("scroll",e=>{if(e.target===document||e.target===document.scrollingElement)permissionFieldScroll.push([e.isTrusted,scrollY]);},{capture:true,passive:true});});
+   await p.mouse.move(5,170);await p.mouse.wheel(0,-12);
+   try{
+     await p.waitForFunction(y=>scrollY===y&&permissionFieldEnd.some(([trusted,at,intended])=>trusted&&intended&&at===y),target);
+   }finally{
+     console.log("PAUSED_PERMISSION_WHEEL_WITNESS",JSON.stringify({width,target,actual:await p.evaluate(()=>({y:scrollY,wheel:permissionFieldWheel,end:permissionFieldEnd,scroll:permissionFieldScroll}))}));
+   }
+   assert.deepEqual(await p.evaluate(()=>permissionFieldWheel),[[true,-12]]);
+ }
+ const chosen=await measure(field);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="wheel")assert.equal(chosen.y,before.y-12);
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ const shared=config.shared_work,{host}=hostingFixture(handlers);
+ host.slot="faucet";host.state="waiting";
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:shared.enabled,goal:"Review the release."}});
+ const count=reads.filter(r=>r==="learning").length,assemblyCount=reads.filter(r=>r==="assembly").length;
+ if(mode!=="same")shared.enabled=false;
+ await p.clock.runFor(5100);
+ if(mode!=="same"){await p.getByRole("button",{name:"Review shared work",exact:true}).waitFor();await p.waitForFunction(()=>document.querySelector('#service-permission [name="evidence"]').matches(":disabled"));}
+ else assert.equal(await field.isEnabled(),true);
+ const after=await measure(mode==="same"?field:mode==="newer"?outside:summary);
+ console.log("PAUSED_PERMISSION_DRAFT_FOCUS",JSON.stringify({width,mode,before,chosen,after,active:await p.evaluate(()=>document.activeElement.tagName)}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="wheel")assert.equal(after.y,chosen.y);else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.ok(await prior.evaluate(el=>el.isConnected));assert.equal(await field.inputValue(),"Keep this fictional permission draft.");
+ assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[3,12,"backward"]);
+ assert.equal(reads.filter(r=>r==="learning").length,count);assert.ok(reads.filter(r=>r==="assembly").length>=assemblyCount);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const stage of ["read","digest"])for(const mode of ["stale failure","current failure","stale success","cleared failure"])test("Learning service evidence file completion identity · "+stage+" · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts}=await learningPage(t,width,"settings",board=>{
+   board.service_reviews=[{id:1,actor:"eng",connection:"docs",operation:"read",grant_id:7,state:"unknown",action:"service_read",created:now,updated:now,max_micros:120,spent_micros:null,binding:"attempt-1"}];
+ });
+ await inspect("Unconfirmed service requests");await inspect("Request #1 ·");
+ const card=p.locator("#permissions summary").filter({hasText:"Request #1 ·"}).first().locator("..");
+ await card.getByText("Record a local observation").click();
+ await card.locator("select").selectOption("recorded");
+ const file=card.locator("input[type=file]"),confirm=card.locator("input[type=checkbox]"),submit=card.locator("form button");
+ await p.evaluate(stage=>{
+   const original=File.prototype.arrayBuffer;
+   const digest=crypto.subtle.digest.bind(crypto.subtle);
+   if(stage==="digest"){
+     crypto.subtle.digest=(algorithm,bytes)=>{
+       if(new TextDecoder().decode(bytes)!=="old provider record")return digest(algorithm,bytes);
+       window.oldReadStarted=true;
+       return new Promise((resolve,reject)=>{window.completeOldRead=success=>success?digest(algorithm,bytes).then(resolve,reject):reject(new DOMException("Selected record digest failed","OperationError"));});
+     };
+     return;
+   }
+   File.prototype.arrayBuffer=function(){
+     if(this.name!=="deferred.txt")return original.call(this);
+     window.oldReadStarted=true;
+     return new Promise((resolve,reject)=>{window.completeOldRead=success=>success?original.call(this).then(resolve,reject):reject(new DOMException("Selected file could not be read","NotReadableError"));});
+   };
+ },stage);
+ await file.setInputFiles({name:"deferred.txt",mimeType:"text/plain",buffer:Buffer.from("old provider record")});
+ await p.waitForFunction(()=>window.oldReadStarted);
+ if(mode==="cleared failure")await file.setInputFiles([]);
+ else if(mode!=="current failure"){
+   await file.setInputFiles({name:"replacement.txt",mimeType:"text/plain",buffer:Buffer.from("new provider record")});
+   await card.getByText(/SHA-256 · [0-9a-f]{64}/).waitFor();
+   await confirm.check();
+ }
+ const before=await card.innerText();
+ await p.evaluate(ok=>window.completeOldRead(ok),mode==="stale success");
+ await p.clock.runFor(100);
+ const after=await card.innerText();
+ if(mode==="current failure"){assert.match(after,/Could not read the record/);assert.ok(await submit.isDisabled());}
+ else if(mode==="cleared failure"){assert.match(after,/Select a nonempty provider record/);assert.ok(await submit.isDisabled());assert.equal(await file.evaluate(el=>el.files.length),0);}
+ else{
+   assert.match(before,/SHA-256 · d8f20599ca639c271f78fb0b90f5722c30194c18c67539b7a7e4ba6001687998/);
+   assert.equal(after,before);assert.equal(await file.evaluate(el=>el.files[0].name),"replacement.txt");
+   assert.ok(await confirm.isChecked());assert.ok(await submit.isEnabled());
+ }
+ assert.deepEqual(posts,[]);
 });
 
 for(const [width,height,scale,mode] of [

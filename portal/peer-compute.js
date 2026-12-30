@@ -1,4 +1,4 @@
-import { $, node, localTimestamp as stamp, watchReaderScroll } from "./ui.js";
+import { $, node, localTimestamp as stamp, watchReaderScroll, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const states=["queued","running","completed","failed","unknown","cancelled"];
@@ -18,6 +18,15 @@ function capacity(host){
     host.ram_available_mib!=null&&host.ram_available_mib+" MiB available"+
       (host.ram_total_mib?" of "+host.ram_total_mib+" MiB":"")].filter(Boolean).join(" · ");
 }
+
+// Display only: preserve exact option values and use the same visible label
+// for the choice and its reading context. Never display a scope or proof.
+function choiceLabels(rows,prompt){
+  const marks=identitySuffixes(rows,row=>row.label,row=>row.id,{reserved:[["",prompt]]});
+  return new Map(rows.map(row=>[row.id,line(authoredDisplayName(row.label),marks.get(row.id))]));
+}
+const choiceLabel=control=>control.value?control.selectedOptions[0]?.textContent||"":"";
+const choiceContext=(agent,machine)=>line(choiceLabel(agent)&&"Agent: "+choiceLabel(agent),choiceLabel(machine)&&"Host: "+choiceLabel(machine));
 
 // The host panel owns authentication and serializes these actions with other assembly changes.
 export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}){
@@ -107,7 +116,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     fields.disabled=!ready();
     for(const button of list.querySelectorAll("button"))button.disabled=!ready();
     const existing=prior();
-    load.textContent=existing?"Revoke permission #"+existing.id+" first or refresh after it expires.":capacity(host());
+    load.textContent=line(choiceContext(agent,machine),existing?"Revoke permission #"+existing.id+" first or refresh after it expires.":capacity(host()));
     grant.disabled=!data?.enabled||!ready()||!!existing||!person()||!host()||!limit.validity.valid||!minutes.validity.valid;
   }
   form.oninput=lock;
@@ -115,8 +124,8 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     event.preventDefault();
     const actor=person(),server=host(),jobs=limit.valueAsNumber,duration=minutes.valueAsNumber;
     if(!allowed()||!data.enabled||prior()||!actor||!server||!form.reportValidity())return;
-    const consent="Allow "+actor.name+" to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on "+
-      server.label+" for "+duration+(duration===1?" minute?":" minutes?")+"\n\n"+description.textContent;
+    const consent="Allow "+choiceLabel(agent)+" to submit up to "+jobs+" numeric job"+(jobs===1?"":"s")+" on "+
+      choiceLabel(machine)+" for "+duration+(duration===1?" minute?":" minutes?")+"\n\n"+description.textContent;
     if(confirm(consent)&&allowed()&&actor===person()&&server===host())
       send({action:"compute_grant",operation:crypto.randomUUID(),actor:actor.actor,scope:actor.scope,
         slot:server.slot,revision:server.revision,limit:jobs,minutes:duration});
@@ -201,9 +210,11 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     if(!box.isConnected)$("assembly").append(box);
     const personId=previous&&previous.actors.find(a=>a.actor===agent.value);
     const server=previous&&previous.hosts.find(h=>h.slot===machine.value);
-    agent.replaceChildren(new Option("Choose an agent",""),...data.actors.map(a=>new Option(a.name,a.actor)));
+    const actorLabels=choiceLabels(data.actors.map(a=>({id:a.actor,label:a.name})),"Choose an agent");
+    const hostLabels=choiceLabels(data.hosts.map(h=>({id:h.slot,label:h.label+(h.available?"":" · Unavailable")})),"Choose a host");
+    agent.replaceChildren(new Option("Choose an agent",""),...data.actors.map(a=>new Option(actorLabels.get(a.actor),a.actor)));
     machine.replaceChildren(new Option("Choose a host",""),...data.hosts.map(h=>{
-      const opt=new Option(h.label+(h.available?"":" · Unavailable"),h.slot);
+      const opt=new Option(hostLabels.get(h.slot),h.slot);
       opt.disabled=!h.available;
       return opt;
     }));

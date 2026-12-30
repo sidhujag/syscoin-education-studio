@@ -38,15 +38,18 @@ function detail(title,subtitle){
   box.append(top);
   return box;
 }
-function quantity(data){
-  if(!data||!data.denominator)return "No sample";
-  const percent=data.numerator*100/data.denominator;
-  const format=value=>value.toLocaleString(undefined,{maximumFractionDigits:2});
-  // Preserve the distinction between a measured endpoint and a rare outcome
-  // that would otherwise round to it in a two-decimal display.
-  const rate=percent>0&&percent<0.01?"<"+format(0.01):
-    percent<100&&percent>99.99?">"+format(99.99):format(percent);
-  return data.numerator+" of "+data.denominator+" ("+rate+"%)";
+function quantityFormatter(){
+  let format;
+  return data=>{
+    if(!data||!data.denominator)return "No sample";
+    const percent=data.numerator*100/data.denominator;
+    format??=new Intl.NumberFormat(undefined,{maximumFractionDigits:2}).format;
+    // Preserve the distinction between a measured endpoint and a rare outcome
+    // that would otherwise round to it in a two-decimal display.
+    const rate=percent>0&&percent<0.01?"<"+format(0.01):
+      percent<100&&percent>99.99?">"+format(99.99):format(percent);
+    return data.numerator+" of "+data.denominator+" ("+rate+"%)";
+  };
 }
 function micros(field){
   const raw=field.value.trim();
@@ -213,7 +216,7 @@ function observe(item,commit,now){
     };
   },item);
 }
-function study(item,people,ask,commit,now){
+function study(item,people,ask,commit,now,quantity){
   const active=["proposed","running","review"].includes(item.status);
   const lead=identity(people,item.lead_id), includes=item.conflicts||[];
   const needsCost=!item.simulated&&item.source==="community"&&item.status==="review"&&now()>=item.end&&
@@ -507,10 +510,10 @@ function reconcileReport(body,plan,next){
   return true;
 }
 function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people),objective=objectiveReport(data,people)){
-  const current=[],history=[];
+  const current=[],history=[],quantity=quantityFormatter();
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
-    (open?current:history).push(study(item,people,ask,commit,now));
+    (open?current:history).push(study(item,people,ask,commit,now,quantity));
   }
   let index=0;
   const progress=progressProjection(data),key=progressKey(progress);

@@ -722,15 +722,25 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
     sectionHeading(box,"links",team?"Linked discussions":"Discussions");
     if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
-    for(const m of links.items){
+    // The preview is clamped and relative ages can converge. Distinguish
+    // links sharing a readable conversation/author context by exact message
+    // reference, leaving unrelated links compact.
+    const discussions=links.items.map(m=>({m,id:m.thread+":"+m.id,title:discussionTitle(m),
+      author:team&&m.member_id==="owner"?"You":display(names,m.member_id),
+      amended:m.superseded_by||m.superseded?"Amended · historical discussion":""}));
+    const marks=identitySuffixes(discussions,row=>line(row.title,row.author,row.amended),row=>"Message #"+row.m.id,{
+      labels:(row,mark)=>[line(row.title,row.author,row.amended,mark)]
+    });
+    for(const {m,id,title,author,amended} of discussions){
       const row=node("div","task-source"),go=button(null,()=>{
         if(root.contains(go)&&page?.item===card.key)load({message:m,parent:page,anchor:anchor(go)});
       },"task-conversation");
-      go.dataset.source=m.thread+":"+m.id;
+      go.dataset.source=id;
       const by=node("div","task-byline");
-      by.append(node("strong","",discussionTitle(m)),time(m.created_at,now));
-      if(m.superseded_by||m.superseded)by.append(node("small","","Amended · historical discussion"));
-      const author=team&&m.member_id==="owner"?"You":display(names,m.member_id);
+      by.append(node("strong","",title),time(m.created_at,now));
+      if(amended)by.append(node("small","",amended));
+      const mark=marks.get(id);
+      if(mark)by.append(node("small","task-source-id",mark));
       go.append(by,node("span","task-sample",author+" · "+m.body));
       row.append(go);
       if(m.explicit){

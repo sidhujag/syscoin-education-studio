@@ -353,7 +353,7 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
 .decision-body summary{padding-block:12px;min-height:44px}
 .decision-body .answer{padding:0 0 8px 12px;border-left:2px solid var(--hair)}
 .decision-body label{display:grid;gap:8px;border-top:1px solid var(--hair);padding-top:16px;font-weight:550}
-.decision-body textarea{font-weight:400;padding:10px 12px;max-height:50dvh}
+.decision-body textarea{font-weight:400;padding:10px 12px;min-height:calc(1lh + 22px);max-height:50dvh}
 .site-request [role=status]{white-space:pre-line}
 /* Keep the instruction and actions together. Let a long label wrap
    inside its control instead of pushing the whole action to a new row. */

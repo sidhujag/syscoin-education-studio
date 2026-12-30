@@ -5620,3 +5620,30 @@ for(const width of [320,1180])test("Participant mention · keyboard active desce
  assert.equal(await draft.inputValue(),"@");
  assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });
+
+for(const [width,height,scale,touch,dir] of [[320,340,1,true,"ltr"],[568,300,1,true,"rtl"],[1180,480,1,true,"ltr"],[320,480,2,true,"ltr"],[1180,480,1,false,"ltr"]])
+test("Public directory · native navigation target footprint "+[width,height,scale,touch,dir].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height,passiveDirectory:true,touch});await menu(p,width);
+ const sidebar=p.locator(".ph-sidebar"),search=sidebar.getByRole("searchbox"),task=sidebar.locator('[data-anchor="tasks"]'),member=sidebar.locator('.ph-member').first();
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale===2)await sidebar.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await p.waitForFunction(()=>{const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list"),side=document.querySelector(".ph-sidebar"),r=pane.getBoundingClientRect();const mark=JSON.stringify([root.style.getPropertyValue("--ph-top"),r.top,r.bottom,side.getBoundingClientRect().height]);const old=window.directoryFootprintLayout;window.directoryFootprintLayout={mark,n:old?.mark===mark?old.n+1:1};return r.height>0&&window.directoryFootprintLayout.n>=3;});
+ await search.focus();await nextAction(p);assert.ok(await task.evaluate(el=>el===document.activeElement));
+ const geometry=async target=>{
+  await target.evaluate(el=>el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+  return target.evaluate(el=>{
+   const r=el.getBoundingClientRect(),s=el.closest(".ph-list").getBoundingClientRect(),side=el.closest(".ph-sidebar").getBoundingClientRect(),cx=r.x+r.width/2,cy=r.y+r.height/2;
+   const hit=(x,y)=>el.contains(document.elementFromPoint(x,y)),inside=(x,y)=>x>=0&&x<innerWidth&&y>=Math.max(0,s.top,side.top)&&y<Math.min(innerHeight,s.bottom,side.bottom);
+   return {name:el.textContent,focus:el===document.activeElement,focusVisible:el.matches(":focus-visible"),coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,top:r.top,bottom:r.bottom,clipTop:Math.max(0,s.top,side.top),clipBottom:Math.min(innerHeight,s.bottom,side.bottom),
+     centerHit:hit(cx,cy),edgeHits:[[cx,cy-21],[cx,cy+21],[cx-21,cy],[cx+21,cy]].map(([x,y])=>inside(x,y)&&hit(x,y)),
+     actualEdges:[[cx,r.top+1.5],[cx,r.bottom-1.5],[r.left+1.5,cy],[r.right-1.5,cy]].map(([x,y])=>inside(x,y)&&hit(x,y))};
+  });
+ };
+ const rows=[await geometry(task)];await nextAction(p);assert.ok(await member.evaluate(el=>el===document.activeElement));rows.push(await geometry(member));
+ console.log("PUBLIC_DIRECTORY_FOOTPRINT",JSON.stringify({width,height,scale,touch,dir,rows}));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),1);assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+ assert.ok(rows.every(r=>r.focus&&r.focusVisible&&r.centerHit&&r.actualEdges.every(Boolean)),JSON.stringify(rows));
+ assert.ok(rows.every(r=>r.coarse===touch),JSON.stringify(rows));
+ if(touch)assert.ok(rows.every(r=>r.width>=44&&r.height>=44&&r.edgeHits.every(Boolean)),JSON.stringify(rows));
+ else assert.ok(rows[0].height<44,JSON.stringify(rows));
+});

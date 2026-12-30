@@ -1450,6 +1450,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-card{display:flex;text-align:left;flex-direction:column;align-items:stretch;gap:8px;padding:13px;
  background:var(--bg);border-color:#344f45;border-radius:13px}
 .task-card>strong{font-size:15px;font-weight:550;line-height:1.35;flex:1}
+/* Keep authored task punctuation with its own paragraph direction without moving the heading or card layout. */
+.task-title,.task-card>strong{unicode-bidi:plaintext}
+.task-title:dir(ltr){text-align:left}
+.task-title:dir(rtl){text-align:right}
 .task-card :is(strong,.task-byline span){scroll-margin-block:4px}
 .task-card .task-state,.task-state{font-size:12px;color:#bcf8d8;padding:3px 8px;border-radius:12px;background:#24493b}
 .task-state.closed{color:#c5c9c3;background:#293832}
@@ -1752,7 +1756,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-notice:empty,#rail-outcome:empty{display:none}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
 /* Short rail notices belong to the outer rail scroll. */
-#rail-notice,#rail-stale{flex:none;max-height:none}
+#rail-notice,#rail-stale,#rail-outcome{flex:none;max-height:none}
 #rail-outcome{color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}
@@ -2748,7 +2752,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
-@media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button,#chat-history #chat-back,#chat-history #chat-more{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 
 #rail-board:empty,#rail-board:not(:empty)+#rail-summary{display:none}

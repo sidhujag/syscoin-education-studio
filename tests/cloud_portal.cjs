@@ -1492,6 +1492,33 @@ for(const width of [320,1180])test("Community passive selection · unrelated upd
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
 });
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const repair of [false,true])test("Community section heading selection · "+[width,dir,repair].join(" "),async t=>{
+  const {p,projects,panel,posts,reads}=await passiveCommunityRead(t,width);
+  const heading=p.locator("#community > summary");
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const before=await heading.evaluate((el,repair)=>{
+    if(repair)el.textContent="Old fictional heading";
+    const text=el.firstChild;window.__communitySelectedHeading=text;
+    getSelection().setBaseAndExtent(text,11,text,0);
+    return {text:getSelection().toString(),anchor:getSelection().anchorOffset,focus:getSelection().focusOffset};
+  },repair);
+  assert.equal(before.anchor,11);assert.equal(before.focus,0);assert.equal(before.text.length,11);
+  const count=reads.filter(op=>op==="community").length;
+  projects[0].brief="Unrelated heading selection refresh";
+  await passiveCommunityPulse(p);
+  await panel.getByText("Unrelated heading selection refresh",{exact:true}).waitFor({state:"attached"});
+  const after=await heading.evaluate(el=>({label:el.textContent,same:el.firstChild===window.__communitySelectedHeading,
+    connected:window.__communitySelectedHeading.isConnected,anchor:getSelection().anchorNode===el.firstChild,
+    focus:getSelection().focusNode===el.firstChild,anchorOffset:getSelection().anchorOffset,focusOffset:getSelection().focusOffset,
+    text:getSelection().toString()}));
+  console.log("COMMUNITY_HEADING_SELECTION",JSON.stringify({width,dir,repair,before,after}));
+  assert.equal(after.label,"Community projects");
+  if(repair){assert.equal(after.same,false);assert.equal(after.connected,false);}
+  else{assert.ok(after.same&&after.connected&&after.anchor&&after.focus,JSON.stringify(after));
+    assert.equal(after.anchorOffset,before.anchor);assert.equal(after.focusOffset,before.focus);assert.equal(after.text,before.text);}
+  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
 for(const width of [320,1180])for(const mode of ["changed","removed","duplicate","reordered","newer selection"])test("Community passive selection · "+mode+" uses current exact reading identity at "+width,async t=>{
   const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
   await summary(5).press("Enter");await summary(8).press("Enter");
@@ -54022,4 +54049,52 @@ for(const [width,height,scale] of [[320,240,2],[568,220,2],[1180,240,2],[1180,48
  assert.ok(measured.max==="none"&&measured.shrink==="0"&&measured.scroll<=measured.client+1&&measured.glyphs>0&&measured.contained,JSON.stringify(measured));
  assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
  gate.resolve({event_id:79});await notice.waitFor({state:"hidden"});assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
+});
+
+for(const [width,scale,dir,authored,rtl,wrapped] of [
+ [320,2,"ltr","שלום 1!",true,false],[320,2,"rtl","Hi 2?",false,false],
+ [1180,1,"ltr","שלום 10.2!",true,false],[1180,1,"rtl","English 78.9?",false,false],
+ [320,2,"ltr","שלום עולם שלום עולם שלום עולם שלום 12.5!",true,true],
+ [320,2,"rtl","Hello world Hello world Hello world Hello 78.9?",false,true]
+])test("Work task title · authored punctuation in card and reader "+[width,scale,dir,wrapped?"wrapped":"one line"].join(" "),async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),original=handlers.worklog;
+ handlers.worklog=(...args)=>{const d=original(...args);return d.card?{...d,card:{...d.card,title:authored}}:{...d,items:d.items.map(card=>({...card,title:authored}))};};
+ await p.setViewportSize({width,height:540});await open();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();
+ const measure=async locator=>{
+   if(scale===2)await locator.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));
+   return locator.evaluate(el=>{const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect();
+     function glyphs(){
+       const chars=[];let valid=true;
+       for(let i=0;i<n.length;i++)if(/\S/.test(n.data[i])){
+         r.setStart(n,i);r.setEnd(n,i+1);
+         const rects=[...r.getClientRects()].filter(b=>b.width>0&&b.height>0);
+         if(rects.length!==1){valid=false;continue;}
+         const b=rects[0];chars.push({left:b.left,right:b.right,top:b.top,bottom:b.bottom,height:b.height});
+       }
+       const sameLine=(a,b)=>Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5*Math.min(a.height,b.height);
+       const last=chars.at(-1),words=chars.slice(0,-1).filter(c=>last&&sameLine(c,last));
+       const terminal=!!last&&words.length>0&&sameLine(chars.at(-2),last);
+       return {positive:valid&&chars.length>=2,singleLine:!!last&&chars.every(c=>sameLine(c,last)),
+         contained:chars.every(c=>c.left>=box.left-.5&&c.right<=box.right+.5),
+         peers:words.length,left:terminal&&last.right<=Math.min(...words.map(c=>c.left))+1,
+         right:terminal&&last.left>=Math.max(...words.map(c=>c.right))-1};
+     }
+     const text=n.data,selection=getSelection();selection.setBaseAndExtent(n,n.length,n,0);const selected=selection.toString(),backward=selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0;selection.removeAllRanges();
+     const actual=glyphs(),prior=el.style.getPropertyValue("unicode-bidi"),priority=el.style.getPropertyPriority("unicode-bidi");
+     el.style.setProperty("unicode-bidi","normal","important");const wrong=glyphs();
+     if(prior)el.style.setProperty("unicode-bidi",prior,priority);else el.style.removeProperty("unicode-bidi");
+     return {text,selected,backward,actual,wrong,restored:glyphs()};
+   });
+ };
+ const list=await measure(card.locator(":scope>strong"));await card.focus();await p.keyboard.press("Enter");const heading=root.locator(".task-title");await heading.waitFor();assert.ok(await heading.evaluate(el=>document.activeElement===el));
+ const detail=await measure(heading);
+ for(const item of [list,detail]){
+   assert.equal(item.text,authored);assert.equal(item.selected,authored);
+   assert.ok(item.backward&&item.actual.positive&&item.actual.contained&&item.actual.peers>0&&item.actual.singleLine===!wrapped,JSON.stringify({width,dir,wrapped,item}));
+   assert.equal(rtl?item.actual.left:item.actual.right,true,JSON.stringify({width,dir,wrapped,item}));
+   assert.deepEqual(item.restored,item.actual);
+   if(!wrapped){assert.ok(item.wrong.positive&&item.wrong.peers>0&&item.wrong.singleLine,JSON.stringify(item));assert.equal(rtl?item.wrong.left:item.wrong.right,false,JSON.stringify({width,dir,item}));}
+ }
+ assert.deepEqual(posts,[]);
 });

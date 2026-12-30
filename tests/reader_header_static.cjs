@@ -2,6 +2,7 @@
 // body text, no portal script, data, network or form submission.
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),{chromium}=require("playwright-core");
+const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
 const portal=path.resolve(__dirname,"../portal"),css=fs.readFileSync(path.join(portal,"style.css"),"utf8");
 const html=fs.readFileSync(path.join(portal,"index.html"),"utf8");
 const cases=[
@@ -33,6 +34,7 @@ test(id+" · "+width+"x"+height+" text="+scale+" "+direction+" "+forcedColors,as
     document.activeElement?.blur();
   },scale);
   assert.equal(await page.getByRole("button",{name:label,exact:true}).count(),1);
+  const heading=page.getByRole("heading",{name:title,exact:true});assert.equal(await heading.count(),1);
   const button=page.locator("dialog>.row button");
   await button.scrollIntoViewIfNeeded();
   const geometry=await page.evaluate(()=>{
@@ -72,6 +74,22 @@ test(id+" · "+width+"x"+height+" text="+scale+" "+direction+" "+forcedColors,as
       }return {ink,outside};
     },{raw:[...raw],blank:[...blank],b});
     assert.ok(pixels.ink>20&&pixels.outside===0,JSON.stringify({pixels,b}));
+  }
+  await heading.scrollIntoViewIfNeeded();
+  const shot=()=>heading.screenshot({scale:"css",animations:"disabled"});
+  const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>20&&c.maxRGB>32;
+  const ink=async()=>{
+    const before=await shot(),original=await heading.evaluate(e=>{const prior=e.style.cssText;e.style.setProperty("opacity","0","important");return prior;});
+    try{return await rasterChange(page,before,await shot());}
+    finally{await heading.evaluate((e,prior)=>e.style.cssText=prior,original);}
+  };
+  const before=await shot(),change=await ink();
+  assert.ok(painted(change),JSON.stringify({title,change}));
+  restoredRaster(await rasterChange(page,before,await shot()));
+  if(id==="message-history"&&width===320&&height===240&&scale===2&&direction==="ltr"&&forcedColors==="none"){
+    await heading.evaluate(e=>e.style.setProperty("opacity","0","important"));
+    const absent=await ink();assert.ok(!painted(absent),"An invisible heading must fail the ink oracle");restoredRaster(absent);
+    await heading.evaluate(e=>e.style.removeProperty("opacity"));restoredRaster(await rasterChange(page,before,await shot()));
   }
   assert.deepEqual(requests,[]);
 });

@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, elementPlacement, localTimestamp as date, statusText, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -119,12 +119,20 @@ export function communityPanel(api){
     const matches=boxes.filter(box=>box.dataset.project===id);
     return id&&matches.length===1?matches[0]:null;
   }
+  const draftField=field=>field?.matches("input,select,textarea")&&panel.contains(field)&&field.closest("[data-key]");
   const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
     if(!account||root.hidden||!root.open||panel.inert)return null;
     const summary=document.activeElement,box=summary?.parentElement;
+    if(draftField(summary))return summary;
     if(projectActions.has(summary)&&panel.contains(summary))return summary;
     return box?.parentElement===panel&&box.dataset.project&&projectSummary(box)===summary?summary:null;
   },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  panel.addEventListener("input",event=>{
+    // A fresh edit resumes the exact form visit, even after reading elsewhere.
+    if(event.isTrusted&&event.target===document.activeElement&&draftField(event.target)){
+      projectMotion.reset();carriedMotion.delete(event.target);
+    }
+  });
   function projectReading(boxes,focused,motionOwner){
     const box=boxes.find(box=>projectSummary(box)===focused);
     if(!box)return null;
@@ -391,6 +399,9 @@ export function communityPanel(api){
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
+    const fieldReading=passive&&document.hasFocus()&&draftField(focused);
+    const fieldMoved=fieldReading&&(motionOwner===focused||carriedMotion.has(focused));
+    const fieldReveal=fieldReading&&!fieldMoved&&elementPlacement(focused)?.full;
     const action=passive&&document.hasFocus()&&panel.contains(focused)&&projectActions.get(focused);
     const actionMoved=action&&(motionOwner===focused||carriedMotion.has(focused));
     const bounds=action&&focused.getBoundingClientRect();
@@ -478,7 +489,19 @@ export function communityPanel(api){
         replacement.value=field.value;
         fieldChecks.get(replacement)?.();
         baselineContexts.get(replacement)?.();
-        if(field===focused)replacement.focus({preventScroll:true});
+        if(field===focused){
+          if(fieldReading){
+            // Follow a stationary exact field only. A genuine reading
+            // gesture still owns the viewport, including across replacement.
+            const from=document.activeElement;
+            if(from===document.body||from===focused||from===replacement)
+              restoreFocus(replacement,from,fieldReveal);
+            if(fieldMoved&&document.activeElement===replacement&&replacement!==focused){
+              carriedMotion.add(replacement);
+              replacement.addEventListener("blur",()=>carriedMotion.delete(replacement),{once:true});
+            }
+          }else replacement.focus({preventScroll:true});
+        }
         // A reader can move from an exact draft to its project disclosure
         // before a refresh; preserve the draft's selection for their return.
         if((field===focused||retainedReadingProject&&retainedReadingProject.contains(replacement))&&field.selectionStart!=null)

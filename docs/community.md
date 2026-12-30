@@ -1,6 +1,6 @@
 # Voluntary community projects
 
-The owner can invite an existing, individually approved Google viewer from **Team → All work & history → Community projects**. The feature creates its first project only on the first approved invitation. Studio never sends an invitation email. A person needs their own Google sign-in, their exact address in the existing `CLOUD_VIEWERS` list and an invitation to that project. Only enroll people who already qualify for the shared viewer dashboard.
+The owner can invite an existing, individually approved Google viewer from **Team → History → Community projects**. The feature creates its first project only on the first approved invitation. Studio never sends an invitation email. A person needs their own Google sign-in, their exact address in the existing `CLOUD_VIEWERS` list and an invitation to that project. Only enroll people who already qualify for the shared viewer dashboard.
 
 ## Run a feedback project
 

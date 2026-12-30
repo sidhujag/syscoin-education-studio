@@ -61,10 +61,13 @@ def _finish_words(db, scope, reply, text, proposal):
     if stored is None:
         return text,proposal  # The signed acknowledgement can precede its actual chat observation.
     words=reply_words(db,agent_recall._actor(db),link) if stored[0] is not None else None
-    if stored[0] is None or words is not None and not words[1]:
+    if stored[0] is None:
         proposal["own_retired"]=1
         return "",proposal
     if words is not None:
+        # Stale signed words stay historical through the alias's own
+        # source check. Only explicit local forgetting retires the graph;
+        # an independently valid reflection need not be stale itself.
         return "",proposal
     # Different actual words are different observations, never guessed aliases.
     proposal.pop("own_reply",None)

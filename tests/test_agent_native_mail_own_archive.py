@@ -603,6 +603,37 @@ class OwnArchive(TestCase):
             self.assertIsNone(agent_recall.record_pin(db,"model:"+row["request_id"],cold,current_work=True))
             self.assertFalse(attention.open_ids(db,cold,[source]))
 
+    def test_stale_signed_reply_does_not_forget_valid_independent_reflection(self):
+        f=self.fixture()
+        f.model.side_effect=f.private_answer
+        # The signed replay can label the authored reply as depending on a
+        # corrected historical source without withdrawing the current direct
+        # input or the reflection's original exact source pins.
+        def sender(packet):
+            result=f.send(packet)
+            if wire._verify(packet["public_key"],b"request",packet)["action"]=="deliver":
+                payload=wire._verify(f.scope[0],b"reply",result)
+                payload["result"]["observation"]["superseded_sources"]=[2]
+                f.rows[-1]["superseded_sources"]=[2]
+                return wire._signed(f.signer,b"reply",payload)
+            return result
+        self.assertIn(agent_arrival_mail.idle(f.agent,sender,mail_tools=True),("completed","answered"))
+        self.assertEqual(len(f.delivered),1)
+        cold=Agent(f.agent.path)
+        self.assertEqual(agent_messages.catch_up(cold,sender),"caught_up")
+        with cold.store() as db:
+            row,=db.execute("SELECT request_id,proposed FROM agent_model_runs").fetchall()
+            proposal=json.loads(row["proposed"])
+            link=proposal["own_reply"]
+            self.assertEqual(agent_mail_archive.reply_words(db,cold,link),
+                             (f.delivered[0]["text"],False))
+            self.assertIsNone(agent_recall.record_pin(db,"model:"+row["request_id"],cold,current_work=True))
+        lesson,=[r for r in cold.reflections("Marigold") if r["insight"]==f.lesson]
+        # Explicit local discard of the exact signed alias still retires its
+        # existing producing/derived source graph, unlike a stale label.
+        cold.consume_observations([link["id"]],retain=False)
+        self.assertFalse(any(r["id"]==lesson["id"] for r in cold.reflections("Marigold")))
+
     def test_equal_words_with_different_signed_reply_identity_stay_distinct(self):
         final="ASH-1018: Independent repeated text."
         f,cold,_,_=self.app(final,lost=True)

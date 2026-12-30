@@ -6,7 +6,7 @@ import { messageEdits, messageAt } from "./message-edits.js";
 import { inboxPanel } from "./inbox.js";
 import { memberInspection } from "./oversight.js";
 import { groups } from "./groups.js";
-import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, decisionWait, decisionPrompt, captureWorkPager } from "./work.js";
+import { drawWork, reconcileWorkContacts, expandedWork, refreshWorkTimes, visibleWorkRead, focusWorkRead, returnDecisionFocus, decisionWait, decisionPrompt, captureWorkPager } from "./work.js";
 import { voicePanel } from "./voice.js";
 import { meetVideoSettings } from "./call-media.js";
 import { learningPanel } from "./learning.js";
@@ -2412,8 +2412,12 @@ function drawAudience(list){
     else chat.revealComposer();
   };
 }
-function openDecision(source){
-  return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null);
+function openDecision(source,fromWork=false){
+  const origin=currentUser;
+  const restore=fromWork?()=>{
+    if(currentUser===origin&&session?.email===origin&&owner()&&!retired&&Date.now()<session.expires_at*1000&&view==="activity"&&!document.querySelector("dialog[open]"))returnDecisionFocus(source);
+  }:undefined;
+  return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null,restore);
 }
 function showWorkspace(user){
   // Let an address wrap at its separators without changing the copied text.
@@ -2616,7 +2620,7 @@ function drawBriefing(next){
       text("initiatives-title",projectPage===1?"Work updates":"Work updates · page "+projectPage);
       drawWork(visible,{
         memberName:memberCaption, elapsed, available:id=>roster.has(id),coordinator:head,
-        decide:openDecision,
+        decide:source=>openDecision(source,true),
         storyboard:body=>api("storyboard",body),
         details:item=>api("briefing",null,"&item="+item.category.toLowerCase()+":"+item.id),
         ask(actor,ref,title,prompt){

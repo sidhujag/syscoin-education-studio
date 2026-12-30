@@ -145,7 +145,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const y=reading.position??scrollY;
       const row=reading.rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
         reading.rows.find(r=>r.top<=y&&r.bottom>y);
-      anchor={y,key:row&&marker(row.item),top:row&&row.top-y};
+      if(row?.item.isConnected)anchor={key:marker(row.item),top:row.top-y};
+      // If the focused lane has no visible neighbor, restore the raw
+      // starting position before draw's ordinary visible-row alignment.
+      // Do not overwrite that later reader anchor with the old offset.
+      else if(y!==scrollY)scrollTo({top:y,behavior:"instant"});
     }
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
     if(anchor){
@@ -153,9 +157,6 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       // reading row in the final layout, before sampling its new geometry.
       const row=anchor.key&&[...root.querySelectorAll(".team-card,.board-decision")].find(item=>marker(item)===anchor.key);
       if(row)align(row,anchor.top);
-      // A lane may contain just the focused card. Resize can reset the
-      // document scroll even when there is no other row to align.
-      else if(anchor.y!==scrollY)scrollTo({top:anchor.y,behavior:"instant"});
     }
     const current=document.activeElement;
     if(before?.visible&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)

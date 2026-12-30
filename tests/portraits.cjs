@@ -9,7 +9,7 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 
-async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=false,selfOnly=false}={}){
+async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=false,selfOnly=false,synthetic="Janet Li"}={}){
   const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",
     isMobile:width<500,hasTouch:width<500});
   const now=Math.floor(Date.now()/1000),errors=[],writes=[],reads=[],state={};
@@ -24,7 +24,7 @@ async function fixture(t,{role="owner",width=390,height=740,setup=false,managed=
   const agent={id:"coordinator",rank:"coordinator",portrait:"p01",name:"Aster Venn",role:"Coordinator",sector:"studio",independent:true};
   if(managed){agent.portrait="";agent.appearance_managed=true;}
   const other={id:"lab",portrait:"p16",name:"River Jay",role:"Researcher",sector:"studio",manager_id:"coordinator"};
-  const guest={id:"human-"+"4".repeat(32),name:"Janet Li",portrait:""};
+  const guest={id:"human-"+"4".repeat(32),name:synthetic,portrait:""};
   const room={id:8,title:"Design",latest:3,revision:7,updated_at:now};
   const items=[owner,agent,guest].map(({id},i)=>({member_id:id,id:i+1,created_at:now+i,body:"Note "+i}));
   const members=setup?[]:[agent,other];
@@ -85,6 +85,36 @@ const radio=(p,id)=>p.locator('.portrait-picker input[value="'+id+'"]');
 const commit=p=>p.getByRole("button",{name:"Save portrait",exact:true});
 const fits=p=>p.evaluate(()=>[document.documentElement,...document.querySelectorAll(
   ".portrait-picker,.portrait-options,.portrait-grid,#portraits,.portrait-profile,.ph-identity")].every(el=>el.scrollWidth<=el.clientWidth+1));
+
+for(const [width,height,scale,synthetic,dir] of [[320,180,2,"Will Woods","ltr"],[320,240,2,"محمد مالك","rtl"],[568,220,3,"文 山","ltr"],[1180,760,1,"Sam Lee","ltr"]])
+test("Portraits · keyboard choice stays visible when the preview resizes at "+width+"×"+height,async t=>{
+  const {p,writes}=await fixture(t,{role:"participant",width,height,synthetic});
+  await p.waitForSelector('.ph-main [data-message="2"] [data-portrait=p01]');
+  if(width<=750)await p.click(".ph-main button.ph-mobile");
+  await p.evaluate(({dir,scale})=>{
+    document.documentElement.dir=dir;
+    const sheet=Array.from(document.styleSheets).find(s=>s.href?.endsWith("/portraits.css"));
+    sheet.insertRule("dialog.portrait-picker .portrait-preview{font-size:"+23*scale+"px!important}",sheet.cssRules.length);
+  },{dir,scale});
+  const opener=p.locator(".portrait-self"),dialog=p.locator(".portrait-picker");
+  await opener.press("Enter");await dialog.waitFor();
+  for(const [key,value] of [["ArrowUp","p16"],["ArrowUp","p15"],["ArrowDown","p16"],["ArrowDown",""]]){
+    await p.keyboard.press(key);
+    const state=await dialog.evaluate(async el=>{
+      await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
+      const radio=el.querySelector("input:checked"),target=radio.value?radio.nextElementSibling:radio;
+      const r=target.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+      return {value:radio.value,preview:el.querySelector(".portrait-preview").dataset.portrait||"",
+        focused:document.activeElement===radio,visible:radio.closest("label").contains(hit)};
+    });
+    assert.deepEqual(state,{value,preview:value,focused:true,visible:true});
+  }
+  await p.keyboard.press("Tab");
+  assert.ok(await dialog.getByRole("button",{name:"Cancel"}).evaluate(el=>document.activeElement===el));
+  await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});
+  assert.ok(await opener.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(writes,[]);
+});
 
 for(const width of [320,390,1320])test("Portraits · choose an agent, keep draft and refresh every face at "+width,async t=>{
   const {p,writes,shot}=await fixture(t,{width});

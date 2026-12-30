@@ -305,7 +305,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   };
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause"), useSaved=$("shared-reset");
   const focusedGoalAction=()=>[save,pause,useSaved].includes(document.activeElement)?document.activeElement:null;
-  const goalReader=watchReaderScroll({events:document,scrollEvents:window,focused:focusedGoalAction,
+  // The invitation action shares this Settings reader. Sample its actual
+  // motion before a poll temporarily disables the focused control.
+  const focusedHostingAction=()=>focusedGoalAction()||
+    (document.activeElement===$("dismiss-proposal")?document.activeElement:null);
+  const goalReader=watchReaderScroll({events:document,scrollEvents:window,focused:focusedHostingAction,
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   const goalLayout=()=>[innerWidth,innerHeight].join(":");
   let goalViewport;
@@ -647,7 +651,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   // page. Preserve native Tab order during the read, then reconcile the exact
   // action. Never restore an obsolete choice or override a newer gesture.
   function lockedFocus(prior,stamp,available=()=>true,retire=null){
-    const before=stamp(),stayed=followFocus(prior,true),reveal=retire&&elementPlacement(prior)?.full;
+    const before=stamp(),stayed=followFocus(prior,true),reveal=retire&&elementPlacement(prior)?.full&&goalReader.snapshot()!==prior;
     return current=>{
       const owned=stayed();
       if(!current)return;

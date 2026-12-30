@@ -62,6 +62,22 @@ class Earlier(TestCase):
         self.assertEqual(prior[2]["earlier"][-1]["id"], report)
         self.assertNotIn("earlier", encode(prior[2]["earlier"]))
 
+    def test_call_wording_does_not_hide_authorized_typed_context(self):
+        for query in ("What did I say in this call?", "What did I say during the previous call?",
+                      "¿Qué dije en la llamada anterior?", "What did I say in our previous meeting?"):
+            with self.subTest(query=query):
+                latest=self.recent()
+                other=self.f.ask(self.f.dan, "Separate private source.")["event"]
+                current=self.ask(query)
+                rows,_=self.early(current)
+                self.assertEqual([row["id"] for row in rows],latest)
+                self.assertNotIn(other,[row["id"] for row in rows])
+                cited=self.ask(query,latest[0])
+                rows,_=self.early(cited)
+                self.assertIn(latest[0],[r["id"] for r in rows if r.get("quoted")])
+                self.assertIn(current["event"],[row["id"] for row in rows])
+                self.assertNotIn(other,[row["id"] for row in rows])
+
     def test_ordinary_reply_keeps_delivery_rules_but_not_unsafe_history(self):
         self.exchange("How is the build?", "The build is passing.")
         source = self.ask("Which project did you check?")
@@ -276,10 +292,10 @@ class Earlier(TestCase):
 
 
     def test_meet_paused_or_departed_seat_cannot_expand_a_quote(self):
-        old, _ = self.exchange("Check the archive.", "I can do that.")
+        old, answer = self.exchange("Check the archive.", "I can do that.")
         current = self.ask("What did I say in this call?", old)
-        self.assertEqual([(row["id"], row["text"], row["quoted"]) for row in self.early(current)[0]],
-                         [(old, "Check the archive.", True)])
+        self.assertEqual([(row["id"], row["text"], row.get("quoted")) for row in self.early(current)[0]],
+                         [(old, "Check the archive.", True), (answer, "I can do that.", None)])
         source = self.ask("Is that correct?", old)
         _, reply = self.early(source)
         self.p.share(False)

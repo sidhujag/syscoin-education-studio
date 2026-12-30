@@ -33,7 +33,7 @@ class Speech(TestCase):
         with worker.p.db() as db:
             self.assertEqual(db.execute("SELECT count(*) FROM org_spoken").fetchone()[0],0)
 
-    def test_explicit_quoted_dm_survives_call_wording_without_ambient_dialogue(self):
+    def test_explicit_quoted_dm_keeps_same_authorized_dialogue_despite_call_wording(self):
         for query in ("What did I say in this call?", "What did I say during the previous call?"):
             with self.subTest(query=query):
                 w=mail.OwnerMemory()
@@ -43,7 +43,7 @@ class Speech(TestCase):
                 quoted=w.ask(text)
                 w.model.return_value=mail.offer("Noted.")
                 w.wake()
-                w.ask("Unrelated later typed message.")
+                later=w.ask("Unrelated later typed message.")
                 w.wake()
                 other=w.f.owner(member_id="coordinator",body="Other audience source.")["event_id"]
                 with self.assertRaises(org_store.Conflict):
@@ -53,9 +53,18 @@ class Speech(TestCase):
                     msg=next(m for m in agent_arrival_mail.poll(w.f.a,w.p.exchange)["result"]["messages"] if m["id"]==event)
                     return agent_arrival.call(w.f.a,"poll",dict(event=event,source=msg["source"],recall=[event]),w.p.exchange)["result"]["items"][0]
                 source=context(event)
-                self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in source.get("earlier",[])],[(quoted,text,True)])
+                expected=source["earlier"]
+                self.assertEqual([r["text"] for r in expected],[text,"Noted.","Unrelated later typed message.","Noted."])
+                self.assertEqual([r["id"] for r in expected if r.get("quoted")],[quoted])
+                self.assertEqual(expected[2]["id"],later)
+                self.assertNotIn(other,[r["id"] for r in expected])
                 w.wake()
-                rows=w.packet()["your_memory"].get("recent_dialogue",[])
-                self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in rows],[(quoted,text,True)])
+                memory=w.packet()["your_memory"]
+                rows=memory.get("recent_dialogue",[])+memory.get("your_previous_replies",[])
+                self.assertEqual(sorted((r["id"],r["text"],r.get("quoted")) for r in rows),[(r["id"],r["text"],r.get("quoted")) for r in expected])
                 unquoted=w.ask(query)
-                self.assertFalse(context(unquoted).get("earlier"))
+                prior=context(unquoted)["earlier"]
+                self.assertIn(event,[r["id"] for r in prior])
+                self.assertIn(later,[r["id"] for r in prior])
+                self.assertNotIn(other,[r["id"] for r in prior])
+                self.assertFalse(any(r.get("quoted") for r in prior))

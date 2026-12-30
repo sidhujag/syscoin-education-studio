@@ -94,6 +94,7 @@ export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
   const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet(),projectActions=new WeakMap();
+  const fieldAnchors=new WeakMap();
   const baselineContexts=new WeakMap();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
@@ -126,20 +127,31 @@ export function communityPanel(api){
     if(draftField(summary))return summary;
     if(projectActions.has(summary)&&panel.contains(summary))return summary;
     return box?.parentElement===panel&&box.dataset.project&&projectSummary(box)===summary?summary:null;
-  },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+  },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight),
+     sampled(){
+       // Native scroll samples can distinguish a real away-and-back reading
+       // gesture from the fractional correction we recorded after layout.
+       const field=document.activeElement,anchor=fieldAnchors.get(field);
+       if(anchor&&scrollY!==anchor.scroll)fieldAnchors.delete(field);
+     }});
+  panel.addEventListener("focusout",event=>fieldAnchors.delete(event.target));
   panel.addEventListener("input",event=>{
     // A fresh edit resumes the exact form visit, even after reading elsewhere.
     if(event.isTrusted&&event.target===document.activeElement&&draftField(event.target)){
-      projectMotion.reset();carriedMotion.delete(event.target);
+      projectMotion.reset();carriedMotion.delete(event.target);fieldAnchors.delete(event.target);
     }
   });
+  function visibleProjectMarker(boxes,candidate,exclude){
+    if(!candidate||candidate===exclude||uniqueProject(boxes,candidate.dataset.project)!==candidate)return null;
+    const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
+    if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)return null;
+    if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))return null;
+    return {id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
+  }
   function projectMarker(boxes,exclude){
     for(const candidate of boxes){
-      if(candidate===exclude||uniqueProject(boxes,candidate.dataset.project)!==candidate)continue;
-      const summary=projectSummary(candidate),bounds=summary.getBoundingClientRect();
-      if(bounds.top<0||bounds.bottom>innerHeight||bounds.width<=0||bounds.height<=0)continue;
-      if(!summary.contains(document.elementFromPoint(bounds.left+bounds.width/2,bounds.top+bounds.height/2)))continue;
-      return {id:candidate.dataset.project,text:summary.textContent,top:bounds.top};
+      const marker=visibleProjectMarker(boxes,candidate,exclude);
+      if(marker)return marker;
     }
   }
   function restoreProjectMarker(marker,boxes){
@@ -149,16 +161,35 @@ export function communityPanel(api){
     if(Math.abs(delta)>1)scrollBy({top:delta,behavior:"instant"});
     return true;
   }
+  const fieldAperture=()=>[innerWidth,innerHeight,window.visualViewport?.width,window.visualViewport?.height,
+    window.visualViewport?.offsetLeft,window.visualViewport?.offsetTop].join(":");
   function parkedFieldReading(motionOwner){
     const field=document.activeElement;
     if(!document.hasFocus()||!draftField(field)||
        motionOwner!==field&&!carriedMotion.has(field))return null;
-    return {field,marker:projectMarker(projectBoxes(),field.closest("[data-project]")),scroll:scrollY};
+    const boxes=projectBoxes(),exclude=field.closest("[data-project]"),aperture=fieldAperture(),prior=fieldAnchors.get(field);
+    const retained=prior&&prior.scroll===scrollY&&prior.aperture===aperture&&
+      visibleProjectMarker(boxes,uniqueProject(boxes,prior.marker.id),exclude);
+    // Keep the original desired coordinate across integral native scroll
+    // rounding; sampling each slightly shifted top would accumulate drift.
+    const marker=retained&&retained.text===prior.marker.text?prior.marker:projectMarker(boxes,exclude);
+    return {field,marker,scroll:scrollY,aperture};
   }
   function restoreParkedField(reading,target){
     if(!reading||document.activeElement!==target)return;
-    if(!restoreProjectMarker(reading.marker,projectBoxes())&&scrollY!==reading.scroll)
-      scrollTo({top:reading.scroll,behavior:"instant"});
+    fieldAnchors.delete(target);
+    const marker=reading.marker,box=marker&&uniqueProject(projectBoxes(),marker.id),summary=box&&projectSummary(box);
+    if(!summary||summary.textContent!==marker.text){
+      if(scrollY!==reading.scroll)scrollTo({top:reading.scroll,behavior:"instant"});
+      return;
+    }
+    const delta=summary.getBoundingClientRect().top-marker.top,ideal=scrollY+delta;
+    const limit=Math.max(0,document.scrollingElement.scrollHeight-innerHeight);
+    if(Math.abs(delta)>.5)
+      scrollTo({top:Math.max(0,Math.min(limit,Math.round(ideal))),behavior:"instant"});
+    if(document.activeElement===target&&fieldAperture()===reading.aperture&&ideal>=0&&ideal<=limit&&
+       Math.abs(summary.getBoundingClientRect().top-marker.top)<=1)
+      fieldAnchors.set(target,{marker,scroll:scrollY,aperture:reading.aperture});
   }
   function projectReading(boxes,focused,motionOwner){
     const box=boxes.find(box=>projectSummary(box)===focused);

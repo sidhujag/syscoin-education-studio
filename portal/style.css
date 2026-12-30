@@ -1401,6 +1401,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .shelf-list .preview span:empty{display:none}
 /* The center of the retry action and its label stay together in a short reader. */
 .photo-preview span:is(.photo-retry,[role=status]){inset:0;margin:auto;width:fit-content;height:fit-content;max-width:100%;line-height:1.1;padding:3px}
+/* Unclipped enlarged retry/loading text may size its tile, while the image stays square. */
+.shelf-list .photo-preview:has(>.photo-retry,>small>[role=status]){aspect-ratio:auto}
+.shelf-list .photo-preview:has(>.photo-retry,>small>[role=status])>img{grid-area:1/1;height:auto}
+.shelf-list .photo-preview>:is(.photo-retry,small:has(>[role=status])){grid-area:1/1;max-width:100%}
+.shelf-list .photo-preview span:is(.photo-retry,[role=status]){position:static;display:block;line-height:normal}
 .shelf-list .audio-file{padding:4px}
 .shelf-list .audio-file span{font-size:13px;color:var(--mint);background:none;padding:2px}
 .shelf-entry:has(video,audio){grid-column:1/-1}

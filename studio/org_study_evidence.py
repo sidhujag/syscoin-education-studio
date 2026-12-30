@@ -98,16 +98,14 @@ def work_pin(db, now, artifact, *, actor=None):
         AND ok IS DISTINCT FROM 0 AND NOT EXISTS (SELECT 1 FROM org_work v WHERE v.root=w.root AND v.version>w.version)
         AND NOT EXISTS (SELECT 1 FROM org_work v JOIN org_simulated_work s ON s.id=v.id WHERE v.root=w.root)""",
         (ident,version,now)).fetchone()
-    from . import org_lineage, org_projects
-    checks=org_lineage.Inputs()
-    if not work or checks.filter(db,now,"work",(r[0] for r in db.execute(
-            "SELECT id FROM org_work WHERE root=%s",(work["root"],)))):
+    from . import org_projects
+    if not work:
         raise store.Conflict("The experiment deliverable is unavailable or superseded.")
     proof=[tuple(work)]
     row=db.execute("""SELECT * FROM org_projects WHERE id=%s AND work_id=%s AND status='done'
         AND updated_at<=%s AND manager_id!=%s""",(project,ident,now,work["member_id"])).fetchone()
     if (not row or (actor and actor not in (work["member_id"],row["manager_id"],row["lead_id"],org_roster.coordinator(db)))
-            or not org_projects.confirmed(db,project,ident) or not checks.projects(db,now,[row])):
+            or not org_projects.confirmed(db,project,ident)):
         raise store.Conflict("Choose a current, independently accepted project submission.")
     approval=db.execute("""SELECT * FROM org_project_updates WHERE project_id=%s
         AND kind!='reassign' ORDER BY id DESC LIMIT 1""",(project,)).fetchone()

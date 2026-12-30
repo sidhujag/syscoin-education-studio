@@ -1,6 +1,5 @@
 """Synthetic media, no provider, no browser, no remote storage."""
 from tests import historical_delivery_fixture as historical_delivery
-from tests import historical_hosted_receipts as archived
 import json
 from types import SimpleNamespace
 import unittest
@@ -295,7 +294,7 @@ class Board(unittest.TestCase):
         self.assertRaises(store.Conflict,self.publish,self.args())
         self.assertEqual(self.args()["pin"],self.approve(self.args())["pin"])
 
-    def test_simulation_or_withdrawal_blocks_every_revision(self):
+    def test_simulation_blocks_every_revision(self):
         self.save()
         initial=self.work
         self.save()
@@ -303,12 +302,6 @@ class Board(unittest.TestCase):
         old=self.args()
         with self.db() as db:
             db.execute("INSERT INTO org_simulated_work VALUES(%s)",(initial,))
-        self.assertNotIn("work",self.details())
-        self.assertRaises(store.Conflict,self.publish,old)
-        with self.db() as db:
-            db.execute("DELETE FROM org_simulated_work WHERE id=%s",(initial,))
-            _,source=archived.reviewed(db,NOW+3,"coordinator",work=[initial])
-            archived.withdraw_review(db,NOW+4,source)
         self.assertNotIn("work",self.details())
         self.assertRaises(store.Conflict,self.publish,old)
         self.assertRaises(store.Conflict,self.action,old,language="es")

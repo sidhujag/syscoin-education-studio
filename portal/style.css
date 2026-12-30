@@ -124,7 +124,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
  .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
- #work-tools>details.learn-item>summary,#compute-receipts>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
+ #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
  #work-tools>details[data-work-tool]:not([open]){padding-block:0}
@@ -559,9 +559,23 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  font:inherit;text-decoration:underline;text-underline-offset:.14em;white-space:normal;overflow-wrap:anywhere}
 #detail #call-bar,#detail #meet-bar{padding:9px 20px;margin:0;border-bottom:1px solid var(--hair);flex:none}
 #detail #meet-notice{padding:9px 20px;border-bottom:1px solid var(--hair);flex:none;flex-wrap:nowrap}
-#meet-dismiss{flex:none;white-space:nowrap}
+#meet-dismiss{flex:none;white-space:nowrap;scroll-margin-block:6px}
+@media(any-pointer:coarse){#detail #meet-dismiss{min-width:44px;min-height:44px}}
 #meet-warning{min-width:0;overflow-wrap:anywhere}
 #meet-warning,#former-note{color:#eccb85}
+/* An unresolved Meet receipt must remain readable even beside an enlarged chat. */
+#detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-notice:not([hidden])){
+ overflow-y:auto;overscroll-behavior-y:contain
+}
+@container chat (width < 16em) and (height < 11em){
+ #detail #meet-notice{flex-wrap:wrap}
+ #meet-warning{flex:1 0 100%}
+}
+@container chat (height < 9em){
+ #detail[open]:not(.view-only,.rail-only,.board-only,[data-side=discussion]):has(#meet-notice:not([hidden])) #chat{
+  min-height:max(44px,1lh)
+ }
+}
 #detail.former :is(#send button,#emoji-tray,#mentions,.reply-action,.correction-action){display:none}
 #detail.former #draft{grid-column:1/-1}
 #meet-bar{display:grid;grid-template-columns:minmax(0,1fr) 62px 62px;gap:6px}
@@ -1305,16 +1319,6 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .review-editor h2{margin:0 0 8px}
 .review-editor :is(input,select,button){min-height:44px}
 .review-body>p,.review-body>small{display:block;margin:8px 0}
-#research-scopes .initiative p{margin:0}
-#research-scopes .initiative button{min-height:44px}
-.research-rule{display:grid;gap:8px;border-block:1px solid var(--hair);padding-block:14px}
-.research-options{display:grid;gap:10px}
-.research-options>div{display:grid;align-content:end;gap:5px}
-@media(min-width:520px){
-  .research-options.measured{grid-template-columns:1.2fr 1fr}
-}
-.research-editor .research-evidence,#research-scopes .research-evidence,.initiative .research-evidence{color:var(--fg)}
-.research-hold{color:#ffccac}
 /* Keep at most two compact fields per row; enlarged numeric limits need
    room for their whole value rather than an invisible decimal suffix. */
 .learn-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(7.5em,calc((100% - 12px)/2))),1fr));gap:12px}
@@ -2811,11 +2815,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-priority p{padding:8px;font-size:14px}
 #rail-priority .quiet{min-height:44px;color:var(--mint)}
 .inbox-entry{display:flex;align-items:center;gap:12px;width:100%;min-height:44px;padding:12px 8px;
- background:none;border:none;border-bottom:1px solid var(--hair);border-radius:0;text-align:left;font-size:15px;overflow-wrap:anywhere}
+ background:none;border:none;border-bottom:1px solid var(--hair);border-radius:0;text-align:start;font-size:15px;overflow-wrap:anywhere}
 .inbox-entry:focus-visible{outline-offset:-2px}
 .inbox-entry .copy{display:grid;gap:2px;flex:1}
 .inbox-entry .rail-face{width:28px;height:28px;--face-size:28px}
-.inbox-entry::after{content:"";width:7px;height:7px;flex:none;border:solid var(--muted);border-width:1px 1px 0 0;transform:rotate(45deg);margin-right:4px}
+.inbox-entry::after{content:"";width:7px;height:7px;flex:none;border:solid var(--muted);border-width:1px 1px 0 0;transform:rotate(45deg);margin-inline-end:4px}
+.inbox-entry:dir(rtl)::after{transform:rotate(-135deg)}
 @media(min-height:501px){
  #rail-shortcuts{grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);gap:4px}
  #rail-shortcuts button{gap:4px;padding:4px}

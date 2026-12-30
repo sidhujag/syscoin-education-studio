@@ -1,5 +1,5 @@
 """Synthetic owner history, using the same document and metadata readers as chat."""
-from tests import historical_hosted_receipts as archived
+from tests import shared_receipt_fixture as archived
 from unittest import TestCase
 from uuid import uuid4
 
@@ -133,9 +133,9 @@ class ThreadFiles(TestCase):
         self.assertEqual(self.page(category="media")["items"],
                          [dict(id=key,member_id="owner",created_at=self.f.now,media=media)])
 
-    def test_history_omits_held_simulated_and_inferred_rows(self):
+    def test_history_omits_simulated_and_inferred_rows(self):
         ids = self.messages(["See https://e.test"] * 3)
-        self.f.update("INSERT INTO org_held_events VALUES(%s,%s)", ids[0], self.f.now+15)
+        self.f.update("INSERT INTO org_simulated_events VALUES(%s)", ids[0])
         self.f.update("INSERT INTO org_simulated_events VALUES(%s)", ids[1])
         self.f.update("UPDATE org_chat_log SET inferred=1 WHERE event_id=%s", ids[2])
         swarm = self.hosted([(eid, "a", "image/png", 99) for eid in ids])
@@ -160,27 +160,6 @@ class ThreadFiles(TestCase):
         self.f.update("INSERT INTO org_simulated_work VALUES(%s)", revision)
         self.assertEqual(self.page(category="files")["items"], [])
 
-    def test_corrected_evidence_removes_attachments_on_next_read(self):
-        from studio import org_knowledge, org_review_links
-        from tests import historical_session_fixture as receipts
-        event, _ = self.attach()
-        link = self.f.ask("engineering", "Check https://copy.test")
-        swarm = self.hosted([(event, "a", "image/png", 99)])
-        with store.database(self.f.path, write=True) as db:
-            job,note=receipts.seed_completed(db,self.f.now,"engineering","A checked finding.",
-                                                title="Historical reviewed source")
-            org_review_links.bind(db, event, {job})
-            org_review_links.bind(db, link, {job})
-        for category in ("media", "files", "links"):
-            self.assertEqual(len(self.page(category=category, swarm=swarm)["items"]), 1)
-        with store.database(self.f.path, write=True) as db:
-            org_knowledge.supersede(db, note, now=self.f.now+10, title="Correction",
-                                    body="A new finding.", source="Revised facts")
-        self.f.now += 10
-        self.f.restart()
-        swarm=self.f.swarm
-        for category in ("media", "files", "links"):
-            self.assertEqual(self.page(category=category, swarm=swarm)["items"], [])
 
     def test_invalid_selectors_rejected(self):
         for thread in ("", "trash:dm:engineering", "dm:Engineering", "pair:rpc:engineering",

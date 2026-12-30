@@ -22,17 +22,6 @@ def measured(db, now, identities):
             failed=state in ("failed","cancelled","interrupted","unanswered","unknown","expired","uncertain","declined"),
             **measurements)
 
-    for row in _session_rows(db):
-        # This is only a retained, originally pinned receipt. It is not a
-        # managed execution path, and a recorded criterion alone is no proof.
-        ref=f"session:{row['id']}"
-        amount,unknown,pending=session_price(row)
-        held=max(row["cents"]*10_000-amount,0) if pending or row["hold_at"]>now-store.DAY else 0
-        yield ref,"tasks" if row["scored"] else "unscored",row["actor"],dict(
-            reported_micros=amount,unknown=unknown,pending=pending,
-            failed=row["state"] in ("failed","limit","cancelled","rejected"),outcomes=0,
-            inputs=row["inputs"] or 0,outputs=row["outputs"] or 0,
-            missing_usage=row["inputs"] is None or row["outputs"] is None,held_micros=held)
     if _has(db,"org_turns"):
         # Use only an explicit child link; never guess relationships from
         # adjacent IDs or prose.
@@ -57,42 +46,13 @@ def measured(db, now, identities):
                        inputs=int(inputs or 0),outputs=int(outputs or 0),
                        missing_usage=missing+int(seconds is None or finished==0
                                                  or (finished is None and state=="interrupted")))
-    if _has(db,"org_compute"):
-        for key,actor,state in db.execute("SELECT id,actor,state FROM org_compute WHERE worker!=''"):
-            yield item(f"compute:{key}","compute",actor,state)
-
-
-def session_price(row):
-    """The high-water mark is known spend, even if the final amount is disputed."""
-    peak=max(row["spent"] or 0,row["peak"])
-    pending=row["state"] not in ("completed","cancelled","failed","limit","rejected")
-    return peak*10_000,pending or row["spent"]!=peak,pending
-
-
 def operation_price(row):
     pending=row["outcome"] in ("pending","unknown")
     return row["spent_micros"],pending or row["spent_micros"] is None,pending
 
 
-def _session_rows(db, key=None):
-    """Only real started, originally pinned retained accounting rows."""
-    if not _has(db,"org_sessions"):
-        return
-    query="""SELECT s.id,s.actor,s.state,s.spent,s.peak_cents AS peak,s.cents,s.inputs,s.outputs,
-                greatest(s.updated,s.peak_at) AS hold_at,trim(s.verify)!='' AS scored
-            FROM org_sessions s JOIN org_cost_usage u
-              ON u.usage_ref='session:'||s.id::text AND u.charge_ref=u.usage_ref
-              AND u.state='native' AND u.kind='session' AND u.actor=s.actor
-            WHERE s.started>0"""
-    yield from db.execute(query) if key is None else db.execute(query+" AND s.id=%s",(key,))
-
-
 def _native_prices(db, family, key=None):
     """Read only original native accounting identities and fields."""
-    if family=="session":
-        for row in _session_rows(db,key):
-            yield f"session:{row['id']}",session_price(row)
-        return
     if not _has(db,"org_grant_claims"):
         return
     query="""SELECT g.id,g.outcome,g.spent_micros FROM org_grant_claims g
@@ -107,7 +67,7 @@ def _native_prices(db, family, key=None):
 def cumulative(db, charge):
     """Native cumulative settlement. A missing original pin leaves price unresolved."""
     family,_,key=charge.partition(":")
-    if (family in ("session","operation") and key.isascii() and key.isdecimal()
+    if (family=="operation" and key.isascii() and key.isdecimal()
             and len(key)<=19 and 0<int(key)<2**63 and str(int(key))==key):
         for _,values in _native_prices(db,family,int(key)):
             return values[:2]
@@ -121,14 +81,13 @@ def usage_prices(db, kinds):
         for ref,kind,state,price in db.execute("""SELECT usage_ref,kind,state,cost_micros
                 FROM org_cost_usage LEFT JOIN org_cost_receipts USING(charge_ref)
                 WHERE state!='native' OR (usage_ref NOT LIKE 'operation:%'
-                AND usage_ref NOT LIKE 'session:%' AND usage_ref NOT LIKE 'study:%')"""):
+                AND usage_ref NOT LIKE 'study:%')"""):
             # Confirmed non-cumulative receipts cannot be repriced. A
             # payment removes an unpriced entry even when the amount is 0.
             if (not kinds or kind in kinds) and (price is None or state in org_expenses._OPEN):
                 prices[ref]=price,price is None,state in org_expenses._OPEN
-    for family in ("session","operation"):
-        if not kinds or family in kinds:
-            prices.update(_native_prices(db,family))
+    if not kinds or "operation" in kinds:
+        prices.update(_native_prices(db,"operation"))
     return prices
 
 
@@ -151,8 +110,8 @@ def link(db, study, ref, price):
 
 
 def _manual(ref):
-    # Managed session and grant receipts have their own reconciliation rules.
-    return not ref.startswith(("operation:","session:"))
+    # Signed operation receipts have their own reconciliation rules.
+    return not ref.startswith("operation:")
 
 
 class ReceiptWindow:

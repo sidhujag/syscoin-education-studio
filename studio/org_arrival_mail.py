@@ -9,7 +9,7 @@ from itertools import chain
 import re
 
 from . import org_roster
-from . import org_chat, org_chat_sources, org_delivery, org_group_sources, org_replies, org_review_links
+from . import org_chat, org_chat_sources, org_delivery, org_replies
 from . import org_store as store
 from .agent_store import digest, identifier
 from .client_dialogue import MAIL_PAGE as _PAGE, _direct_cursor, automatic_reply, mail_text as _text
@@ -203,8 +203,7 @@ def _current(db, now, event, *related):
     if org_chat_sources.replaced(db, direction):
         return False
     ids = direction | {i for i in related if i}
-    if org_chat._held(db, now, ids) or db.execute("""SELECT 1 FROM org_held_events
-            WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(sorted(ids)),)).fetchone():
+    if org_chat._held(db, now, ids):
         return False
     for key, sender, recipient in db.execute("""SELECT e.id,e.member_id,e.peer_id FROM org_events e
             WHERE e.id=ANY(%s::bigint[])""", (sorted(ids),)):
@@ -228,8 +227,6 @@ def _current_direct(db, now, rows):
     if not ids:
         return set()
     held=org_chat._held(db,now,ids)
-    held.update(r[0] for r in db.execute("""SELECT event_id FROM org_held_events
-        WHERE event_id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(sorted(ids)),)))
     valid={event:sources for event,sources in valid.items() if not sources&held}
     ids={i for sources in valid.values() for i in sources}
     if not ids:
@@ -673,7 +670,6 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
         yield from observed(direct)
         return
     groups = []
-    headings = {}
     archive_pins, native_rooms, card_audiences = {}, {}, {}
     participants = _installed(db, "org_people_channels")
     if replay_after is not None:
@@ -715,8 +711,7 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             continue
         item = dict(id=key, sender=route["sender"], kind="group", group_id=group["id"],
                     revision=group["revision"], subject=f"Group #{group['id']}", body=body, can_reply=True)
-        headings[room]=dict(title=group["title"])
-        facts[key]=dict(at=group["created_at"])
+        facts[key]=dict(at=group["created_at"],title=group["title"])
         if group["subject"] and group["subject"]!=group["title"]:
             facts[key]["event_subject"]=group["subject"]
         if group["sender_name"]:
@@ -744,10 +739,6 @@ def _incoming(db, now, who, applicant, ctl, event=None, *, groups_after=None, me
             positions[key] = "priority" if route["priority"] else "group"
         if len(groups) + (reserved if replay_after is None else 0) == limit:
             break
-    if groups:
-        org_group_sources.mask(db,headings)
-        for item in groups:
-            facts[item["id"]]["title"]=headings[item["group_id"]]["title"]
     if media and groups:
         media.bind_channel(db, now, applicant, groups)
     if replay_after is not None:
@@ -955,8 +946,6 @@ def _deliver(db, now, actor, msg, body, *, mirror=False):
     elif body:
         sent = _handoff(db, now, actor, msg["sender"], "Independent reply", body, source)
         org_replies._answered(db, now, source, actor, sent)
-    if sent != source:
-        org_review_links.bind(db, sent, {job for _, job, _ in org_review_links.links(db, [source])})
     if msg["kind"] != "group":
         org_delivery.acknowledge(db, actor, msg, now)
     return sent

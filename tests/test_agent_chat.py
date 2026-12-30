@@ -2034,15 +2034,15 @@ class Scenarios:
         self.bob.chat.respond(card,"choose",dict(note="Verified.",count=1),operation="technical-response")
         reply,=self.callbacks(self.ada)
         self.assertEqual(reply["coordination"]["facts"]["values"]["note"],"Verified.")
-        # A held source no longer authorizes a current read or response,
+        # A simulated source no longer authorizes a current read or response,
         # including a previous private response. Restore the exact source.
         with self.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(key,self.team.now+60))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(key,))
         self.assertRaises(ValueError,self.bob.chat.respond,card,"choose",
                           dict(note="Held.",count=1),operation="held-response")
         self.assertEqual(self.callbacks(self.ada),[])
         with self.team.db() as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=%s",(key,))
+            db.execute("DELETE FROM org_simulated_events WHERE id=%s",(key,))
         self.assertEqual(self.callbacks(self.ada),[reply])
         self.owner_group(room,"archive_group")
         self.assertEqual(self.callbacks(self.ada),[reply])
@@ -2821,7 +2821,7 @@ class Scenarios:
         with self.assertRaises(ValueError):
             self.dan.work.conversations(thread=thread)
         with self.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(amended,self.team.now+60))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(amended,))
         held=self.lead.work.conversations(thread=thread)["items"]
         self.assertEqual([item["id"] for item in held],[first])
         self.assertTrue(held[0]["superseded"])
@@ -2879,7 +2879,7 @@ class Scenarios:
         with self.assertRaises(ValueError):
             self.dan.work.conversations(thread=thread)
         with self.team.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(amended,self.team.now+60))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(amended,))
         items=read(query="seven")
         self.assertEqual([i["id"] for i in items],[first])
         self.assertTrue(items[0]["superseded"])
@@ -2946,7 +2946,7 @@ class Scenarios:
                 self.assertFalse({call.args[3] for call in check.call_args_list}.intersection(unrelated))
             self.assertNotIn(before,{r["id"] for r in read("zirconium")["items"]})
             self.assertNotIn(hidden,{r["id"] for r in read("zirconium")["items"]})
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(valid,self.team.now+60))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(valid,))
             self.assertEqual(read("zirconium")["items"],[])
 
     def test_opt_in_audience_prejoin_no_model_and_explicit_conclusion(self):

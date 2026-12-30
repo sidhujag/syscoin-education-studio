@@ -1,5 +1,4 @@
 """Owner Knowledge. Real public versions, signed peer writes and no tool reads."""
-from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 

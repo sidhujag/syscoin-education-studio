@@ -1,7 +1,7 @@
 """Signed supervision of shared resources by the current manager."""
 import json
 
-from . import org_capacity, org_fleet, org_peer_access, org_roster, org_store as store
+from . import org_fleet, org_peer_access, org_roster, org_store as store
 from .agent_store import digest, encode, identifier
 from .peer_participation import REVIEW_REASONS as _REASONS
 
@@ -29,12 +29,8 @@ def _usage(compute,hosted):
 
 
 def _build(db, deployment):
-    # An independent supervisor uses the signed route's actual serving build.
-    # Ordinary hosted turns already require the current owner Start.
-    if deployment is not None:
-        return deployment
-    pin = org_capacity._row(db) if store.settings(db)["enabled"] else None
-    return pin["deployment"] if pin else ""
+    # Independent supervision uses the signed route's actual serving build.
+    return deployment if deployment is not None else ""
 
 
 def _view(db, actor, now, *, standing=False, deployment=None):

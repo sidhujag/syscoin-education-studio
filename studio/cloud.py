@@ -1,7 +1,7 @@
 """Same-origin Studio API. Background work runs only on the authorized daemon."""
 from contextlib import nullcontext
 from functools import partial
-from decimal import Decimal, InvalidOperation
+from decimal import InvalidOperation
 from dataclasses import asdict, dataclass, field
 from types import SimpleNamespace
 import json
@@ -16,8 +16,9 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from . import client_json, cloud_identity, cloud_media, cloud_vault, cloud_view
-from . import org_capacity, org_chat, org_people_chat, org_replies, org_store, organization
+from . import org_chat, org_people_chat, org_replies, org_store, organization
 from .pg_store import Pool, controls
+from .worker_readiness import MAX_WORKERS
 from .pg_workspace import Workspace
 
 LOG = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ READS = {"meet-host","session", "snapshot", "settings", "messages", "resources",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
           "resource", "heartbeat", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
-           "role-brief", "research-scope","research-preview","assembly","task-link","apps","portrait"}
+           "role-brief", "assembly","task-link","apps","portrait"}
 
 
 @dataclass(frozen=True)
@@ -72,7 +73,7 @@ class Config:
                 raise ValueError("Use the exact HTTPS portal origin without a trailing slash.")
         if self.model:
             raise ValueError("Set model accounts on the independent agent, not Studio.")
-        if type(self.workers) is not int or not 1 <= self.workers <= len(org_capacity.SLOTS):
+        if type(self.workers) is not int or not 1 <= self.workers <= MAX_WORKERS:
             raise ValueError("Use one to eight service workers.")
 
 
@@ -215,29 +216,6 @@ class Service:
         if op=="public":
             from . import cloud_public
             return response(cloud_public.edit(self,data))
-        if op in ("research-scope","research-preview"):
-            from . import org_evidence, org_research
-            try:
-                # Preserve the wire value until authorization. Reject rounding
-                # before computing the request identity or recording a decision.
-                rule=data.get("trial_rule")
-                if rule and isinstance(rule.get("target"),Decimal):
-                    try:
-                        value=client_json.number(str(rule["target"]))
-                    except ValueError:
-                        raise org_evidence.TrialRuleError("Use a target Studio can save without rounding.") from None
-                    data=dict(data,trial_rule=dict(rule,target=value))
-                if op=="research-preview":
-                    with org_store.database(self.swarm.db_path) as db:
-                        return response(org_research.preview(db,int(time.time()),data))
-                return response(organization.act(self.swarm,dict(data,action="research_scope")))
-            except org_evidence.TrialRuleError as exc:
-                problem={"code":"trial_rule","error":str(exc)}
-                if exc.field:
-                    problem["field"]=exc.field
-                return response(problem,400)
-            except org_research.SubjectRuleError as exc:
-                return response({"code":"research_subjects","error":str(exc),"field":exc.field},400)
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
                 raise ValueError("Choose a current decision and supply your answer.")
@@ -294,8 +272,6 @@ class Service:
                 history,items,visible=cloud_briefing.owner_history(db,now,"dm:"+member,before,
                     apps=getattr(self,"apps",None))
                 attendance = app_meet.owner_context(db, self, member, now, latest=not before)
-                from . import org_steering
-                steering = org_steering.receipts(db,visible)
                 # A busy conversation must not push the latest reports out of view.
                 reports = [dict(row) for row in db.execute("""SELECT id,title,kind,created_at
                     FROM org_events WHERE member_id=%s
@@ -341,8 +317,7 @@ class Service:
                              **({"voice_camera":True} if available and provider else {}),
                              **({"private_transcript":True} if private_transcript else {}),
                              **({"media_previews":True} if previews else {}),
-                             **({"role_brief":brief} if brief else {}),
-                             **({"directions":steering} if steering else {})})
+                             **({"role_brief":brief} if brief else {})})
         with self.pool.connection() as pg:
             if op=="remove-media":
                 return response(cloud_media.remove(pg,data))
@@ -666,7 +641,7 @@ def _valid_body(op, data):
         return isinstance(data.get("action"), str)
     lists = ({"members","teams","selected"} if op=="group" else {"media"} if op=="message"
              else {"media","mentions"} if op=="group-message" else {"mentions"} if op=="channel-post"
-             else {"selected"} if op=="cleanup" else {"subjects"} if op=="research-scope" else set())
+             else {"selected"} if op=="cleanup" else set())
 
     def strings(value):
         return isinstance(value,list) and all(isinstance(i,str) for i in value)
@@ -675,13 +650,6 @@ def _valid_body(op, data):
         if op in ("message","group-message") and key=="citations":
             from . import org_library_view
             if not org_library_view.valid_citations(value):
-                return False
-        elif op in ("research-scope","research-preview") and key=="trial_rule" and value is not None:
-            if (not isinstance(value,dict) or value.keys()-{"trial_check","minimum_executions","comparator","target","benchmark_minimums"}
-                    or any(type(v) not in (str,int,float) and not (k=="target" and isinstance(v,Decimal))
-                           for k,v in value.items() if k!="benchmark_minimums")
-                    or not isinstance(value.get("benchmark_minimums",{}),dict)
-                    or any(type(n) is not int for n in value.get("benchmark_minimums",{}).values())):
                 return False
         elif type(value) not in (str,int,bool,type(None)) and not (key in lists and strings(value)):
             return False
@@ -796,7 +764,7 @@ def routes(service=None):
                     return error(413, "Request too large.")
                 raw.extend(chunk)
             try:
-                number=Decimal if op in ("research-preview","research-scope") else client_json.number if op=="apps" else float
+                number=client_json.number if op=="apps" else float
                 data = json.loads(raw.decode("utf-8"), parse_constant=_invalid, object_pairs_hook=_unique,
                                   parse_float=number)
             except (RecursionError,ValueError,InvalidOperation):

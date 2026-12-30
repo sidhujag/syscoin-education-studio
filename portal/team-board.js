@@ -84,16 +84,17 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function remember(){
     const el=focused();
     if(!el){reading=null;return;}
-    // Tasks in adjacent lanes can share a row after rotation. Only
-    // follow the same lane there. Above them, a decision can give way
-    // to any of the tasks the reader scrolled down to.
-    const lane=el.closest("#board-lanes [data-lane]")||root,rows=[],y=scrollY;
-    for(const item of lane.querySelectorAll(".team-card,.board-decision")){
+    // A reader can scroll past the last card of the focused lane.
+    // Remember the other lanes too, before stacking changes their order.
+    const lane=el.closest("#board-lanes [data-lane]")||root,rows=[],others=[],y=scrollY;
+    for(const item of root.querySelectorAll(".team-card,.board-decision")){
       if(item===el)continue;
       const r=item.getBoundingClientRect();
-      rows.push({item,top:r.top+y,bottom:r.bottom+y});
+      if(!r.height||!r.width)continue;
+      const group=lane.contains(item)?rows:others;
+      group.push({item,top:r.top+y,bottom:r.bottom+y});
     }
-    reading={id:marker(el),width:innerWidth,height:innerHeight,rows};
+    reading={id:marker(el),width:innerWidth,height:innerHeight,rows,others};
     rememberLayout();
   }
   root.addEventListener("focusin",remember);
@@ -140,16 +141,27 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function reflow(){
     // A wheel can move the page before the old layout reports scrolling.
     const before=motion.focused()||carried?null:reading;
+    let anchor;
     if(!before&&reading&&reading.width!==innerWidth){
       const y=reading.position??scrollY;
-      const row=reading.rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
-        reading.rows.find(r=>r.top<=y&&r.bottom>y);
-      if(row?.item.isConnected)align(row.item,row.top-y);
-      // A lane may contain just the focused card. Resize can reset the
-      // document scroll even when there is no other row to align.
+      const visibleRow=rows=>rows.find(r=>r.top>=y&&r.bottom<=y+reading.height&&r.top<y+innerHeight)||
+        rows.find(r=>r.top<=y&&r.bottom>y);
+      // Only a stacked layout separates neighboring lanes. Aligning one
+      // in a grid can bring an offscreen focused card back in the same row.
+      const row=visibleRow(reading.rows)??(stacked.matches?visibleRow(reading.others):null);
+      if(row?.item.isConnected)anchor={key:marker(row.item),top:row.top-y};
+      // If no prior row is available, restore the raw starting position
+      // before draw's ordinary visible-row alignment.
+      // Do not overwrite that later reader anchor with the old offset.
       else if(y!==scrollY)scrollTo({top:y,behavior:"instant"});
     }
     if(vertical!==stacked.matches){vertical=stacked.matches;draw();}
+    if(anchor){
+      // Stacking lanes can replace or move the old card. Restore the same
+      // reading row in the final layout, before sampling its new geometry.
+      const row=anchor.key&&[...root.querySelectorAll(".team-card,.board-decision")].find(item=>marker(item)===anchor.key);
+      if(row)align(row,anchor.top);
+    }
     const current=document.activeElement;
     if(before?.visible&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
       current.scrollIntoView({block:"nearest",behavior:"instant"});

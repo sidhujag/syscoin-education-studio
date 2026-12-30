@@ -78,7 +78,14 @@ class PortalRequests(TestCase):
             organization.act(self.service.swarm,dict(payload,action="calculation_check"))
         with org_store.database(self.service.swarm.db_path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id=%s",("verify",)).fetchone())
-        self.assertEqual(self.client.get(route).json(),response.json())
+        # This is a fresh report on every read, not a stored receipt.
+        # Wall-clock time can cross a second while the refused actions run.
+        before,after=response.json(),self.client.get(route).json()
+        first,last=before.pop("as_of"),after.pop("as_of")
+        self.assertIs(type(first),int)
+        self.assertIs(type(last),int)
+        self.assertGreaterEqual(last,first)
+        self.assertEqual(after,before)
         self.assertEqual(self.state(),starting)
 
     def test_retired_hosted_operations_cannot_create_work_or_authorize_provider(self):
@@ -90,9 +97,18 @@ class PortalRequests(TestCase):
                             ("sessions",dict(daily=10,revision=0,confirm_spend=True)),
                             ("save-key",dict(value="fixture-only",revision=0)),
                             ("direct",dict(member_id="coordinator",event_id=1,confirm_spend=True)),
-                            ("browser",dict(job=1,ticket="a"*64,decision="submit"))):
+                            ("browser",dict(job=1,ticket="a"*64,decision="submit")),
+                            ("research-scope",dict(member_id="coordinator",decision="assign",title="Check")),
+                            ("research-preview",dict(decision="amend",scope_id=1,scope_revision=1,trial_rule={"target":0.375}))):
                 self.post(op,data,404)
         self.assertEqual(self.state(),before)
+        self.service.identity.validate.return_value=self.owner
+        board=self.client.get(API+"briefing").json()
+        for retired in ("research","research_readers","benchmarks","measurements"):
+            self.assertNotIn(retired,board)
+        with org_store.database(self.service.swarm.db_path) as db:
+            for retired in ("org_research_scopes","org_session_policy","org_sessions","org_compute","org_compute_policy"):
+                self.assertFalse(db.table_exists(retired))
 
     def test_nested_duplicates_and_cross_operation_objects_stay_invalid(self):
         before=self.state()
@@ -114,128 +130,6 @@ class PortalRequests(TestCase):
                         ("group",dict(member_id="coordinator",body="Wrong operation"))):
             self.post(op,data,400)
         self.assertEqual(self.state(),before)
-
-    def test_retired_research_assign_denied_but_historical_revision_and_approval_stay_bound(self):
-        from studio import org_research
-        actor="protocol-research"
-        payload=dict(version=1,request_id="old-scope",member_id=actor,decision="assign",title="Client check",
-                     brief="Compare all clients.",criterion="Report method support.",trial_rule=None,
-                     subjects=["Red","Blue","Green","Amber"])
-        before=self.state()
-        self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
-        self.post("research-scope",payload,403)
-        self.service.identity.validate.return_value=self.owner
-        self.post("research-scope",payload,400)
-        self.post("research-preview",{k:payload[k] for k in ("decision","title","brief","criterion","trial_rule")},400)
-        self.assertEqual(self.state(),before)
-        self.assertEqual(self.client.get(API+"briefing").json()["research"],[])
-        # An archived old assignment is an explicit historical record, not a
-        # way of creating a new operation or running a managed worker.
-        with org_store.database(self.service.swarm.db_path,write=True) as db:
-            result=org_research._create(db,1_800_000_000,org_store.member(db,actor),payload["title"],
-                payload["brief"],payload["criterion"],payload["subjects"],rule=None)
-            ident=result["scope_id"]
-        board=self.client.get(API+"briefing").json()
-        item,=board["research"]
-        self.assertEqual((item["author"],item["subjects"],item["scope_revision"]),(actor,payload["subjects"],1))
-        self.assertIn("no managed worker",item["waiting"])
-        amendment=dict(version=1,request_id="research-2",member_id=actor,decision="amend",scope_id=ident,
-            scope_revision=1,subjects=["Red"],brief="Check Red separately.",
-            criterion="Report method support for Red.",reason="One client per round.")
-        self.post("research-scope",dict(amendment,member_id="engineering"),409)
-        changed=self.post("research-scope",amendment)
-        self.assertEqual(changed["scope_revision"],2)
-        self.client=self.open()
-        self.assertEqual(self.post("research-scope",amendment),changed)
-        self.post("research-scope",dict(amendment,request_id="stale"),409)
-        closed=dict(version=1,request_id="research-3",member_id=actor,decision="decline",
-                    scope_id=ident,scope_revision=2,reason="Close historical testing.")
-        self.assertEqual(self.post("research-scope",closed)["scope_revision"],3)
-        self.assertEqual(self.client.get(API+"briefing").json()["research"],[])
-        self.assertEqual(self.state(),before)
-
-    def test_historical_amendment_preview_preserves_exact_decimal_and_is_read_only(self):
-        from studio import org_research
-        actor="protocol-research"
-        with org_store.database(self.service.swarm.db_path,write=True) as db:
-            receipt=org_research._create(db,1_800_000_000,org_store.member(db,actor),"Compare",
-                "Use archived benchmark results.","Measure each result.",["Throughput"],rule=None)
-        edit=dict(decision="amend",scope_id=receipt["scope_id"],scope_revision=1,member_id=actor,
-                  brief="Measure throughput.",criterion="Check each result.",
-                  trial_rule=dict(minimum_executions=2,trial_check="target",comparator="gte",
-                                  target="replace",benchmark_minimums={}))
-        def submit(token,status,op="research-preview"):
-            data=edit if op=="research-preview" else dict(edit,version=1,request_id="target-1",
-                                                            subjects=["Throughput"],reason="Refresh terms.")
-            body=json.dumps(data).replace('"replace"',token)
-            reply=self.client.post(API+op,content=body,headers={"Content-Type":"application/json"})
-            self.assertEqual(reply.status_code,status,reply.text)
-            return reply.json()
-        before=self.client.get(API+"briefing").json()["research"]
-        self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
-        submit("0.37500000000000001",403)
-        self.service.identity.validate.return_value=self.owner
-        for op in ("research-preview","research-scope"):
-            self.assertEqual(submit("0.37500000000000001",400,op)["code"],"trial_rule")
-        self.assertEqual(submit("375e-3",200)["trial_rule"]["target"],0.375)
-        self.assertEqual(self.client.get(API+"briefing").json()["research"],before)
-        first=submit("0.375",200,"research-scope")
-        self.assertEqual(first["scope_revision"],2)
-        submit("0.37500000000000001",400,"research-scope")
-        self.assertEqual(submit("375e-3",200,"research-scope"),first)
-        item,=self.client.get(API+"briefing").json()["research"]
-        self.assertEqual(item["trial_rule"]["target"],0.375)
-
-    def test_historical_subject_decisions_use_authoritative_keys_and_correctable_errors(self):
-        from studio import org_research
-        actor="protocol-research"
-        path=self.service.swarm.db_path
-        with org_store.database(path,write=True) as db:
-            # Seed a past proposal rather than reopening hosted creation.
-            receipt=org_research._create(db,1_800_000_000,org_store.member(db,actor),"Compare",
-                "Compare both subjects.","Cited result per subject.",["(Bitcoin)","Straße"],rule=None)
-            ident=receipt["scope_id"]
-            db.execute("UPDATE org_research_scopes SET origin=%s WHERE id=%s",(actor,ident))
-            db.execute("UPDATE org_research_versions SET decision='propose',reviewer=%s,trial_rule='{}' WHERE scope=%s",(actor,ident))
-
-        def saved():
-            with org_store.database(path) as db:
-                return (tuple(db.execute("SELECT revision,open FROM org_research_scopes WHERE id=%s",(ident,)).fetchone()),
-                        *[db.execute("SELECT count(*) FROM "+table).fetchone()[0]
-                          for table in ("org_research_versions","org_receipts","org_events","org_turns")])
-
-        base=dict(version=1,member_id=actor,scope_id=ident,scope_revision=1,decision="confirm",
-                  reason="Preserve the required subjects.",trial_rule=None)
-        valid=dict(base,request_id="subject-valid",subjects=["Bitcoin","STRASSE",
-                   *(chr(0x20BB7+i)*60 for i in range(6))])
-        before=saved()
-        self.service.identity.validate.return_value=SimpleNamespace(role="viewer")
-        self.post("research-scope",valid,403)
-        self.service.identity.validate.return_value=self.owner
-        for key,subjects in (("duplicate",["Bitcoin","(BITCOIN)","STRASSE"]),
-                             ("missing",["Bitcoin"]),("long",["Bitcoin","STRASSE","𠮷"*61])):
-            with self.subTest(key=key):
-                error=self.post("research-scope",dict(base,request_id="subject-"+key,subjects=subjects),400)
-                self.assertEqual((error["code"],error["field"]),("research_subjects","subjects"))
-                self.assertEqual(saved(),before)
-
-        confirmed=self.post("research-scope",valid)
-        self.assertEqual(confirmed["scope_revision"],2)
-        item,=self.client.get(API+"briefing").json()["research"]
-        self.assertEqual(item["subjects"],valid["subjects"])
-        after=saved()
-        self.assertEqual(self.post("research-scope",valid),confirmed)
-        self.post("research-scope",dict(valid,request_id="subject-stale"),409)
-        self.assertEqual(saved(),after)
-
-        narrower=dict(base,decision="amend",scope_revision=2,subjects=["Bitcoin"],
-                      brief="Compare both subjects.",criterion="Cited result per subject.",request_id="subject-narrow")
-        error=self.post("research-scope",narrower,400)
-        self.assertEqual((error["code"],error["field"]),("research_subjects","criterion"))
-        self.assertEqual(saved(),after)
-        amended=self.post("research-scope",dict(narrower,criterion="Cited result for Bitcoin.",request_id="subject-amend"))
-        self.assertEqual(amended["scope_revision"],3)
-        self.assertEqual(saved()[-1],before[-1])  # no new hosted turn
 
     def test_knowledge_list_and_source_are_repeatable_owner_reads(self):
         before=self.state()

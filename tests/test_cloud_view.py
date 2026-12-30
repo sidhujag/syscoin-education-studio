@@ -92,13 +92,11 @@ class CloudView(TestCase):
                           VALUES(1,'engineering',%s,%s,%s,1,5,5,'unanswered',%s,%s)""", (PRIVATE,PRIVATE,PRIVATE,NOW,NOW))
             unrelated = org_store.event(db, NOW-10, "engineering", "progress", "Ordinary progress", "Independent report.")
             event = org_store.event(db, NOW, "engineering", "progress", PRIVATE, PRIVATE)
-            from tests import historical_hosted_receipts as archived
-            _,source=archived.reviewed(db,NOW,"engineering",events=[event])
         current = self.read()
         self.assertEqual([r["id"] for r in current["activity"]],[event,unrelated])
         self.assertEqual(next(m["last_at"] for m in current["members"] if m["id"]=="engineering"),NOW)
         with org_store.database(self.path,write=True) as db:
-            archived.withdraw_review(db,NOW,source)
+            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:engineering')", (event,))
         data = self.read()
         self.assertEqual({p["id"] for p in data["projects"]},{shared,child})
         for p in data["projects"]:

@@ -118,14 +118,12 @@ class SharedWork(TestCase):
             self.assertFalse(store.settings(db)["enabled"] or store.settings(db)["budget"])
             self.assertFalse(db.execute("SELECT 1 FROM org_turns").fetchone())
 
-    def test_free_opening_preserves_existing_roster_history_work_and_allowance(self):
+    def test_free_opening_preserves_existing_roster_history_and_work(self):
         self.placed()
         entry=self.board.publish(ITEM,grant=self.board.sync()["grant"],operation="opening-proof")["id"]
         event=self.owner_message("Retain the original caption.")
         with self.db(True) as db:
-            policy=db.execute("""UPDATE org_compute_policy SET currency='BTC',allowance='0.0025'
-                                 WHERE id=1 RETURNING currency,allowance""")
-            self.assertEqual(list(map(tuple,policy)),[("BTC","0.0025")])
+            self.assertFalse(db.table_exists("org_compute_policy"))
             # Explicit historical result, not a new hosted turn.
             historic=org_work.prepare(dict(kind="brief",title="Earlier display",body="Prior work",code="private draft",fixture="",revision_of=0),None)
             org_work.save(db,self.team.now,store.member(db,self.member),historic,[])
@@ -133,7 +131,7 @@ class SharedWork(TestCase):
             with self.db() as db:
                 statements=("SELECT * FROM org_members ORDER BY ordinal",
                             "SELECT id,focus,outlook,review_at,last_at,turns,last_change,tool FROM org_minds ORDER BY id",
-                            "SELECT * FROM org_work ORDER BY id","SELECT * FROM org_compute_policy ORDER BY id",
+                            "SELECT * FROM org_work ORDER BY id",
                             "SELECT * FROM org_turns ORDER BY id")
                 return [list(map(tuple,db.execute(sql))) for sql in statements]
         before=retained()
@@ -147,7 +145,7 @@ class SharedWork(TestCase):
         item,=mail.poll(self.agent,self.transport)["result"]["messages"]
         self.assertEqual((item["id"],item["body"]),(event,"Retain the original caption."))
         # Shared notifications can change the coordinator's activity timestamp;
-        # the roster, work, exact compute allowance and all prior turns cannot.
+        # the roster, exact work and all prior turns cannot.
         after=retained()
         self.assertEqual(after,before)
         self.no_hosted()

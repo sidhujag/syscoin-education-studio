@@ -69,7 +69,7 @@ class LinkPage(TestCase):
         dense = seed(message(i) for i in range(library._SCAN+1))
         held = post("https://held.example.invalid/source", "held-owner-message")
         with w.db(write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (held,w.now+5))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(held,))
 
         def state():
             with w.db() as db:

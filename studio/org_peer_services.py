@@ -122,7 +122,6 @@ def _available(scope, deployment, item):
     return (access.installed(db, "org_peer_use") and db.execute("""SELECT 1 FROM org_peer_use
                 WHERE actor=%s AND resource='services' AND reference=%s AND binding=%s AND request=%s""",
                 (actor, item["id"], seat, encode(item["packet"]))).fetchone() is not None
-            and org_requests.source_current(db, item["id"])
             and any((s["grant_id"], s["revision"]) == (item["grant_id"], item["revision"])
                     for s in _services(db, now, actor, deployment, seat, item["target"])))
 

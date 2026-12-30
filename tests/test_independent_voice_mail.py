@@ -817,18 +817,6 @@ class VoiceMail(TestCase):
         self.assertEqual(len(self.frames),7)
         self.assertNotIn("target tomorrow",str(self.frames))
 
-    def test_transitive_exposure_evidence_hold(self):
-        source=self.transitive_answer()
-        from studio import org_review_links, org_chat
-        from tests.test_arrival_context import Context
-        with self.p.db() as db:
-            job,note=Context.evidence(SimpleNamespace(p=self.p,b=self.actor),db)
-            org_review_links.bind(db,source,{job})
-            org_knowledge.withdraw(db,note,now=self.p.now)
-            self.assertEqual(org_chat._held(db,self.p.now,[source]),{source})
-        self.pump()
-        self.assertEqual(len(self.frames),7)
-        self.assertNotIn("target tomorrow",str(self.frames))
 
     def test_unquoted_same_visit_context_cannot_cross_after_source_is_marked_private(self):
         self.join()

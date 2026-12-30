@@ -49,6 +49,7 @@
 .team-operating #team-working{grid-area:1/2;color:var(--mint);max-width:min(42vw,390px)}
 #team-work[aria-pressed=true] #work-count{display:none}
 .team-operating #team-working::after{content:"";width:6px;height:6px;flex:none;border-block-start:1.5px solid;border-inline-end:1.5px solid;transform:rotate(45deg);margin-inline:2px 4px}
+.team-operating #team-working:dir(rtl)::after{transform:rotate(-45deg)}
 /* Without portraits, the chevron stays beside the activity shortcut. */
 #directory #team-working:has(.team-faces:empty){
   flex-wrap:nowrap;

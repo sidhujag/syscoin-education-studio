@@ -1075,10 +1075,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 @media(any-pointer:coarse){:is(#mentions,.mention-menu) button{min-height:44px}}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
- background:#0c171754;text-align:left;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
+ background:#0c171754;text-align:start;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
 #quote{border-radius:10px;margin:0 0 4px}
 #quote .icon{flex:none}
-.quoted{display:grid;gap:1px;flex:1;font-size:13px;border-left:2px solid #82d3a6;padding-left:9px;color:#c8dbd2}
+.quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .frames,#attachments{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}

@@ -646,21 +646,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       node("small","",names.join(", ")||noListedMembers));
     return b;
   }
-  function taskPager(directory=false){
+  function taskPager(){
     const row=node("div","ph-pages");
-    const turn=path=>{wanted=path;return refresh();};
     function page(label,path){
-      const control=button("ph-inline",label,()=>turn(path()));
-      // Only the filtered directory needs a descendant focus anchor. A
-      // changed cursor is a different target, even when its label matches.
-      if(directory)control.dataset.pageKey=JSON.stringify([label,path()]);
+      // Keep the focus key and activation bound to the same destination.
+      // A held key or pointer must not follow a cursor from a later refresh.
+      const control=button("ph-inline",label,()=>{wanted=path;return refresh();});
+      control.dataset.pageKey=JSON.stringify([label,path]);
       return control;
     }
     if(pages.length){
-      row.append(page("Newer tasks",()=>pages.slice(0,-1)));
-      if(pages.length>1)row.append(page("Latest",()=>[]));
+      row.append(page("Newer tasks",pages.slice(0,-1)));
+      if(pages.length>1)row.append(page("Latest",[]));
     }
-    if(overview.before)row.append(page("Older tasks",()=>[...pages,overview.before]));
+    if(overview.before)row.append(page("Older tasks",[...pages,overview.before]));
     return row;
   }
   function myProfile(){
@@ -733,7 +732,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     section("Members",members.map(p=>memberButton(p)));
     if(q)section("Tasks",tasks.map(taskButton));
     if(!rows.length)rows.push(node("p","ph-empty",q?(pages.length||overview.before?"No matches on this page.":"No matches"):"No channels or members to show."));
-    if(q&&(pages.length||overview.before))rows.push(taskPager(true));
+    if(q&&(pages.length||overview.before))rows.push(taskPager());
     replaceDirectory(list,rows,input,directoryReader);
   }
   input.oninput=()=>{list.scrollTop=0;directory();};
@@ -816,7 +815,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const readerPlacement=focusedReader&&elementPlacement(previousContent);
     const revealReader=readerPlacement?.visible&&readerPlacement.full;
     const focusedRow=previousContent?.contains(activeBefore)&&activeBefore.dataset.anchor;
-    const focusedPager=el.querySelector(":scope > .ph-pages")?.contains(activeBefore)&&activeBefore.matches("button");
+    const pager=el.querySelector(":scope > .ph-pages");
+    const focusedPager=pager?.contains(activeBefore)&&activeBefore.matches("button");
     const focusedHeading=el.querySelector(".ph-heading h2")===activeBefore;
     const focusedHeadControl=el.querySelector(".ph-head > button")===activeBefore;
     const revealRow=focusedRow&&fullyVisible(activeBefore,previousContent);
@@ -845,7 +845,6 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       });
       el.querySelector(".ph-heading small").textContent=head.querySelector(".ph-heading small").textContent;
       updateRows(current,rows);
-      const pager=el.querySelector(":scope > .ph-pages");
       if(paged){
         const next=taskPager();
         if(!pager)el.append(next);else if(!pager.isEqualNode(next))pager.replaceWith(next);
@@ -868,8 +867,19 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
+    // Each detail owns its panel. Keep the browser's selection and scroll
+    // position in unchanged text when only the header needs replacing.
+    const nextPager=paged?taskPager():null;
+    if(previousContent&&!hasInfoActions(previousContent)&&(nextPager?nextPager.isEqualNode(pager):!pager)&&
+       previousContent.childNodes.length===content.childNodes.length&&
+       [...content.childNodes].every((child,i)=>child.isEqualNode(previousContent.childNodes[i]))){
+      el.firstElementChild.replaceWith(head);
+      if(revealReader&&document.activeElement===previousContent)focusNavigation(previousContent);
+      restoreHeading();watchInfoReaders();
+      return;
+    }
     el.replaceChildren(head,content);
-    if(paged)el.append(taskPager());
+    if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
       // A passive update may replace the exact reader with a shorter

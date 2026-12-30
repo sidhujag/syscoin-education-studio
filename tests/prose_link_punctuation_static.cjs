@@ -8,6 +8,11 @@ const cases=[
   {text:"راجع "+url+"، ثم "+other+"؟",links:[url,other]},
   ...[".",";","?","。","、","！","”",")"].map(mark=>({text:"Read "+url+mark+" next",links:[url]})),
   ...["%D8%8C","%D8%9B","%D8%9F","%DB%94","،/part","؛/part","؟/part","۔/part","(part)","?q=أ،ب"].map(suffix=>({text:"Read "+url+suffix+" next",links:[url+suffix]})),
+  ...["،","؛","؟","۔",".",")"].map(mark=>{
+    const exact=url+"?q=ماذا"+mark;
+    return {text:"راجع <"+exact+">، ثم "+other+"؟",links:[exact,other]};
+  }),
+  {text:"راجع <"+url+"؟ ثم تابع",links:[url]},
   {text:"See ("+url+"(part)).",links:[url+"(part)"]},
   {text:"Read abc+"+url+" then",links:[]},
   {text:"No source here.",links:[]}

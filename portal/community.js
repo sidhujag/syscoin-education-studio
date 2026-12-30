@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, localTimestamp as date } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -39,7 +39,7 @@ function form(title,save){
 export function communityPanel(api){
   const root=$("community"),panel=$("community-panel");
   let account,seq=0,busy=false,last="",retry=null,checked=0;
-  const readingProjects=new WeakSet(),readerRows=new WeakMap();
+  const readingProjects=new WeakSet(),readerRows=new WeakMap(),carriedMotion=new WeakSet();
   const info=node("p"),readInfo=node("p");
   info.setAttribute("role","status");readInfo.setAttribute("role","status");
   readInfo.dataset.communityRead="true";
@@ -64,62 +64,15 @@ export function communityPanel(api){
     const matches=boxes.filter(box=>box.dataset.project===id);
     return matches.length===1&&readingProjects.has(matches[0])?matches[0]:null;
   }
-  function watchProjectMotion(){
-    const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
-    let owner=null,intent=null,touch=null;
-    const focused=()=>{
-      const summary=document.activeElement,box=summary?.parentElement;
-      return box?.parentElement===panel&&readerRows.has(box)&&projectSummary(box)===summary?summary:null;
-    };
-    // Input alone is not a viewport decision (for example at a scroll edge).
-    // Observe actual motion for the same current reader during this read.
-    const remember=()=>{
-      if(intent&&focused()===intent.control&&scrollY!==intent.y)owner=intent.control;
-    };
-    let observedControl=focused(),observedY=scrollY;
-    const observe=()=>{observedControl=focused();observedY=scrollY;};
-    const start=control=>{
-      remember();
-      // A compositor wheel scroll can land before its wheel event is
-      // delivered. Compare with the last observed viewport for this control.
-      intent={control,y:observedControl===control?observedY:scrollY};
-      remember();
-    };
-    window.addEventListener("focusin",()=>{
-      const current=focused();
-      if(owner!==current)owner=null;
-      if(intent?.control!==current)intent=null;
-      if(touch?.control!==current)touch=null;
-      observe();
-    },options);
-    window.addEventListener("wheel",event=>{
-      const control=focused();
-      if(event.isTrusted&&event.deltaY&&control)start(control);
-    },options);
-    window.addEventListener("keydown",event=>{
-      const control=focused();
-      if(event.isTrusted&&control&&["ArrowUp","ArrowDown","PageUp","PageDown","Home","End"].includes(event.key))start(control);
-    },options);
-    window.addEventListener("touchstart",event=>{
-      const control=focused();
-      if(event.isTrusted&&control&&event.touches.length===1)touch={control,y:scrollY};
-    },options);
-    window.addEventListener("touchmove",event=>{
-      if(event.isTrusted&&touch&&focused()===touch.control)intent=touch;
-    },options);
-    window.addEventListener("touchend",event=>{
-      if(!event.isTrusted)return;
-      remember();if(intent===touch)intent=null;touch=null;
-    },options);
-    // A native scroll may cancel touch delivery before its motion lands.
-    window.addEventListener("touchcancel",event=>{if(event.isTrusted)touch=null;},options);
-    window.addEventListener("scroll",()=>{remember();observe();},options);
-    return {current(){remember();return owner===focused()?owner:null;},clear:()=>guard.abort()};
-  }
+  const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+    if(account?.role!=="viewer"||root.hidden||!root.open||panel.inert)return null;
+    const summary=document.activeElement,box=summary?.parentElement;
+    return box?.parentElement===panel&&readerRows.has(box)&&projectSummary(box)===summary?summary:null;
+  },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   function projectReading(boxes,focused,motionOwner){
     const box=boxes.find(box=>readingProjects.has(box)&&projectSummary(box)===focused);
     if(!box)return null;
-    const r=focused.getBoundingClientRect(),moved=motionOwner===focused;
+    const r=focused.getBoundingClientRect(),moved=motionOwner===focused||carriedMotion.has(focused);
     const reveal=!moved&&r.top>=0&&r.bottom<=innerHeight;
     let marker;
     if(moved||r.bottom<=0||r.top>=innerHeight){
@@ -132,15 +85,22 @@ export function communityPanel(api){
         break;
       }
     }
-    return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,reveal,scroll:scrollY,marker};
+    return {id:box.dataset.project,unique:uniqueProject(boxes,box.dataset.project)===box,moved,reveal,scroll:scrollY,marker};
   }
   function restoreProjectReading(reading){
     if(!reading||root.hidden||!root.open)return;
     const boxes=projectBoxes(),box=reading.unique&&uniqueProject(boxes,reading.id);
     const target=box?projectSummary(box):refreshControl(),active=document.activeElement;
     if(active!==document.body&&active!==target)return;
-    if(active!==target)restoreFocus(target,document.body,reading.reveal);
-    else if(reading.reveal){
+    if(active!==target){
+      restoreFocus(target,document.body,reading.reveal);
+      // Carry actual motion through the same unique project's replacement,
+      // not a fallback, clipped-only reader or later deliberate refocus.
+      if(box&&reading.moved&&document.activeElement===target){
+        carriedMotion.add(target);
+        target.addEventListener("blur",()=>carriedMotion.delete(target),{once:true});
+      }
+    }else if(reading.reveal){
       const r=target.getBoundingClientRect();
       if(r.top<0||r.bottom>innerHeight)restoreFocus(target,target,true);
     }
@@ -182,7 +142,7 @@ export function communityPanel(api){
       if(panel.children[i]!==children[i])panel.insertBefore(children[i],panel.children[i]||null);
   }
   function clear(){
-    account=null;seq++;busy=false;last="";retry=null;checked=0;
+    projectMotion.reset();account=null;seq++;busy=false;last="";retry=null;checked=0;
     root.hidden=true;root.open=false;panel.replaceChildren();
     info.replaceChildren();readInfo.replaceChildren();
   }
@@ -190,7 +150,7 @@ export function communityPanel(api){
     if(!account||busy)return;
     const call=++seq;
     checked=Date.now();
-    busy=!passive;
+    busy=!passive;if(busy)projectMotion.reset();
     const signature=JSON.stringify(payload);
     if(payload&&retry?.signature!==signature)retry={signature,request:{...payload,request_id:crypto.randomUUID()}};
     // An explicit read makes the whole panel inert. Park only the focused
@@ -209,7 +169,6 @@ export function communityPanel(api){
       });
       parking.addEventListener("click",reader.close);
     }else panel.inert=busy;
-    const motion=!payload&&passive&&account.role==="viewer"?watchProjectMotion():null;
     try{
       const data=payload?await api("contribute",retry.request):await api("community");
       if(call!==seq||!account||data.owner!==(account.role==="owner"))return;
@@ -231,8 +190,7 @@ export function communityPanel(api){
       // needs a fallback; a surviving outside control keeps its focus.
       if(!payload&&redraw&&!data.can_invite&&!data.projects.length&&
          root.contains(document.activeElement))hiddenOwned=document.activeElement;
-      const motionOwner=motion?.current();
-      motion?.clear();
+      const motionOwner=!payload&&passive?projectMotion.snapshot():null;
       readInfo.replaceChildren();readInfo.remove();
       if(redraw){
         last=tag;draw(data,payload,!payload&&passive,motionOwner);
@@ -242,6 +200,7 @@ export function communityPanel(api){
     }catch(e){
       if(call!==seq||!account)return;
       reader?.beforeApply();
+      if(!payload&&passive)projectMotion.snapshot();
       const feedback=payload?info:readInfo;
       const restoreRead=!payload&&readInfo.contains(document.activeElement);
       if(e.status===428){
@@ -260,7 +219,6 @@ export function communityPanel(api){
       if(!feedback.isConnected)panel.prepend(feedback);
       if(restoreRead)restoreFocus(readInfo.querySelector("a")||refreshControl());
     }finally{
-      motion?.clear();
       if(reader)parking.removeEventListener("click",reader.close);
       if(seq===call){
         busy=false;panel.inert=false;

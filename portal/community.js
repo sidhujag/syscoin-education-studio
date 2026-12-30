@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date, identitySuffixes, line } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -24,9 +24,19 @@ function field(form,title,name,limit=0,choices=null,required=true){
   label.append(input);form.append(label);
   return input;
 }
-function section(title,authored=false){
+// Titles are authored independently of the exact project identifier.
+// Reserve both collapsed project summaries and the earlier-cohort labels.
+function projectLabels(projects){
+  const rows=projects.filter(p=>typeof p.id==="string"&&p.id).map(p=>({id:p.id,label:p.label,when:date(p.start)}));
+  const marks=identitySuffixes(rows,p=>p.label,p=>"Project "+p.id,{
+    labels:(p,mark)=>[line(p.label,mark),line(p.label,p.when,mark)]
+  });
+  return new Map(rows.map(p=>[p.id,{when:p.when,marker:marks.get(p.id),baseline:line(p.label,p.when,marks.get(p.id))}]));
+}
+function section(title,authored=false,marker){
   const box=node("details","trace"),summary=node("summary","",authored?undefined:title);
   if(authored)summary.append(node("bdi","",title));
+  if(marker)summary.append(" · ",node("bdi","",marker));
   box.append(summary);
   return box;
 }
@@ -231,7 +241,7 @@ export function communityPanel(api){
       reader?.close();
     }
   }
-  function invitation(project,projects,now){
+  function invitation(project,projects,now,projectNames){
     const box=section(project?"Invite one more viewer":"Start an opt-in project");
     box.dataset.key=project?.id||"new";
     const [f,go]=form("Invite in Studio",body=>{
@@ -247,7 +257,7 @@ export function communityPanel(api){
       const baseline=field(f,"Earlier cohort","baseline",0,{},false);
       baseline.add(new Option("No baseline",""));
       for(const p of projects)if(p.end<=now)
-        baseline.add(new Option(p.label+" · "+date(p.start),p.id));
+        baseline.add(new Option(projectNames.get(p.id)?.baseline??(p.label+" · "+date(p.start)),p.id));
       baseline.parentElement.hidden=baseline.length===1;
     }
     field(f,"Approved viewer email","email",254);
@@ -337,9 +347,10 @@ export function communityPanel(api){
     refresh.dataset.communityRefresh="true";
     const children=[info,refresh];
     if(readInfo.textContent)children.unshift(readInfo);
-    if(can_invite)children.push(invitation(null,projects,now));
+    const projectNames=projectLabels(projects);
+    if(can_invite)children.push(invitation(null,projects,now,projectNames));
     for(const p of projects){
-      const box=section(p.label,true);
+      const box=section(p.label,true,projectNames.get(p.id)?.marker);
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
@@ -350,10 +361,10 @@ export function communityPanel(api){
       // exact read-only project a reader has already deliberately closed.
       box.open=known?known.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
-      box.append(node("small","","Initial week · "+date(p.start)+" – "+date(p.initial_end)),
+      box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+date(p.initial_end)),
         node("small","","Follow-up · "+date(p.initial_end)+" – "+date(p.end)));
       if(owner){
-        if(can_invite&&now<p.initial_end)box.append(invitation(p,projects,now));
+        if(can_invite&&now<p.initial_end)box.append(invitation(p,projects,now,projectNames));
         for(const r of p.evidence){
           const [label,sample,missing]=Object.hasOwn(stats,r.metric)?stats[r.metric]:
             [r.metric,["observation","observations"],["missing observation","missing observations"]];

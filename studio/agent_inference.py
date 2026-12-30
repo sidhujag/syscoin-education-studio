@@ -1060,7 +1060,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # The agent, never the provider, owns continuity. Old receipts return
         # before consulting today's profile or memory. Only attach a lesson
         # to an ordinary allowed decision, never to a benchmark or tool input.
-        from . import agent_memory, agent_reflection, agent_recall
+        from . import agent_context, agent_memory, agent_reflection, agent_recall
         direct=(input_origins or {}).get("direct_observations")
         prior=None
         if input_origins is not None:
@@ -1068,8 +1068,10 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             previous=body.pop("previous_action_text",None)
             if previous:
                 if key:=agent_recall.model_observation_key(previous["source_id"]):
-                    body.update(agent_recall.previous_words(db,agent_recall._actor(db),key))
+                    body.update(agent_recall.previous_words(db,agent_recall._actor(db),key,packet=body))
                 if previous:=body.get("previous_action_text"):
+                    if previous.get("excerpt"):
+                        instructions+="\n"+agent_context.HISTORY_HINT
                     ident=previous["source_id"]
                     prior=(ident,agent_recall.record_pin(db,ident,current_work=True))
                 prompt=_json(body)

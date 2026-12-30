@@ -110,11 +110,7 @@ class Turn:
         task, offer = prepare()
         if not offer:
             return task
-        with self.agent.store() as db:
-            inputs=agent_messages.message_origins(self.agent,db,self.msg)
-            earlier=(_request(self.key,key) for key in _STEPS[:_STEPS.index(step)])
-            task.update(subject=self.msg["subject"],message=self.msg["body"],
-                        **agent_recall.previous_words(db,self.agent,self.initial,*earlier))
+        task.update(subject=self.msg["subject"],message=self.msg["body"])
         if len(encode(task).encode()) > 63000:
             return _answer("That app response is too large to review. Can you narrow the request?")
         agent_store._check(task)
@@ -126,6 +122,10 @@ class Turn:
             frame=recall.resume(self.agent,self.msg,self.initial,app=source)
             if frame is None:
                 task=recall.answering(self.agent,self.transport,self.msg,self.initial,task)
+        with self.agent.store() as db:
+            inputs=agent_messages.message_origins(self.agent,db,self.msg)
+            earlier=(_request(self.key,key) for key in _STEPS[:_STEPS.index(step)])
+            task.update(agent_recall.previous_words(db,self.agent,self.initial,*earlier,packet=task))
         if self.evidence or offer.evidence:
             self.client.check_answer(self.evidence or offer.evidence)
         # The menu and schema reads were themselves bound to this pending

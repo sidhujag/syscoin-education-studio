@@ -625,7 +625,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
         with agent.store() as db:
             inputs=agent_messages.message_origins(agent,db,msg)
             if check:
-                prompt.update(agent_recall.previous_words(db,agent,previous[0] if local_check else initial))
+                prompt.update(agent_recall.previous_words(db,agent,previous[0] if local_check else initial,packet=prompt))
             frame = frame or _draft(db, agent, msg, prompt, agent_local.now(), records=records)
             offer = _offer(db, agent, msg, methods, sender=sender, card=card_choice, pin=digest([key,check]),
                            check=check, local_check=local_check, mail_route=mail_route)

@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -107,7 +107,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const scroll=$("knowledge-results"),open=$("open-knowledge"),launch=$("rail-knowledge");
   let kind="",key="",before="",session,read,pick,timer,target,returnFocus,restoreFocus,composing=false;
   // The input's existing limit is measured in Unicode codepoints, not UTF-16.
-  const searchText=()=>search.value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,"");
+  const searchText=()=>trimUnicodeWhitespace(search.value);
   function searchProblem(){
     const problem=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(search.value)?
       "Use plain text for knowledge search.":[...searchText()].length>128?"Use up to 128 characters for knowledge search.":"";

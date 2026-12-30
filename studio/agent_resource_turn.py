@@ -133,10 +133,7 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     if fresh:
         entries = agent_shared.menu(agent,transport,public=False,owner=True)
         verify()
-        with agent.store() as db:
-            inputs=agent_messages.message_origins(agent,db,message) if message else None
-            task = dict(prompt,resources=[],agent_template=agent_template.GUIDE,
-                        **agent_recall.previous_words(db,agent,*previous))
+        task = dict(prompt,resources=[],agent_template=agent_template.GUIDE)
         budget = 63000-len(encode(task).encode())
         entries, notice = agent_shared.menu_page(entries, budget, query=prompt.get("message",""))
         task.update(notice, resources=entries)
@@ -145,6 +142,9 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
         if not entries:
             return dict(state="completed",text="I couldn't confirm an available resource for that request.",
                         proposal={"action":"answer"})
+        with agent.store() as db:
+            inputs=agent_messages.message_origins(agent,db,message) if message else None
+            task.update(agent_recall.previous_words(db,agent,*previous,packet=task))
         offer = _Use({r["key"]:r for r in entries},{},{},0,0,digest(entries))
         receipt = _run(agent,choice,options,current,task,request,offer,8192,frame=frame,input_origins=inputs)
     if receipt["state"]!="completed":
@@ -193,9 +193,10 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
     key = "mail-result-" + digest(request)
     verify()
     prompt.update(kind=entry["kind"],method=entry["method"],receipt=outcome)
+    frame=remember(operation,check) if remember else None
+    prompt=prompt if frame else answer(prompt)
     with agent.store() as db:
         inputs=agent_messages.message_origins(agent,db,message) if message else None
-        prompt.update(agent_recall.previous_words(db,agent,*previous,request))
-    frame=remember(operation,check) if remember else None
-    return _run(agent,choice,options,current,prompt if frame else answer(prompt),key,
+        prompt.update(agent_recall.previous_words(db,agent,*previous,request,packet=prompt))
+    return _run(agent,choice,options,current,prompt,key,
                 _Report({},{},{},0,0,check),1024,frame=frame,input_origins=inputs)

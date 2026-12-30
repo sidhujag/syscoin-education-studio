@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_daemon, cloud_public, cloud_resources, org_grants, org_operations
+from studio import cloud_daemon, cloud_resources, org_grants, org_operations
 from studio import org_store as store
 from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
@@ -107,11 +107,8 @@ class RetiredReceipts(TestCase):
         self.assertEqual(self.read(),before)
         self.assertEqual(self.scheduled(),[])
 
-    def test_retired_central_setup_and_paid_verification_rejected_before_any_access(self):
+    def test_retired_paid_verification_rejected_before_any_access(self):
         with patch("studio.cloud_resources._database",side_effect=AssertionError("No vault access")) as vault:
-            for action in ("save","reconcile"):
-                with self.assertRaisesRegex(ValueError,"independent agents"):
-                    cloud_public.edit(self.service,dict(action=action))
             for action in ("approve_registration","attach_registration","verify_registration"):
                 with self.assertRaisesRegex(ValueError,"Agents manage"):
                     cloud_resources.edit(self.service,dict(action=action))

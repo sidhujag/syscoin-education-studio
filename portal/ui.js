@@ -590,18 +590,26 @@ export function graphemePrefix(text,count){
   }
   return result;
 }
-export function displayMark(name){
-  const first=graphemePrefix(name,1);
-  if(visibleName(first))return first.toUpperCase();
-  for(const part of displaySegmenter?displaySegmenter.segment(name):name){
+function visibleGraphemePrefix(text,count){
+  const prefix=graphemePrefix(text,count);
+  if(count===1?visibleName(prefix):/^[!-~]*$/.test(prefix))return prefix;
+  const preserveSelector=!displaySegmenter&&count>1;
+  let result="",adjacent=false;
+  for(const part of displaySegmenter?displaySegmenter.segment(text):text){
     const segment=typeof part==="string"?part:part.segment;
-    if(visibleName(segment))return segment.toUpperCase();
+    const visible=!!visibleName(segment);
+    if(!visible&&!(preserveSelector&&adjacent&&/\p{Variation_Selector}/u.test(segment))){adjacent=false;continue;}
+    adjacent=visible;
+    result+=segment;
+    if(--count===0)break;
   }
-  return first.toUpperCase();
+  return result||prefix;
 }
+export function displayMark(name){return visibleGraphemePrefix(name,1).toUpperCase();}
 export function avatarInitials(name){
-  const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
-  const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
+  const words=memberDisplayName(name).trim().split(/\s+/u);
+  const visible=words.filter(visibleName),[first,second]=visible.length?visible:words;
+  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,2);
   return graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){

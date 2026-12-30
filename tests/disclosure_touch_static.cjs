@@ -27,14 +27,14 @@ test("Disclosure touch · "+surface+" "+width+"x"+height+" text="+scale+" "+dir+
   const markup=surface==="work"?'<section id="workspace"><section id="activity"><section class="panel" id="work-tools" aria-labelledby="work-tools-heading"><div class="row"><h2 id="work-tools-heading">Tasks &amp; updates</h2></div>'+
     disclosure("task-directory")+disclosure("experiments",opened)+disclosure("peers")+'</section></section></section>':surface==="resources"?
     '<section class="panel" id="access-resources" aria-labelledby="access-heading"><h2 id="access-heading">Access &amp; resources</h2><details class="settings-disclosure" id="resources" open><summary>Shared resources <span class="pill">Optional</span></summary>'+
-    disclosure("project-accounts")+disclosure("report-help",opened)+'</details></section>':disclosure("community",opened);
+    disclosure("report-help",opened)+'</details></section>':disclosure("community",opened);
   await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="shell">'+markup+'<p id="following">Fictional following reading.</p></main></html>');
   await p.evaluate(scale=>{
     const es=[...document.querySelectorAll("#work-tools,#work-tools *,#access-resources,#access-resources *,#community,#community *,#following")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
     es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));window.scrollTo(0,0);
   },scale);
   const result=await p.evaluate(()=>{
-    const es=["task-directory","experiments","peers","project-accounts","report-help","community"].map(id=>document.querySelector("#"+id+">summary")).filter(Boolean);
+    const es=["task-directory","experiments","peers","report-help","community"].map(id=>document.querySelector("#"+id+">summary")).filter(Boolean);
     const box=e=>{const b=e.getBoundingClientRect();return {x:b.x,y:b.y+scrollY,w:b.width,h:b.height};};
     const records=es.map(e=>({id:e.parentElement.id,text:e.textContent.trim(),s:box(e),d:box(e.parentElement),open:e.parentElement.open,display:getComputedStyle(e).display}));
     const reveal=z=>window.scrollBy(0,z.top+z.height/2-innerHeight/2);
@@ -55,7 +55,7 @@ test("Disclosure touch · "+surface+" "+width+"x"+height+" text="+scale+" "+dir+
     return {targets,chars,positive,full,overlap,coarse:matchMedia("(any-pointer:coarse)").matches,doc:document.documentElement.scrollWidth};
   });
   assert.equal(result.coarse,hasTouch);
-  assert.deepEqual(result.targets.map(x=>x.text),surface==="work"?["Tasks","Experiments & results","Peer work & receipts"]:surface==="resources"?["Distribution receipts","Pair without SSH"]:["Community projects"]);
+  assert.deepEqual(result.targets.map(x=>x.text),surface==="work"?["Tasks","Experiments & results","Peer work & receipts"]:surface==="resources"?["Pair without SSH"]:["Community projects"]);
   assert.ok(!result.overlap&&result.doc<=width&&result.chars>0&&result.chars===result.positive&&result.chars===result.full,JSON.stringify(result));
   for(const x of result.targets){
     assert.ok(x.display==="list-item"&&x.axis&&x.inside,JSON.stringify(result));

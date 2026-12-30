@@ -389,30 +389,37 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
     actions=",".join("?" for _ in _WORK_RESPONSE_TYPES)
     args.extend(_WORK_RESPONSE_TYPES)
     if _receipt_links is not None:
-        where.append("c.phase!='iterate_tool'")
+        where.append("c.phase IN ('iterate','decision')")
     if recent is not None:
         if not agent_memory.settings(db):
             return
         # The ordinary bounded window shows a goal's final answer once it
         # exists; earlier observations/responses remain searchable and openable.
-        where.extend(["g.state!='completed'", "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
+        # An ordinary exact tool delivery has no authored final answer.
+        # Keep its original observation as the current work source instead.
+        terminal=("NOT EXISTS (SELECT 1 FROM agent_iteration_context x WHERE x.goal=g.id AND x.step=g.step-1 AND x.retired=0)"
+                  if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() else "1")
+        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}))",
+                      "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
     goals={}
     for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.recorded,c.rowid,p.value AS choice
         FROM {source} JOIN goals g ON g.id=c.goal
-        LEFT JOIN checkpoints p ON c.phase='iterate_tool' AND p.goal=c.goal AND p.step=c.step-1 AND p.phase='iterate'
+        LEFT JOIN checkpoints p ON c.phase IN ('iterate_tool','tool') AND p.goal=c.goal AND p.step=c.step-1 AND p.phase IN ('iterate','plan','decision')
         WHERE c.step<g.step AND typeof(c.recorded)='integer' AND (
-            c.phase='iterate_tool'
+            c.phase IN ('iterate_tool','tool')
             OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN
                 json_extract(c.value,'$.action') IN ({actions}) ELSE 0 END)){extra}""",args):
         goal,step=row["goal"],row["step"]
-        decision=row["phase"]=="decision"
-        cache=(goal,decision)
+        ordinary=row["phase"] in ("decision","tool")
+        if not _work_observation_key(work_observation_id(goal,step)):
+            continue
+        cache=(goal,ordinary)
         if cache not in goals:
             work=None
             if recent is None or _work_scope(db,goal):
-                if decision:
+                if ordinary:
                     work=db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND g.context='private' AND g.memories='[]'
                         AND g.id IN ({_local_goals(db,exact=True,withdrawal_links=_receipt_links is not None)}) AND NOT EXISTS (
                             SELECT 1 FROM agent_model_trials WHERE goal=g.id)""",(goal,)).fetchone()
@@ -431,7 +438,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             receipt=db.execute("SELECT receipt FROM checkpoints WHERE goal=? AND step=?",(goal,step)).fetchone()
             value,usage=json.loads(row["value"]),json.loads(receipt[0])
             key=work_observation_id(goal,step)
-            if row["phase"]!="iterate_tool":
+            if row["phase"] not in ("iterate_tool","tool"):
                 if (response:=_work_response(db,current,work,row,value,usage,memo,
                                              _receipt_links=_receipt_links is not None)) and _safe(key,work["objective"],response[1]):
                     kind,result,links=response
@@ -443,14 +450,19 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             choice=json.loads(row["choice"])
             pin=usage["tool"]
             request=agent_store.digest([current.identity,goal,step])
-            if (set(usage)!={"tool","usage_ref"} or choice["tool_plan"]["tool"]!=pin
+            planned=choice["tool"] if ordinary else choice["tool_plan"]["tool"]
+            if (not ordinary and set(usage)!={"tool","usage_ref"} or planned!=pin
                     or usage["usage_ref"]!="wasm:"+agent_tools.wasm.digest([current.actor,request])):
                 continue
             tool,receipt=agent_tools._verified_run(db,current.actor,usage["usage_ref"])
             if any(tool[k]!=pin[k] for k in ("id","name","version","digest")):
                 continue
             expected=dict(ok=True,value=receipt["value"]) if receipt["ok"] else dict(ok=False,error=receipt["error"])
-            if value!=expected:
+            if ordinary:
+                if not receipt["ok"] or value!=receipt["value"] or any(
+                        usage.get(k)!=receipt.get(k) for k in ("fuel","elapsed_ns","module_sha256")):
+                    continue
+            elif value!=expected:
                 continue
             result=receipt["value"] if receipt["ok"] else receipt["error"]
             result=result if isinstance(result,str) and result else agent_store.encode(result)
@@ -563,8 +575,16 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
             AND c.phase IN ('answer','decision','summarize','iterate'){eligible}""",
             () if native is None else (agent_store.encode(native),)):
-        if (assigned and phase != "iterate" or phase == "summarize" and not practices(plans=True)[1].get(key)
-                or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
+        if phase=="summarize":
+            if current_work:
+                # A non-model exact delivery is the canonical original tool
+                # observation above, not another own answer under its goal ID.
+                if (not isinstance(memo,_ContextMemo) or key not in memo.checked_work) and key not in _work_candidates(
+                        db,agent,ident=key,authored=True,memo=memo):
+                    continue
+            elif not practices(plans=True)[1].get(key):
+                continue
+        if (assigned and phase != "iterate" or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue
@@ -924,7 +944,7 @@ def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
                 # Explicit opens can reach the same private result via a
                 # reflection. Its paid-turn evidence also applies there.
                 if db.execute("""SELECT 1 FROM goals g JOIN checkpoints c ON c.goal=g.id
-                        AND c.step=g.step-1 WHERE g.id=? AND c.phase IN ('answer','decision')
+                        AND c.step=g.step-1 WHERE g.id=? AND c.phase IN ('answer','decision','summarize')
                         AND (NOT json_valid(c.receipt) OR json_extract(c.receipt,'$.memory_context') IS NOT NULL)""",
                         (ident,)).fetchone():
                     if ident not in _work_candidates(db, agent, ident=ident, authored=True, memo=memo):
@@ -1027,7 +1047,7 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
     # Only the answer goes into context. Never split the formatted record
     # on a label that might also occur in an objective, brief or answer.
     from itertools import chain
-    completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys) if keys else ()
+    completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys,current_work=authored) if keys else ()
     observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     for key,source,at,order,fields,meta in chain(completed,observations):
         if source != "work" or not (answer := _snippet(fields[-1], set())):
@@ -1055,7 +1075,7 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     if ident not in _work_candidates(db,agent,ident=ident,authored=authored,memo=memo):
         return None
     memo = {} if memo is None else memo
-    pin = record_pin(db, ident, agent, memo)
+    pin = record_pin(db, ident, agent, memo,current_work=authored)
     return pin if memo.get(("local-record-source", ident)) == "work" else None
 
 

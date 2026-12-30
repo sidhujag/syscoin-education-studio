@@ -218,17 +218,24 @@ class LocalWork(WorkChecks, TestCase):
         _, older = practice.prepare(self.a)
         with self.a.store() as db:
             pin = agent_recall.work_pin(db, older)
-        self.assertTrue(pin)
+            step=db.execute("SELECT step FROM checkpoints WHERE goal=? AND phase='tool'",(older,)).fetchone()[0]
+            observed=agent_recall.work_observation_id(older,step)
+            observed_pin=agent_recall.work_pin(db,observed,authored=True)
+        self.assertTrue(pin and observed_pin)
         with self.a.store(write=True) as db:
             agent_discovery._install(db)
             db.execute("CREATE TABLE reserved_goals(goal TEXT PRIMARY KEY REFERENCES goals(id))")
             db.execute("CREATE TABLE goal_operations(operation TEXT PRIMARY KEY,signature TEXT,goal TEXT UNIQUE)")
             def read():
-                self.assertFalse(agent_recall.recent_work(db, limit=1, authored=True))
                 self.assertIsNone(agent_recall.work_pin(db, older, authored=True))
-                return agent_recall.recent_work(db, limit=1), agent_recall.work_pin(db, older)
-            (first, original), small = instruction_count(db, read)
+                actual=agent_recall.recent_work(db, limit=1, authored=True)
+                self.assertTrue(all(r["id"]==observed and r["source_kind"]=="tool_result" for r,_ in actual))
+                return (agent_recall.recent_work(db, limit=1), agent_recall.work_pin(db, older),
+                        actual,agent_recall.work_pin(db,observed,authored=True))
+            (first, original, current, observed_exact), small = instruction_count(db, read)
             self.assertEqual(original, pin)
+            self.assertEqual(observed_exact,observed_pin)
+            self.assertEqual([r["id"] for r,_ in current],[observed])
             ids = [f"archive-{i}" for i in range(6000)]
             db.executemany("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,step,
                 phase,state,reason,result,created) VALUES(?,'Archive','','[]','private','','null',1,
@@ -249,12 +256,12 @@ class LocalWork(WorkChecks, TestCase):
                 created,validation,state) VALUES(?,1,0,'{}','test','authored',0,'{}','private')""",
                            ((key,) for key in ids))
             db.execute("ANALYZE")
-            (window, current), large = instruction_count(db, read)
-            self.assertEqual((window, current), (first, pin))
+            (window, raw, authored, exact), large = instruction_count(db, read)
+            self.assertEqual((window, raw,authored,exact), (first, pin,current,observed_pin))
             self.assertLess(large, small+100)
             db.execute("UPDATE checkpoints SET recorded=? WHERE recorded=1", (self.clock.return_value+1,))
-            (window, current), large = instruction_count(db, read)
-            self.assertEqual((window, current), ([], pin))
+            (window, raw, authored, exact), large = instruction_count(db, read)
+            self.assertEqual((window,raw,authored,exact), ([],pin,[],observed_pin))
             self.assertLess(large, small+100)
 
 

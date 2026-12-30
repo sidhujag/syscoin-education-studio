@@ -202,7 +202,7 @@ def _historical_work_record(db,key,expected):
     row=db.execute(f"""SELECT g.step,g.objective,g.brief,g.result,c.recorded,c.phase,{assignment} AS assigned FROM goals g
         JOIN originated o ON o.goal=g.id JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
-        AND g.memories='[]' AND c.phase IN ('iterate','answer','decision')""",(key,)).fetchone()
+        AND g.memories='[]' AND c.phase IN ('iterate','answer','decision','summarize')""",(key,)).fetchone()
     if row:
         parts=(row["objective"],"" if row["brief"]==row["result"] else row["brief"],row["result"])
         record=agent_recall._record(key,"work",row["recorded"],parts,{"assignment":True} if row["assigned"] else {})
@@ -333,14 +333,14 @@ def _paid_contexts(db, goals=None):
         CROSS JOIN agent_iteration_context x ON x.goal=g.id AND x.step<g.step
         CROSS JOIN checkpoints c ON c.goal=g.id AND c.step=x.step
         CROSS JOIN agent_model_runs r ON r.usage_ref=json_extract(c.receipt,'$.usage_ref')
-        WHERE {where} AND (c.phase='iterate' OR (c.step=g.step-1 AND c.phase IN ('answer','decision')))
+        WHERE {where} AND (c.phase='iterate' OR (c.step=g.step-1 AND c.phase IN ('answer','decision','summarize')))
             AND json_valid(c.receipt) AND x.request=r.request_id""", (encode(goals),) if goals is not None else ()):
         if source := _work_sources(row, row["sources"]):
-            yield row["id"],row["step"],source
+            yield row["id"],row["step"],row["request_id"],source
 
 
 def _paid_sources(db, goals):
-    for goal,_,source in _paid_contexts(db,goals):
+    for goal,_,_,source in _paid_contexts(db,goals):
         yield goal,source
 
 
@@ -393,9 +393,13 @@ def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
     def reflection_refs(source):
         if reflection_only:
             reflections.update(_reflection_refs(source))
-    for goal,step,source in _paid_contexts(db):
+    for goal,step,request,source in _paid_contexts(db):
         reflection_refs(source)
         invalid[goal]=(goal,max(step,invalid.get(goal,(goal,step))[1]))
+        # The committed lesson ID comes from the producing request. Preserve
+        # this direct edge during explicit retirement even when its cached
+        # reflection text was evicted by ordinary aging.
+        reverse[goal].add(digest(["reflection",request]))
         for ref in _receipt_dependencies(db,source,memo):
             reverse[ref].add(goal)
     for ident,_,_,_,_,_ in agent_recall._work_observations(db,_receipt_links=links):
@@ -1653,7 +1657,7 @@ def _work(db, key):
     row = db.execute("""SELECT g.objective,g.brief,g.result,c.phase FROM goals g
         JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
         WHERE g.id=? AND g.state='completed' AND g.phase='done' AND g.context='private'
-        AND g.memories='[]' AND c.phase IN ('answer','decision','iterate')""", (key,)).fetchone()
+        AND g.memories='[]' AND c.phase IN ('answer','decision','iterate','summarize')""", (key,)).fetchone()
     if (row and (row["phase"]!="iterate" or agent_recall.iteration_receipt(db,key,experience=True))
             and agent_recall._safe(key,*row[:3])):
         return tuple(row[:3])
@@ -1962,16 +1966,34 @@ def _store_context(db,goal,step,request,source):
 def work_receipt(db, goal, step, task, request, receipt):
     """Bind even an empty private context to a completed answer. Older receipts remain explicit history."""
     data = pending(db, request)
-    if not data or data["scope"] != "personal" or "exposure" not in data:
-        return receipt
-    if not context_current(db, data):
-        from . import agent_local, agent_outcomes
-        raise agent_local._Wait("held", agent_outcomes.CONTEXT_WITHDRAWN)
-    recent = data.get("local_records", {})
-    # _exposure appends the recent window after the explicit cards. Keep
-    # its direct pins for this receipt, and only carry its leaves forward.
-    exposure = data["exposure"]
-    source = _context_sources(db, exposure[:-1] if recent else exposure, recent)
+    if not data:
+        # A separately metered summary reads only its actual last tool
+        # observation. Reuse the existing source pin for that paid answer,
+        # without opening the rest of the private notebook or modifying the
+        # summary provider contract. Exact non-model delivery has no such turn.
+        from . import agent_models
+        if (task!="summarize" or not receipt.get("route") or not settings(db)
+                or not agent_models.capabilities(receipt["route"])["structured"]):
+            return receipt
+        row=db.execute("SELECT max(step) FROM checkpoints WHERE goal=? AND phase='tool'",(goal,)).fetchone()
+        if row[0] is None:
+            return receipt
+        key=agent_recall.work_observation_id(goal,row[0])
+        pin=agent_recall.work_pin(db,key,authored=True)
+        if not pin:
+            return receipt
+        source=_context_sources(db,(),{key:pin})
+    else:
+        if data["scope"] != "personal" or "exposure" not in data:
+            return receipt
+        if not context_current(db, data):
+            from . import agent_local, agent_outcomes
+            raise agent_local._Wait("held", agent_outcomes.CONTEXT_WITHDRAWN)
+        recent = data.get("local_records", {})
+        # _exposure appends the recent window after the explicit cards. Keep
+        # its direct pins for this receipt, and only carry its leaves forward.
+        exposure = data["exposure"]
+        source = _context_sources(db, exposure[:-1] if recent else exposure, recent)
     if source is None:
         return receipt
     actor = db.execute("SELECT actor FROM person").fetchone()[0]

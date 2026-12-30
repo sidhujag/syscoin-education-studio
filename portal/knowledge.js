@@ -479,7 +479,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       if(!valid()||request!==pick||request.signal.aborted)return;
       const lost=[403,404,409].includes(e.status);
       if(lost){present(from,null);target=null;}
-      const retry=button(lost?"Refresh results":"Try again",()=>lost?load(false,null,retry):inspect(id,from));
+      const retry=button(lost?"Refresh results":"Try again",()=>{
+        if(lost)return load(false,null,retry);
+        // A retry is still the original detail visit. Keep the card's
+        // pre-open reading position and keyboard return intent.
+        const reveal=returnVisible,top=anchor;
+        const opening=inspect(id,from,top);
+        if(target===from)returnVisible=reveal;
+        return opening;
+      });
       detail.replaceChildren(node("p","kb-info",lost?"This reference is no longer available.":"Couldn’t open this reference."),retry);
     }
   }

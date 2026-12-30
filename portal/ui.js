@@ -590,7 +590,15 @@ export function graphemePrefix(text,count){
   }
   return result;
 }
-export const displayMark=name=>graphemePrefix(name,1).toUpperCase();
+export function displayMark(name){
+  const first=graphemePrefix(name,1);
+  if(visibleName(first))return first.toUpperCase();
+  for(const part of displaySegmenter?displaySegmenter.segment(name):name){
+    const segment=typeof part==="string"?part:part.segment;
+    if(visibleName(segment))return segment.toUpperCase();
+  }
+  return first.toUpperCase();
+}
 export function avatarInitials(name){
   const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
   const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
@@ -666,13 +674,17 @@ export function identitySuffixes(items,nameOf,identityOf,{initial=new Map(),rese
     const collisions=new Set();
     for(const [variant,group] of groups.entries())for(const [key,indices] of group){
       if(variant===0&&held.has(key))for(const i of indices)if(held.get(key)!==current[i].id)collisions.add(i);
-      if(key&&indices.length===1)continue;
+      // Repeated rows of the same exact destination are not ambiguous.
+      if(key&&new Set(indices.map(i=>current[i].id)).size===1)continue;
       const plain=indices.filter(i=>!suffixes.has(current[i].id));
       for(const i of plain.length?plain:indices)collisions.add(i);
     }
     if(!collisions.size)return suffixes;
+    const applied=new Set();
     for(const i of collisions){
       const item=current[i],prior=suffixes.get(item.id);
+      if(applied.has(item.id))continue;
+      applied.add(item.id);
       suffixes.set(item.id,prior?prior+" · Option "+(i+1):identityOf(item));
     }
   }

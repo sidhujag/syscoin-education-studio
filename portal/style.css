@@ -1732,7 +1732,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  border-radius:9px;font-size:13px;font-weight:500;white-space:nowrap}
 .rail-find{display:flex;align-items:center;flex:none;margin-bottom:4px;border-radius:9px;border:1px solid #3c554c;background:var(--bg)}
 .rail-search{display:flex;flex:1;align-items:center;gap:8px;padding-inline:12px;cursor:text}
-#rail-search{height:max(40px,1lh);padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
+/* Native search controls can clip fallback-script ink even at one line-height. Reserve
+   a larger font-relative editing box while retaining the ordinary tap size. */
+#rail-search{height:max(40px,2.25em);padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
 #rail-search::placeholder,.rail-search svg{color:var(--muted);opacity:1}
 .rail-find:hover,#rail-home:hover:enabled{background:#ffffff0f}
 .rail-find:has(input:focus-visible){outline:2px solid #82ebbe;outline-offset:-2px}
@@ -1814,7 +1816,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail.with-rail{--rail-width:222px}
  /* Leave room for enlarged text. The narrow rail keeps the labelled magnifier
     when its hint would run under the native clear control. */
- #rail-search{height:max(40px,1lh)}
+ #rail-search{height:max(40px,2.25em)}
  @container chat-list (width < 5.5lh){
   #rail-search::placeholder{opacity:0}
  }
@@ -1854,7 +1856,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   #rail-home{width:44px;justify-content:center}
   #rail-home span{display:none}
   #detail .rail-head #rail-close{margin-inline-start:auto}
-  #rail-search{height:1lh;line-height:1.2}
+  #rail-search{height:max(40px,2.25em);line-height:1.2}
  }
  /* If even the exit label would wrap, keep the named icon and
     give the search field room for enlarged text. */

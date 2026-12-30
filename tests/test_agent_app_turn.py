@@ -63,9 +63,9 @@ class AppTurn(TestCase):
                        and target in (row.get("app"), row.get("operation"), row.get("target"))]
         answer = dict(action=action, text=text)
         if "reflection" in schema["properties"]:
-            answer["reflection"] = (dict(used=[],parents=[],importance="normal",topic="",insight="",summary="")
+            answer["reflection"] = (dict(used=[],importance="normal",topic="",insight="",summary="")
                                     if "receipt" in data else
-                                    dict(used=[],parents=[],importance="normal",topic="Build",
+                                    dict(used=[],importance="normal",topic="Build",
                                          insight="An early guess.",summary="A personal reflection."))
         return json.dumps(answer), (32, 11)
 

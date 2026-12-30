@@ -2,6 +2,7 @@
 from secrets import token_bytes
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 import json
 
 from studio import agent_cloud,agent_inference,agent_local,agent_models
@@ -24,8 +25,8 @@ LEARNED="Check the current correspondence independently."
 
 
 def lesson(topic,insight):
-    return dict(topic=topic,insight=insight,summary="",importance="normal",aspect="lesson",
-                feeling="",used=[],parents=[])
+    return dict(topic=topic,insight=insight,summary="",importance="normal",
+                feeling="",used=[])
 
 
 class MailOneBrain(TestCase):
@@ -42,7 +43,7 @@ class MailOneBrain(TestCase):
         self.agent.prefer(ROUTE)
         goal=self.agent.goal("Juniper sample review",loop=dict(route=ROUTE,effort="low",steps=2,budget_micros=0))
         response=dict(action="answer",text="Reviewed.",next="keep",reflection=lesson("Juniper sample",PRIOR))
-        with patch.object(agent_models,"complete",return_value=(json.dumps(response),(40,12))) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(json.dumps(response),(40,12))) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             model.assert_called_once()
         self.prior,=self.agent.reflections()
@@ -88,7 +89,7 @@ class MailOneBrain(TestCase):
                 consider=[dict(id=item["id"],retain=True)],
                 mail_reply=dict(id=item["id"],text=REPLY) if reply else dict(id="",text=""),
                 reflection=lesson("Juniper correspondence",LEARNED))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(self.agent.run()["state"],"completed")
             model.assert_called_once()
         self.assertFalse(self.sent)

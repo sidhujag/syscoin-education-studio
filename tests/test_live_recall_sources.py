@@ -6,6 +6,7 @@ from threading import Event
 from types import MethodType, SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from studio import (agent_arrival, agent_call_memory, agent_inference, agent_live, agent_live_sdk,
                     agent_messages, agent_models, agent_observation_turn as attention, agent_store, client_live)
@@ -202,8 +203,8 @@ class RecallSources(TestCase):
             agent_inference.grant(db,self.agent.actor,route="llama:local-test",private=True)
         goal=self.agent.goal("Garden insight",text="Consider the garden experience.",context="private")
         response=json.dumps(dict(text="I inspected the garden.",reflection=dict(topic="Garden",
-            insight="I prefer a morning garden walk.",summary="",importance="normal",aspect="lesson",feeling="")))
-        with patch.object(agent_models,"complete",return_value=(response,(4,2))):
+            insight="I prefer a morning garden walk.",summary="",importance="normal",feeling="")))
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(response,(4,2))):
             self.assertEqual(self.agent.run(goal=goal,route="llama:local-test")["state"],"completed")
         self.signed.clear()
         with self.agent.store(write=True) as db:
@@ -292,15 +293,15 @@ class HistoricalRecall(TestCase):
             prompts.append(data)
             value=(dict(action="reconsider",text=selector,next="keep") if len(prompts)==1 else
                    dict(action="answer",text="I remember the prior source.",next="keep"))
-            props=kw.get("schema",{}).get("properties",{})
+            props=(kw.get("schema") or {}).get("properties",{})
             if "reflection" in props:
                 fields=props["reflection"]["properties"]
-                blank=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
-                           feeling="",performance=None,replaces=0,parents=[],used=[])
+                blank=dict(topic="",insight="",summary="",importance="normal",
+                           feeling="",performance=None,replaces=0,used=[])
                 value["reflection"]={k:blank[k] for k in fields if k in blank}
             # Paid external routes need a confirmed cost, not merely token counts.
             return json.dumps(value),cloud_usage.Usage((30,8),{},cost_micros=1)
-        with patch.object(agent_models,"complete",side_effect=choose):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
             goal=self.agent.goal("Review the prior local observation.",loop=dict(
                 route=self.route,effort="low",steps=2,budget_micros=5000))
             first=self.agent.run(goal=goal,steps=1)

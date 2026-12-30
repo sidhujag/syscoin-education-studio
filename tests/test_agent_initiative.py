@@ -208,7 +208,7 @@ class Initiative(TestCase):
         private = "Discuss the Jasper file with its owner only."
         goal = worker.goal("Documentation", text=private)
         self.answer(dict(text="Reviewed.", reflection=dict(topic="Documentation Jasper",
-                         insight=private, importance="normal", aspect="habit")))
+                         insight=private, importance="normal")))
         self.assertEqual(worker.run(goal=goal, route=LOCAL)["state"], "completed")
         self.approve()
         self.approve(1)

@@ -7,6 +7,7 @@ from threading import Event
 import time
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -84,7 +85,7 @@ class LocalActivity(TestCase):
             return json.dumps(dict(action=action, text="Local decision.", next="keep")), (9, 3)
 
         with (patch.object(activity, "_Reporter", side_effect=report),
-              patch.object(agent_models, "complete", side_effect=answer) as model):
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=answer) as model):
             result = self.fleet.tick(["worker"], decide=not standing, peers={"worker":self.transport})
             model.assert_called_once()
         self.assertTrue(reporters)
@@ -117,7 +118,7 @@ class LocalActivity(TestCase):
         goal = self.agent.goal("Choose a build method", tool="auto")
         reply = json.dumps(dict(action="decline", text="No input available.", next="keep")), (9, 3)
         reports = track_activity_reporters(self)
-        with patch.object(agent_models, "complete", return_value=reply) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, return_value=reply) as model:
             self.assertEqual(self.agent.run(goal=goal, decide=True)["action"], "decline")
             self.assertEqual(self.fleet.tick(["worker"], peers={"worker": self.transport}), {"worker": "idle"})
             reports.drain()
@@ -157,7 +158,7 @@ class LocalActivity(TestCase):
 
         with (patch.object(activity, "_Reporter", side_effect=report),
               patch.object(agent_cloud, "_studio_turn", return_value="help") as lane,
-              patch.object(agent_models, "complete") as model):
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model):
             self.assertEqual(self.fleet.tick(["worker"], peers={"worker":self.transport}),
                              {"worker":"help"})
             lane.assert_called_once()

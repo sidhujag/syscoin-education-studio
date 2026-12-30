@@ -2,6 +2,7 @@
 import json
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from studio import agent_memory
 from studio.agent import Agent
@@ -35,9 +36,9 @@ class UnifiedReflection(TestCase):
             else:
                 self.assertEqual(cards,[])
             draft=dict(topic="Atlas compiler",insight=thought,
-                       summary="Compare Atlas checksums.",importance="normal",aspect="lesson",
-                       feeling="",performance=None,replaces=0,parents=[],used=[1] if expected else [])
-            fields=kw["schema"]["properties"]["reflection"]["properties"]
+                       summary="Compare Atlas checksums.",importance="normal",
+                       feeling="",performance=None,replaces=0,used=[1] if expected else [])
+            fields=reflection_fields(kw)
             return self.f.choice("answer","Local consideration complete.",
                 consider=[dict(id=row["id"],retain=retain)],
                 reflection={k:v for k,v in draft.items() if k in fields})
@@ -87,9 +88,9 @@ class UnifiedReflection(TestCase):
                 item=cards[0]
                 self.assertEqual((item["source_kind"],item["direction"]),(source,direction))
                 self.assertIn(value,item["thought"])
-                draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
-                           feeling="",performance=None,replaces=0,parents=[],used=[])
-                props=kw["schema"]["properties"]["reflection"]["properties"]
+                draft=dict(topic="",insight="",summary="",importance="normal",
+                           feeling="",performance=None,replaces=0,used=[])
+                props=reflection_fields(kw)
                 return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(40,12)
             self.f.model.side_effect=answer
             fresh=Agent(self.agent.path)

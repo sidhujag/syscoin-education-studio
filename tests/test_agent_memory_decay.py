@@ -29,7 +29,7 @@ class ReflectionDecay(TestCase):
                     card=memory._card(db,db.execute("SELECT * FROM agent_insights WHERE id='parent'").fetchone())
                     context=memory.Context(1,"personal","",cards=(card,),source=memory.encode(origins(second)))
                     draft=context.candidate(db,dict(topic="Compiler method",insight="Retain stable invariants.",
-                        summary="Stable invariants.",importance="high",parents=[],used=[1] if used else []))
+                        summary="Stable invariants.",importance="high",used=[1] if used else []))
                     memory._remember(db,"child","personal",draft,now+6*memory.DAY)
                     self.assertIn("parent",db.execute("SELECT parents FROM agent_insights WHERE id='child'").fetchone()[0])
                     age=now+(27 if used else 21)*memory.DAY+1

@@ -105,7 +105,7 @@ class Setup(TestCase):
         self.person.remember("A separate notebook entry.")
         self.cli("memory", "--enable", "--profile", PROFILE, "--core", note)
         reflection = dict(topic="Canary builds", insight="Check the artifact before retrying.",
-                          importance="normal", parents=[], used=[])
+                          importance="normal", used=[])
         self.remote.getresponse.return_value = http.reply(http.response(
             dict(action="answer", text="The package failed.", next="keep", reflection=reflection)))
         goal = self.person.goal("Which step failed?", text="The Canary package failed.")

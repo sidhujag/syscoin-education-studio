@@ -3,6 +3,7 @@ import json
 from secrets import token_bytes
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_cloud, agent_inference, agent_iterative, agent_local, agent_mailbox, agent_models
 from studio import client_agentmail
@@ -38,7 +39,7 @@ class PrivateMailboxLookup(TestCase):
         self.requests.clear()
         self.limit=dict(route=ROUTE,effort="low",steps=4,budget_micros=0)
         self.agent.continuation(dict(self.limit,observation_sources=["personal_mail"]))
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
 
     def provider(self,host,key,path,*,params=None,before_read=None,**kw):
         self.assertEqual((host,key),(client_agentmail.HOST,KEY))
@@ -72,10 +73,11 @@ class PrivateMailboxLookup(TestCase):
         def reason(route,prompt,**kw):
             self.assertEqual(route,ROUTE)
             packet=json.loads(prompt)
-            properties=kw["schema"]["properties"]
+            properties=actual_functions(kw)
             self.assertNotIn("mail_reply",properties)
             if self.model.call_count==1:
-                self.assertIn("mailbox",str(properties["text"]))
+                self.assertIn("mailbox",str(properties["work_tool"]["properties"]["text"]))
+                self.assertIn("local_recall",properties)
                 return self.decide(dict(query="Schedule",cursor="",open=[]))
             row,=[r["record"] for r in packet["your_memory"]["reminders"] if r["kind"]=="history"]
             self.assertEqual(row["id"],self.ident)
@@ -138,9 +140,10 @@ class PrivateMailboxLookup(TestCase):
     def test_narrower_goal_retains_only_offline_history(self):
         goal=self.agent.goal("Check the schedule",loop=self.limit)
         def reason(route,prompt,**kw):
-            options=kw["schema"]["properties"]["text"]["anyOf"]
+            options=actual_functions(kw)["work_tool"]["properties"]["text"]["anyOf"]
             self.assertFalse(any("mailbox" in option.get("properties",{}) for option in options))
-            self.assertTrue(any("query" in option.get("properties",{}) for option in options))
+            self.assertIn("local_recall",actual_functions(kw))
+            self.assertIn("query",actual_functions(kw)["local_recall"]["properties"])
             return self.decide()
         self.model.side_effect=reason
         self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
@@ -228,7 +231,7 @@ class PrivateMailboxLookup(TestCase):
         self.agent.memory(enabled=False)
         goal=self.agent.goal("Review the schedule")
         def reason(route,prompt,**kw):
-            self.assertNotIn("mailbox",str(kw["schema"]["properties"]["text"]))
+            self.assertNotIn("mailbox",str(actual_functions(kw)))
             self.assertNotIn(self.ident,prompt)
             return json.dumps(dict(action="answer",text="Completed.",next="keep")),(40,12)
         self.model.side_effect=reason

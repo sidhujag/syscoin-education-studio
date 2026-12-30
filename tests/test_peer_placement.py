@@ -229,7 +229,7 @@ class Placement(TestCase):
         self.agent.memory(enabled=True)
         private = "The Bluebell dossier belongs to Lin."
         goal = self.agent.goal("Build verification", text=private)
-        reflection = dict(topic="Build verification", insight=private, importance="high", aspect="view")
+        reflection = dict(topic="Build verification", insight=private, importance="high")
         with patch.object(agent_models, "complete", return_value=(json.dumps(
                 dict(text="Reviewed.", reflection=reflection)), (25,8))):
             self.assertEqual(self.agent.run(goal=goal, route="llama:test")["state"], "completed")
@@ -239,7 +239,7 @@ class Placement(TestCase):
             packet = json.loads(prompt)
             self.assertNotIn("Bluebell", str([packet, kwargs]))
             self.assertIn("verification", str(packet["familiar_topics"]))
-            self.assertEqual(packet["familiar_topics"][0]["aspect"], "view")
+            self.assertIn("verification",packet["familiar_topics"][0]["related"])
             return json.dumps(chart(packet)), (21,17)
         with patch.object(agent_models, "complete", side_effect=decide) as model:
             self.assertEqual(placement.idle(Agent(self.agent.path),self.exchange), "completed")

@@ -364,7 +364,7 @@ class Personal:
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
         if pin and receipt.get("plan_digest") != pin:
             raise _Wait("help", "The saved plan uses another tool version. Check the current version and replan.")
-        result = text(receipt["text"], 64000)
+        result = text(receipt["text"], 64000,empty=bool(receipt.get("proposal",{} ) and receipt["proposal"].get("reflected") is True))
         if select_line:
             source = prompt.partition("\n")[2].splitlines()
             if result not in source:

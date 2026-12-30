@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_inference, agent_local, agent_models
 from studio.agent import Agent
@@ -70,7 +71,7 @@ class InspectUnresolved(TestCase):
             self.assertIn((ids[0], "unknown"), [(r["request_id"], r["state"]) for r in snap["unreconciled"]])
             raise KeyboardInterrupt("Synthetic interruption before the original response.")
 
-        with patch.object(agent_models, "complete", side_effect=lost) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=lost) as model:
             with self.assertRaises(KeyboardInterrupt):
                 self.a.run(goal=goal, **run)
             model.assert_called_once()
@@ -94,7 +95,7 @@ class InspectUnresolved(TestCase):
         self.assertEqual(controls[queued]["state"], "ready")
         self.assertEqual(controls[finished]["state"], "completed")
         goal, key = self.interrupted(kind)
-        with patch.object(agent_models, "complete", side_effect=AssertionError("Never repeat an uncertain dispatch.")) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=AssertionError("Never repeat an uncertain dispatch.")) as model:
             snap, goals = self.snapshot()
             self.assertEqual(goals[queued], controls[queued])
             self.assertEqual(goals[finished], controls[finished])
@@ -133,7 +134,7 @@ class InspectUnresolved(TestCase):
         snap, goals = self.snapshot()
         self.assertEqual(snap["unreconciled"], [])
         self.assertEqual((goals[goal]["state"], goals[goal]["request_id"]), ("held", key))
-        with patch.object(agent_models, "complete", side_effect=AssertionError("Never repeat a settled dispatch.")) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=AssertionError("Never repeat a settled dispatch.")) as model:
             self.assertEqual(self.cold().run(goal=goal)["state"], expected)
             model.assert_not_called()
         _, goals = self.snapshot()
@@ -152,7 +153,7 @@ class InspectUnresolved(TestCase):
         delayed = self.a.goal(OBJECTIVE, text=TEXT,
             loop=dict(route=route, effort="low", steps=3, budget_micros=0))
         completed = self.a.goal(OBJECTIVE, text=TEXT)
-        with patch.object(agent_models, "complete", return_value=(TEXT, (10, 4))) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, return_value=(TEXT, (10, 4))) as model:
             self.assertEqual(self.a.run(goal=completed, route=route)["state"], "completed")
             waiting = self.a.run(goal=delayed)
             self.assertEqual((waiting["state"], waiting["retry_at"]), ("ready", NOW+86400))
@@ -161,7 +162,7 @@ class InspectUnresolved(TestCase):
         # A cold interruption releases its own lease, not another goal's
         # legitimate delay. Do not explicitly reset all delayed deadlines.
         _, key = self.interrupted("ordinary", recover=False)
-        with patch.object(agent_models, "complete", side_effect=AssertionError("Capacity has not renewed.")) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture, side_effect=AssertionError("Capacity has not renewed.")) as model:
             snap, after = self.snapshot()
             self.assertEqual(after[delayed], before[delayed])
             self.assertEqual(after[completed], before[completed])

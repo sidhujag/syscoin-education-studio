@@ -5,6 +5,7 @@ import time
 import threading
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_activity, agent_arrival as wire, agent_cloud, agent_models
 from studio import cloud_presence, cloud_view, org_presence, org_updates, sdk
@@ -255,7 +256,7 @@ class Reference(TestCase):
             self.assertIn("working",states)
             return "All passed.",(3,2)
         with (patch.object(wire,"report_activity",side_effect=signed),
-              patch.object(agent_models,"complete",side_effect=answer) as model):
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=answer) as model):
             result=self.fleet.tick(["lead"],peers={"lead":p.exchange})
             self.assertEqual(result,{"lead":"completed"})
             model.assert_called_once()
@@ -302,7 +303,7 @@ class Reference(TestCase):
         p=self.team
         p.agent.goal("Check result",text="The checks passed.")
         with (patch.object(wire,"report_activity",side_effect=OSError("Offline")),
-              patch.object(agent_models,"complete",return_value=("All passed.",(3,2))) as model):
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=("All passed.",(3,2))) as model):
             self.assertEqual(self.fleet.tick(["lead"],peers={"lead":p.exchange}),{"lead":"completed"})
             model.assert_called_once()
 
@@ -384,7 +385,7 @@ class Reference(TestCase):
         def reply(action):
             return json.dumps(dict(action=action,text="Local decision.",next="keep")),(3,2)
         with (patch.object(wire,"report_activity",side_effect=report),
-              patch.object(agent_models,"complete",side_effect=[reply("decline"),reply("pause"),
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=[reply("decline"),reply("pause"),
                                                                 reply("answer"),reply("clarify")]) as model):
             declined=p.agent.goal("No action needed.")
             self.assertEqual(p.agent.run(goal=declined)["state"],"help")

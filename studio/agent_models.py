@@ -142,7 +142,7 @@ def native_turn(text, call, functions):
         if not isinstance(call["name"],str) or call["name"] not in offered:
             raise ValueError("Function not offered.")
         ids.append(call["id"]);names.append(call["name"])
-    if len(set(ids))!=len(ids) or len(calls)>1 and (len(calls)!=2 or set(names)!={"task_update","remember_reflection"}):
+    if len(set(ids))!=len(ids) or len(calls)>1 and (len(calls)!=2 or len(set(names))!=2 or "remember_reflection" not in names):
         raise ValueError("Only one work action and its optional local reflection can share a turn.")
     valid=[]
     for call in calls:

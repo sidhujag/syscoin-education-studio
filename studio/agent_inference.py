@@ -960,13 +960,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 or delegate != bool(personal.peers) or context != "private"):
             raise ValueError("Choose one authorized personal decision.")
         instructions, schema = personal.contract()
-        if getattr(personal,"task_actions",()):
+        if personal.native_enabled():
             functions=personal.native_contract()
-            instructions=("Work on your accepted assignment using your own judgment and current evidence. "
-                          "Respond in ordinary text when the turn is finished. This text stays local and does not update the assignment. "
-                          "Use an available work function only when you deliberately need its actual effect. "
-                          "Update or submit the assignment using task_update when appropriate; no task action occurs without that call. "
-                          "Use current observations, do not disclose private material, and respect the remaining allowance.")
+            instructions=("Work on your objective using your own judgment and current evidence. "
+                          "Respond in ordinary text when the turn is finished. Use an offered function only for its actual effect. "
+                          "Do not disclose private material; respect current permissions and remaining allowance.")
+            if getattr(personal,"task_actions",()):
+                instructions+=(" Your ordinary text stays local and does not update the assignment. "
+                               "Update or submit the assignment using task_update when appropriate; no task action occurs without that call.")
             schema=None
         request.extend([instructions, schema, personal.pin])
         if functions:
@@ -1023,6 +1024,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
         frame = None
+        plain_native=False
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
                 and task not in ("summarize", "plan") and allow_external and not release and not source_only):
@@ -1033,7 +1035,9 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 prompt, instructions, schema, frame = agent_reflection.augment(
                     db, now, prompt, instructions, schema, goal=goal, frame=memory,
                     decision=personal,route=preview["route"])
-        if functions and schema:
+                plain_native=bool(personal is None and goal and frame and frame.source and schema
+                                  and "reflection" in schema.get("properties",{}))
+        if (functions or plain_native) and schema:
             reflection_schema=schema.get("properties",{}).get("reflection")
             if reflection_schema:
                 functions=(*functions,dict(type="function",name="remember_reflection",strict=True,
@@ -1084,6 +1088,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # Keep its original answer surface and never expose a reminder.
             prompt, instructions, schema = plain
             frame = None
+            functions=()
+            plain_native=False
         if personal is not None and target != route:
             # Decision recovery names the route actually charged. The offer
             # and consent pin must also match on this route before sending.
@@ -1252,8 +1258,18 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
             if any(k in normalized for k in keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
                 raise ValueError("Unsafe model response.")
-            answer,selection,reflection=personal.native_unpack(answer)
-            proposal=_json(selection)
+            if personal is not None:
+                answer,selection,reflection=personal.native_unpack(answer)
+                proposal=_json(selection)
+            else:
+                from .agent_decisions import native_calls
+                call,reflection=native_calls(answer)
+                if call is not None:
+                    raise ValueError("Only an optional private reflection was offered.")
+                answer=answer.text
+                if reflection is not None:
+                    selection=dict(reflected=True)
+                    proposal=_json(selection)
         elif frame and frame.source:
             answer, reflection = agent_reflection.unpack(answer, keys)
             if action_schema is None:

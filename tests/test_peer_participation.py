@@ -107,7 +107,7 @@ class Personal(TestCase):
             org_peers.task(db,"coordinator",self.w.now,page["grant"],f"{step}-{target}",
                            target,step,stamp,"Compare both build profiles.",member)
 
-    def test_empty_board_and_blind_invite_keep_only_own_pinned_guidance_and_identity(self):
+    def test_empty_board_and_blind_invite_keep_only_own_pinned_guidance(self):
         from tests.test_agent_personal_reflections import lesson, ANSWER
         self.grant()
         worker=self.w.reopen(0)
@@ -119,10 +119,10 @@ class Personal(TestCase):
             self.assertEqual(worker.run(goal=goal,route=personal.LOCAL)["state"],"completed")
         identity="I enjoy independently comparing evidence before choosing."
         self.answer(dict(text=ANSWER,reflection=lesson("Style",identity,
-            importance="high",aspect="identity",parents=[1,2])))
+            importance="high",)))
         goal=worker.goal("Orchard Harbour",text="Inspect the logs.")
         self.assertEqual(worker.run(goal=goal,route=personal.LOCAL)["state"],"completed")
-        current,=[row for row in worker.reflections() if row.get("aspect")=="identity"]
+        current,=[row for row in worker.reflections() if row["insight"]==identity]
         pinned="Check the organization's current priorities before volunteering."
         key=worker.remember(pinned)
         unrelated=worker.remember("Unselected lavender note.")
@@ -135,9 +135,8 @@ class Personal(TestCase):
         self.assertEqual(set(actions),{"skip","idea","new_need"})
         def own_memory(packet):
             cards=packet["your_memory"]["reminders"]
-            self.assertEqual([card["source_id"] for card in cards],[key,"reflection:"+current["id"]])
+            self.assertEqual([card["source_id"] for card in cards],[key])
             self.assertIn(pinned,cards[0]["thought"])
-            self.assertEqual((cards[1]["aspect"],cards[1]["thought"]),("identity",identity))
             self.assertNotIn(unrelated,str(packet))
             self.assertNotIn("Unselected lavender note.",str(packet))
         own_memory(prompt)

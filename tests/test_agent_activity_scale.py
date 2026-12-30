@@ -6,6 +6,7 @@ import time
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_activity as activity, agent_arrival as wire, agent_inference as ai, agent_models
 from studio.agent import Agent
@@ -29,7 +30,7 @@ class IdleChecks:
             ai.prefer(db, self.agent.actor, route="llama:test", now=p.now)
         self.agent.continuation(dict(route="llama:test", effort="low", steps=2, budget_micros=0))
         goal = self.agent.goal("Ordinary completed check.")
-        with patch.object(agent_models,"complete",return_value=(json.dumps(
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(json.dumps(
                 dict(action="answer",text="Passed.",next="keep")),(3,2))):
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
         self.agent.continuation(False)

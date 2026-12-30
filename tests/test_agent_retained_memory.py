@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -32,7 +33,7 @@ class RetainedMemory(TestCase):
         a.memory(enabled=True,profile="I preserve source-labelled experience.")
         self.requests=[]
         self.turn=0
-        self.model=self.enterContext(patch.object(agent_models,"complete",side_effect=self.answer))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=self.answer))
         self.rows = [self.event(1,"coordination","card:101","colleague","Colleague",
             "Coordination update","card response",coordination=dict(type="card.response",
                 object="card:101",revision=1,facts=dict(button="status",
@@ -77,12 +78,11 @@ class RetainedMemory(TestCase):
     def answer(self, route, prompt, **kw):
         self.assertEqual(route,ROUTE)
         self.prompt=prompt
-        schema=kw.get("schema")
-        if not schema or "reflection" not in schema["properties"]:
+        if not kw.get("functions") and "reflection" not in (kw.get("schema") or {}).get("properties",{}):
             return "I considered earlier context.",(30,10)
-        props=schema["properties"]["reflection"]["properties"]
-        draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
-                   feeling="",performance=None,replaces=0,parents=[],used=[])
+        props=reflection_fields(kw)
+        draft=dict(topic="",insight="",summary="",importance="normal",
+                   feeling="",performance=None,replaces=0,used=[])
         if self.reflect:
             draft.update(topic="Artifact Atlas",insight="Keep the Atlas artifact check in mind.",
                          summary="A colleague reported the checked artifact.",used=[1])

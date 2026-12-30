@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -29,7 +30,7 @@ class OwnerUnified(TestCase):
         a.memory(enabled=True,profile="I preserve source-labelled experience.")
         self.requests=[]
         self.turn=0
-        self.model=self.enterContext(patch.object(agent_models,"complete",side_effect=self.answer))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=self.answer))
         # Retain two earlier sources beyond the most recent replay page.
         self.rows = [self.event(1,"coordination","card:101","colleague","Colleague",
             "Coordination update","card response",coordination=dict(type="card.response",
@@ -67,12 +68,11 @@ class OwnerUnified(TestCase):
     def answer(self, route, prompt, **kw):
         self.assertEqual(route,ROUTE)
         self.prompt=prompt
-        schema=kw.get("schema")
-        if not schema or "reflection" not in schema["properties"]:
+        if not kw.get("functions") and "reflection" not in (kw.get("schema") or {}).get("properties",{}):
             return "I considered earlier context.",(30,10)
-        props=schema["properties"]["reflection"]["properties"]
-        draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
-                   feeling="",performance=None,replaces=0,parents=[],used=[])
+        props=reflection_fields(kw)
+        draft=dict(topic="",insight="",summary="",importance="normal",
+                   feeling="",performance=None,replaces=0,used=[])
         if self.reflect:
             draft.update(topic="Artifact Atlas",insight="Keep the Atlas artifact check in mind.",
                          summary="A colleague reported the checked artifact.",used=[1])
@@ -151,9 +151,9 @@ class OwnerUnified(TestCase):
     def private_answer(self,route,prompt,**kw):
         self.assertEqual(route,ROUTE)
         self.prompt=prompt
-        fields=kw["schema"]["properties"]["reflection"]["properties"]
+        fields=reflection_fields(kw)
         draft=dict(topic="Marigold controller",insight=self.lesson,summary=self.lesson,
-                   importance="high",aspect="lesson",feeling="",performance=None,replaces=0,parents=[],used=[])
+                   importance="high",feeling="",performance=None,replaces=0,used=[])
         if self.first_action:
             action=self.first_action
             self.first_action=None
@@ -267,9 +267,9 @@ class OwnerUnified(TestCase):
         work="Marigold controller engineering check."
         lesson="I learned from the independent Marigold engineering check."
         def prior(route,prompt,**opts):
-            fields=opts["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(opts)
             draft=dict(topic="Marigold controller",insight=lesson,summary="",importance="high",
-                       aspect="lesson",feeling="",performance=None,replaces=0,parents=[],used=[])
+                       feeling="",performance=None,replaces=0,used=[])
             return json.dumps(dict(text="Completed the private check.",reflection={k:draft[k] for k in fields})),(30,10)
         self.model.side_effect=prior
         goal=self.agent.goal(work,text=self.question if duplicate else "Marigold controller fasteners are verified.",operation="mixed-work")
@@ -278,24 +278,25 @@ class OwnerUnified(TestCase):
         self.assert_learning()
         offered=[]
         def identity(route,prompt,**opts):
-            fields=opts["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(opts)
             cards=json.loads(prompt)["your_memory"]["reminders"]
             numbers={card["thought"]:card["number"] for card in cards}
             self.assertIn(lesson,numbers,cards)
             self.assertIn(self.lesson,numbers,cards)
-            allowed="identity" in fields["aspect"]["enum"]
+            self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
+            allowed=True
             offered.append(allowed)
             draft=dict(topic="Marigold controller",insight="My engineering approach has changed." if allowed else "",
-                       summary="",importance="high",aspect="identity" if allowed else "lesson",
+                       summary="",importance="high",
                        feeling="",performance=None,replaces=0,
-                       parents=[numbers[lesson],numbers[self.lesson]] if allowed else [],used=[])
+                       used=[])
             return json.dumps(dict(text="Considered the evidence.",reflection={k:draft[k] for k in fields})),(30,10)
         self.model.side_effect=identity
         goal=self.agent.goal("Marigold controller engineering approach",text="Consider the two reports.",operation="mixed-identity")
         result=self.agent.run(goal=goal,route=ROUTE)
         self.assertEqual(result["state"],"completed",result)
-        self.assertEqual(offered,[not duplicate])
-        self.assertEqual(any(r.get("aspect")=="identity" for r in self.agent.reflections()),not duplicate)
+        self.assertEqual(offered,[True])
+        self.assertTrue(any(r["insight"]=="My engineering approach has changed." for r in self.agent.reflections()))
 
     def test_distinct_owner_and_work_experience_support_identity(self):
         self.mixed_identity(False)
@@ -372,9 +373,9 @@ class OwnerUnified(TestCase):
             self.assertIn(self.provider_body,prompt)
             packet=json.loads(prompt)
             self.assertEqual((packet["kind"],packet["method"]),("host","calibrate"))
-            fields=kw["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(kw)
             draft=dict(topic="Marigold controller",insight=self.lesson,summary="",importance="high",
-                       aspect="lesson",feeling="",performance=None,replaces=0,parents=[],used=[])
+                       feeling="",performance=None,replaces=0,used=[])
             return json.dumps(dict(text="Calibration checked.",reflection={k:v for k,v in draft.items() if k in fields})),(30,10)
         self.model.side_effect=select
         args=(self.agent,self.send,dict(subject="Calibration",message=self.question,page={}),
@@ -458,23 +459,24 @@ class OwnerUnified(TestCase):
         second_lesson=self.lesson
         offered=[]
         def identity(route,prompt,**opts):
-            fields=opts["schema"]["properties"]["reflection"]["properties"]
+            fields=reflection_fields(opts)
             cards=json.loads(prompt)["your_memory"]["reminders"]
             numbers={c["thought"]:c["number"] for c in cards}
             self.assertIn(first_lesson,numbers,cards)
             self.assertIn(second_lesson,numbers,cards)
-            allowed="identity" in fields["aspect"]["enum"]
+            self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
+            allowed=True
             offered.append(allowed)
             draft=dict(topic="Marigold controller",insight="My approach changed." if allowed else "",
-                       summary="",importance="high",aspect="identity" if allowed else "lesson",
+                       summary="",importance="high",
                        feeling="",performance=None,replaces=0,
-                       parents=[numbers[first_lesson],numbers[second_lesson]] if allowed else [],used=[])
+                       used=[])
             return json.dumps(dict(action="answer",text="Considered both reports.",reflection={k:v for k,v in draft.items() if k in fields})),(30,10)
         self.next_question(29,"Marigold controller: how do you approach future work?")
         self.model.side_effect=identity
         self.assertEqual(agent_arrival_mail.idle(self.agent,self.send,mail_tools=True),"completed")
-        self.assertEqual(offered,[not duplicate])
-        self.assertEqual(any(r.get("aspect")=="identity" for r in self.agent.reflections()),not duplicate)
+        self.assertEqual(offered,[True])
+        self.assertTrue(any(r["insight"]=="My approach changed." for r in self.agent.reflections()))
 
     def test_sequential_owner_ancestry_preserves_distinct_direct_evidence(self):
         self.sequential_identity(False)

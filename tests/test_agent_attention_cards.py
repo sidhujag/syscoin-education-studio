@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from studio import agent_arrival, agent_inference, agent_local, agent_messages, agent_models, client_provider
 from studio import agent_observation_turn as attention, agent_store, agent_studio_turn
@@ -37,7 +38,7 @@ class AttentionCards(TestCase):
             agent_inference.grant(db,self.agent.actor,route=ROUTE,payer="own",calls=12,private=True)
         self.agent.prefer(ROUTE)
         self.real_complete = agent_models.complete
-        self.model = self.enterContext(patch.object(agent_models, "complete"))
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.send = partial(self.exchange)
         self.send.studio_origin = origin
         self.enterContext(patch.object(agent_studio_turn,"transport",return_value=self.send))

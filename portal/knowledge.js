@@ -111,7 +111,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   let cursors=[];
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
-  let peek,activeRow,total=0,disputes=0,anchor;
+  let peek,activeRow,total=0,disputes=0,anchor,returnVisible=false;
   let sourceFocus,readerTransfer,authorContact;
   function sourcePosition(){
     const link=document.activeElement;
@@ -248,6 +248,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     activeRow=null;
   }
   function resetDetail(){
+    returnVisible=false;
     sourceFocus=authorContact=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
@@ -284,7 +285,8 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(card?.isConnected&&card.getClientRects().length)
       return card.getBoundingClientRect().top-scroll.getBoundingClientRect().top;
   }
-  function toResults(){
+  function toResults(keyboard=false){
+    const reveal=keyboard&&returnVisible&&innerWidth>=860;
     resetDetail();
     const y=offsetOf(target);
     if(y===undefined){
@@ -296,6 +298,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0)
       scroll.scrollTop+=y-anchor;
     else target.scrollIntoView({block:"nearest"});
+    // Retain a deliberate partial reader anchor. Only an explicitly
+    // keyboard-opened, fully visible desktop card owns a fresh reveal.
+    if(reveal&&!elementPlacement(target)?.full)resultFocus.focus(target);
   }
   function position(from=target){
     // Never replay a long pagination trail on Back. Keep just the page
@@ -458,7 +463,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function card(item,page){
     const entry=node("article","kb-entry"),row=node("div","kb-row"),inline=node("div","kb-inline");
-    const b=button("",()=>inspect(item.key,b),"kb-card");
+    const b=button("",event=>{
+      const reveal=event.detail===0&&innerWidth>=860&&document.activeElement===b&&elementPlacement(b)?.full;
+      const opening=inspect(item.key,b);
+      if(target===b)returnVisible=reveal;
+      return opening;
+    },"kb-card");
     b.dataset.item=item.key;b.dataset.page=page;
     present(b,item);
     entry.append(b,row,inline);
@@ -795,16 +805,16 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   more.onclick=()=>load(true);
   $("knowledge-refresh").onclick=()=>load(false,key?{...position(),refresh:true}:null);
   $("knowledge-close").onclick=()=>close();
-  back.onclick=toResults;
+  back.onclick=e=>toResults(e.detail===0);
   top.onclick=launch.onclick=open.onclick=()=>box.open?close():show();
   issues.onclick=()=>{filter(kind==="contested"?"":"contested");load(false,null,document.activeElement===issues?issues:null);};
-  box.oncancel=e=>{e.preventDefault();if(key)toResults();else close();};
+  box.oncancel=e=>{e.preventDefault();if(key)toResults(true);else close();};
   box.onkeydown=e=>{
     if(e.key!=="Escape")return;
     e.stopPropagation();e.preventDefault();
     // Keep the native dialog cancel from closing a composing search.
     if(e.repeat||e.isComposing||e.keyCode===229)return;
-    if(key)toResults();
+    if(key)toResults(true);
     else if(e.target===search&&search.value){search.value="";load();}
     else close();
   };

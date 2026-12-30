@@ -16271,6 +16271,70 @@ test("Independent CPU · signed job detail is explicit, inert and cleared on exp
   assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
 });
 
+for(const width of [320,1180]){
+  test("Independent CPU · quick failed inspection returns to Refresh and recovers "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+    f.submit=()=>({status:503,error:"Temporarily unavailable"});
+    const inspect=box.getByText("Inspect #41",{exact:true});
+    await inspect.focus();await p.keyboard.press("Enter");
+    await p.locator("#assembly-message").filter({hasText:"No confirmation"}).waitFor();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"hosting-refresh");
+    assert.equal(await box.count(),0);
+    await p.keyboard.press("Enter");
+    await box.locator(":scope > summary").click();
+    f.submit=()=>({...team,inspection});
+    await inspect.click();
+    await p.locator("#peer-inspection").getByText("Signed receipt").waitFor();
+    assert.deepEqual(posts.map(e=>e.body.action),["compute_inspect","compute_inspect"]);
+  });
+
+  test("Independent CPU · completion during inspection survives an unchanged check "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,grant,inspection,posts}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    const completed={...job};
+    Object.assign(job,{state:"queued",started:0,finished:0});
+    Object.assign(grant,{queued:1,completed:0});
+    await p.click("#hosting-refresh");
+    await box.getByText(/Check build totals · queued/).waitFor();
+    f.submit=()=>{
+      Object.assign(job,completed);
+      Object.assign(grant,{queued:0,completed:1});
+      return {...team,inspection};
+    };
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection");
+    await detail.getByText("Signed receipt").click();
+    const receipt=detail.locator("details[open]");
+    assert.match(await receipt.innerText(),/runner-signature/);
+    const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+    await p.clock.fastForward(16100);await (await read).finished();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await receipt.count(),1);
+    assert.match(await receipt.innerText(),/runner-signature/);
+    await detail.getByText("Hide details").click();
+    assert.ok(await box.getByText("Inspect #41",{exact:true}).evaluate(el=>document.activeElement===el));
+    assert.equal(posts.length,1);
+  });
+}
+
+for(const change of ["removed","different program","different status"]){
+  test("Independent CPU · no receipt for a mismatched current row · "+change,async t=>{
+    const f=await independentCPU(t,{existing:true}),{p,box,team,job,compute,inspection,posts}=f;
+    f.submit=()=>{
+      if(change==="removed")compute.jobs=[];
+      else if(change==="different program")job.program_sha256="c".repeat(64);
+      else job.state="failed";
+      return {...team,inspection};
+    };
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection");
+    await detail.getByText(/scope changed/).waitFor();
+    assert.doesNotMatch(await detail.textContent(),/worker-signature|runner-signature|print\(42\)/);
+    assert.equal(posts.length,1);
+  });
+}
+
 test("Independent CPU · closing and reopening discards a late inspection",async t=>{
   const f=await independentCPU(t,{existing:true}),{p,box,team,inspection}=f;
   const late=Promise.withResolvers(),started=Promise.withResolvers();

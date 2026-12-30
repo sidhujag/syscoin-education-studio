@@ -186,19 +186,23 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
             return
         value, usage = json.loads(checkpoint["value"]), json.loads(checkpoint["receipt"])
         proposal = json.loads(run["proposed"] or "null")
+        expected_fields={"action","next"}
+        if config.get("assignment") and isinstance(proposal,dict):
+            if "task_update" in proposal:
+                from . import agent_assignment
+                agent_assignment.selected_update(proposal["task_update"],config["assignment"]["deliveries"])
+                expected_fields.add("task_update")
+            if proposal.get("reflected") is True:
+                expected_fields.add("reflected")
         if (run["state"] != "completed" or run["kind"] != "ordinary" or run["scope"] != "private"
                 or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"] != config["payer"]
                 or run["objective"] != client_expenses.objective_id(row["objective"])
                 or run["route"] != saved["route"] or run["effort"] != saved["effort"]
                 or run["route"] not in config["routes"]
                 or not isinstance(proposal,dict)
-                or set(proposal) != ({"action","next","delivery"} | ({"progress"} if "progress" in proposal else set())
-                                    if config.get("assignment") else {"action","next"})
-                or config.get("assignment") and proposal.get("delivery") not in
-                   ("retain", *config["assignment"]["deliveries"],
-                    *(["update_continue"] if "update" in config["assignment"]["deliveries"] else []))
+                or set(proposal) != expected_fields
                 or proposal["action"] != "answer" or value != dict(proposal,text=run["text"])
-                or run["text"] != row["result"] or not run["text"]
+                or run["text"] != row["result"] or not (run["text"] or proposal.get("task_update") or proposal.get("reflected") is True)
                 or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
             return
         # A committed learned conclusion keeps its immutable original
@@ -322,6 +326,32 @@ def _work_scope(db, goal):
     return (row[0] if row else "")==agent_memory.owner(db)
 
 
+def _committed_work_update(db, work, proposal):
+    """Read the original committed actor-owned task action, not a draft."""
+    from . import agent_assignment, agent_iterative
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone():
+        return
+    try:
+        config=json.loads(agent_iterative.policy(db,work["id"])["config"])
+        selected=agent_assignment.selected_update(proposal["task_update"],config["assignment"]["deliveries"])
+        operation,=db.execute("SELECT operation FROM goal_operations WHERE goal=?",(work["id"],)).fetchone()
+        rows=db.execute("SELECT checksum,payload,result FROM peer_outbox WHERE operation=? AND result IS NOT NULL",(operation+"-output",)).fetchall()
+        if len(rows)!=1:
+            return
+        row=rows[0]; request=json.loads(row["payload"]); result=json.loads(row["result"])
+        target=json.loads(work["brief"])["id"]
+        if (agent_store.digest(request)!=row["checksum"] or request.get("operation")!=operation+"-output"
+                or request.get("action")!="task" or request.get("target")!=target
+                or request.get("step")!=selected["step"] or request.get("body")!=selected["body"]
+                or request.get("member")!="" or request.get("progress")!=selected.get("progress")
+                or result.get("target")!=target or result.get("step")!=selected["step"]
+                or type(result.get("id")) is not int or result["id"]<1):
+            return
+        return request["body"]
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return
+
+
 def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=False):
     """An actual authored response, not an internal choice or computed help status."""
     from . import agent_local,agent_memory,client_expenses
@@ -339,10 +369,14 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
             or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
         return
     proposal=json.loads(run["proposed"] or "null")
-    if (not isinstance(proposal,dict) or (action:=proposal.get("action")) not in _WORK_RESPONSE_TYPES
-            or not run["text"] or value.get("action")!=action or value.get("text")!=run["text"]):
+    if not isinstance(proposal,dict) or value.get("action")!=(action:=proposal.get("action")) or value.get("text")!=run["text"]:
         return
-    if (phase=="iterate" and value!=dict(proposal,text=run["text"])
+    authored=proposal.get("assistant_text") if phase=="iterate" else None
+    authored=authored if isinstance(authored,str) and authored.strip() else None
+    update=_committed_work_update(db,work,proposal) if phase=="iterate" and proposal.get("task_update") else None
+    if not authored and not update and (action not in _WORK_RESPONSE_TYPES or not run["text"]):
+        return
+    if (phase=="iterate" and {k:v for k,v in value.items() if not (authored and k=="tool_plan")}!=dict(proposal,text=run["text"])
             or phase=="decision" and (value.get("state")!="help" or value.get("goal")!=goal)):
         return
     # Named checkpoint replay remains immutable. Reusing its text as a
@@ -366,7 +400,9 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     elif db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() and db.execute(
             "SELECT 1 FROM agent_iteration_context WHERE goal=? AND step=?",(goal,step)).fetchone():
         return  # Do not reopen a source-bound decision as source-free.
-    return _WORK_RESPONSE_TYPES[action][0],run["text"],links
+    if update:
+        return "task_update",update,links
+    return ("authored_text",authored,links) if authored else (_WORK_RESPONSE_TYPES[action][0],run["text"],links)
 
 
 def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _receipt_links=None):
@@ -399,7 +435,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         # Keep its original observation as the current work source instead.
         terminal=("NOT EXISTS (SELECT 1 FROM agent_iteration_context x WHERE x.goal=g.id AND x.step=g.step-1 AND x.retired=0)"
                   if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() else "1")
-        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}))",
+        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}) OR (c.phase='iterate' AND CASE WHEN json_valid(c.value) THEN (json_type(c.value,'$.assistant_text')='text' OR json_type(c.value,'$.task_update')='object') ELSE 0 END))",
                       "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
@@ -410,7 +446,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         WHERE c.step<g.step AND typeof(c.recorded)='integer' AND (
             c.phase IN ('iterate_tool','tool')
             OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN
-                json_extract(c.value,'$.action') IN ({actions}) ELSE 0 END)){extra}""",args):
+                (json_extract(c.value,'$.action') IN ({actions}) OR (c.phase='iterate' AND (json_type(c.value,'$.assistant_text')='text' OR json_type(c.value,'$.task_update')='object'))) ELSE 0 END)){extra}""",args):
         goal,step=row["goal"],row["step"]
         ordinary=row["phase"] in ("decision","tool")
         if not _work_observation_key(work_observation_id(goal,step)):
@@ -723,6 +759,8 @@ def _record(key, source, at, parts, meta):
     if source == "work":
         kind=meta.get("source_kind")
         labels = (("Work objective", "Tool", "Observed result") if kind=="tool_result"
+                  else ("Work objective", "", "Own text") if kind=="authored_text"
+                  else ("Work objective", "", "Own task update") if kind=="task_update"
                   else ("Work objective", "", _WORK_RESPONSE_TITLES[kind]) if kind in _WORK_RESPONSE_TITLES
                   else ("Work objective", "Assigned task (observed)", "Own answer") if meta.get("assignment")
                   else ("Question", "Evidence", "Answer"))
@@ -1058,7 +1096,7 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
         if answer != fields[-1]:
             record["excerpt"] = True
         found.append(((at, order), record, pin))
-    return [(record, pin) for _, record, pin in sorted(found, reverse=True)[:limit]]
+    return [(record, pin) for _, record, pin in sorted(found,key=lambda item: (*item[0],item[1]["id"]),reverse=True)[:limit]]
 
 
 def work_pin(db, ident, agent=None, memo=None, *, authored=False):

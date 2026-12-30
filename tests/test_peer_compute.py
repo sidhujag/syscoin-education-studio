@@ -500,14 +500,15 @@ class Queue(TestCase):
             sample(db,NOW+303)
             self.assertIsNone(self.claim(db,NOW+303))
 
-    def test_abandoned_presend_reservation_and_prior_revision_legacy_worker(self):
+    def test_abandoned_presend_reservation_expires_without_old_job_query(self):
         self.grant()
         with self.write() as db:
             self.submit(db)
-            db.execute("""INSERT INTO org_compute(actor,device,state,deadline,worker)
-                          VALUES('protocol','cpu','running',%s,%s)""",(NOW+5,SLOT+":0"))
-            self.assertIsNone(self.claim(db,NOW+4))
-            task = self.claim(db,NOW+5)
+            from tests.native_pg_metrics import trace_statements
+            with trace_statements() as reads:
+                task = self.claim(db,NOW+5)
+            self.assertIsNotNone(task)
+            self.assertFalse(any("FROM org_compute WHERE" in query for query in reads))
             self.assertTrue(cpu.busy(db,NOW+49,SLOT))
         with self.write() as db:
             self.assertFalse(self.start(db,task,NOW+50))

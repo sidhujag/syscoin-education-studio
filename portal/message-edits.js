@@ -1,4 +1,4 @@
-import { $, node, text, watchFocusedReader } from "./ui.js";
+import { $, node, text, watchFocusedReader, ownedReader, elementPlacement } from "./ui.js";
 
 // Display one bubble per authorized chain, in the first slot on this page.
 // Keep the event IDs for quote jumps and the original thread. Only the server
@@ -75,7 +75,7 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   function close(restore=true,saved){
     const s=active;
     if(!s)return;
-    active=null;
+    active=null;s.historyReader?.close();
     if(s.modal.open)s.modal.close();
     field.value="";field.hidden=$("edit-note").hidden=false;versions.replaceChildren();
     restoreDraft.hidden=true;
@@ -277,23 +277,45 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
   }
   async function previous(s,focus=false){
     if(active!==s||s.busy||!s.before)return;
-    s.busy=true;more.disabled=true;text("versions-status","Loading previous version…");
+    const status=$("versions-status");
+    // Explicit pagination owns the current reader, not any later choice of
+    // Close, another control, or a deliberate reading position.
+    if(focus&&document.hasFocus()&&document.activeElement!==more)more.focus({preventScroll:true});
+    const reader=focus?ownedReader(more,{port:history,current:()=>active===s&&history.open&&!document.hidden&&document.hasFocus()}):null;
+    s.historyReader=reader;
+    s.busy=true;text("versions-status","Loading previous version…");
+    if(reader)reader.park(status,()=>{more.disabled=true;});else more.disabled=true;
+    const preserve=y=>()=>{history.scrollTop=Math.min(y,Math.max(0,history.scrollHeight-history.clientHeight));};
     try{
       const row=await read(s,s.before),v=revision(row);
       if(active!==s)return;
       if(!v||v.current!==s.id||v.original!==s.original||row.superseded_by!==s.parent)return changed(s,row);
       const first=row.id===s.original;
       if(!first&&!(id(row.supersedes)&&row.supersedes<row.id))return changed(s);
+      const reveal=reader?.beforeApply(),y=history.scrollTop;
       s.parent=row.id;s.before=first?null:row.supersedes;
       const article=addVersion(first?"Original":"Previous",row.body,row.created_at);
-      more.hidden=first;more.textContent="Earlier version";text("versions-status","");
-      if(focus){article.tabIndex=-1;article.focus();article.scrollIntoView({block:"nearest"});}
+      more.hidden=first;more.textContent="Earlier version";more.disabled=false;text("versions-status","");
+      if(reader){
+        const target=first||reveal?article:more;
+        if(target===article)article.tabIndex=-1;
+        reader.handoff(target,preserve(y));
+        // An entire long version may not fit. Reveal its beginning only
+        // for a reader who stayed with the explicit earlier-version action.
+        if(reveal&&document.activeElement===article){
+          const label=article.querySelector("small");
+          if(!elementPlacement(label)?.full)label.scrollIntoView({block:"nearest",inline:"nearest"});
+        }
+      }
     }catch(error){
       if(active!==s)return;
       if(denied(error))return changed(s);
-      text("versions-status","Couldn’t load this version.");more.hidden=false;more.textContent="Retry";
+      reader?.beforeApply();const y=history.scrollTop;
+      text("versions-status","Couldn’t load this version.");more.hidden=false;more.textContent="Retry";more.disabled=false;
+      reader?.handoff(more,preserve(y));
     }finally{
-      if(active===s){s.busy=false;more.disabled=false;}
+      reader?.close();
+      if(active===s){s.busy=false;more.disabled=false;if(s.historyReader===reader)s.historyReader=null;}
     }
   }
   function inspect(item,log){

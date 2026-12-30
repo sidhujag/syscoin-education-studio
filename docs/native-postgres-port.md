@@ -135,7 +135,7 @@ cloud_apps.py cloud_briefing.py cloud_calendar_guests.py cloud_calendar_tags.py 
 cloud_correspondence.py cloud_email_invites.py cloud_engineering.py cloud_ice.py cloud_inspection.py
 cloud_learning.py cloud_mail.py cloud_media.py cloud_meet.py cloud_meet_stage.py cloud_operations.py
 cloud_operator_live.py cloud_people.py cloud_presence.py cloud_public.py cloud_pull.py
-cloud_readings.py cloud_rental.py cloud_requests.py cloud_resources.py cloud_revision.py
+cloud_readings.py cloud_requests.py cloud_resources.py cloud_revision.py
 cloud_ring.py cloud_screen.py cloud_servers.py cloud_services.py cloud_session_services.py
 cloud_signup.py cloud_thread_files.py cloud_understand.py cloud_usage.py cloud_view.py
 cloud_voice.py cloud_worker_stream.py org_activity.py org_agent_relay.py org_app_chat.py

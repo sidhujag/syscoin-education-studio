@@ -223,6 +223,31 @@ class Resources(TestCase):
         self.assertEqual(set(final),set(slots[1:])|{self.slot})
         self.assertEqual(self.edit(slot="new",label="Still full").status_code,409)
 
+    def test_paired_reporter_has_no_job_lane_or_rental_reads(self):
+        from studio import org_store, org_cost_sources
+        from tests.native_pg_metrics import trace_statements
+        self.login()
+        token=self.edit().json()["token"]
+        self.assertEqual(self.send(token,offer=True).status_code,400)
+        retired=self.open().post(API+"batch",json={"slot":self.slot},
+                                  headers={"Authorization":"Bearer "+token})
+        self.assertEqual(retired.status_code,404)
+        self.assertEqual(self.send(token).status_code,200)
+        with trace_statements() as resource_reads:
+            snapshot=self.inventory().json()
+        self.assertEqual(snapshot["compute"],dict(hosts=0,jobs=[]))
+        server=snapshot["servers"][self.slot]
+        self.assertTrue(server["online"])
+        self.assertEqual(server["metrics"]["cores"],4)
+        self.assertFalse(server["available"])
+        self.assertFalse(any("FROM org_compute_policy" in q or "org_rentals" in q for q in resource_reads))
+        with org_store.database(self.service.swarm.db_path) as db:
+            self.assertFalse(db.table_exists("org_rentals"))
+            self.assertFalse(db.execute("SELECT 1 FROM org_compute_hosts").fetchone())
+            with trace_statements() as cost_reads:
+                list(org_cost_sources.measured(db,int(time.time()),{}))
+        self.assertFalse(any("org_rentals" in q for q in cost_reads))
+
     def test_reporting_accepts_only_bounded_numeric_totals(self):
         self.login()
         token=self.edit().json()["token"]

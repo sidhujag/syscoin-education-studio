@@ -3025,10 +3025,13 @@ function drawMemberDescription(person){
   const box=$("description"),manager=roster.get(person.manager_id);
   const same=profileDescriptionMember===person.id;
   profileDescriptionMember=person.id;
+  const prior=box.querySelector("[data-manager]");
+  // Sample the old keyboard stop before the new role or activity reflows it.
+  const focused=document.activeElement===prior&&!!prior;
+  const wasVisible=same&&focused&&prior.dataset.from===person.id&&prior.matches(":focus-visible")&&elementPlacement(prior)?.full;
   const prefix=rosterRole(person)+(manager?" · Reports to ":"");
   const suffix=" · "+(activityLabel(person)||lastActivity(person));
   if(profileActivity.textContent!==suffix)profileActivity.textContent=suffix;
-  const prior=box.querySelector("[data-manager]");
   if(manager&&prior?.dataset.manager===manager.id&&prior.dataset.from===person.id){
     setMemberName(prior,rosterContact(manager));
     if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
@@ -3036,7 +3039,6 @@ function drawMemberDescription(person){
     prior.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
     return;
   }
-  const focused=document.activeElement===prior&&!!prior;
   if(manager){
     const contact=setMemberName(node("button","quiet manager-contact"),rosterContact(manager));
     contact.type="button";contact.dataset.manager=manager.id;contact.dataset.from=person.id;
@@ -3048,7 +3050,16 @@ function drawMemberDescription(person){
     // selection. A different member or reporting-line structure still replaces it.
     if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
   }else box.replaceChildren(prefix,profileActivity);
-  if(focused){box.tabIndex=-1;box.focus({preventScroll:true});}
+  if(focused){
+    box.tabIndex=-1;box.focus({preventScroll:true});
+    if(wasVisible&&document.activeElement===box){
+      const at=elementPlacement(box);
+      // A shorter caption can leave the neutral focus entirely above the
+      // reader. Keep a visible part of an oversized caption, not a jump.
+      if(at&&(!at.visible||!at.full&&at.rect.height<=at.clip.bottom-at.clip.top))
+        revealChannelAction(box);
+    }
+  }
 }
 // The exchange is historical and read-only. Its current participants can
 // still be contacted individually, through the same guarded owner chat path.

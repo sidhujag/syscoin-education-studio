@@ -53023,3 +53023,43 @@ for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[320,180,2,"ltr"],[1180
  const result=await p.locator("#close").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,active:document.activeElement?.id||document.activeElement?.tagName,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),draft:document.getElementById("draft").value}});
  console.log("MEET_FORMER_RETURN",JSON.stringify({width,height,scale,dir,result}));assert.ok(result.focused&&result.full&&result.hit,JSON.stringify(result));assert.equal(result.draft,"Keep this private.");assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"dev-1",reference:"first"}]);
 });
+
+for(const width of [320,1180])for(const mode of ["adjacent card","reordered","separate report","current changed","withdrawn"])
+test("Work exact open Case brief reader · "+mode+" at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});user.briefing=true;
+  await p.setViewportSize({width,height:420});await pauseBeforeOpen(p,2);
+  const item={id:7,category:"Case",lead_id:"eng",title:"Open review",status:"active",updated_at:now,revision:3};
+  const adjacent={id:8,category:"Case",lead_id:"dev-1",title:"Adjacent release progress",status:"active",updated_at:now,revision:4};
+  let source="Distinct active review evidence stays readable.",detailLoads=0,boardLoads=0,heldGate;
+  const owner_wait={open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,
+    history:[{id:9,status:"answered",route:"direct",title:"Earlier decision",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+  handlers.briefing=(_a,_b,_c,q)=>{
+    if(q.has("item")){assert.equal(q.get("item"),"case:7");detailLoads++;return {...item,criteria:source,next_action:"An independent update.",evidence:"Still waiting on layout."};}
+    boardLoads++;return heldGate?heldGate():{items:[item,adjacent],threads:[],retired:[],owner_wait};
+  };
+  await open("/#activity");const card=p.locator('#initiatives [data-key="Case-7"]'),detail=card.locator("details");
+  await detail.locator("summary").press("Enter");const passage=detail.getByText(source,{exact:true});await passage.waitFor();assert.equal(detailLoads,1);
+  const initialBoard=boardLoads,start=Promise.withResolvers(),held=Promise.withResolvers();
+  heldGate=()=>{start.resolve();return held.promise;};t.after(()=>held.resolve({items:[item,adjacent],threads:[],retired:[],owner_wait}));
+  await p.clock.fastForward(31000);await start.promise;
+  await passage.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const word=await passage.evaluate(e=>{const r=document.createRange();r.setStart(e.firstChild,0);r.setEnd(e.firstChild,8);return r.getBoundingClientRect().toJSON();});
+  assert.ok(word.width>0&&word.top>=0&&word.bottom<=420,JSON.stringify(word));await p.mouse.dblclick(word.left+word.width/2,word.top+word.height/2);
+  const selected=await passage.evaluate(e=>{const s=getSelection();window.casePassage=e;window.caseDetail=e.closest("details");return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),scrollY};});
+  assert.ok(selected.owns&&selected.text.includes("Distinct"),JSON.stringify(selected));
+  let current={items:[item,adjacent],threads:[],retired:[],owner_wait};
+  if(mode==="adjacent card"||mode==="reordered"){adjacent.title="Updated adjacent release progress";adjacent.revision++;if(mode==="reordered")current={...current,items:[adjacent,item]};}
+  else if(mode==="current changed"){item.revision++;item.title="Updated current notes";source="Current replacement evidence.";}
+  else if(mode==="withdrawn"){item.held_fields=["criteria"];source="";}
+  else{owner_wait.answered_30d=2;owner_wait.history[0].title="Updated independent decision";}
+  held.resolve(current);heldGate=null;
+  if(mode==="adjacent card"||mode==="reordered")await p.getByText("Updated adjacent release progress",{exact:true}).waitFor();
+  else if(mode==="current changed")await card.getByText(source,{exact:true}).waitFor();
+  else if(mode==="withdrawn"){await passage.waitFor({state:"detached"});await detail.getByText("An independent update.",{exact:true}).waitFor();}
+  else await p.waitForFunction(()=>document.querySelector("#owner-wait").textContent.includes("2 answered"));
+  const after=await detail.getByText(source||"An independent update.",{exact:true}).evaluate(el=>{const s=getSelection();return {same:el===window.casePassage,detailSame:el.closest("details")===window.caseDetail,open:el.closest("details").open,selected:s.toString(),owns:el.contains(s.anchorNode)&&el.contains(s.focusNode),scrollY,text:el.textContent};});
+  console.log("WORK_CASE_BRIEF",JSON.stringify({width,mode,selected,after,detailLoads,boardLoads:boardLoads-initialBoard}));
+  assert.equal(boardLoads-initialBoard,1);assert.deepEqual(posts,[]);
+  if(mode==="current changed"||mode==="withdrawn"){assert.equal(detailLoads,2);assert.ok(!after.same&&!after.detailSame&&after.open&&!after.selected.includes("Distinct"));}
+  else{assert.equal(detailLoads,1);assert.ok(after.same&&after.detailSame&&after.open);assert.ok(after.owns&&after.selected===selected.text,"Unchanged, selected Case must retain native text selection");if(mode==="reordered")assert.deepEqual(await p.locator("#initiatives > article").evaluateAll(rows=>rows.map(row=>row.dataset.key)),["Case-8","Case-7"]);}
+});

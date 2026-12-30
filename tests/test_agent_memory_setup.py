@@ -105,9 +105,16 @@ class Setup(TestCase):
         self.person.remember("A separate notebook entry.")
         self.cli("memory", "--enable", "--profile", PROFILE, "--core", note)
         reflection = dict(topic="Canary builds", insight="Check the artifact before retrying.",
-                          importance="normal", parents=[], used=[])
-        self.remote.getresponse.return_value = http.reply(http.response(
-            dict(action="answer", text="The package failed.", next="keep", reflection=reflection)))
+                          importance="normal", used=[])
+        def respond():
+            packet=json.loads(self.remote.request.call_args.kwargs["body"])
+            spec=next(t for t in packet["tools"] if t["name"]=="remember_reflection")
+            args=dict(summary="",feeling="",performance=None,replaces=0) | reflection
+            return http.reply(http.response(output=[
+                dict(type="message",role="assistant",content=[dict(type="output_text",text="The package failed.")]),
+                dict(type="function_call",call_id="canary",name="remember_reflection",
+                     arguments=json.dumps({k:args[k] for k in spec["parameters"]["properties"]}))]))
+        self.remote.getresponse.side_effect=respond
         goal = self.person.goal("Which step failed?", text="The Canary package failed.")
         answer = self.cli("run", "--goal", goal, "--route", route, "--decide")
         self.assertEqual(answer["text"], "The package failed.")

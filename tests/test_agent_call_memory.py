@@ -4,6 +4,7 @@ import threading
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from studio import agent_anam_account, agent_call_memory, agent_live, agent_live_sdk, client_live
 from studio import agent_observation_turn as attention, agent_recall
@@ -988,9 +989,9 @@ class CallMemory(IsolatedAsyncioTestCase):
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=row["id"],retain=True)],reflection=dict(topic="Orion releases",
                 insight="A manifest comparison helps test Orion releases.",summary="Compare manifests.",
-                importance="normal",aspect="lesson",feeling=""))),(100,20)
+                importance="normal",feeling=""))),(100,20)
         fleet=agent_cloud.Fleet(self.f.f.personal,self.f.f.key)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(fleet.tick([fixture.PARENT],peers={fixture.PARENT:self.f.f.send})[fixture.PARENT],"ready")
             model.assert_not_called()
             self.assertEqual(fleet.tick([fixture.PARENT],peers={fixture.PARENT:self.f.f.send})[fixture.PARENT],"completed")

@@ -464,51 +464,42 @@ class Choice(agent_decisions.Choices):
 
 
 
+    def native_enabled(self):
+        # Consideration and releasable scopes have their own explicit signed
+        # disposition contract, distinct from ordinary private work.
+        return bool(self.task_actions) or not (self.local_ids or self.local_reply_ids or self.public_release)
+
     def native_contract(self):
-        """Assigned work speaks normally and deliberately invokes real functions."""
+        recall=()
+        if self.memory_history:
+            from . import agent_recall
+            recall=(agent_decisions.native_function("local_recall",agent_recall.READ_GUIDE,agent_recall.SELECTION_SCHEMA["properties"]),)
         if not self.task_actions:
-            return ()
-        _,schema=self.contract()
-        fields=schema["properties"]
-        choices=[k for k in fields["action"]["enum"] if k not in ("answer","clarify","decline")]
-        def fn(name,description,properties):
-            return dict(type="function",name=name,description=description,strict=True,parameters=dict(
-                type="object",properties=properties,required=list(properties),additionalProperties=False))
-        functions=[fn("task_update",
+            return (*super().native_contract(),*recall)
+        return (*self.native_menu(),*recall,agent_decisions.native_function("task_update",
             "Update your exact accepted assignment only. Submit real completed work; update progress or ask for help; decline if unable to do it. "
             "This function is the only way this response can post to the assignment. The body is shared with its original audience. "
             "Do not reveal private sources. Continue requests a later eligible work decision, only for a progress update.",
             dict(step=dict(type="string",enum=[x for x in self.task_actions if x!="update_continue"]),
                  body=dict(type="string"),progress=dict(anyOf=[dict(type="null"),tasks.progress_schema()["properties"]["progress"]]),
-                 continue_work=dict(type="boolean")))]
-        if choices:
-            functions.append(fn("work_tool","Use an actual offered private method, signed Studio read, memory lookup, or scheduling capability. "
-                "The methods and inputs are data; use the exact listed choice and the required input, not an invented tool. "
-                "A memory lookup accepts its explicit query/open selection. Pause waits for a later work poll.",
-                dict(choice=dict(type="string",enum=choices),text=fields["text"],next=fields["next"])))
-        return tuple(functions)
+                 continue_work=dict(type="boolean"))))
 
     def native_unpack(self, turn):
-        """Translate native calls into existing local checkpoint execution, not conversational intent."""
-        if not self.task_actions:
-            raise ValueError
-        calls=turn.call if isinstance(turn.call,tuple) else (turn.call,) if turn.call else ()
-        reflection=next((c["arguments"] for c in calls if c["name"]=="remember_reflection"),None)
-        call=next((c for c in calls if c["name"]!="remember_reflection"),None)
-        if call is None:
-            return turn.text,dict(action="answer",next="keep",**({"reflected":True} if reflection is not None else {})),reflection
-        name,args=call["name"],call["arguments"]
-        if name=="task_update":
+        call,reflection=agent_decisions.native_calls(turn)
+        if call and call["name"]=="local_recall":
+            from . import agent_recall
+            if not self.memory_history:
+                raise ValueError("No local recall offered.")
+            return "Private memory lookup requested.",dict(action="reconsider",next="keep",
+                local_history=agent_recall.selection(call["arguments"]),
+                **({"assistant_text":turn.text} if turn.text else {}),
+                **({"reflected":True} if reflection is not None else {})),reflection
+        if call and call["name"]=="task_update":
             from . import agent_assignment
-            update={k:v for k,v in args.items() if k!="progress" or v is not None}
+            update={k:v for k,v in call["arguments"].items() if k!="progress" or v is not None}
             update=agent_assignment.selected_update(update,self.task_actions)
             return turn.text,dict(action="answer",next="keep",task_update=update,**({"reflected":True} if reflection is not None else {})),reflection
-        if name=="work_tool":
-            answer,selection=self.unpack(dict(action=args["choice"],text=args["text"],next=args["next"]))
-            if turn.text:
-                selection["assistant_text"]=turn.text
-            return answer,selection,None
-        raise ValueError("Choose an offered work function.")
+        return super().native_unpack(turn)
 
     def unpack(self,value):
         if self.local_ids:
@@ -818,7 +809,7 @@ class Iterative(agent_local.Personal):
             raise _Wait("held","Original public capability approval or placement changed.")
         cards = {} if public else _current_tools(db, self.agent.actor)
         values, observations, assets, observed, created = _source(db, row, self.agent.actor, cards,public)
-        if not public and config.get("assignment"):
+        if not public:
             from . import agent_recall
             ids=[agent_recall.work_observation_id(self.goal,n) for n, in db.execute(
                 "SELECT step FROM checkpoints WHERE goal=? AND phase='iterate' AND CASE WHEN json_valid(value) "
@@ -1571,7 +1562,11 @@ class Iterative(agent_local.Personal):
                 # now, but a selected terminal effect may still be unknown.
                 # Retain its existing pending reflection until exact receipt.
                 if not (config.get("local_attention") and plan.get("studio")=="preference"):
-                    agent_memory.commit(db, step.key, agent_local.now(), accepted=state=="completed", iteration=self.goal)
+                    reflected = agent_memory.commit(db, step.key, agent_local.now(),
+                        accepted=state=="completed" or value.get("reflected") is True,
+                        iteration=self.goal,explicit=value.get("reflected") is True)
+                    if state == "completed":
+                        agent_local.require_completion(final, reflected, effect=bool(value.get("task_update")))
             elif config.get("local_attention") and state=="completed" and "studio" in usage:
                 from . import agent_memory
                 request=agent_local.decision_key(self.agent.identity,self.goal,row["step"]-1)

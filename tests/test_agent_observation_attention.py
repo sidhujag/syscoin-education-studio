@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions,reflection_fields
 
 from studio import agent_cloud, agent_inference, agent_initiative, agent_iterative, agent_messages, agent_models
 from studio.agent import Agent
@@ -19,7 +20,7 @@ class Attention(TestCase):
         self.f=fixture.LocalObservations()
         setup_fixture(self,self.f)
         self.agent=self.f.agent
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         with self.agent.store(write=True) as db:
             agent_inference.grant(db,self.agent.actor,route=ROUTE,private=True,calls=30,payer="own")
         self.agent.prefer(ROUTE)
@@ -45,13 +46,19 @@ class Attention(TestCase):
             raw,=db.execute("SELECT payload FROM arrival_observations WHERE workspace=? AND reference=? AND member=? AND event=?",(*scope,key)).fetchone()
         return attention.qualify("studio_chat",key,scope,json.loads(raw))
 
+    def choices(self,kw):
+        if kw.get("functions"):
+            tool=next((t for t in kw["functions"] if t["name"]=="work_tool"),None)
+            return tool["parameters"]["properties"]["choice"]["enum"] if tool else []
+        return kw["schema"]["properties"]["action"]["enum"]
+
     def model_answer(self,route,prompt,**kw):
         body=json.loads(prompt)
-        fields=kw["schema"]["properties"]
+        fields=kw["schema"]["properties"] if not kw.get("functions") else {}
         self.assertEqual(route,ROUTE)
         if "local_observations" not in body:
             self.assertNotIn(SECRET,prompt)
-            self.assertIn("local_attention",fields["action"]["enum"])
+            self.assertIn("local_attention",self.choices(kw))
             # Public initiative's schema and local ordinary Choice differ.
             if "title" in fields:
                 return json.dumps(dict(action="local_attention",title="",text="")),(30,8)
@@ -163,7 +170,7 @@ class Attention(TestCase):
             if "local_observations" in packet:
                 self.assertEqual([item["id"] for item in packet["local_observations"]],[self.qualified(key) for key in ids])
                 return self.choice("answer","Local consideration complete.",consider=[])
-            self.assertIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            self.assertIn("local_attention",self.choices(kw))
             return self.choice("local_attention")
         self.model.side_effect=decide
         before=self.model.call_count
@@ -198,7 +205,7 @@ class Attention(TestCase):
         # No exact page has changed; another ordinary decision receives no
         # repeated attention action, even after a process restart.
         def answer(route,prompt,**kw):
-            self.assertNotIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            self.assertNotIn("local_attention",self.choices(kw))
             self.assertNotIn("local_observations",json.loads(prompt))
             return self.choice("answer","Ordinary objective completed.")
         self.model.side_effect=answer
@@ -254,7 +261,7 @@ class Attention(TestCase):
         self.f.dm("One more observation.")
         self.catch()
         def answer(route,prompt,**kw):
-            self.assertNotIn("local_attention",kw["schema"]["properties"]["action"]["enum"])
+            self.assertNotIn("local_attention",self.choices(kw))
             return self.choice("answer","Ordinary private decision.")
         self.model.side_effect=answer
         ordinary=self.agent.goal("Independent objective after lost provider")
@@ -406,7 +413,7 @@ class Attention(TestCase):
             self.assertEqual([item["id"] for item in packet["local_observations"]],[self.qualified(key)])
             self.assertIn("reflection",kw["schema"]["properties"])
             reflection=dict(topic="Atlas artifact",insight="Compare the checksum when verifying Atlas artifacts.",
-                            summary="Verify Atlas checksum.",importance="normal",aspect="lesson",feeling="")
+                            summary="Verify Atlas checksum.",importance="normal",feeling="")
             return self.choice("answer","Local consideration complete.",consider=[dict(id=self.qualified(key),retain=True)],
                                 reflection=reflection)
         self.model.side_effect=reflect
@@ -478,9 +485,9 @@ class Attention(TestCase):
             self.assertIn("Artifact Atlas checked",item["thought"])
             self.assertNotIn(ident,[r["id"] for r in packet.get("recent_observations",[])])
             self.assertNotIn("Unrelated weather",str(packet["reminders"]))
-            draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
-                       feeling="",performance=None,replaces=0,parents=[],used=[])
-            props=kw["schema"]["properties"]["reflection"]["properties"]
+            draft=dict(topic="",insight="",summary="",importance="normal",
+                       feeling="",performance=None,replaces=0,used=[])
+            props=reflection_fields(kw)
             return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(40,12)
         self.model.side_effect=pending_answer
         goal=self.agent.goal("Artifact Atlas",text="Recall the earlier source if useful.",operation="canonical-pending")
@@ -511,9 +518,9 @@ class Attention(TestCase):
                     self.assertFalse(item["pending"])
                     self.assertIn(value,item["thought"])
                     self.assertNotIn("Unrelated weather",str(cards))
-                    draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
-                               feeling="",performance=None,replaces=0,parents=[],used=[])
-                    props=kw["schema"]["properties"]["reflection"]["properties"]
+                    draft=dict(topic="",insight="",summary="",importance="normal",
+                               feeling="",performance=None,replaces=0,used=[])
+                    props=reflection_fields(kw)
                     return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(40,12)
                 self.model.side_effect=answer
                 fresh=Agent(self.agent.path)

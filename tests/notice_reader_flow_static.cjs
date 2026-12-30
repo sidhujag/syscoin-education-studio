@@ -8,15 +8,23 @@ const reader=ui.match(/export function watchReaderScroll\([\s\S]*?\n}/)?.[0]?.re
 const build=source.match(/const row=node\("div","delivery-notice"\),dismiss=node\("button","quiet dismiss-notice","Dismiss"\);/)?.[0];
 const copy=source.match(/row\.append\(node\("span","",message\),dismiss\);/)?.[0];
 assert.ok(markup&&helper&&reader&&build&&copy,"actual neutral notice markup, constructor and focus observer");
-const prior=helper.replace(/  const dismiss=panel\.querySelector\("\.dismiss-notice"\);[\s\S]*?  if\(panel.contains\(retry\)/,'  if(panel.contains(retry)').replace(/  \/\/ A capped sticky reader[\s\S]*?  if\(!button\|\|!dismiss\)return;/,'  if(!button||!panel.querySelector(".delivery-notice"))return;');
+const prior=helper.replace(/  const dismiss=panel\.querySelector\("\.dismiss-notice"\);[\s\S]*?  if\(panel.contains\(retry\)/,'  if(panel.contains(retry)').replace(/  \/\/ A capped sticky reader[\s\S]*?  if\(!button\|\|!dismiss\)return;/,'  if(!button||!panel.querySelector(".delivery-notice"))return;').replace(/let noticeFrame=null;\nconst noticeSize=new ResizeObserver\(\(\)=>\{[\s\S]*?\n\}\);/, 'const noticeSize=new ResizeObserver(revealNoticeFocus);');
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
 const message="A fictional example could not be displayed. Try again.";
+async function testPage(t){
+ const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"}),errors=[];
+ p.on("pageerror",error=>errors.push({kind:"pageerror",message:error.message}));
+ await p.exposeBinding("_noticeTestWindowError",(_source,error)=>errors.push({kind:"window",...error}));
+ t.after(async()=>{try{await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.deepEqual(errors,[],"no real window/ResizeObserver errors");}finally{await p.close()}});
+ return p;
+}
 const settle=p=>p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
 async function mount(p,width,height,dir,scale,old=false,noReveal=false){
  await p.setViewportSize({width,height});
  await p.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="shell"><button id="before">Before</button><button id="logout" hidden>Sign out</button>'+markup+'<div id="workspace"><button id="after">Continue</button><p>'+("Fictional text. ".repeat(80))+'</p></div></main></html>',{waitUntil:"domcontentloaded"});
+ await p.addScriptTag({content:'window._noticeTestPhase="mount";window.addEventListener("error",event=>window._noticeTestWindowError({message:event.message,phase:window._noticeTestPhase}));'});
  // Only the actual neutral row and focus helper, never the delivery action.
  const script=old?prior:noReveal?helper.replace("if(flow||parked){","if(flow||parked||window._testSuppressReveal){").replace("if(flow&&changed&&!parked&&panel.contains(button))","if(flow&&changed&&!parked&&!window._testSuppressReveal&&panel.contains(button))").replace("if(flow&&!parked&&panel.contains(button)&&(changed||event?.type===\"focusin\"))","if(flow&&!parked&&!window._testSuppressReveal&&panel.contains(button)&&(changed||event?.type===\"focusin\"))").replace("if(flow&&!motion&&panel.contains(button))","if(flow&&!motion&&!window._testSuppressReveal&&panel.contains(button))"):helper;
  await p.addScriptTag({content:'(()=>{const $=id=>document.getElementById(id);let signOutReader;'+reader+'\nconst node=(tag,cls,text)=>{const el=document.createElement(tag);if(cls)el.className=cls;if(text!=null)el.textContent=text;return el};$("workspace-notice").textContent="";const message='+JSON.stringify(message)+';'+build+copy+'$("alert").append(row);'+script+'})();'});
@@ -69,7 +77,7 @@ async function wheelPark(p,initial){
 }
 for(const dir of ["ltr","rtl"])for(const scale of [2,3])
 test("Native enlarged notice flow exposes full focused glyph "+dir+" "+scale,async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
+ const p=await testPage(t);const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
  await mount(p,568,118,dir,scale);const g=await geometry(p),ink=await paint(p,g);
  assert.ok(g.focus&&g.hit&&g.full&&g.ring&&g.flow&&g.position==="static"&&!g.overflow,JSON.stringify(g));
  assert.ok(ink.points.length>0&&!ink.outside);
@@ -85,7 +93,7 @@ test("Native enlarged notice flow exposes full focused glyph "+dir+" "+scale,asy
 });
 for(const [width,height,scale] of [[568,118,1],[320,340,3],[768,640,2]])for(const dir of ["ltr","rtl"])
 test("Ordinary fitting notice keeps prior sticky geometry "+[width,height,scale,dir].join(" "),async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+ const p=await testPage(t);
  await mount(p,width,height,dir,scale);const g=await geometry(p),ink=await paint(p,g),next=await following(p);
  await mount(p,width,height,dir,scale,true);const old=await geometry(p),oldInk=await paint(p,old),oldNext=await following(p);
  assert.ok(!g.flow&&g.position==="sticky"&&g.focus&&g.hit&&!g.overflow&&ink.points.length>0);
@@ -134,14 +142,14 @@ async function cross(p,startHeight,dir,parked=false,local=false,noReveal=false){
  return {before,after,calls};
 }
 for(const startHeight of [480,118])test("Notice ordinary rotation preserves focused control "+startHeight,async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+ const p=await testPage(t);
  const {after:g}=await cross(p,startHeight,"ltr");assert.equal(g.flow,startHeight===480);
  assert.ok(g.focus&&g.hit&&g.full&&g.ring&&!g.overflow,JSON.stringify(g));
  const next=await following(p);assert.ok(next.focus&&next.hit&&next.full);
 });
 for(const [startHeight,dir,local] of [[480,"ltr",false],[118,"ltr",false],[480,"rtl",true]])test("Notice deliberate scroll ownership across rotation "+[startHeight,dir,local].join(" "),async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
- const q=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>q.close());
+ const p=await testPage(t);
+ const q=await testPage(t);
  const actual=await cross(p,startHeight,dir,true,local);
  const reference=await cross(q,startHeight,dir,true,local,true);
  assert.equal(actual.after.flow,startHeight===480);assert.ok(actual.after.focus&&!actual.after.overflow);
@@ -156,15 +164,16 @@ for(const [startHeight,dir,local] of [[480,"ltr",false],[118,"ltr",false],[480,"
 
 async function liveScale(p,scale){
  await p.evaluate(scale=>{
+   window._noticeTestPhase=scale>1?"live-enlarge":"live-shrink";
    const nodes=[...document.querySelectorAll("main,main *")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));
    nodes.forEach((e,i)=>e.style.fontSize=sizes[i]*scale+"px");
  },scale);
  await p.waitForFunction(flow=>document.getElementById("alert").classList.contains("delivery-flow")===flow,scale>1);
  await settle(p);await stableScroll(p);
 }
-test("Native live text-only enlargement observes current notice control",async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
- await mount(p,568,118,"ltr",1);const ordinary=await geometry(p);assert.ok(ordinary.focus&&!ordinary.flow);
+for(const dir of ["ltr","rtl"])test("Native live text-only enlargement observes current notice control "+dir,async t=>{
+ const p=await testPage(t);
+ await mount(p,568,118,dir,1);const ordinary=await geometry(p);assert.ok(ordinary.focus&&!ordinary.flow);
  // Same viewport; the capped outer alert and empty workspace label do not
  // resize, so only the actual current Dismiss size can awaken the observer.
  await liveScale(p,3);const enlarged=await geometry(p),ink=await paint(p,enlarged);
@@ -178,8 +187,8 @@ test("Native live text-only enlargement observes current notice control",async t
  assert.deepEqual(await paint(p,replaced),ink);
 });
 test("Native live enlargement does not steal newer deliberate page scroll",async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
- const q=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>q.close());
+ const p=await testPage(t);
+ const q=await testPage(t);
  async function run(page,suppress){
    await mount(page,568,118,"rtl",1,false,suppress);
    const initial=await geometry(page);await page.mouse.move(284,20);await page.mouse.wheel(0,300);
@@ -197,8 +206,8 @@ test("Native live enlargement does not steal newer deliberate page scroll",async
 });
 
 test("Chained notice mode changes preserve parked local reader through subsequent observers",async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
- const q=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>q.close());
+ const p=await testPage(t);
+ const q=await testPage(t);
  async function run(page,suppress){
    await mount(page,568,480,"ltr",3,false,suppress);
    await page.evaluate(()=>{const first=document.querySelector(".delivery-notice"),second=first.cloneNode(true);second.querySelector("span").textContent="Fictional sample, another reading line. ".repeat(18);first.after(second)});
@@ -222,7 +231,7 @@ test("Chained notice mode changes preserve parked local reader through subsequen
  const focused=await geometry(p);assert.ok(focused.focus&&focused.full&&focused.hit);
 });
 test("Flow notice fresh adjacent focus handoff is visible after inert row removal",async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+ const p=await testPage(t);
  await mount(p,568,118,"rtl",3);
  const first=await geometry(p);assert.ok(first.flow&&first.focus&&first.full);
  await p.evaluate(()=>{
@@ -242,8 +251,8 @@ test("Flow notice fresh adjacent focus handoff is visible after inert row remova
 });
 
 for(const dir of ["ltr","rtl"])test("Long adjacent notice keeps deliberate page reader through later sticky observers "+dir,async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
- const q=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>q.close());
+ const p=await testPage(t);
+ const q=await testPage(t);
  async function run(page,suppress){
    await mount(page,568,118,dir,3,false,suppress);
    await page.evaluate(()=>{
@@ -269,7 +278,7 @@ for(const dir of ["ltr","rtl"])test("Long adjacent notice keeps deliberate page 
 });
 
 for(const dir of ["ltr","rtl"])test("Long flow notice keeps unparked focus through narrower layout "+dir,async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+ const p=await testPage(t);
  await mount(p,568,118,dir,3);
  await p.evaluate(()=>{const first=document.querySelector(".delivery-notice"),second=first.cloneNode(true);second.querySelector("span").textContent="Fictional sample, another reading line. ".repeat(18);first.after(second)});
  await settle(p);await p.keyboard.press("Tab");await settle(p);
@@ -278,8 +287,8 @@ for(const dir of ["ltr","rtl"])test("Long flow notice keeps unparked focus throu
  const after=await geometry(p);assert.ok(after.flow&&after.focus&&after.full&&after.ring&&after.hit&&!after.overflow,JSON.stringify(after));
 });
 test("Long flow notice preserves newer page reader during narrower layout",async t=>{
- const p=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
- const q=await browser.newPage({offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>q.close());
+ const p=await testPage(t);
+ const q=await testPage(t);
  async function run(page,suppress){
    await mount(page,568,118,"rtl",3,false,suppress);
    await page.evaluate(()=>{const first=document.querySelector(".delivery-notice"),second=first.cloneNode(true);second.querySelector("span").textContent="Fictional sample, another reading line. ".repeat(18);first.after(second)});

@@ -16373,6 +16373,57 @@ test("Independent CPU · changed host or agent clears inspected work",async t=>{
 });
 
 for(const width of [320,1180]){
+  test("Active CPU keyboard · grant and revoke retire to the visible CPU summary at "+width,async t=>{
+    const f=await independentCPU(t,{width}),{p,box,team,pick,grant,compute,posts}=f;
+    await pick();
+    f.submit=body=>{
+      if(body.action==="compute_grant")compute.grants=[grant];
+      else if(body.action==="compute_revoke")grant.state="revoked";
+      else throw Error("Unexpected CPU action");
+      return team;
+    };
+    const summary=box.locator(":scope > summary");
+    const landed=target=>target.evaluate(el=>{
+      const r=el.getBoundingClientRect();
+      return el===document.activeElement&&el.matches(":focus-visible")&&r.top>=0&&r.bottom<=innerHeight;
+    });
+    p.on("dialog",d=>d.accept());
+    const revoke=box.getByText("Revoke",{exact:true});
+    const allow=box.getByText("Grant CPU access",{exact:true});
+    await allow.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+    assert.ok(await landed(allow));
+    await p.keyboard.press("Enter");
+    await revoke.waitFor();
+    assert.ok(await landed(summary));
+    await revoke.scrollIntoViewIfNeeded();await revoke.press("Space");
+    await box.getByText(/#24 .*revoked/).waitFor();
+    assert.ok(await landed(summary));
+    assert.deepEqual(posts.map(x=>x.body.action),["compute_grant","compute_revoke"]);
+    assert.equal(posts[1].body.id,grant.id);
+  });
+  test("Active CPU keyboard · failed revoke hands off to Refresh and retry respects newer focus at "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,grant,posts}=f;
+    const started=Promise.withResolvers(),pending=Promise.withResolvers();
+    f.submit=()=>{
+      if(posts.length===1)return "drop";
+      started.resolve();return pending.promise;
+    };
+    p.on("dialog",d=>d.accept());
+    const revoke=box.getByText("Revoke",{exact:true});
+    await revoke.press("Enter");
+    await box.waitFor({state:"detached"});
+    const refresh=p.locator("#hosting-refresh:enabled");
+    await refresh.waitFor();
+    assert.ok(await refresh.evaluate(el=>el===document.activeElement));
+    await p.keyboard.press("Enter");
+    await box.locator(":scope > summary").press("Enter");
+    await revoke.press("Enter");await started.promise;
+    const outside=p.locator("#hosting > summary");await outside.focus();
+    grant.state="revoked";pending.resolve(team);
+    await box.getByText(/#24 .*revoked/).waitFor();
+    assert.ok(await outside.evaluate(el=>el===document.activeElement));
+    assert.deepEqual(posts.map(x=>[x.body.action,x.body.id]),[["compute_revoke",24],["compute_revoke",24]]);
+  });
   test("Active CPU keyboard · Hide details returns to same explicit Inspect at "+width,async t=>{
     const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
     f.submit=()=>({...team,inspection});

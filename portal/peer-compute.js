@@ -75,11 +75,23 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   }
   const inView=r=>r.top>=0&&r.bottom<=innerHeight;
   const selectedField=el=>JSON.stringify([agent.value,person()?.scope,machine.value,host()?.revision,el.value]);
+  // Some browsers keep a disabled control focused through removal. The
+  // pending request owns that handoff until Refresh is enabled again.
+  let pendingFocus;
+  function trackFocus(prior){
+    const stayed=followFocus(prior);
+    const ownsOrigin=()=>stayed.owns()&&document.activeElement===prior;
+    pendingFocus=ownsOrigin;
+    return Object.assign(()=>{
+      if(pendingFocus===ownsOrigin)pendingFocus=null;
+      return stayed();
+    },{owns:stayed.owns});
+  }
   function captureFocus(){
     const prior=document.activeElement,key=actions.get(prior);
     const field=form.contains(prior)&&prior.matches("input,select,button");
     if(!key&&!field)return null;
-    const bounds=prior.getBoundingClientRect(),at=field&&selectedField(prior),stayed=followFocus(prior);
+    const bounds=prior.getBoundingClientRect(),at=field&&selectedField(prior),stayed=trackFocus(prior);
     return (current,unchangedScroll)=>{
       if(!stayed()||!current||!owns(prior))return;
       const reveal=inView(bounds)&&unchangedScroll;
@@ -92,7 +104,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
       fallback(target,reveal);
     };
   }
-  let data,batch,serial=0,expiry,shown,inspectionFocus,readouts=new Map();
+  let data,batch,serial=0,expiry,shown,readouts=new Map();
   const scope=()=>JSON.stringify([batch,settings()?.version,settings()?.key?.revision,freshUntil(),data?.enabled,agent.value,machine.value,
     data?.actors.map(a=>[a.actor,a.scope]),data?.hosts.map(h=>[h.slot,h.revision]),
     data?.grants.map(g=>[g.id,g.state,g.actor,g.slot,g.revision,g.expires,g.limit]),settings()?.shared_work?.revision]);
@@ -132,10 +144,8 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
   };
   async function inspect(job){
     clear();
-    const key=serial,at=scope(),action=actionKey("inspect",job),prior=document.activeElement,y=scrollY,stayed=followFocus(prior);
+    const key=serial,at=scope(),action=actionKey("inspect",job),prior=document.activeElement,y=scrollY,stayed=trackFocus(prior);
     let item,follow,readerMoved=false,finishReader=()=>{};
-    const ownsOrigin=()=>stayed.owns()&&document.activeElement===prior;
-    inspectionFocus=ownsOrigin;
     try{
       const pending=send({action:"compute_inspect",id:job.id},()=>finishReader());
       // Busy feedback can reflow the page. Start after that setup and sample
@@ -161,7 +171,6 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
       item=await pending;
     }
     finally{
-      if(inspectionFocus===ownsOrigin)inspectionFocus=null;
       finishReader();follow=stayed()&&owns(prior);
     }
     // Preserve native layout anchoring, not an old forced reveal.
@@ -208,9 +217,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
     data=next;batch=team?.batch;
     if(!data||![data.actors,data.hosts,data.grants,data.jobs].every(Array.isArray)||
        !data.enabled&&!data.grants.length&&!data.jobs.length){
-      // Inspect owns the handoff once Hosting re-enables Refresh. A browser
-      // can still report its disabled trigger as focused during removal.
-      const active=document.activeElement,focused=box.contains(active)&&!inspectionFocus?.();
+      const active=document.activeElement,focused=box.contains(active)&&!pendingFocus?.();
       const reveal=focused&&inView(active.getBoundingClientRect());
       data=null;
       clear(false);box.open=false;box.remove();list.replaceChildren();readouts.clear();agent.replaceChildren();machine.replaceChildren();

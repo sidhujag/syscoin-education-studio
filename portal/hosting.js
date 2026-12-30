@@ -722,23 +722,30 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     if(!active()||inFlight)return;
     const call=++generation, last=selected(), full=kind==="read";
     const restore=capturePanelFocus(kind,body);
-    const restoreCPU=kind==="pulse"?cpu.captureFocus():null;
+    const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
+    // Inspect owns its result. Grant and Revoke use the same focus handoff
+    // as a poll when the current action is replaced or retired.
+    const restoreCPU=kind==="pulse"||cpuAction&&!beforeInspect?cpu.captureFocus():null;
     const reader=full&&!restore?ownedReader(refresh,{current:()=>call===generation&&active()}):null;
     const parking=reader&&panel.querySelector(":scope > summary");
     let cpuScroll,cpuUnmoved=false,retiredInvitationReader=false;
     const sharedAction=kind==="assembly"&&body.action==="access";
     const emailAction=kind==="assembly"&&body.action.startsWith("email_");
-    const cpuAction=kind==="assembly"&&body.action.startsWith("compute_");
+    // Sample before rendering. Scroll anchoring from a new receipt is not
+    // a deliberate move by the reader.
+    const sampleCPU=()=>{if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;};
     const begin=()=>{
       // Polls lock every action but keep a current inspection open. Inspect
       // itself already cleared the old view before capturing its request ID.
       if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
       inFlight=true;clearTimeout(timer);lock();
-      cpuScroll=restoreCPU&&scrollY;
       if(cpuAction)say(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
       else if(sharedAction){checking=body;text("shared-notice","Saving…");}
       else if(kind==="assembly")say("Updating invitations…");
       else if(kind!=="pulse")text("hosting-message",body?"Saving…":"Checking…");
+      // The busy message can change the height above the CPU controls.
+      // Start measuring reader movement after that layout has settled.
+      if(restoreCPU)cpuScroll=scrollY;
     };
     if(reader){
       const tab=parking.getAttribute("tabindex");
@@ -757,9 +764,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         ]);
         if(call!==generation||!active())return;
         reader?.beforeApply();
-        // Sample before applying the result. Scroll anchoring from a newly
-        // shown confirmation or reordered receipt is not a user scroll.
-        if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;
+        sampleCPU();
         if(checkHost){
           host=hostView(h.value);
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
@@ -777,6 +782,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         const result=await api(kind,body);
         if(call!==generation||!active())return;
         if(cpuAction){
+          sampleCPU();
           const {inspection,...updated}=result||{};
           if(!recent()||!settings()||updated.state!=="active"||updated.batch!==body.batch||
              !updated.compute||body.action==="compute_inspect"&&!inspection)throw Error();
@@ -807,6 +813,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }catch(err){
       if(call!==generation||!active())return;
       reader?.beforeApply();
+      sampleCPU();
       if(cpuAction&&body.action==="compute_inspect")beforeInspect?.();
       if(sharedAction){
         text("shared-notice",err.status===409?"Shared work changed. Refresh to review it.":

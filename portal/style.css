@@ -1161,6 +1161,17 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px;margin:-5px -5px 0;scroll-padding:5px}
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
+/* At the shortest viewports a scaled channel title needs a full text line,
+   even with People open. Retain both readers and let the dialog scroll
+   between them rather than shrinking either aperture to a sliver. */
+@media(max-height:240px){
+ #group-picker[open]:has(#people-form:not([hidden])){
+  grid-template-rows:minmax(max(44px,calc(2.2em + 10px)),max-content) minmax(min(120px,40dvh),1fr);
+  overflow-y:auto;overscroll-behavior-y:contain
+ }
+ #group-picker[open]:has(#people-form:not([hidden])) :is(#group-form,#people-form){overscroll-behavior-y:auto}
+}
+
 #people-form label,#people-note{margin:0}
 /* A large focused button can fill the People scrollport; keep the ring inside it. */
 #people-form button:focus-visible{outline-offset:-2px}

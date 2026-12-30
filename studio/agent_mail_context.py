@@ -272,7 +272,7 @@ def _question(msg, sender=None):
     return question
 
 
-def _draft(db, agent, msg, prompt, now):
+def _draft(db, agent, msg, prompt, now, *, records=None):
     """Use only observations already held by this worker, never an owner lookup."""
     from dataclasses import replace
     from . import agent_memory as memory, agent_messages, agent_observation_turn as attention, agent_recall
@@ -296,10 +296,7 @@ def _draft(db, agent, msg, prompt, now):
     # are context, never additional independent witnesses.
     page = attention.pin(dict(source="mixed", scope=list(scope), items=[current]))
     origins = dict(observations={digest(page):page})
-    pins = {r["id"]:agent_recall.record_pin(db,r["id"],agent)
-            for r in prompt.get("local_history", {}).get("items", ())}
-    if not all(pins.values()):
-        return
+    pins = dict(records or {})
     if quote := prompt.get("quote"):
         parent = msg.get("reply_to")
         item = parent and observed(attention.qualify("studio_chat", parent, scope, {}))
@@ -397,7 +394,7 @@ def _original_pin(db,agent,route,selector):
     return digest([selector,source])
 
 
-def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True):
+def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True,records=None):
     """One existing private receipt chain: selector in model receipt, page pin only in arrival_reads."""
     from . import agent_recall, agent_memory_mail
     requests=[]
@@ -414,6 +411,15 @@ def _memory_chain(db,agent,key,check,*,private_text,mail_route="",validate=True)
                 page=dict(selector,purpose=agent_mailbox._policy(db)["purpose"])
             else:
                 page=agent_recall.restore_page(db,agent,selector,pin)
+            # The prompt only needs the latest page. Its answer can depend on
+            # every previous selection, including the agent's intermediate text.
+            if records is not None:
+                ids=(page["mailbox"],) if "mailbox" in page else (row["id"] for row in page["items"])
+                for ident in ids:
+                    if ident not in records:
+                        records[ident]=agent_recall.record_pin(db,ident,agent)
+                        if not records[ident]:
+                            raise ValueError("Review the changed private history.")
             if latest is None:
                 latest=page
     return latest,requests
@@ -510,6 +516,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     if channel and (check and not local_check or "media" in msg and msg["sender"]!="owner"):
         return result("held",block=True)
     frame = None
+    records = {}
     if check or receipt or "media" in msg:
         pushed = None
     try:
@@ -530,7 +537,8 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
     if local_check:
         try:
             with agent.store() as db:
-                local_page,previous=_memory_chain(db,agent,key,check,private_text=private_text,mail_route=mail_route)
+                local_page,previous=_memory_chain(db,agent,key,check,private_text=private_text,
+                                                  mail_route=mail_route,records=None if receipt else records)
                 prior=ai.receipt(db,agent.actor,previous[0])
                 if prior and prior["text"] and not receipt:
                     prompt["previous_action_text"]=dict(origin="internal",who="self",text=prior["text"])
@@ -546,10 +554,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
                 if "mailbox" in local_page:
                     local_page=agent_mailbox.read_page(agent,local_page,local_page["purpose"])
                 prompt["local_history"]=local_page
-                # Each selected page extends the immediately preceding
-                # confirmed private frame. Only source IDs are carried; the
-                # current prompt opens just the requested page.
-                frame=recall.resume(agent,msg,previous[0],local=local_page)
+                frame=recall.resume(agent,msg,initial,records=records)
             except (OSError,ValueError):
                 return result("held",block=True)
     elif check:
@@ -611,7 +616,7 @@ def advance(agent, transport, turn, msg, options, choice, *, sender, mail_tools,
             return True
 
         with agent.store() as db:
-            frame = frame or _draft(db, agent, msg, prompt, agent_local.now())
+            frame = frame or _draft(db, agent, msg, prompt, agent_local.now(), records=records)
             offer = _offer(db, agent, msg, methods, sender=sender, card=card_choice, pin=digest([key,check]),
                            check=check, local_check=local_check, mail_route=mail_route)
         with agent_store.database(agent.path,detached=True) as db:

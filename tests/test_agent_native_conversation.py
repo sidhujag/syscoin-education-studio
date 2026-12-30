@@ -114,6 +114,30 @@ class Conversations(TestCase):
         self.assertEqual(len(packets),2)
         self.assertTrue(all('response_format' not in p for p in packets))
 
+    def test_repeated_lookups_keep_earlier_sources_without_replaying_their_contents(self):
+        for kind in ('message','handoff','group'):
+            with self.subTest(kind=kind):
+                f=self.fresh(kind)
+                ids=[attention.qualify('studio_chat',i,f.scope,f.rows[i-1]) for i in (2,3,4)]
+                lesson='Juniper had seventeen batches in this review.'
+                steps=[]
+                def choose(payload,functions):
+                    steps.append(payload)
+                    if len(steps)>1:
+                        self.assertEqual('Juniper warehouse batches are 17.' in str(payload),len(steps)==2)
+                    if len(steps)<=len(ids):
+                        return 'I will check another entry.',[('local_recall',dict(
+                            query='',cursor='',open=[ids[len(steps)-1]]))]
+                    return 'Review done.',[self.reflection(f,functions,'Juniper',lesson)]
+                self.complete(f,choose)
+                for _ in ids:
+                    self.assertEqual(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True),'ready')
+                self.assertIn(agent_arrival_mail.idle(Agent(f.agent.path),f.send,mail_tools=True),('answered','completed'))
+                self.assertEqual([row['text'] for row in f.delivered],['Review done.'])
+                self.assertIn(lesson,str(Agent(f.agent.path).reflections()))
+                f.agent.consume_observations([ids[0]],retain=False)
+                self.assertNotIn(lesson,str(Agent(f.agent.path).reflections()))
+
     def test_native_recall_chain_retains_all_original_source_links_after_restart(self):
         from studio import agent_recall
         cases=(('first',3,0),('middle',3,1),('last',3,2),('unrelated',3,10),

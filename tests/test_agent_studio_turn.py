@@ -1146,8 +1146,7 @@ class AssignedStudio(TestCase):
             f.approve()
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=(kw.get("schema") or {}).get("properties",{})
-            actions=fields.get("action",{}).get("enum",[])
+            actions=assignments.native_actions(kw)
             if "accept_1" in actions:
                 value=peers.decision("accept","I can investigate.")
             elif "work_1" in actions:
@@ -1258,8 +1257,7 @@ class AssignedStudio(TestCase):
         progress=dict(peer_participation.unknown_progress(),evidence_outstanding="Independent validation")
         def choose(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=(kw.get("schema") or {}).get("properties",{})
-            actions=fields.get("action",{}).get("enum",[])
+            actions=assignments.native_actions(kw)
             if "accept_1" in actions:
                 value=peers.decision("accept","I can investigate.")
             elif "work_1" in actions:

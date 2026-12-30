@@ -378,7 +378,7 @@ export function validMedia(file){
     Number.isSafeInteger(file.size)&&file.size>0&&file.size<=maxBytes;
 }
 
-export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed}={}){
+export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,removed,retirePhoto}={}){
   const urls=new Set(),pending=new Set();
   let generation=0;
   const close=()=>{$("photo-view").close();$("photo-full").removeAttribute("src");};
@@ -425,15 +425,21 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     function revoke(url){
       URL.revokeObjectURL(url);local.delete(url);urls.delete(url);
     }
-    frame.release=()=>{
+    frame.release=(retiring=false)=>{
       if(released)return;
       released=true;opening?.abort();
-      if(root&&frame.contains(document.activeElement)){
+      const dialog=$("photo-view"),photo=local.has($("photo-full").src);
+      const ownedPhoto=photo&&dialog.open&&dialog.contains(document.activeElement);
+      // The modal returns focus to its source only when it closes. Sample
+      // that return before the caller retires the exact attachment frame.
+      if(photo)close();
+      const active=document.activeElement;
+      const retiringFocus=frame.contains(active)||ownedPhoto&&(active===document.body||dialog.contains(active));
+      if(root&&retiringFocus){
         if(!root.hasAttribute("tabindex"))root.tabIndex=-1;
         root.focus({preventScroll:true});
-      }
+      }else if(retiring&&ownedPhoto&&retiringFocus)retirePhoto?.(button);
       observer.unobserve(button);
-      if(local.has($("photo-full").src))close();
       for(const url of local)revoke(url);
       const player=frame.querySelector("video,audio");
       if(player){player.pause();player.removeAttribute("src");player.load();}

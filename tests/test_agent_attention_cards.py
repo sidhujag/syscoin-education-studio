@@ -6,7 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-from tests.native_work_fixture import NativeMemoryFixture,actual_functions
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions,openai_reply
 
 from studio import agent_arrival, agent_inference, agent_local, agent_messages, agent_models, client_provider
 from studio import agent_observation_turn as attention, agent_store, agent_studio_turn
@@ -272,7 +272,7 @@ class AttentionCards(TestCase):
                     patch.object(agent_models,"complete",self.real_complete):
                 connection=http.return_value
                 connection.connect.side_effect=lambda: setattr(self,"denied",withdrawn)
-                connection.getresponse.return_value=provider.reply(provider.response(finish))
+                connection.getresponse.side_effect=lambda: provider.reply(openai_reply(connection,finish))
                 result=self.agent.run()
                 self.assertEqual(self.requests[1:],[("chat",dict(action="card",event=EVENT))]*3)
                 if withdrawn:

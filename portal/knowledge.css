@@ -163,9 +163,21 @@
 /* In a short, single-column reader the enlarged header can consume the
    entire reading aperture. Keep its accessible name but prioritize evidence. */
 @media(max-height:220px){
+  @container library (width < 8em){
+    #knowledge:not(.kb-selected) #knowledge-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #knowledge:not(.kb-selected) #knowledge-title svg{display:none}
+  }
   @container library (width > 374px) and (width <= 740px){
     #knowledge.kb-selected #knowledge-title{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
     #knowledge.kb-selected #knowledge-refresh{margin-inline-start:auto}
+  }
+}
+/* At an even narrower width the enlarged Browse heading can also consume
+   a 240px reader. Keep its full accessible name and one visible title line. */
+@media(max-height:280px){
+  @container library (width < 6em){
+    #knowledge:not(.kb-selected) #knowledge-title{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #knowledge:not(.kb-selected) #knowledge-title svg{display:none}
   }
 }
 @media(max-width:700px){

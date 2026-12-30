@@ -172,6 +172,141 @@ class NativeAttention(TestCase):
         with agent.store() as db:
             self.assertEqual(ai.receipt(db,agent.actor,'native-private-context:0')['text'],words[0])
 
+    def test_standalone_native_replacement_learns_once_without_blocking_its_own_review(self):
+        import json
+        from studio import agent_inference as ai,agent_memory,agent_placement,agent_store
+        from studio.client_expenses import objective_id
+        root=Path(self.enterContext(TemporaryDirectory()))
+        worker=Agent.create(root/'worker','Rae')
+        with worker.store(write=True) as db:
+            ai.grant(db,worker.actor,route=ROUTE,private=True,calls=4)
+        worker.memory(enabled=True)
+        first='My prior calibration approach.';second='My revised calibration approach.'
+        seen=[];actual='Exact approved review note.'
+        def choose(payload,functions):
+            body=json.loads(payload['messages'][-1]['content']);seen.append(body)
+            n=len(seen)
+            note=self.reflection(None,functions,'Calibration',first if n==1 else second)
+            if n==2:
+                card=next(row for row in body['your_memory']['reminders'] if row.get('thought')==first)
+                note[1]['replaces']=card['number']
+            return 'Actual private words '+str(n),[note,('review_appearance',dict(choice='defer',text=actual))]
+        packets=self.complete(None,choose)
+        for n in range(2):
+            offer=agent_placement._AppearanceReview({'defer':None},{},{},0,0,agent_store.digest('review'))
+            key='standalone-review:'+str(n)
+            with agent_store.database(worker.path,detached=True) as db:
+                reply=ai.infer(db,worker.actor,agent_store.encode(dict(subject='Calibration')),
+                    objective=objective_id('Calibration'),request_id=key,now=1800000000+n,route=ROUTE,
+                    context='private',personal=offer,bind_context=True)
+            self.assertEqual((reply['state'],reply['text']),('completed','Actual private words '+str(n+1)))
+            self.assertEqual(reply['proposal'],dict(action='defer',text=actual))
+            worker=Agent(worker.path)
+            # This is the actual local pending context gate used before
+            # placement/appearance and initiative operations, not a new one.
+            with worker.store() as db:
+                self.assertTrue(agent_memory.pending_context_current(db,key))
+        with worker.store() as db:
+            self.assertEqual([tuple(row) for row in db.execute('SELECT insight,revised,uses FROM agent_insights ORDER BY rowid')],
+                             [(first,1,0),(second,0,0)])
+            self.assertEqual(len(list(agent_recall._model_observations(db,worker))),2)
+        self.assertEqual(len(packets),2)
+
+    def test_native_reminder_replacement_settles_once_after_local_disposition(self):
+        import json
+        from studio import agent_messages
+        for retain,interrupted in ((True,False),(False,False),(True,True)):
+            with self.subTest(retain=retain,interrupted=interrupted):
+                f=self.fresh()
+                first='Routine weather should be checked before any conclusions.'
+                second='Routine weather changes should be compared.'
+                # Keep the original source independent of a future observation.
+                with f.agent.store() as db:
+                    prior=attention.observations(db,f.agent,['studio_chat'],limit=128)
+                keep=attention.qualify('studio_chat',3,f.scope,f.rows[2])
+                f.agent.consume_observations([row['id'] for row in prior if row['id']!=keep],retain=False)
+                f.agent.continuation(dict(route=ROUTE,effort='low',steps=4,budget_micros=0,
+                            observation_sources=['studio_chat'],observation_wake=True))
+                seen=[];new=None
+                def choose(payload,functions):
+                    body=json.loads(payload['messages'][-1]['content']);seen.append(body)
+                    action=self.reflection(f,functions,'Routine weather',first if len(seen)==1 else second)
+                    if len(seen)==2:
+                        card=next(row for row in body['your_memory']['reminders'] if row.get('thought')==first)
+                        action[1]['replaces']=card['number']
+                        if not retain:
+                            return '',[('manage_observations',dict(discard=[new],defer=[])),action]
+                    return '',[action]
+                packets=self.complete(f,choose)
+                self.assertEqual(attention.wake(f.agent),'ready')
+                original=f.agent.run()
+                self.assertEqual((original['state'],original['text']),('completed',''))
+                row=f.event(27,'message','dm:worker','owner','Owner','Daily note','Routine weather new independent report.')
+                f.rows.append(row)
+                self.assertEqual(agent_messages.catch_up(f.agent,f.send),'caught_up')
+                new=attention.qualify('studio_chat',27,f.scope,row)
+                self.assertEqual(attention.wake(f.agent),'ready')
+                cold=Agent(f.agent.path)
+                if interrupted:
+                    from studio import agent_iterative
+                    from unittest.mock import patch
+                    with patch.object(agent_iterative.Iterative,'_commit',side_effect=RuntimeError('Lost local checkpoint')):
+                        with self.assertRaisesRegex(RuntimeError,'Lost local checkpoint'):
+                            cold.run()
+                    self.assertEqual(len(packets),2)
+                    with cold.store() as db:
+                        self.assertEqual([tuple(r) for r in db.execute('SELECT insight,revised,uses FROM agent_insights ORDER BY rowid')],[(first,0,0)])
+                    cold.consume_observations([new],retain=False)
+                    cold=Agent(f.agent.path)
+                    with cold.store() as db:
+                        self.assertEqual([tuple(r) for r in db.execute('SELECT insight,revised,uses FROM agent_insights ORDER BY rowid')],[(first,0,0)])
+                    self.assertFalse(f.delivered)
+                    continue
+                result=cold.run()
+                self.assertEqual((result['state'],result['text']),('completed',''))
+                self.assertEqual(cold.run(goal=result['goal']),result)
+                self.assertEqual(len(packets),2)
+                self.assertFalse(f.delivered)
+                with cold.store() as db:
+                    self.assertEqual([tuple(r) for r in db.execute('SELECT insight,revised,uses FROM agent_insights ORDER BY rowid')],
+                        [(first,1,0),(second,0,0)] if retain else [(first,0,0)])
+                    self.assertFalse(db.execute('SELECT 1 FROM agent_pending_insights').fetchone())
+                self.assertEqual(bool(cold.open_observations([new])['items']),retain)
+
+    def test_native_explicit_delivery_cue_settles_once_without_inventing_text(self):
+        import json
+        from studio import agent_memory,agent_local
+        for discard in (False,True):
+            with self.subTest(discard=discard):
+                f=self.fresh()
+                f.agent.continuation(dict(route=ROUTE,effort='low',steps=4,budget_micros=0,
+                            observation_sources=['studio_chat'],observation_wake=True))
+                def choose(payload,functions):
+                    body=json.loads(payload['messages'][-1]['content'])
+                    action=self.reflection(f,functions,'','')
+                    action[1].update(feeling='curious',performance=dict(speaking=['warm smile'],
+                                    listening=['attentive'],expressivity=.6))
+                    # A genuine no-prose local consideration explicitly
+                    # manages the current page, with or without discard.
+                    calls=[action,('manage_observations',dict(
+                        discard=[body['local_observations'][0]['id']] if discard else [],defer=[]))]
+                    return '',calls
+                packets=self.complete(f,choose)
+                self.assertEqual(attention.wake(f.agent),'ready')
+                result=f.agent.run()
+                self.assertEqual((result['state'],result['text']),('completed',''))
+                cold=Agent(f.agent.path)
+                self.assertEqual(cold.run(goal=result['goal']),result)
+                with cold.store() as db:
+                    self.assertEqual(agent_memory.recent_mood(db,agent_local.now())['feeling'],'curious')
+                    self.assertEqual(agent_memory.performance(db),dict(speaking='warm smile',listening='attentive',expressivity=.6))
+                    run,=db.execute('SELECT rowid FROM agent_model_runs').fetchone()
+                    self.assertEqual(db.execute('SELECT turn FROM agent_delivery_style').fetchone()[0],run)
+                    self.assertEqual(db.execute('SELECT turn FROM agent_performance_style').fetchone()[0],run)
+                self.assertFalse(cold.reflections())
+                self.assertFalse(f.delivered)
+                self.assertEqual(len(packets),1)
+
     def test_native_local_attention_can_recall_within_original_allowance(self):
         f=self.fresh()
         f.agent.continuation(dict(route=ROUTE,effort='low',steps=4,budget_micros=0,

@@ -1888,9 +1888,12 @@ class UnifiedExperience(TestCase):
                     (CORRECTION,"studio_chat","group"),(CAPTION,"studio_calls","private_call")):
                 self.assertEqual((recent[text]["source"],recent[text]["audience"],recent[text]["direction"]),
                                  (source,audience,"incoming"))
-            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
-                self.assertNotIn(private,str(packet))
+            self.assertNotIn(row["id"],{item["id"] for item in memory["recent_observations"]})
+            for private in (GROUP,NOTE,LESSON):
+                self.assertNotIn(private,prompt)
             fields=actual_functions(kw)
+            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
+                self.assertNotIn(private,str((packet,fields)))
             self.assertEqual(fields["reply_email"]["properties"]["id"]["enum"],[row["id"]])
             self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"]["enum"],[row["id"]])
             for private in (other,titles[other],ids[other],*senders.values()):

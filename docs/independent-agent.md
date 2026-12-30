@@ -87,7 +87,7 @@ Repeating `synthesize` or `author` reuses the current validation. A rolled-back 
 | `goal QUESTION --text TEXT` | `a.goal(question, text=material)` | Queue a goal and return its ID |
 | `goal QUESTION --text TEXT --local-only` | `a.goal(question, text=material, local_only=True)` | Keep every inference on this goal on the built-in CPU models |
 | `run --goal ID --steps 2` | `a.run(goal=key, steps=2)` | Advance up to two steps, returning early on completion or hold |
-| `provide ID TEXT` | `a.provide(key, evidence)` | Supply missing material for a local question |
+| `provide ID TEXT --question-id QUESTION_ID` | `a.provide(key, evidence, question_id=question_id)` | Supply missing material for the exact question ID returned by run or inspect |
 | `retry ID` | `a.retry(key)` | Queue a fresh inference after confirmed failure |
 | `retry ID --local-only` | `a.retry(key, local_only=True)` | Limit this ordinary retry and all later inference on that goal to the built-in models |
 | `reply-policy ID once` | `a.reply_policy(key, recover=True)` | Reconsider a tool plan once after a verified answer. Use `manual` to return to manual review. |

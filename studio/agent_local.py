@@ -111,6 +111,58 @@ def settled_decision(row, saved):
             return dict(decision, receipt=json.loads(saved["receipt"]))
 
 
+def question_id(db, agent, row):
+    """The exact question being answered, not the next model request."""
+    if row["state"]!="help":
+        return None
+    from . import agent_iterative
+    if agent_iterative.active(row):
+        return agent_iterative.question_id(db,agent,row)
+    # An existing current model attempt owns this step; its recovery or
+    # retry is not a new question that can accept replacement evidence.
+    if agent_inference.receipt(db,agent.actor,_step(agent.identity,row).key):
+        return None
+    if row["phase"]!="answer":
+        source=db.execute("""SELECT brief FROM goals WHERE id=? AND memories='[]'
+            AND ((phase='plan' AND arguments='null') OR
+                 (phase='learn' AND json_extract(arguments,'$.input') IS NULL))""",(row["id"],)).fetchone()
+        if not source or source["brief"].strip():
+            return None
+    previous=latest_decision(db,row["id"])
+    if saved:=settled_decision(row,previous):
+        if saved["action"]=="decline":
+            return None
+        if saved["action"]=="clarify":
+            key=decision_key(agent.identity,row["id"],previous["step"])
+            receipt=agent_inference.receipt(db,agent.actor,key)
+            if (not receipt or receipt["state"]!="completed"
+                    or receipt["usage_ref"]!=saved["receipt"]["usage_ref"]):
+                return None
+            if (receipt.get("proposal") or {}).get("action")=="clarify":
+                if receipt["text"]!=saved["text"]:
+                    return None
+                if pin:=saved["receipt"].get("memory_context"):
+                    from . import agent_memory
+                    run=db.execute("SELECT digest FROM agent_model_runs WHERE actor=? AND request_id=?",
+                                   (agent.actor,key)).fetchone()
+                    try:
+                        if not run or not agent_memory.work_context_current(db,dict(id=row["id"],
+                                step=previous["step"],request_id=key,digest=run[0],
+                                usage_ref=receipt["usage_ref"],memory_context=pin)):
+                            return None
+                    except (TypeError,ValueError,KeyError):
+                        return None
+                return key
+    if row["phase"] in ("answer","plan","learn"):
+        return _step(agent.identity,row).key
+
+
+def question_result(db, agent, row, result):
+    if key:=question_id(db,agent,row):
+        return dict(result,question_id=key)
+    return result
+
+
 def decision_retry(db, row):
     """Only an explicit retry of a confirmed failed decision reopens the choice."""
     if row["step"]:
@@ -345,7 +397,7 @@ class Personal:
                     elif scope.get("match") == "format":
                         raise _Wait("help", agent_discovery.RECORD_HELP)
                 if not source.strip():
-                    raise _Wait("help", "Use provide GOAL TEXT to supply evidence for the local tool.")
+                    raise _Wait("help", "Use provide GOAL TEXT --question-id QUESTION_ID to supply evidence for the local tool.")
             external = not self.local_preference and bool(db.execute(
                 "SELECT 1 FROM originated WHERE goal=?", (self.goal,)).fetchone())
             if not receipt and row["phase"] == "answer" and not row["brief"].strip() and row["memories"] == "[]":
@@ -353,7 +405,7 @@ class Personal:
                     route=self.route, effort=self.effort, context=row["context"], allow_external=external,
                     local_only=local_only(db, self.goal))
                 if route["available"] and not route["external"]:
-                    raise _Wait("help", "Supply evidence for the local model with provide GOAL TEXT.")
+                    raise _Wait("help", "Supply evidence for the local model with provide GOAL TEXT --question-id QUESTION_ID.")
         if receipt is None:
             self._verify_reply()
             def authorize(tx):
@@ -523,16 +575,16 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
         if iterative and (route or effort or answer_note or assigned):
             return dict(state="held", goal=row["id"], reason="Use the iterative goal's originally approved route and allowance.")
         if iterative and row["state"] in ("help", "failed"):
-            return dict(state=row["state"], goal=row["id"], reason=row["reason"])
+            return question_result(db,agent,row,dict(state=row["state"],goal=row["id"],reason=row["reason"]))
         if row["deadline"] > now():
             if not row["lease"]:
                 return dict(state="ready",goal=row["id"],reason=row["reason"],retry_at=row["deadline"])
             return {"state": "busy", "goal": row["id"], "reason": "This step is already claimed."}
         from . import agent_relay
         if agent_relay.waiting(db, row):
-            return dict(state="help", goal=row["id"], reason=row["reason"])
+            return question_result(db,agent,row,dict(state="help",goal=row["id"],reason=row["reason"]))
         if row["state"] == "help" and (prior := settled_decision(row, latest_decision(db, row["id"]))):
-            return prior
+            return question_result(db,agent,row,prior)
         # A queued automatic choice is never a named override of a newer hold.
         if selection is not None and not selection(db, row):
             return {"state": row["state"], "goal": row["id"]}
@@ -645,7 +697,9 @@ def run(agent, *, goal, route, effort, steps, selection=None, answer_note=None, 
                 wait.details.update(route_notice(db, agent.actor, row["id"]))
             if wait.state in ("help", "failed") and (options := agent_discovery.questions(db, agent, row["id"])):
                 wait.details["contacts"] = {peer: role for peer, (_, role, _) in options.items()}
-        return dict(state=wait.state, goal=row["id"], reason=wait.reason, request_id=turn.key, **wait.details)
+            current=db.execute("SELECT * FROM goals WHERE id=?",(row["id"],)).fetchone()
+            return question_result(db,agent,current,dict(state=wait.state, goal=row["id"],
+                reason=wait.reason, request_id=turn.key, **wait.details))
     finally:
         with agent.store(write=True) as db:
             released=db.execute("UPDATE goals SET lease='',deadline=0 WHERE lease=?",(lease,)).rowcount

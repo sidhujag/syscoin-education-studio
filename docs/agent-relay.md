@@ -73,7 +73,7 @@ A queued message becomes `delivered` once Studio records the directed chat event
 
 If a decision queues an approved question, `sync()` updates that goal as the question moves from delivery to receipt and then to a reply or decline. In `agent.inspect()["goals"]`, look for the matching `id`, its `reason` and its `peer_reply`. The reply includes the sender, kind, text, operation and original question ID (`parent`). It is read from the authorized inbox. The historical decision checkpoint still records what was queued.
 
-**Manual review is the default.** Read the reply, then choose `agent.replan(goal, tool=...)` for a tool assignment or `agent.provide(goal, text)` for a question that needs evidence. A named run alone does not override this hold. An ordinary message, a decline and a reply to a different question cannot start the plan.
+**Manual review is the default.** Read the reply, then choose `agent.replan(goal, tool=...)` for a tool assignment or `agent.provide(goal, text, question_id=question_id)` for a question that needs evidence. Use the exact question ID from the question’s run or inspect result. A named run alone does not override this hold. An ordinary message, a decline and a reply to a different question cannot start the plan.
 
 To allow **one reconsideration** on the original device, set `recover_reply=True` on a personal tool goal that can ask a peer. The example assumes an already connected worker, an approved contact and a separately authorized private model capable of choosing a first step.
 

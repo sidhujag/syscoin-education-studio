@@ -621,9 +621,24 @@ def _provided_note(db, key, goal, step):
           AND s.state IN ('withdrawing','withdrawn'))""",(key,f"goal-input:{goal}:{step}")).fetchone()
 
 
-def provide(db, agent, row, evidence, selection):
+def question_id(db, agent, row):
+    from . import agent_memory
+    saved=policy(db,row["id"])
+    if (not saved or not row["step"] or
+            ai.receipt(db,agent.actor,agent_local.decision_key(agent.identity,row["id"],row["step"])) or
+            agent_memory.iteration_context(db,row["id"],row["step"],
+                active=row["step"]<json.loads(saved["config"])["steps"]) is None):
+        return None
+    step=row["step"]-1
+    prior=db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=? AND phase='iterate'",
+                     (row["id"],step)).fetchone()
+    if prior and _question(db,agent,row["id"],step,json.loads(prior[0]),json.loads(prior[1])):
+        return agent_local.decision_key(agent.identity,row["id"],step)
+
+
+def provide(db, agent, row, evidence, requested, selection):
     """Answer the exact outstanding local question without replacing its original goal."""
-    from . import agent_store, agent_recall
+    from . import agent_store, agent_recall, agent_memory
     saved=policy(db,row["id"])
     config=json.loads(saved["config"]) if saved else {}
     if (selection is not None or not saved or not row["step"] or row["lease"]
@@ -633,28 +648,37 @@ def provide(db, agent, row, evidence, selection):
             or agent_store._reservations(db) and db.execute(
                 "SELECT 1 FROM reserved_goals WHERE goal=?",(row["id"],)).fetchone()):
         raise ValueError("Choose an unanswered local question.")
-    prior=db.execute("SELECT value,receipt FROM checkpoints WHERE goal=? AND step=? AND phase='iterate'",
-                     (row["id"],row["step"]-1)).fetchone()
-    key=prior and _question(db,agent,row["id"],row["step"]-1,json.loads(prior[0]),json.loads(prior[1]))
+    # The caller supplies the request ID it actually saw. Never redirect a
+    # delayed answer to the newest question, even if its words are identical.
+    key=None
+    for step,raw,usage in db.execute("""SELECT step,value,receipt FROM checkpoints
+            WHERE goal=? AND phase='iterate' AND step<?""",(row["id"],row["step"])):
+        if agent_local.decision_key(agent.identity,row["id"],step)==requested:
+            key=_question(db,agent,row["id"],step,json.loads(raw),json.loads(usage))
+            break
     if not key:
         raise ValueError("Choose an unanswered local question.")
     evidence=text(evidence,59000)
     if not agent_recall._safe(key,evidence):
         raise ValueError("Use plain evidence. Keep credentials out of agent data.")
-    if note:=_provided_note(db,key,row["id"],row["step"]-1):
+    if note:=_provided_note(db,key,row["id"],step):
         if note["text"]==evidence:
-            return  # Idempotent replay of the same answer, no additional work.
+            state="ready" if row["state"]==READY else row["state"]
+            return agent_local.question_result(db,agent,row,dict(goal=row["id"],state=state))
         raise ValueError("This question already received different evidence.")
-    if (row["state"]!="help" or saved["offer"] or
+    if (step!=row["step"]-1 or row["state"]!="help" or saved["offer"] or
             ai.receipt(db,agent.actor,agent_local.decision_key(agent.identity,row["id"],row["step"]))):
         raise ValueError("Choose an unanswered local question.")
+    if agent_memory.iteration_context(db,row["id"],row["step"],active=row["step"]<config["steps"]) is None:
+        raise ValueError("The original question's evidence is no longer current.")
     db.execute("INSERT INTO memories VALUES(?,?,?,?)",
-               (key,evidence,f"goal-input:{row['id']}:{row['step']-1}",agent_local.now()))
+               (key,evidence,f"goal-input:{row['id']}:{step}",agent_local.now()))
     if row["step"]>=config["steps"]:
         db.execute("UPDATE goals SET state='held',reason=? WHERE id=?",
                    ("Evidence retained; the original goal has no remaining authorized steps.",row["id"]))
     else:
         db.execute("UPDATE goals SET state=?,reason='' WHERE id=?",(READY,row["id"]))
+    return dict(goal=row["id"],state="held" if row["step"]>=config["steps"] else "ready")
 
 
 def _provided(db, agent, row, *, before=None):
@@ -1710,7 +1734,9 @@ class Iterative(agent_local.Personal):
                     agent_local.require_completion(final,reflected,effect=bool(value.get("task_update")))
             if state != "ready":
                 return (agent_local._completed(db, db.execute("SELECT * FROM goals WHERE id=?", (self.goal,)).fetchone())
-                        if state == "completed" else dict(state=state, goal=self.goal, reason=reason))
+                        if state == "completed" else agent_local.question_result(db,self.agent,
+                            db.execute("SELECT * FROM goals WHERE id=?",(self.goal,)).fetchone(),
+                            dict(state=state,goal=self.goal,reason=reason)))
             return agent_local._step(self.agent.identity, db.execute("SELECT * FROM goals WHERE id=?", (self.goal,)).fetchone())
 
     def advance(self, step, action, usage, observation):

@@ -899,7 +899,8 @@ SELECTION_SCHEMA=dict(type="object",properties=dict(
     query=dict(type="string"),cursor=dict(type="string"),
     open=dict(type="array",items=dict(type="string"))),
     required=["query","cursor","open"],additionalProperties=False)
-LOOKUP_GUIDE=(" To catch up, leave query, cursor and open empty for your recent timeline, newest first. "
+LOOKUP_GUIDE=(" Recent context can omit whole records. "
+              "To catch up, leave query, cursor and open empty for your recent timeline, newest first. "
               "Use query to search by topic. For older entries, keep the same query and use the "
               "returned cursor. To reopen exact source or parent IDs, put them in open with empty query and cursor. "
               "To continue a long record or batch, keep the same open IDs and use the returned cursor. "
@@ -1206,8 +1207,8 @@ def work_text(fields, meta):
     return result
 
 
-def recent_work(db, agent=None, *, limit=4, authored=False):
-    """Newest private recorded answers and ongoing pure work observations."""
+def recent_work(db, agent=None, *, limit=4, authored=False, skipped=None):
+    """Return readable work. Keep only IDs and stamps for any skipped previews."""
     from . import agent_history
     db=_recall_read(db)
     if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
@@ -1222,13 +1223,20 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
     observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     model_text=_model_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     for key,source,at,order,fields,meta in chain(completed,observations,model_text):
-        if source != "work" or not (view := work_text(fields,meta)):
+        if source != "work":
             continue
         record = _record(key, source, at, fields, meta)
         pin = _record_stamp(record)
+        if not (view := work_text(fields,meta)):
+            if skipped is not None:
+                skipped[key]=pin
+            continue
         record.update(view)
         found.append(((at, order), record, pin))
-    return [(record, pin) for _, record, pin in sorted(found,key=lambda item: (*item[0],item[1]["id"]),reverse=True)[:limit]]
+    found.sort(key=lambda item: (*item[0],item[1]["id"]),reverse=True)
+    if skipped is not None:
+        skipped.update((record["id"],pin) for _,record,pin in found[limit:])
+    return [(record, pin) for _, record, pin in found[:limit]]
 
 
 def work_pin(db, ident, agent=None, memo=None, *, authored=False):

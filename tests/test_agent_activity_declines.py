@@ -1,4 +1,5 @@
 """An actual one-shot local worker reports explicitly declined history accurately."""
+from tests.provide_fixture import current_question
 from base64 import urlsafe_b64encode
 import json
 from pathlib import Path
@@ -113,7 +114,7 @@ class LocalActivity(TestCase):
     def test_terminal_structured_decline_reports_idle(self):
         self.check("decline", "idle")
 
-    def test_new_help_after_providing_evidence_supersedes_the_decline(self):
+    def test_decline_is_not_an_unanswered_question(self):
         from tests.activity_fixture import track_activity_reporters
         goal = self.agent.goal("Choose a build method", tool="auto")
         reply = json.dumps(dict(action="decline", text="No input available.", next="keep")), (9, 3)
@@ -123,11 +124,13 @@ class LocalActivity(TestCase):
             self.assertEqual(self.fleet.tick(["worker"], peers={"worker": self.transport}), {"worker": "idle"})
             reports.drain()
             self.assertEqual(self.states, ["idle"])
-            self.agent.provide(goal, "Evidence without an installed matching method.")
-            self.assertEqual(self.fleet.tick(["worker"], peers={"worker": self.transport}), {"worker": "help"})
+            self.assertNotIn("question_id",next(g for g in self.agent.inspect()["goals"] if g["id"]==goal))
+            with self.assertRaises(ValueError):
+                self.agent.provide(goal,"Evidence without an installed matching method.",question_id=current_question(self.agent,goal))
+            self.assertEqual(self.fleet.tick(["worker"], peers={"worker": self.transport}), {"worker": "idle"})
             reports.drain()
             model.assert_called_once()
-        self.assertEqual(self.states, ["idle", "waiting"])
+        self.assertEqual(self.states, ["idle"])
 
     def test_terminal_standing_decline_reports_idle(self):
         self.check("decline", "idle", standing=True)

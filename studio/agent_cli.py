@@ -160,6 +160,7 @@ def _parser():
     provide = commands.add_parser("provide", help="Supply evidence for an unanswered local question")
     provide.add_argument("goal")
     provide.add_argument("text")
+    provide.add_argument("--question-id",required=True,help="The exact question ID returned by run or inspect")
     provide.add_argument("--selection", type=_typed_args, help="A reference to records or a passage in this text")
     retry = commands.add_parser("retry", help="Requeue a confirmed failed inference")
     retry.add_argument("goal")
@@ -286,7 +287,7 @@ def _dispatch(factory, a):
         if command == "replan":
             agent.replan(a.goal, tool=a.tool, args=a.args, selection=a.selection, observed=a.observed)
         elif command == "provide":
-            agent.provide(a.goal, a.text, selection=a.selection)
+            return agent.provide(a.goal,a.text,question_id=a.question_id,selection=a.selection)
         else:
             return agent.retry(a.goal, local_only=a.local_only)
         return {"goal": a.goal, "state": "ready"}

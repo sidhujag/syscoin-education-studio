@@ -128,7 +128,9 @@ class Search(TestCase):
             decoy=dict(EXTERNAL,id="other-provider",name="Other",description="It is the HTTP policy.",
                        _operations=[unrelated])
             for agent in (True,False):
-                for query in (token,token.upper(),token.title()):
+                for query in (token,token.upper(),token.title(),"show "+token,"show "+token.upper(),
+                              "SHOW "+token.upper(),"What is "+token.title(),"WHAT IS "+token.upper(),
+                              token+" please",token.upper()+" PLEASE"):
                     with self.subTest(query=query,agent=agent):
                         result=self.search(query,agent=agent,apps=[decoy,target],kinds=["app","operation"])
                         self.assertEqual({(r["kind"],r["app"]) for r in result["items"]},

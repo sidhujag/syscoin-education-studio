@@ -157,9 +157,8 @@ def _scores(items, query, semantic, inputs):
         literal &= ~_REQUEST_BITS
     words = client_terms._words(query)
     tail = words[-1] if words and len(words[-1]) >= 2 else ""
-    # Explicit lookup retains literal label evidence regardless of the
-    # caller's capitalization. Soft words cannot create an unrelated hit
-    # when ordinary subjects exist, or an omitted-only body match.
+    # Explicit lookup retains soft literal words regardless of casing.
+    # Partial fallback below requires actual qualified identifier labels.
     phrase = (_literal_key(query) if omitted or any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
               else "")
     if semantic:
@@ -204,6 +203,7 @@ def _scores(items, query, semantic, inputs):
         found = subjects & all_terms
         # Authorized names let a user find the provider by operation without
         # contacting each one or transferring their schemas to the client.
+        operation_omitted = 0
         for operation in operations:
             exact = max(exact, int(query == operation))
             folded = max(folded, int(lower == operation.casefold()))
@@ -213,6 +213,7 @@ def _scores(items, query, semantic, inputs):
             literal_terms |= literal_operation
             omitted_labels |= omitted_operation
             omitted_terms |= omitted_operation
+            operation_omitted |= omitted_operation
         # While typing a final word, prefer a partial label over a match
         # on unrelated boilerplate. Never infer a match from a verb alone.
         partial = bool(tail and tail not in found and tail in subjects and
@@ -221,20 +222,34 @@ def _scores(items, query, semantic, inputs):
         matched = exact or prefix or found or partial or similarity
         if not matched and (subjects or not omitted):
             continue
-        literal_only, literal_rank = False, ()
+        literal_only, literal_rank, literal_coverage = False, (), 0
         if omitted or phrase:
-            literal_only = bool(not subjects and omitted and (omitted & omitted_labels)==omitted)
+            visible_words = omitted & omitted_labels
+            literal_only = bool(not subjects and omitted and visible_words==omitted)
+            qualified_only = False
+            if not matched and not literal_only and not subjects and visible_words:
+                # A soft word may be an identifier inside a natural request.
+                # Only actual qualified labels or offered operation names
+                # supply a partial literal match, not an ordinary title/body.
+                qualified = operation_omitted
+                for label in fields[:4]:
+                    qualified |= (_terms(label)[2] if _BOUNDARY.search(label)
+                                  else _omitted_mask(client_terms._identifier_words(label)))
+                visible_words &= qualified
+                literal_only = qualified_only = bool(visible_words)
             if not matched and not literal_only:
                 continue
             literal_phrase = bool(phrase and (omitted & omitted_labels)==omitted and
                                   any(_literal_key(label)==phrase for label in (*fields[:4],*operations) if label))
-            literal_rank = (literal_phrase,(omitted & omitted_labels).bit_count(),(omitted & omitted_terms).bit_count())
+            literal_coverage = visible_words.bit_count()
+            literal_rank = (literal_phrase,literal_coverage,
+                            literal_coverage if qualified_only else (omitted & omitted_terms).bit_count())
         # Keep exact and complete label matches first. A confident semantic
         # match can beat a single incidental word in a longer question.
         # At equal concept and label coverage, prefer the actual words the
         # caller used over an alias expansion (not a different permission).
-        coverage = len(found) + partial + (omitted.bit_count() if literal_only else 0)
-        full = bool(subjects and coverage == len(subjects)) or literal_only
+        coverage = len(found) + partial + (literal_coverage if literal_only else 0)
+        full = bool(subjects and coverage == len(subjects)) or literal_only and literal_coverage==omitted.bit_count()
         score = (exact, folded, full, coverage + 2 * similarity, len(found), prefix,
                  len(subjects & labels), (literal & literal_labels).bit_count(),
                  (literal & literal_terms).bit_count(),

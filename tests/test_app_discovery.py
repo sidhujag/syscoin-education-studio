@@ -137,6 +137,35 @@ class Directory(TestCase):
         self.assertEqual(names(rows,"please find the unknown subject"),[])
         self.assertEqual(set(names(rows,"please find the logs")),{"body-only","actual_logs"})
 
+    def test_qualified_omitted_identifiers_do_not_require_surrounding_filler(self):
+        from studio.app_discovery import _scores
+        target=dict(name="target",_operations=["read_http_history","read_it_contacts"])
+        plain=dict(name="Show",title="What is",description="HTTP please show it.")
+        for query in ("show HTTP","show http","Show Http","SHOW HTTP","what is HTTP","what is http",
+                      "What is Http","WHAT IS HTTP","HTTP please","http please","Http Please","HTTP PLEASE",
+                      "show IT","show it","Show It","SHOW IT"):
+            with self.subTest(query=query):
+                self.assertEqual(names([plain,target],query),["target"])
+                self.assertEqual(names([target,plain],query),["target"])
+        for query in ("please show","Please Show","PLEASE SHOW"):
+            self.assertEqual(names([plain,target],query),[])
+        self.assertEqual(names([plain,target],"show unknown subject"),[])
+        self.assertEqual(names([plain,target],"read_http_history"),["target"])
+        # If two actual identifiers contain possible literal subjects, keep
+        # the alternatives. Generic filler in a description creates no rank.
+        generic=dict(name="other",_operations=["show_status"],description="HTTP policy.")
+        for query in ("show http","Show Http","show HTTP","SHOW HTTP","show it","Show It","show IT","SHOW IT"):
+            with self.subTest(ambiguous=query):
+                scores={item["name"]:score for score,item in _scores([plain,generic,target],query,{},())}
+                self.assertEqual(set(scores),{"other","target"})
+                self.assertEqual(scores["other"],scores["target"])
+        separate=dict(name="one",_operations=["read_http_history"])
+        for query in ("HTTP IT please","http it please","Http It Please","HTTP IT PLEASE","HTTP IT"):
+            with self.subTest(multiple=query):
+                self.assertEqual(names([separate,target],query),["target","one"])
+                self.assertEqual(names([target,separate],query),["target","one"])
+        self.assertEqual(names([dict(name="readHttpHistory"),plain],"show http"),["readHttpHistory"])
+
     def test_explicit_identifier_phrase_order_beats_equal_literal_word_coverage(self):
         rows=[dict(name="logs_http"),dict(name="http_logs")]
         operations=[dict(name="A",_operations=["logs_http"]),dict(name="B",_operations=["http_logs"])]

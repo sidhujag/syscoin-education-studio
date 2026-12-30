@@ -433,6 +433,7 @@ for(const width of [320,1180])for(const [kind,records] of [
   ["authored suffix",[["Design","a"],["Design","b"],["Design · a","c"]]],
   ["nested suffix",[["Design","a"],["Design","b"],["Design · a","c"],["Design · a · Result 3","d"]]],
   ["canonical titles",[["Café","a"],["Cafe\u0301","b"]]],
+  ["Braille spacing",[["Build day","a"],["Build\u2800day","b"]]],
   ["repeated keys",[["Design","a"],["Design","a"]]],
   ["ordinary Unicode",[["👩‍💻 Guide","a"],["✈️ Travel","b"]]]
 ])test("agent1 Details disclosures have distinct accessible names "+kind+" at "+width,async t=>{
@@ -449,7 +450,7 @@ for(const width of [320,1180])for(const [kind,records] of [
   await session.detach();
   const names=tree.nodes.filter(n=>!n.ignored&&n.role?.value==="DisclosureTriangle"&&n.name?.value?.startsWith("Details · ")).map(n=>n.name.value);
   assert.deepEqual(names,labels);
-  const key=name=>name.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ").replace(/\p{Cc}/gu,"").normalize("NFC").trim().toLowerCase();
+  const key=name=>name.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/[\s\u2800]+/g," ").replace(/\p{Cc}/gu,"").normalize("NFC").trim().toLowerCase();
   assert.equal(new Set(names.map(key)).size,records.length,JSON.stringify(names));
   if(kind==="ordinary Unicode")assert.deepEqual(labels,records.map(([title])=>"Details · "+title));
   await p.locator(".ap-json summary").press("Enter");

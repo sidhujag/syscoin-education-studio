@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelLabel, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -1043,7 +1043,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     input.classList.toggle("in-scroll-pane",pane.scrollHeight>pane.clientHeight);
     const width=input.offsetWidth,padding=style.paddingTop;
     const font=style.fontSize+" "+style.fontFamily,wrap=style.whiteSpace;
-    const placeholder=active.group?"Message "+channelLabel(active.title):"Message "+memberDisplayName(active.title.split(" ")[0])+"…";
+    const placeholder=active.group?"Message "+channelTitle(active.title,active.groupId,"#"):"Message "+memberDisplayName(active.title.split(" ")[0])+"…";
     if(measured&&measured.width===width&&measured.padding===padding&&measured.font===font&&measured.wrap===wrap&&
        measured.placeholder===placeholder&&measured.value===input.value)return;
     measured={width,padding,font,wrap,placeholder,value:input.value};
@@ -1229,8 +1229,9 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
   }
   function identifyContact(id){
-    text("chat-member-key",id);$("chat-member-key").hidden=!id;
-    if(id)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
+    const separate=id&&(!active?.group||id!==$("person").textContent);
+    text("chat-member-key",id);$("chat-member-key").hidden=!separate;
+    if(separate)$("profile-toggle").setAttribute("aria-describedby","chat-member-key");
     else $("profile-toggle").removeAttribute("aria-describedby");
   }
   // Keep a complete identity when the compact heading runs out of room.
@@ -1261,23 +1262,43 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   // Focusing a profile action can scroll the dialog and clip the heading without resizing it.
   $("detail").addEventListener("scroll",()=>{if(active?.group)fitProfile();});
   for(const el of [$("person"),$("sector"),$("person-more")])profileSize.observe(el);
+  function channelHeading(title){
+    const heading=$("person"),label=channelTitle(title,active.groupId);
+    const prefix=channelPrefix(title,"# ");
+    if(heading.dataset.prefix!==prefix)heading.dataset.prefix=prefix;
+    if(heading.textContent!==label)text("person",label);
+    return label;
+  }
+  function markChannel(title,identity){
+    // Directory updates can add an ID to the current title. Only a successful
+    // channel read can restore the title after a refusal or confirm a rename.
+    if(!active?.group||active.title!==title)return;
+    if(title&&active.marker?.title!==title)active.marker=null;
+    if(identity)active.marker={title,identity};
+    identifyContact(title&&active.marker?.identity||"");
+  }
   function channelIdentity(title,identity){
     if(!active?.group)return;
-    // A known collision belongs to this exact opened title, not a later
-    // rename or conversation. Paging the directory does not erase that fact.
-    if(active.title!==title){active.title=title;active.identity="";}
-    if(identity)active.identity=identity;
-    identifyContact(active.identity||"");
-    fitProfile(title);
+    active.title=title;
+    const label=channelHeading(title);
+    markChannel(title,identity);
+    // A refused read retires the profile title. The heading still identifies the selected route.
+    fitProfile(title?label:"");
   }
-  function begin({title,sub,group=false,person=false,owner=true,independent=false,channel=false,identity=""}){
-    active={title,group,owner,independent,channel,identity,dm:owner&&person&&!group};
+  function begin({title,sub,groupId=null,person=false,owner=true,independent=false,channel=false,identity=""}){
+    const group=groupId!=null;
+    active={title,group,groupId,owner,independent,channel,dm:owner&&person&&!group};
     media.setMode(channel?"channel":"none");
     $("attach").hidden=!media.available();
     if(person&&!group)setMemberName($("person"),title);
-    else{text("person",title);$("person").removeAttribute("title");}
+    else{
+      if(group)channelHeading(title);
+      else text("person",title);
+      $("person").removeAttribute("title");
+    }
     text("sector",sub);$("sector").removeAttribute("title");
-    identifyContact(identity);
+    if(group)markChannel(title,identity);
+    else identifyContact(identity);
     paintPortrait($("chat-avatar"),null);
     text("chat-avatar",group?"#":avatarInitials(title));
     $("detail").classList.toggle("channel-chat",group);
@@ -1771,14 +1792,14 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
         phase||(!p.live&&p.working?"Working now":memberRole(p));
       text("sector",status);$("sector").title=status;
     }else if(active.independent){text("sector","Former member");$("sector").removeAttribute("title");}
-    identifyContact(active.group?active.identity||"":detail?memberIdentity(p,detail)||p.id:"");
+    if(!active.group)identifyContact(detail?memberIdentity(p,detail)||p.id:"");
     $("sector").classList.toggle("independent",!!p?.independent);
     $("sector").classList.toggle("live",!!phase);
     fitProfile();
     if(top&&pane.scrollTop!==top)pane.scrollTop=top;
     if(row&&tray.scrollTop!==row)tray.scrollTop=row;
   }
-  return {reset,begin,channelIdentity,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
+  return {reset,begin,channelIdentity,markChannel,draw,renderPost,validTags,capture,addCitation,hasDraft,plainDraft,restorePlain,resize,presence,page,showDelivery,previews,previewPost,focusComposer,closePickers,
           revealComposer:()=>editor.reveal(input),
           speaker:id=>{speaking=id;}};
 }

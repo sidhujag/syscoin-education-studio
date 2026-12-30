@@ -36,10 +36,10 @@ for(const width of [320,1180])for(const scale of [1,2])test("Knowledge mixed par
         }
         records.push({text:p.textContent,whiteSpace:getComputedStyle(p).whiteSpace,samples});
       }
-      const untouched=["h3",".kb-example"].map(sel=>{
+      const [heading,example]=["h3",".kb-example"].map(sel=>{
         const e=document.querySelector(sel);return {text:e.textContent,direction:getComputedStyle(e).direction,bidi:getComputedStyle(e).unicodeBidi};
       });
-      return {records,untouched};
+      return {records,heading,example};
     },{lines,scale});
     for(const record of result.records){
       assert.equal(record.text,lines.map(x=>x.text).join("\n"));
@@ -51,8 +51,10 @@ for(const width of [320,1180])for(const scale of [1,2])test("Knowledge mixed par
         assert.equal(sample.actual.order,sample.control.order,"each paragraph follows its own base direction");
       }
     }
-    assert.deepEqual(result.untouched.map(x=>x.text),["Reference","Example!"]);
-    assert.ok(result.untouched.every(x=>x.direction==="ltr"&&x.bidi!=="plaintext"));
+    assert.deepEqual(result.heading,{text:"Reference",direction:"ltr",bidi:"plaintext"});
+    assert.equal(result.example.text,"Example!");
+    assert.equal(result.example.direction,"ltr");
+    assert.notEqual(result.example.bidi,"plaintext");
     assert.deepEqual(requests,[]);
   }finally{await page.close();}
 });

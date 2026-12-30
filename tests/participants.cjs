@@ -5647,3 +5647,50 @@ test("Public directory · native navigation target footprint "+[width,height,sca
  if(touch)assert.ok(rows.every(r=>r.width>=44&&r.height>=44&&r.edgeHits.every(Boolean)),JSON.stringify(rows));
  else assert.ok(rows[0].height<44,JSON.stringify(rows));
 });
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const focus of ["back","heading"])
+test("Exact caption-only selection 793 "+width+" "+dir+" "+focus,async t=>{
+ const p=await mount(t,width,undefined,{height:600,passiveDirectory:["Shared Reading Member","Peer Reviewer"]});
+ await p.evaluate(async()=>{fixture.info.tasks=[];document.documentElement.dir="ltr";await home.refresh();});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await menu(p,width);
+ await p.locator('[data-anchor="member:reader-0"]').click();
+ const detail=p.locator(".ph-side"),h=detail.locator(".ph-heading h2"),caption=detail.locator(".ph-heading small");
+ await h.waitFor();
+ await p.evaluate(focus=>{
+   const panel=document.querySelector(".ph-side"),h=panel.querySelector(".ph-heading h2"),head=panel.firstElementChild;
+   const back=head.querySelector("button");
+   if(focus==="heading"){h.tabIndex=-1;h.focus({preventScroll:true});}else back.focus({preventScroll:true});
+   const text=h.firstChild;
+   window.captionProbe={head,h,text,back,body:panel.querySelector(".ph-content"),active:document.activeElement};
+   getSelection().setBaseAndExtent(text,14,text,7);
+ },focus);
+ await p.evaluate(async()=>{fixture.info.members[0].role="Updated reviewer";await home.refresh();});
+ assert.equal(await caption.textContent(),"Agent · Updated reviewer");
+ const result=await p.evaluate(()=>{
+   const q=window.captionProbe,s=getSelection(),panel=document.querySelector(".ph-side");
+   return {head:q.head===panel.firstElementChild,h:q.h.isConnected,text:q.text===q.h.firstChild,back:q.back.isConnected,body:q.body===panel.querySelector(".ph-content"),focus:document.activeElement===q.active,anchor:s.anchorNode===q.text,extent:s.focusNode===q.text,a:s.anchorOffset,b:s.focusOffset,value:String(s)};
+ });
+ assert.deepEqual(result,{head:true,h:true,text:true,back:true,body:true,focus:true,anchor:true,extent:true,a:14,b:7,value:"Reading"});
+ await p.evaluate(async()=>{fixture.info.members[0].name="Changed public member";await home.refresh();});
+ assert.equal(await h.textContent(),"Changed public member");
+ assert.deepEqual(await p.evaluate(()=>({old:captionProbe.h.isConnected,selection:String(getSelection())})),{old:false,selection:""});
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+});
+
+for(const [width,height,scale,touch,dir] of [[320,340,1,true,"ltr"],[568,300,1,true,"rtl"],[1180,480,1,true,"ltr"],[320,480,2,true,"ltr"],[1180,480,1,false,"ltr"]])
+test("Public directory · native search target footprint "+[width,height,scale,touch,dir].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height,passiveDirectory:true,touch});await menu(p,width);
+ const sidebar=p.locator(".ph-sidebar"),search=sidebar.getByRole("searchbox");
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ if(scale===2)await search.evaluate(el=>el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*2+"px");
+ await search.focus();await search.evaluate(el=>el.scrollIntoView({block:"nearest",behavior:"instant"}));
+ await p.waitForFunction(()=>{const e=document.querySelector(".ph-search input"),r=e.getBoundingClientRect(),h=window.searchFootprintLayout,k=JSON.stringify([r.top,r.bottom,r.left,r.right]);window.searchFootprintLayout={k,n:h?.k===k?h.n+1:1};return r.height>0&&window.searchFootprintLayout.n>=3;});
+ const observed=await search.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=(x,y)=>el===document.elementFromPoint(x,y)||el.contains(document.elementFromPoint(x,y));return {coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,edges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y],[x,y]].map(([x,y])=>hit(x,y)),footprint:[[x,y-21],[x,y+21],[x-21,y],[x+21,y]].map(([x,y])=>hit(x,y))};});
+ console.log("PUBLIC_SEARCH_FOOTPRINT",JSON.stringify({width,height,scale,touch,dir,observed}));
+ assert.ok(observed.coarse===touch&&observed.focus&&observed.full&&observed.edges.every(Boolean),JSON.stringify(observed));
+ if(touch)assert.ok(observed.width>=44&&observed.height>=44&&observed.footprint.every(Boolean),JSON.stringify(observed));
+ else assert.ok(observed.height<44,JSON.stringify(observed));
+ await search.fill("Salma");assert.equal(await sidebar.locator(".ph-member").count(),1);assert.equal(await sidebar.locator(".ph-member strong").textContent(),"Salma Hassan");
+ assert.equal(await search.inputValue(),"Salma");assert.ok(await search.evaluate(el=>el===document.activeElement));
+ assert.ok(await p.evaluate(()=>fixture.calls.length===1&&fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
+});

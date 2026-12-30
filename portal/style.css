@@ -2867,10 +2867,14 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   border:0;border-radius:0;background:none;box-shadow:none;padding-block:4px
 }
 #directory.team-operating :where(#team-map,#people) .person{
-  display:grid;grid-template-columns:32px minmax(0,1fr);gap:2px 8px;
+  display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 8px;
   border:0;background:transparent;box-shadow:none;text-align:start;padding:4px;min-height:48px
 }
 #directory.team-operating :where(#team-map,#people) .avatar{width:32px;height:32px;font-size:12px}
+#directory.team-operating :where(#team-map,#people) .avatar:not([data-portrait]){
+  width:max-content;min-width:max(32px,1.5em);max-width:min(8rem,max(3em,25cqi));height:auto;aspect-ratio:1;white-space:nowrap;overflow-x:clip;line-height:1.4;padding-inline:max(0px,calc(.25em - 3px));
+  border-radius:clamp(8px,calc(40px - 2em),16px)
+}
 #directory.team-operating :where(#team-map,#people) .person .copy{display:flex;flex-direction:column;gap:0}
 #directory.team-operating :where(#team-map,#people) :is(.copy>*,.task-jump>span,.report-summary){unicode-bidi:plaintext}
 #directory.team-operating :where(#team-map,#people) .copy strong{font-size:15px}
@@ -2896,12 +2900,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #directory.team-operating .person-task-label{font-size:12px;margin:0;font-weight:400}
 #directory.team-operating :where(#team-map,#people) :is(.person,.task-jump):hover:enabled{background:#233f34}
 @container team-row (min-width:20rem){
-  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:32px minmax(0,1fr) minmax(0,7.5rem)}
+  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:max-content minmax(0,1fr) minmax(0,min(7.5rem,25%))}
   #directory.team-operating :where(#team-map,#people) .time{grid-column:3}
 }
 @container team-row (min-width:40rem){
   #directory.team-operating .directory-contact{grid-template-columns:minmax(0,57%) minmax(0,1fr)}
-  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:32px minmax(0,1fr) minmax(0,32%)}
+  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:max-content minmax(0,1fr) minmax(0,32%)}
 }
 @container team-row (min-width:60rem){
   #directory.team-operating :where(#team-map,#people) .person .copy{flex-flow:row wrap;align-items:baseline}

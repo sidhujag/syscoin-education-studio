@@ -84,9 +84,6 @@ def _official(now,db=None,*,catalog=None):
 def _source(db,note,url):
     if not note:
         return True
-    if _installed(db,"org_brief_links") and db.execute(
-            "SELECT 1 FROM org_brief_links WHERE family='note' AND ref=%s",(note,)).fetchone():
-        return False
     return db.execute("""SELECT 1 FROM org_notes n JOIN org_authors a ON a.note_id=n.id
         WHERE n.id=%s AND n.shared=1 AND a.author='owner' AND n.source=%s
         AND n.withdrawn_at IS NULL AND n.superseded_by IS NULL""",(note,url)).fetchone()

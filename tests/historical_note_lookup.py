@@ -1,5 +1,5 @@
 """Historical excerpt/source fixture, not a hosted tool or dispatch route."""
-from studio import org_coordination, org_knowledge
+from studio import org_knowledge
 from studio import org_store as store
 
 
@@ -22,7 +22,7 @@ def observed(db, who, query, inputs, now):
         raise ValueError("Choose an explicit historical fixture source.")
     notes=org_knowledge.search(db,query if topical else "",sector=who["sector"],member_id=who["id"],
         group_ids=store.ancestors(db,who),vector=None,limit=6,**options)
-    hidden = inputs.filter(db,now,"note",[r["id"] for r in notes]) if org_coordination.integrated(db) else set()
+    hidden = inputs.filter(db,now,"note",[r["id"] for r in notes])
     shown = []
     for note in notes:
         if note["id"] in hidden:

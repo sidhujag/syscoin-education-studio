@@ -200,7 +200,8 @@ class NoteLocale:
                 old,prior=agent_recall.capture_page(db,a,dict(selector,query="us cargo"))
             self.assertEqual(old["items"][0]["text"],weak)
             prior.update(binding=pin["binding"],ranking=4)
-            self.assertEqual(agent_recall.restore_page(db,a,selector,prior),old)
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,prior)
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,a,selector,dict(pin,view=prior["view"]))
 

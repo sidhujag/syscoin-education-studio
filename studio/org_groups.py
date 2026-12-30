@@ -246,19 +246,6 @@ def groups(db, now, ids=None, *, owner_chat=False):
     times = {r[0]: r[1] for r in db.execute("""SELECT id,created_at FROM org_events
         WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",
         (store.compact([p["event"] for g in rooms.values() for p in g["pending"].values()]),))}
-    # A held post, even off the current history page, cannot be approved.
-    from . import org_coordination
-    if org_coordination.integrated(db):
-        # Drive actual linked events first. The log's unique event key
-        # supplies at most one room, never an unrelated room's entire history.
-        linked = list(db.execute("""SELECT g.id,l.event_id FROM org_brief_links b
-            CROSS JOIN LATERAL (SELECT thread,event_id FROM org_chat_log
-                                WHERE event_id=b.ref LIMIT 1) l
-            JOIN org_chat_groups g ON l.thread='group:'||g.id""" + where + " AND b.family='event'", args))
-        held = org_chat._held(db, now, [r[1] for r in linked])
-        for key, event in linked:
-            if key in rooms and event in held:
-                rooms[key]["held"] = True
     # Votes concern the current last post. Withdrawing its task invalidates
     # those votes, but an independent later post can still be discussed.
     held = org_review_links.hidden(db,{g["last"] for g in rooms.values() if g["last"]})

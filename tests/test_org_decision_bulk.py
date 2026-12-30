@@ -99,7 +99,6 @@ class StableOwnerQuestions(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_events WHERE reply_to=%s AND member_id='owner'",(target['id'],)).fetchone()[0],1)
 
     def test_bulk_keeps_exact_question_work_and_answer_custody(self):
-        from studio import org_coordination
         with store.database(self.path,write=True) as db:
             who=store.member(db,self.web.engineering)
             def work(parent=0):
@@ -122,10 +121,8 @@ class StableOwnerQuestions(TestCase):
             db.execute("INSERT INTO org_simulated_work VALUES(%s)",(fake_work,))
             hidden_work=work()
             hidden=question(hidden_work)
-            project=archived.brief(db,self.now,dict(track="engineering",title="Evidence",body="Check."))["project_id"]
-            db.execute("INSERT INTO org_brief_links VALUES('work',%s,%s)",(hidden_work,project))
-            org_coordination.owner_review(db,self.now,dict(project_id=project,
-                revision=org_coordination.brief(db,project)["revision"],decision="archive"))
+            _,source=archived.reviewed(db,self.now,who["id"],work=[hidden_work])
+            archived.withdraw_review(db,self.now,source)
             stale_hidden=question(hidden_work)
             plain=question()
         revision=self.path.revision()
@@ -135,9 +132,9 @@ class StableOwnerQuestions(TestCase):
         self.assertEqual({item["id"] for item in new_result[0]},{good,plain})
         self.assertEqual(next(item["work_version"] for item in new_result[0] if item["id"]==good),2)
         self.assertEqual(new_result[1]["answered_30d"],1)
-        self.assertEqual(new_result[1]["superseded_30d"],2)
-        self.assertEqual(new_result[1]["unavailable"],4)
+        self.assertEqual(new_result[1]["superseded_30d"],1)
+        self.assertEqual(new_result[1]["unavailable"],5)
         statuses={row["id"]:row["status"] for row in new_result[1]["history"]}
-        self.assertEqual(statuses,{answered:"answered",superseded:"superseded",hidden:"superseded",
+        self.assertEqual(statuses,{answered:"answered",superseded:"superseded",hidden:"unavailable",
             stale:"unavailable",wrong:"unavailable",simulated:"unavailable",stale_hidden:"unavailable"})
         self.assertEqual(self.path.revision(),revision)

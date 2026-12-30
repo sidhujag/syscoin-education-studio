@@ -3,7 +3,7 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import guide_sources, org_coordination, org_founder, org_guides, org_knowledge, org_library_view as library
+from studio import guide_sources, org_founder, org_guides, org_knowledge, org_library_view as library
 from studio import org_peer_resources, org_peers, org_shared_work, org_store as store, org_worklog
 from studio.agent_peers import Client
 from studio.agent_store import digest, encode
@@ -154,13 +154,11 @@ class Owner(TestCase):
             org_knowledge.withdraw(db,new,now=self.p.now)
         self.assertFalse(self.page()["items"])
 
-    def test_project_sources_and_split_caption_fragments_do_not_become_public_notes(self):
+    def test_private_sources_and_split_caption_fragments_do_not_become_public_notes(self):
         with self.p.db() as db:
-            note = self.f.note(db, "Work update")
+            note = self.f.note(db, "Work update", shared=False)
             fragment = self.f.note(db, "Spoken fragment")
             visible = self.f.note(db, "Shared directly")
-            work = archived.brief(db, self.p.now, dict(track="joint", title="Release", body="Review build"))
-            db.execute("INSERT INTO org_brief_links VALUES('note',%s,%s)", (note,work["project_id"]))
             db.execute("""CREATE TABLE IF NOT EXISTS org_meet_parts(
                        note INTEGER PRIMARY KEY,head INTEGER,position INTEGER,spacer TEXT)""")
             db.execute("INSERT INTO org_meet_parts VALUES(%s,%s,0,'')", (fragment,fragment))

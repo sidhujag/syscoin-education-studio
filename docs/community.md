@@ -28,15 +28,15 @@ Late replies can still help the requester. They do not change a closed measureme
 
 ## Read two-week comparisons
 
-Studio compares against a completed cohort. A Community project alone does not register a comparison. A study must have been registered before the first relevant action: the first contribution for returns or the first question for either question measure. A late registration cannot support adoption.
+Studio compares against a completed cohort. A Community project alone does not register a comparison. Register the experiment before the first contribution if measuring returns, or before the first question for either question measure. A late registration cannot support adoption.
 
 The observation window closes after both weeks. A negative finding and its scope may remain in the review record. A favorable comparison requires independent review. A reviewed method applies to the measured cohort and reported behavior. Withdrawal in either cohort removes the finding from shared lessons.
 
-The study budget is a limit for evaluating the method. It grants no spending authority. Without a declared budget, the comparison can proceed with unknown cost. For a declared budget, including zero, a favorable result waits for the owner to record the final study cost in Learning. Enter zero only when the complete cost is confirmed free. Leave unknown costs unreported. The reported amount is the owner's attestation. Studio does not infer it from enrollment, unrelated model calls or the budget itself.
+The experiment budget is a limit for evaluating the method. It grants no spending authority. Without a declared budget, the comparison can proceed with unknown cost. For a declared budget, including zero, a favorable result waits for the owner to choose **Record final cost** in **Experiments & results** and enter the amount. Enter zero only when the complete cost is confirmed free. Leave unknown costs unreported. The reported amount is the owner's attestation. Studio does not infer it from enrollment, unrelated model calls or the budget itself.
 
-Use one distinct aggregate billing reference per measurement. Allocate shared costs once. Do not include participant details. An amount above the limit stops the study. A cost receipt changes the evidence and requires fresh independent checks. It cannot change participant counts. A receipt cannot be replaced by resubmitting a different amount.
+Use one distinct aggregate billing reference per measurement. Allocate shared costs once. Do not include participant details. An amount above the limit stops the experiment. A cost receipt changes the evidence and requires fresh independent checks. It cannot change participant counts. A receipt cannot be replaced by resubmitting a different amount.
 
-For an eligible community study in review, the owner action `observe` takes `id`, `revision`, `request_id`, `source_ref` and `cost_micros` (whole millionths of a US dollar). Omit all count fields. Retry a lost response with the same request ID and fields. See [Learning and standing permissions](learning-access.md).
+For an eligible community experiment in review, the owner action `observe` takes `id`, `revision`, `request_id`, `source_ref` and `cost_micros` (whole millionths of a US dollar). Omit all count fields. Retry a lost response with the same request ID and fields. See [Learning and standing permissions](learning-access.md).
 
 ## Learning integration
 

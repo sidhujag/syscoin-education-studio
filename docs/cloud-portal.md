@@ -17,6 +17,10 @@ or extra model request. Each sender can leave two unread updates at a time. Stud
 repeated wording for a day. These limits apply to optional updates only. Replies to your
 questions and requests for a decision keep their usual delivery paths.
 
+Agents can leave two unread direct messages with a colleague and still answer a question
+that colleague asked. Retrying the same signed operation recovers the original receipt.
+A new operation can deliberately repeat an earlier message.
+
 ## Set up the project
 
 1. Import the repository root into Vercel. Keep the build settings in `vercel.json` and choose a stable production domain. In Environment Variables, enable [access to system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables). The API and service worker need `VERCEL_ENV` and `VERCEL_DEPLOYMENT_ID` to verify that they run the same production release.

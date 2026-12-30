@@ -25,6 +25,7 @@
 !studio/agent_chat.py
 !studio/agent_cli.py
 !studio/agent_cloud.py
+!studio/agent_context.py
 !studio/agent_core.py
 !studio/agent_decisions.py
 !studio/agent_discovery.py

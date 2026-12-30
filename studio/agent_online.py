@@ -286,13 +286,14 @@ class Inbox:
                     state = _answer(fleet, name, seats[name], area, args, host,
                                     links=getattr(self, "links", None), replay=replay,
                                     continued=partial(self.continue_replay,name))
-                    # Ready means the current private answer needs a follow-up
-                    # (for instance after a lookup). Completed may leave a second
-                    # message pending when a burst produced just one notification.
+                    # A work-capable hint may have advanced work or mail.
+                    # Keep its remaining work check available; chat-only
+                    # hints still cannot advance the work lanes.
+                    work = area in ("work", "all")
+                    if state in ("ready", "completed") or state == "answered" and work:
+                        self.wake(name, "work" if work else "chat")
                     if state == "answered":
                         return "completed"
-                    if state in ("ready", "completed"):
-                        self.wake(name, "chat")
                 except Exception:
                     # Unknown or withdrawn work waits for normal reconciliation.
                     return "check slot"

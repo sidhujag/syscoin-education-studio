@@ -21,6 +21,26 @@ class RecallBatch(TestCase):
         relay.remember_recall(call,value,raw)
         return value
 
+    def test_exact_long_memory_uses_common_cursor_through_live_grant(self):
+        body="Private beginning. "+"Neutral background sentence. "*330+"Private conclusion."
+        note=self.agent.remember(body)
+        sibling=self.agent.remember("Private sibling.")
+        args=dict(query="",cursor="",open=[note,sibling])
+        pieces=[]
+        relay=self.relay()
+        for index in range(2):
+            raw=self.grant.local_recall(json.dumps(args))
+            value=self.grant.current_recall(raw["result"],raw["pins"],raw["shared"])
+            self.assertEqual(value,raw["result"])
+            self.assertTrue(value["items"])
+            relay.remember_recall(f"part{index}",value,raw)
+            pieces.extend(value["items"])
+            args["cursor"]=value.get("cursor","")
+        self.assertFalse(args["cursor"])
+        self.assertEqual("".join(row["text"] for row in pieces if row["id"]==note),body)
+        self.assertEqual([row["text"] for row in pieces if row["id"]==sibling],["Private sibling."])
+        self.assertEqual(relay.current_tool_results({"part0","part1"}),{"part0","part1"})
+
     def test_identical_pages_share_only_one_boundary(self):
         _,_,key,_=fixture.RecallSources.shared(self)
         relay=self.relay()
@@ -31,10 +51,10 @@ class RecallBatch(TestCase):
         self.signed.clear()
         with patch.object(self.grant,"observer_current",return_value=True) as observer:
             self.assertEqual(relay.current_tool_results(calls),calls)
-            self.assertEqual([p["action"] for p in self.signed],["events"])
+            self.assertEqual(self.signed,[])
             observer.assert_called_once()
             self.assertEqual(relay.current_tool_results(calls),calls)
-            self.assertEqual([p["action"] for p in self.signed],["events"]*2)
+            self.assertEqual(self.signed,[])
             self.assertEqual(observer.call_count,2)
         self.agent.consume_observations([key],retain=False)
         self.assertEqual(relay.current_tool_results(calls),set())
@@ -49,19 +69,21 @@ class RecallBatch(TestCase):
         def revoke():
             self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
             return True
-        # Revoke the first group after all initial reads. No subsequent
-        # observer may reintroduce a race between independently checked pages.
+        # Removal changes fresh group access, not the already received
+        # actor-local memory. It remains subject to current visit authority.
         with patch.object(self.grant,"observer_current",side_effect=revoke) as observer:
-            self.assertEqual(relay.current_tool_results({"first","later","both"}),{"later"})
+            self.assertEqual(relay.current_tool_results({"first","later","both"}),{"first","later","both"})
             observer.assert_called_once()
+        self.assertEqual(self.signed,[])
         self.assertIn("Original private group source.",str(self.agent.history("Original private")))
-        # Retaining another still-current private-only source never needs
-        # the signed shared-audience or observer round trips.
+        self.agent.consume_observations([key],retain=False)
+        self.assertEqual(relay.current_tool_results({"first","later","both"}),{"later"})
         note=self.agent.remember("Independent local-only notebook.")
         self.capture(relay,"local",ids=[note])
         self.signed.clear()
-        with patch.object(self.grant,"observer_current",side_effect=AssertionError("No shared source")):
+        with patch.object(self.grant,"observer_current",return_value=True) as observer:
             self.assertEqual(relay.current_tool_results({"local"}),{"local"})
+            observer.assert_called_once()
         self.assertEqual(self.signed,[])
 
     def test_distinct_excerpts_of_same_source_do_not_share_projection(self):
@@ -76,12 +98,13 @@ class RecallBatch(TestCase):
         self.assertEqual([i["id"] for i in first["items"]],[key])
         self.assertEqual([i["id"] for i in second["items"]],[key])
         self.assertNotEqual(first,second)
-        self.assertEqual(relay.recall_results["first"][:3],relay.recall_results["last"][:3])
+        self.assertEqual(relay.recall_results["first"][:2],relay.recall_results["last"][:2])
+        self.assertNotEqual(relay.recall_results["first"][2],relay.recall_results["last"][2])
         self.signed.clear()
         with patch.object(self.grant,"observer_current",return_value=True) as observer, \
                 patch.object(self.grant,"recall_current",wraps=self.grant.recall_current) as local:
             self.assertEqual(relay.current_tool_results({"first","last"}),{"first","last"})
-            self.assertEqual([p["action"] for p in self.signed],["events"])
+            self.assertEqual(self.signed,[])  # Exact local projections, signed visit only.
             observer.assert_called_once()
             self.assertEqual(local.call_count,2)
 
@@ -110,24 +133,16 @@ class RecallBatch(TestCase):
             with self.assertRaises(ValueError):
                 agent_messages.event_stamps(self.agent,self.f.team.exchange,bad)
         self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],cursor)
-        phase=False
-        final=[]
         def observer():
-            nonlocal phase
-            phase=True
+            self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
             return True
-        def exchange(packet):
-            if phase and packet["action"]=="events":
-                final.append(packet["data"])
-                self.f.act("remove_group",members=[self.f.actor],group_id=room,revision=1)
-            reply=self.f.team.exchange(packet)
-            if packet["action"]=="events":
-                self.assertEqual(set(reply["result"]),{"stamps"})
-            return reply
-        from studio import agent_arrival
-        with patch.object(self.grant,"observer_current",side_effect=observer), \
-                patch.object(agent_arrival,"https",return_value=exchange):
-            self.assertEqual(relay.current_tool_results({"a","b"}),{"b"})
-        self.assertEqual(final,[{"ids":[first,second]}])
+        self.signed.clear()
+        with patch.object(self.grant,"observer_current",side_effect=observer) as current:
+            self.assertEqual(relay.current_tool_results({"a","b"}),{"a","b"})
+            current.assert_called_once()
+        self.assertEqual(self.signed,[])
+        # A fresh server read still denies the removed group.
+        self.assertEqual(set(agent_messages.event_stamps(self.agent,self.f.team.exchange,
+                                                        [first,second,hidden])),{second})
         self.assertEqual(agent_messages.observations(self.agent)["acknowledged"],cursor)
         self.assertIn("A sparse exact group source.",str(self.agent.history("A sparse exact group source")))

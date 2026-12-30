@@ -425,8 +425,7 @@ def _perform(agent, prompt, *, operation, objective, capability, before_send=Non
     def current(tx):
         return ((not before_send or before_send(tx))
                 and tuple(tx.execute("SELECT epoch,paused FROM person").fetchone())==(epoch,0)
-                and tx.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=?",(agent.actor,route)).fetchone()==grant
-                and ai._ready(tx,grant)
+                and ai._grant_current(tx,grant)
                 and _profile(route,action)=={k:capability[k] for k in (_EDIT_FIELDS if source else _FIELDS)}
                 and (not source or _source_current(tx,agent.actor,source)))
     state,reason,asset,counts,estimate="unknown","No confirmed image receipt.",None,None,None

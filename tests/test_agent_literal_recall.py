@@ -88,3 +88,61 @@ class LiteralRecall(TestCase):
             db.execute("DELETE FROM memories WHERE id=?",(key,))
         with a.store() as db,self.assertRaises(ValueError):
             agent_recall.restore_page(db,a,selector,pin)
+
+    def test_long_source_cursor_is_lossless_and_current(self):
+        from studio import agent_store
+        a=self.agent
+        long="Pine target is recorded here. "+"Neutral background sentence. "*330+"Exact trailing reference is cedar."
+        indivisible="Acorn root "+"ordinary detail "*620+" end marker"
+        unicode="雪✨"*1500+' anchor '+ '\\"'*1000
+        notes=[(a.remember(body),body) for body in (long,indivisible,unicode)]
+        short=a.remember("Pine short context.")
+        work="long-work"
+        answer="A result from work. "+"雪🍎"*6000
+        with a.store(write=True) as db:
+            db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,
+                step,phase,state,reason,result,created) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (work,"Long objective","Evidence","[]","minimal","","{}",1,"done","completed","",answer,1))
+            db.execute("INSERT INTO originated VALUES(?)",(work,))
+            db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",(work,0,"answer","{}","{}",1))
+            full=agent_recall.exact_record(db,work,a)["text"]
+        self.assertGreater(len(full.encode()),12000)
+        for ident,body in [*notes,(work,full)]:
+            for ids in ([ident],[ident,short],[short,ident]):
+                with self.subTest(size=len(body.encode()),ids=ids):
+                    selector=dict(query="",cursor="",open=ids)
+                    chunks={key:[] for key in ids}
+                    for _ in range(12):
+                        with a.store() as db:
+                            found,pin=agent_recall.capture_page(db,a,selector)
+                            self.assertLessEqual(len(agent_store.encode(found).encode()),9000)
+                            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
+                            self.assertTrue(found["items"])
+                        for row in found["items"]:
+                            chunks[row["id"]].append(row["text"])
+                        if not found.get("cursor"):
+                            break
+                        selector["cursor"]=found["cursor"]
+                    self.assertFalse(found.get("cursor"))
+                    self.assertEqual("".join(chunks[ident]),body)
+                    if short in chunks:
+                        self.assertEqual("".join(chunks[short]),"Pine short context.")
+        for query,ident in (("Acorn",notes[1][0]),("marker",notes[1][0]),("anchor",notes[2][0])):
+            selector=dict(query=query,cursor="",open=[])
+            with a.store() as db:
+                found,pin=agent_recall.capture_page(db,a,selector)
+                self.assertIn(ident,[r["id"] for r in found["items"]])
+                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),found)
+        ident=notes[0][0]
+        selector=dict(query="",cursor="",open=[ident])
+        with a.store() as db:
+            first,pin=agent_recall.capture_page(db,a,selector)
+            with self.assertRaises(ValueError):
+                agent_recall.model_page(db,a,dict(query="",cursor=first["cursor"],open=[short]))
+        with a.store(write=True) as db:
+            db.execute("UPDATE memories SET text=text||' amended' WHERE id=?",(ident,))
+        with a.store() as db:
+            with self.assertRaises(ValueError):
+                agent_recall.model_page(db,a,dict(selector,cursor=first["cursor"]))
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,pin)

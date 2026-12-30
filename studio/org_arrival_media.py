@@ -75,7 +75,7 @@ def _rows(path, ids):
         for event in sorted(set(ids)):
             pg_org.fence(pg, "media", event, shared=True)
         return list(pg.execute("""SELECT event_id,position,mime,size,preview FROM studio_media
-            WHERE size>0 AND event_id=ANY(%s) ORDER BY event_id,position""", (ids,)))
+            WHERE event_id=ANY(%s) ORDER BY event_id,position""", (ids,)))
 
 
 def _without_voice(db, ids):
@@ -162,10 +162,16 @@ class Previews:
     def _bind(self, db, owner, ids, *, enabled, history=False, channel=False):
         if not ids:
             return
-        files = {}
+        files, removed = {}, {}
         for event, slot, mime, size, preview in _rows(self.path, sorted(ids)):
             if event not in ids or not 0 <= slot < cloud_media.MAX_FILES:
                 raise store.Conflict("Check the current attachment.")
+            if not size:
+                # Only explicit removal leaves a reserved empty slot. An
+                # inaccessible source or disabled preview proves no change.
+                if history:
+                    removed.setdefault(event, []).append(slot)
+                continue
             if channel and mime not in VISUAL:
                 continue
             raw = bytes(preview)
@@ -178,6 +184,8 @@ class Previews:
             if not history and present and self.selected == (event, slot):
                 self.preview = dict(event=event, slot=slot, mime=mime, size=size,
                                     preview=b64encode(raw).decode("ascii"))
+        for event, slots in removed.items():
+            owner[event]["media_revision"] = digest(slots)
         for event, attachments in files.items():
             if history:
                 owner[event]["media_check"] = digest(attachments)

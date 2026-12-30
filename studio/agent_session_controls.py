@@ -264,7 +264,7 @@ def _offers(db, actor, scope):
                     "Supply only text (1,200 bytes). No chat, private data or credentials.")
             offers["sandbox_cancel"] = "Request cancellation of this owner's assignment. Supply {}."
         for name,description in offers.items():
-            yield dict(key=digest([scope,handle,name])[:16], method=name, job=handle,
+            yield dict(key=digest([scope,handle,name])[:16], kind="local", method=name, job=handle,
                        started=job["started"], description=description), job
 
 

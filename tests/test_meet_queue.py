@@ -627,6 +627,19 @@ class GuidanceTiming(IsolatedAsyncioTestCase):
         self.assertNotIn("Private tail",self.frames[0]["content"])
         self.assertEqual(self.q.deliveries(),{message:"unconfirmed"})
 
+    async def test_amendment_after_first_part_stops_original_without_full_receipt(self):
+        message=self.q.send(body="🌿"*760+"Withdrawn tail")
+        async def amend(key):
+            self.ack(key)
+            self.q.f.owner_action("message",member_id=self.q.actor,body="Use the revised draft.",supersedes=message)
+        await self.pump(amend)
+        await self.pump()
+        self.q.f.now+=6
+        self.assertEqual(len(self.frames),1)
+        self.assertNotIn("Withdrawn tail",str(self.frames))
+        self.assertEqual(self.q.deliveries()[message],"unconfirmed")
+        self.assertEqual(self.q.f.one("SELECT target FROM org_chat_corrections")[0],message)
+
     async def test_first_dm_can_finish_in_reverse_after_immediate_correction(self):
         first=self.q.send(body="One moment. "+"Á"*850)
         async def no_ack(_):

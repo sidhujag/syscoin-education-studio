@@ -37,28 +37,13 @@ class MixedMemory(TestCase):
         self.wake("ready")
         self.wake()
         self.f.model.side_effect = None
-        learned = self.exchange("Case 12. The compiler uses the Magnolia target.",
+        learned = self.exchange("Compare the Case 03 Orion memo with Case 12. The compiler uses the Magnolia target.",
                                 "Ask about Olivine when comparing compiler traces.")
         self.assertIn("buttercup", str(self.f.model.call_args.args[1]))
         if hide_recent:
             self.assertNotIn("sundial",str(self.f.packet()))
         self.age("second",0 if expose_recent else 3)
         return earlier, learned
-
-    def old_merge(self, actor, earlier):
-        # Older workers retained the last of two stamps for the same event.
-        # Keep the exact original parent records and simulate that merge.
-        with actor.store(write=True) as db:
-            def origins(topic):
-                row = db.execute("SELECT origins FROM agent_insights WHERE topic=?", (topic,)).fetchone()
-                return json.loads(row[0])
-
-            lesson, pointer = origins("compiler"), origins("Studio conversation")
-            self.assertNotEqual(lesson["events"][str(earlier)], pointer["events"][str(earlier)])
-            lesson["events"].update(pointer["events"])
-            db.execute("UPDATE agent_insights SET origins=? WHERE topic='compiler'",
-                       (agent_store.encode(lesson),))
-
 
 class Pointers(MixedMemory):
     def setUp(self):
@@ -73,15 +58,23 @@ class Pointers(MixedMemory):
     def test_cold_mixed_lesson_reopens_each_source_only_as_originally_seen(self):
         earlier, learned = self.teach()
         current = self.exchange("What did we decide for the compiler?")
-        self.assertCountEqual(self.f.c.requests("deliver")[-1]["recall"], [current, earlier, learned])
+        self.assertEqual(self.f.c.requests("deliver")[-1]["recall"],[current])
         reminders = self.f.packet()["your_memory"]["reminders"]
         self.assertIn("Olivine", str(reminders))
         lesson, = (card for card in reminders if "Olivine" in card["thought"])
-        sources = {s["id"]: s for s in lesson["sources"]}
-        self.assertIn("Magnolia", sources[learned]["text"])
-        self.assertIn("earlier_check", sources[learned])
-        self.assertIn("buttercup", sources[earlier]["text"])
-        self.assertNotIn("earlier_check", sources[earlier])
+        actor=self.f.c.actor
+        with actor.store() as db:
+            row=db.execute("SELECT origins FROM agent_insights WHERE id=?",(lesson["source_id"].removeprefix("reflection:"),)).fetchone()
+            origins=json.loads(row[0])
+            native={item["source_id"]:item for page in origins["observations"].values() for item in page["items"]}
+            from studio import agent_observation_turn as attention
+            self.assertIn("Magnolia",attention.open_observation(db,actor,native[learned])["body"]["text"])
+            # The lookup source is the actual local observation, not a
+            # second owner-only search pointer with a narrower projection.
+            from studio import agent_recall
+            source=next(i for i in actor.history("Orion")["personal"]["items"]
+                        if i["source"]=="studio_chat" and i["id"].split(":")[1]==str(earlier))
+            self.assertIn("buttercup",agent_recall.exact_record(db,source["id"],actor)["text"])
         self.assertNotIn("sundial", str(reminders))
         self.assertNotIn("Olivine", str(self.f.p.sent))
 
@@ -140,91 +133,35 @@ class Pointers(MixedMemory):
         earlier, _ = self.teach(direct=True)
         self.check_direct_context(earlier)
 
-    def test_old_merge_cannot_revive_a_lesson_when_direct_context_disappears(self):
-        earlier, _ = self.teach(direct=True)
-        self.old_merge(self.f.c.actor, earlier)
-        self.check_direct_context(earlier)
-
     def check_direct_context(self, earlier):
         self.exchange("What did we decide for the compiler?")
         reminders = self.f.packet()["your_memory"]["reminders"]
         self.assertIn("Olivine", str(reminders))
-        sources = {s["id"]: s for card in reminders for s in card.get("sources", ())}
-        self.assertIn("earlier_check", sources[earlier])
+        actor=self.f.c.actor
+        records=[r for r in actor.history("Orion")["personal"]["items"]
+                 if r["source"]=="studio_chat" and r["id"].split(":")[1]==str(earlier)]
+        self.assertEqual(len(records),1)
+        self.assertIn("buttercup",records[0]["text"])
         self.correct_observatory()
         self.exchange("Which compiler target?")
         self.assertNotIn("Olivine", str(self.f.packet()))
 
-    def test_old_source_only_pointer_and_pending_hint_survive_literal_refresh(self):
-        from studio import agent_memory
-        earlier,_=self.teach()
-        actor=self.f.c.actor
-        pointer,=(r for r in actor.reflections() if r["events"]==[earlier])
-        with actor.store(write=True) as db:
-            row=db.execute("SELECT * FROM agent_insights WHERE id=?",(pointer["id"],)).fetchone()
-            terms=json.loads(row["terms"])
-            self.assertIn(agent_store.digest("orion")[:16],terms)
-            self.assertEqual(row["insight"],"")
-            # Model-selected historical source hint from the prior revision.
-            # A migrated pointer has no source transcript to re-tokenize.
-            db.execute("PRAGMA user_version=0")
-            previous=dict(topic=row["topic"],insight=row["insight"],summary=row["summary"],
-                importance=row["importance"],parents=json.loads(row["parents"]),
-                origins=json.loads(row["origins"]),terms=terms)
-        from studio.agent import Agent
-        fresh=Agent(actor.path)
-        visible=[r for r in fresh.reflections("Orion") if r["id"]==pointer["id"]]
-        self.assertEqual(visible,[pointer])
-        with fresh.store() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],0)
-        with fresh.store(write=True) as db:
-            agent_memory._refresh_terms(db)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0],1)
-            # The same old pending exact draft can settle after the upgrade.
-            # Original source content/authority stay in the signed store.
-            db.execute("DELETE FROM agent_insights WHERE id=?",(pointer["id"],))
-            agent_memory._remember(db,pointer["id"],row["scope"],previous,row["created"])
-            self.assertIn(agent_store.digest("orion")[:16],json.loads(db.execute(
-                "SELECT terms FROM agent_insights WHERE id=?",(pointer["id"],)).fetchone()[0]))
-        self.assertEqual([r["id"] for r in fresh.reflections("Orion") if r["id"]==pointer["id"]],[pointer["id"]])
-        fresh.forget_reflection(pointer["id"])
-        self.assertFalse(any(r["id"]==pointer["id"] for r in fresh.reflections("Orion")))
-
-    def test_old_learned_source_labels_remain_exact_not_lexical_aliases(self):
-        from studio import agent_memory
+    def test_current_learned_source_labels_remain_exact_not_lexical_aliases(self):
         self.exchange("The Willow sample and Devon sizing require attention.",
                       "Keep the current calibration.",topic="Calibration")
         actor=self.f.c.actor
         before=actor.reflections("Calibration")
         self.assertEqual(len(before),1)
-        row_id=before[0]["id"]
-        with actor.store(write=True) as db:
-            row=db.execute("SELECT * FROM agent_insights WHERE id=?",(row_id,)).fetchone()
-            indexed=json.loads(row["terms"])
-            self.assertTrue(agent_memory._labels("The Willow sample and Devon sizing require attention.",writing=True)<=set(indexed))
-            indexed.append(agent_store.digest("bitcoin")[:16])
-            db.execute("UPDATE agent_insights SET terms=? WHERE id=?",(agent_store.encode(indexed),row_id))
-            db.execute("PRAGMA user_version=0")
-            old=dict(topic=row["topic"],insight=row["insight"],summary=row["summary"],
-                importance=row["importance"],terms=indexed,parents=json.loads(row["parents"]),
-                origins=json.loads(row["origins"]))
         for query in ("Willow sample","Devon sizing"):
             self.assertEqual(actor.reflections(query),before)
         self.assertFalse(actor.reflections("Bitcoin"))
         self.assertFalse(actor.reflections("BTC"))
-        with actor.store(write=True) as db:
-            agent_memory._refresh_terms(db)
-            db.execute("DELETE FROM agent_insights WHERE id=?",(row_id,))
-            agent_memory._remember(db,row_id,row["scope"],old,row["created"])
-        for query in ("Willow sample","Devon sizing"):
-            self.assertEqual(actor.reflections(query),before)
-        self.assertFalse(actor.reflections("Bitcoin"))
-        self.assertFalse(actor.reflections("BTC"))
-        actor.forget_reflection(row_id)
+        actor.forget_reflection(before[0]["id"])
         self.assertFalse(actor.reflections("Willow sample"))
 
-    def test_legacy_pending_pointer_recovers_original_signed_receipt_only(self):
-        self.exchange("The observatory uses a sundial.")
+    def test_lost_history_reply_recovers_receipt_without_new_private_learning(self):
+        independent="Keep the unrelated observatory lesson."
+        self.exchange("The observatory uses a sundial.",independent,topic="Astronomy")
         source=self.exchange("Case 03. The Magnolia memo names buttercup as the launch color.")
         self.age("first")
         self.f.ask("Find Magnolia in earlier history.")
@@ -239,22 +176,16 @@ class Pointers(MixedMemory):
         self.wake("check slot",lost)
         a=self.f.c.actor
         before=len(self.f.c.requests("deliver")),self.f.model.call_count
-        with a.store(write=True) as db:
-            row,=[r for r in db.execute("SELECT request,data FROM agent_pending_insights WHERE event>0")]
-            saved=json.loads(row["data"])
-            self.assertIn(agent_store.digest("magnolia")[:16],saved["draft"]["terms"])
-            self.assertTrue(saved["draft"].pop("literal_terms"))
-            db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",
-                       (agent_store.encode(saved),row["request"]))
-            db.execute("PRAGMA user_version=0")
         self.wake("idle")
         self.assertEqual((len(self.f.c.requests("deliver")),self.f.model.call_count),before)
-        pointer,=[r for r in a.reflections("Magnolia") if r["events"]==[source]]
-        self.assertEqual(pointer["insight"],"")
+        self.assertFalse(a.reflections("Magnolia"))
+        self.assertIn(independent,str(a.reflections("Astronomy")))
+        found=[r for r in a.history("Magnolia")["personal"]["items"]
+               if r["source"]=="studio_chat" and r["id"].split(":")[1]==str(source)]
+        self.assertEqual(len(found),1)
+        self.assertIn("buttercup",found[0]["text"])
         with a.store() as db:
             self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights WHERE event>0").fetchone())
-        a.forget_reflection(pointer["id"])
-        self.assertFalse(a.reflections("Magnolia"))
 
     def test_discarding_signed_owner_source_erases_its_learned_local_lesson(self):
         from studio import agent_observation_turn as attention
@@ -275,11 +206,12 @@ class Pointers(MixedMemory):
         self.exchange("What was the Willow sample?")
         self.assertNotIn(lesson,str(self.f.packet()))
 
-    def test_removing_the_pointer_forgets_the_derived_lesson(self):
+    def test_discarding_actual_lookup_source_forgets_the_derived_lesson(self):
         earlier, _ = self.teach()
         actor = self.f.c.actor
-        pointer, = (r for r in actor.reflections() if r["events"] == [earlier])
-        actor.forget_reflection(pointer["id"])
+        source,=[r for r in actor.history("Orion")["personal"]["items"]
+                 if r["source"]=="studio_chat" and r["id"].split(":")[1]==str(earlier)]
+        actor.consume_observations([source["id"]],retain=False)
         self.assertEqual(actor.reflections(), [])
         self.exchange("What did we decide for the compiler?")
         self.assertNotIn("Olivine", str(self.f.packet()))
@@ -302,10 +234,8 @@ class LivePointers(MixedMemory):
         result = worker.fleet.tick([PARENT], peers={PARENT: worker.send}, mail_tools=True)
         self.assertEqual(result[PARENT], expected)
 
-    def check_call(self, *, direct=True, legacy=False, correction=False):
+    def check_call(self, *, direct=True, correction=False):
         earlier, learned = self.teach(direct=direct)
-        if legacy:
-            self.old_merge(self.f.f.agent, earlier)
         if correction:
             self.f.ask("Correction, use a clock at the observatory.", reply_to=self.observatory,supersedes=self.observatory)
         self.f.ask("Please discuss compiler testing.")
@@ -321,11 +251,8 @@ class LivePointers(MixedMemory):
     def test_direct_parent_survives_private_live_open(self):
         self.check_call()
 
-    def test_old_merge_uses_full_live_witness(self):
-        self.check_call(legacy=True)
-
-    def test_old_merge_cannot_revive_on_live_after_correction(self):
-        self.check_call(legacy=True, correction=True)
+    def test_current_source_correction_does_not_leak_into_live_open(self):
+        self.check_call(correction=True)
 
     def test_live_never_projects_away_context_to_accept_a_search_pointer(self):
         self.check_call(direct=False)

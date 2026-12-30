@@ -33,6 +33,39 @@ class Events(TestCase):
     def reopen(self, transport=None):
         return sdk.Client(self.fixture.path, transport or self.team.exchange)
 
+    def test_exact_stamps_only_need_inbox_fallback_for_incomplete_history(self):
+        from unittest.mock import patch
+        from studio import org_arrival_mail
+
+        room=self.room(["coordinator",self.member])
+        direct=self.dm("Which version is ready?")
+        shared=self.post(room,"The release is ready.")
+        hidden=self.dm("Another member's private request.",actor="coordinator")
+        # An addressed, unread message without an authoring receipt can
+        # qualify for delivery even when it cannot be reopened as history.
+        with self.team.db() as db:
+            pending=org_store.event(db,self.team.now,"owner","message","Question",
+                                    "Review the token.",peer=self.member,notify=True)
+        self.assertNotIn(pending,[m["id"] for m in self.client.history()["items"]])
+        with patch.object(org_arrival_mail,"_incoming",wraps=org_arrival_mail._incoming) as inbox:
+            page=self.client.events(after=0)
+            self.assertEqual([e["id"] for e in page["events"]],[direct,shared,pending])
+            inbox.assert_called_once()
+            inbox.reset_mock()
+            stamps=self.client.event_stamps([shared,direct])
+            self.assertEqual(set(stamps),{direct,shared})
+            inbox.assert_not_called()
+            mixed=self.client.event_stamps([direct,shared,pending,hidden])
+            self.assertEqual(set(mixed),{direct,shared,pending})
+            self.assertEqual({key:mixed[key] for key in stamps},stamps)
+            inbox.assert_called_once()
+
+        self.act("remove_group",group_id=room,revision=1,members=[self.member])
+        self.assertEqual(self.client.event_stamps([direct,shared]),{direct:stamps[direct]})
+        self.act("add_group",group_id=room,revision=2,members=[self.member])
+        latest=self.post(room,"New membership.",revision=3)
+        self.assertEqual(set(self.client.event_stamps([shared,latest])),{latest})
+
     def test_ordinary_replay_poll_use_current_actor_and_selected_contacts(self):
         from unittest.mock import patch
         from studio import org_peer_access

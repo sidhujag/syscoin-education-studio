@@ -289,6 +289,25 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       suspended={batch:team.batch,value:goal.value,edited,
         checking:checking&&{enabled:checking.enabled,goal:checking.goal}};
   }
+  // WebKit does not implicitly tab into overflowing text. Give the saved
+  // overview a named local reader only while it can actually scroll.
+  const overviewReader=$("shared-overview"),overviewText=overviewReader.firstElementChild;
+  function fitOverviewReader(){
+    const overflow=overviewReader.clientHeight&&overviewReader.scrollHeight>overviewReader.clientHeight;
+    if(overflow||document.activeElement===overviewReader){
+      overviewReader.setAttribute("role","region");
+      overviewReader.setAttribute("aria-label","Shared work overview");
+      overviewReader.tabIndex=overflow?0:-1;
+    }else{
+      overviewReader.setAttribute("role","paragraph");
+      overviewReader.removeAttribute("aria-label");overviewReader.removeAttribute("tabindex");
+    }
+  }
+  // The capped scrollport can keep its size when text grows. Observe the
+  // stable intrinsic block as well as the outer reader.
+  const overviewSize=new ResizeObserver(fitOverviewReader);
+  overviewSize.observe(overviewReader);overviewSize.observe(overviewText);
+  overviewReader.addEventListener("blur",()=>queueMicrotask(fitOverviewReader));
   function overview(data,received=true){
     text("meet-pause",pauseState());
     if(received&&data?.explicit===false){
@@ -318,7 +337,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     const copy=pending?"Choose a trusted agent to coordinate your team. Shared work stays paused until you open it.":
       unavailable?"Shared work is unavailable. Refresh to review the current settings.":
       latest?.goal||"Set a goal below and open shared work to begin.";
-    if($("shared-overview").textContent!==copy)text("shared-overview",copy);
+    if(overviewText.textContent!==copy){overviewText.textContent=copy;fitOverviewReader();}
   }
   function lockShared(explicitReset=false){
     const a=team?.access;

@@ -209,6 +209,127 @@ class Recall(TestCase):
             with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
                 agent_recall.restore_page(db,self.agent,old,pin)
 
+    def test_batched_exact_open_keeps_first_typed_record_and_prior_pin(self):
+        a=self.agent
+        work=self.complete("The earlier private work result.")
+        note=a.remember("A distinct note with no work ancestry.")
+        sibling=a.remember("A second independent note.")
+        with a.store(write=True) as db:
+            db.execute("UPDATE memories SET id=? WHERE id=?",(work,note))
+        single=dict(query="",cursor="",open=[work])
+        selected=dict(query="",cursor="",open=[sibling,work])
+        with a.store() as db:
+            db.execute("PRAGMA query_only=ON")
+            record=agent_recall.exact_record(db,work,a)
+            self.assertEqual((record["source"],record["text"]),("note","A distinct note with no work ancestry."))
+            self.assertEqual(agent_recall.model_page(db,a,single)["items"],[record])
+            # Recreate the original scalar reader's exact, saved offer.
+            def separate(db,agent,ids):
+                return lambda key:agent_recall.exact_record(db,key,agent)
+            with patch.object(agent_recall,"_exact_reader",side_effect=separate):
+                expected,pin=agent_recall.capture_page(db,a,selected)
+            self.assertEqual([item["id"] for item in expected["items"]],[sibling,work])
+            self.assertEqual(expected["items"][1],record)
+            self.assertEqual(pin["rows"][1],[work,agent_recall.record_pin(db,work,a)])
+            self.assertEqual(agent_recall.capture_page(db,a,selected),(expected,pin))
+            self.assertEqual(agent_recall.restore_page(db,a,selected,pin),expected)
+
+    def test_batched_partial_note_cannot_resume_as_same_id_work(self):
+        a=self.agent
+        work=self.complete("An independent work result.")
+        note=a.remember("界"*3500)
+        sibling=a.remember("A complete first note.")
+        with a.store(write=True) as db:
+            db.execute("UPDATE memories SET id=? WHERE id=?",(work,note))
+        selector=dict(query="",cursor="",open=[sibling,work])
+        with a.store() as db:
+            page,pin=agent_recall.capture_page(db,a,selector)
+            first,partial=page["items"]
+            self.assertEqual((first["id"],partial["id"],partial["source"]),(sibling,work,"note"))
+            self.assertIn("range",partial)
+            self.assertEqual(pin["rows"][-1],[work,agent_recall.record_pin(db,work,a)])
+            self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+            continuation=dict(selector,cursor=page["cursor"])
+        with a.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(work,))
+        with a.store() as db:
+            fresh=agent_recall.model_page(db,a,selector)
+            self.assertEqual(fresh["items"][-1]["source"],"work")
+            with self.assertRaises(ValueError):
+                agent_recall.restore_page(db,a,selector,pin)
+            with self.assertRaises(ValueError):
+                agent_recall.model_page(db,a,continuation)
+
+    def test_exact_selected_practice_pages_share_one_ancestry_read(self):
+        from tests.test_event_replay_scale import instruction_count
+        a=self.agent
+        plain=a.remember("Current private note.")
+        work=self.complete("The package failed.",memories=[plain])
+        with a.store(write=True) as db:
+            agent_tools.install(db)
+            notes=[]
+            def goal(key,phase,value):
+                db.execute("""INSERT INTO goals(id,objective,brief,memories,context,tool,arguments,
+                    step,phase,state,reason,result,created) VALUES(?,'Unrelated','Evidence','[]',
+                    'private','','{}',1,'done','completed','','',?)""",(key,NOW))
+                db.execute("INSERT INTO originated VALUES(?)",(key,))
+                db.execute("INSERT INTO checkpoints VALUES(?,0,?,?,'{}',?)",(key,phase,agent_store.encode(value),NOW))
+            for i in range(6):
+                tool=f"{i+1:032x}"
+                digest=agent_store.digest(["tool",i])
+                key=agent_store.digest([tool,1])
+                notes.append(key)
+                db.execute("INSERT INTO agent_tools(id,author,name,personal,shared) VALUES(?,?,?,1,0)",
+                           (tool,a.actor,f"Compiler fixture {i}"))
+                db.execute("""INSERT INTO agent_tool_versions(tool,version,parent,manifest,digest,origin,
+                    created,validation,state) VALUES(?,1,0,'{}',?,'authored',?,'{}','private')""",(tool,digest,NOW))
+                db.execute("INSERT INTO memories VALUES(?,?,'local practice',?)",
+                           (key,f"Compiler practice note {i}.",NOW))
+                goal(f"practice-learn-{i}","learn",dict(action="author",id=tool,version=1,digest=digest))
+            for i in range(6000):
+                goal(f"unrelated-plan-{i}","plan",dict(action="apply",tool=dict(id="other",version=1,digest="other")))
+
+        def separate(db,agent,ids):
+            return lambda key:agent_recall.exact_record(db,key,agent)
+
+        exact=dict(query="",cursor="",open=notes[:4][::-1])
+        ranked=dict(query="Compiler",cursor="",open=[])
+        mixed=dict(query="",cursor="",open=[plain,notes[0],work,"missing"])
+        with a.store() as db:
+            db.execute("PRAGMA query_only=ON")
+            before=db.total_changes
+            for selector,keys in ((exact,exact["open"]),(ranked,notes[::-1]),(mixed,mixed["open"][:-1])):
+                with self.subTest(selector=selector):
+                    def offer():
+                        page,pin=agent_recall.capture_page(db,a,selector)
+                        return page,pin,agent_recall.restore_page(db,a,selector,pin)
+                    with patch.object(agent_recall,"_exact_reader",side_effect=separate):
+                        expected,old_work=instruction_count(db,offer)
+                    actual,new_work=instruction_count(db,offer)
+                    self.assertEqual(actual,expected)
+                    self.assertEqual([item["id"] for item in actual[0]["items"]],keys)
+                    self.assertEqual(actual[0],actual[2])
+                    if selector is not mixed:
+                        self.assertLess(new_work,old_work//2)
+            self.assertEqual(db.total_changes,before)
+            mixed_page,mixed_pin=agent_recall.capture_page(db,a,mixed)
+            exact_page,exact_pin=agent_recall.capture_page(db,a,exact)
+            ranked_page,ranked_pin=agent_recall.capture_page(db,a,ranked)
+
+        with a.store(write=True) as db:
+            db.execute("DELETE FROM memories WHERE id=?",(plain,))
+            # Practice ancestry follows the exact local tool version.
+            changed=db.execute("""UPDATE agent_tool_versions SET state='withdrawn'
+                WHERE tool=? AND version=1 AND digest=?""",(f"{1:032x}",agent_store.digest(["tool",0])))
+            self.assertEqual(changed.rowcount,1)
+        with a.store() as db:
+            for selector,pin in ((mixed,mixed_pin),(exact,exact_pin),(ranked,ranked_pin)):
+                with self.assertRaises(ValueError):
+                    agent_recall.restore_page(db,a,selector,pin)
+            self.assertEqual(agent_recall.model_page(db,a,mixed)["items"],[])
+            self.assertEqual([row["id"] for row in agent_recall.model_page(db,a,exact)["items"]],
+                             exact["open"][:-1])
+
     def test_explicit_memory_open_reuses_each_current_source(self):
         from collections import Counter
         from studio import agent_memory
@@ -262,13 +383,22 @@ class Recall(TestCase):
         size = agent_recall._BUDGET-overhead
         content = "界"*(size//3)+"x"*(size%3)
         exact,too_big = a.remember(content),a.remember(content+"x")
-        for key,ids in ((exact,[exact]),(too_big,[])):
-            selector = dict(query="",cursor="",open=[key,sample])
-            with a.store() as db:
-                page,pin = agent_recall.capture_page(db,a,selector)
-                self.assertEqual([row["id"] for row in page["items"]],ids)
+        for key,expected in ((exact,content),(too_big,content+"x")):
+            selector=dict(query="",cursor="",open=[key,sample])
+            recovered=[]
+            for _ in range(3):
+                with a.store() as db:
+                    page,pin=agent_recall.capture_page(db,a,selector)
+                    self.assertLessEqual(len(agent_store.encode(page).encode()),agent_recall._BUDGET)
+                    self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+                recovered.extend(page["items"])
+                if not page.get("cursor"):
+                    break
                 self.assertTrue(page["truncated"])
-                self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
+                selector["cursor"]=page["cursor"]
+            self.assertFalse(page.get("cursor"))
+            self.assertEqual("".join(row["text"] for row in recovered if row["id"]==key),expected)
+            self.assertEqual([row["text"] for row in recovered if row["id"]==sample],["x"])
 
     def test_old_relevant_evidence_then_newer_correction_same_second(self):
         a = self.agent
@@ -282,7 +412,7 @@ class Recall(TestCase):
         self.assertEqual(len(page["items"]), 3)
         self.assertTrue(page["truncated"])
         self.assertEqual(self.lookup("budget", limit=1)["items"],
-                         [dict(id=new, source="note", at=NOW, text="Correction. Cypress budget is 15 seats.")])
+                         [dict(id=new, source="note", at=NOW, text="Correction. Cypress budget is 15 seats.", audience="agent_private")])
         self.assertEqual(self.lookup("budget", exclude=new)["items"][0]["id"], note)
 
     def test_completed_work_uses_completion_time_and_finds_evidence_outside_answer(self):
@@ -328,8 +458,11 @@ class Recall(TestCase):
         for row in found["items"]:
             self.assertIn("0.200 SYS. Correction: 0.020 SYS. Due Dec. 17 at 10 a.m. PST.", row["text"])
             self.assertTrue(row["excerpt"])
-        self.agent.remember("Evergreen " + "界"*1000 + " not approved")
-        self.assertEqual(self.lookup("Evergreen"), dict(items=[], truncated=True))
+        ident=self.agent.remember("Evergreen " + "界"*1000 + " not approved")
+        found=self.lookup("Evergreen")
+        self.assertEqual([r["id"] for r in found["items"]],[ident])
+        self.assertTrue(found["truncated"] and found["items"][0]["excerpt"])
+        self.assertIn("Evergreen",found["items"][0]["text"])
 
     def test_oversized_new_lines_cannot_hide_earlier_complete_work(self):
         key = self.complete("The pine package failed.")

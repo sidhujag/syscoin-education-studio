@@ -74,11 +74,18 @@ class ReceiptChecks:
         return [r["data"] for r in self.f.p.sent if r["action"]=="poll"
                 and ("receipt" in r["data"] or "delivered" in r["data"])]
 
-    def assert_settled(self,event,*,lesson=True):
+    def private_lesson(self, event):
+        lesson, = self.f.a.reflections()
+        self.assertEqual((lesson["insight"], lesson["audience"], lesson["events"]),
+                         (LESSON, "agent_private", [event]))
+        self.assertNotIn(LESSON, str(self.f.p.sent))
+        return lesson
+
+    def assert_settled(self,event):
         reply = self.f.history()[-1]["id"]
         self.assertGreater(reply,event)
         self.assertEqual(self.saved(), ((event,reply), [], [""]))
-        self.assertEqual([r["insight"] for r in self.f.a.reflections()], [LESSON] if lesson else [])
+        self.private_lesson(event)
         self.assertEqual(len([r for r in self.f.p.sent if r["action"]=="deliver"]),1)
         self.model.assert_called_once()
 
@@ -101,6 +108,7 @@ class ReceiptChecks:
 
     def test_receipt_survives_retiring_optional_read_mode_and_memory(self):
         event = self.lose(tools=True)
+        learned = self.private_lesson(event)
         self.f.a.memory(enabled=False)
         self.assertEqual(self.wake(mail=False,decide=False), "idle")
         self.assertEqual(self.saved(), ((event,None), [(event,1)], [ANSWER]))
@@ -109,7 +117,10 @@ class ReceiptChecks:
         # stops. A plain-mail turn does not reopen the old optional reads.
         self.f.p.share(False)
         self.assertEqual(self.wake(decide=False), "idle")
-        self.assert_settled(event,lesson=False)
+        self.assert_settled(event)
+        self.assertFalse(self.f.a.memory()["enabled"])
+        self.assertEqual(self.private_lesson(event), learned)
+        self.assertFalse(self.optional_lookups())
         self.assertEqual([r["receipt"] for r in self.receipts()], [event])
 
     def test_signed_noncommit_does_not_reenable_retired_read_mode(self):
@@ -124,10 +135,14 @@ class ReceiptChecks:
         self.assertEqual(self.wake(tools=True, send=drop), "check slot")
         self.assertEqual(self.saved(), ((event,None), [(event,1)], [ANSWER]))
         self.assertEqual(len(self.f.history()),1)
+        # The completed private inference already learned from the signed
+        # question. Retrying the reply must neither lose nor repeat it.
+        learned = self.private_lesson(event)
         self.assertEqual(self.wake(decide=False), "held")
         self.assertEqual(self.saved(), ((event,None), [(event,1)], [ANSWER]))
         self.assertEqual([r["receipt"] for r in self.receipts()], [event])
-        self.assertFalse(self.f.a.reflections())
+        self.assertEqual(self.private_lesson(event), learned)
+        self.assertFalse(self.optional_lookups())
         self.assertFalse(any(r["action"]=="deliver" for r in self.f.p.sent))
         self.model.assert_called_once()
         # Returning to the original opt-in permits only the saved answer,
@@ -135,6 +150,66 @@ class ReceiptChecks:
         self.assertEqual(self.wake(tools=True), "completed")
         self.assertEqual([r["data"] for r in self.f.p.sent if r["action"]=="deliver"],attempted)
         self.assert_settled(event)
+        self.assertEqual(self.private_lesson(event), learned)
+
+    def interrupted_draft(self, *, lookup=False):
+        self.enable_memory()
+        event = self.f.owner(body="Can the build be confirmed?")["event_id"]
+        if lookup:
+            self.model.return_value = test_agent_memory_mail.offer("", action="worklog")
+            self.assertEqual(self.wake(tools=True), "ready")
+            self.model.return_value = decision("answer", ANSWER)
+        attempts = []
+        def drop(packet):
+            if packet["action"] == "deliver":
+                attempts.append(packet["data"])
+                raise TimeoutError("Interrupted before delivery.")
+            return self.f.p.exchange(packet)
+
+        self.assertEqual(self.wake(tools=True, send=drop), "check slot")
+        self.assertEqual([a["event"] for a in attempts], [event])
+        return attempts[0]
+
+    def assert_pending_draft(self, data):
+        from studio.agent_store import digest
+        with self.f.a.store() as db:
+            row = db.execute("SELECT source,checksum,reply FROM arrival_outgoing WHERE event=?",
+                             (data["event"],)).fetchone()
+        self.assertEqual(tuple(row), (data["source"], digest(data), None))
+
+    def test_locally_blocked_draft_leaves_the_next_request_available(self):
+        draft = self.interrupted_draft()
+        self.f.a.memory(enabled=True, profile="Prefer short answers.")
+        second = self.f.owner(body="What is today's schedule?")["event_id"]
+        self.model.return_value = test_agent_memory_mail.offer("Today is the review.")
+        self.assertEqual([self.wake(tools=True) for _ in range(3)], ["held","completed","held"])
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"]=="deliver"], [second])
+        self.assert_pending_draft(draft)
+
+    def test_retired_mode_leaves_the_next_request_available_and_the_draft_recoverable(self):
+        draft = self.interrupted_draft()
+        second = self.f.owner(body="What is today's schedule?")["event_id"]
+        self.model.return_value = "A review.", (4,3)
+        self.assertEqual(self.wake(decide=False), "completed")
+        self.assertEqual(self.wake(decide=False), "held")
+        self.assert_pending_draft(draft)
+        self.assertEqual(self.wake(tools=True), "completed")
+        sent = [p["data"] for p in self.f.p.sent if p["action"]=="deliver"]
+        self.assertEqual([m["event"] for m in sent], [second,draft["event"]])
+        self.assertEqual(sent[-1], draft)
+        self.assertEqual(self.model.call_count, 2)
+
+    def test_staged_shared_lookup_can_yield_without_reopening_the_retired_read(self):
+        draft = self.interrupted_draft(lookup=True)
+        second = self.f.owner(body="What is today's schedule?")["event_id"]
+        previous = self.optional_lookups()
+        self.model.return_value = test_agent_memory_mail.offer("Today is the review.")
+        self.assertEqual(self.wake(), "completed")
+        self.assertEqual(self.optional_lookups(), previous)
+        self.assertEqual([p["data"]["event"] for p in self.f.p.sent if p["action"]=="deliver"], [second])
+        self.assertEqual(self.model.call_count, 3)
+        self.assert_pending_draft(draft)
 
     def optional_lookups(self):
         return [r["data"]["lookup"] for r in self.f.p.sent

@@ -17298,8 +17298,8 @@ test("Shared work · reopening in another client retires an earlier pause receip
   assert.equal(posts.length,1);
 });
 
-async function taskChat(t,width=1180,long=false,duplicate=false){
-  const shell=await portal(t,{width});
+async function taskChat(t,width=1180,long=false,duplicate=false,{wheel=false}={}){
+  const shell=await portal(t,{width,wheel});
   const {p,open,handlers}=shell;
   const names={owner:"Owner",eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"};
   const key="peer:31",title="Reproduce the wallet sync delay on Android";
@@ -17663,8 +17663,8 @@ for(const width of [320,390,1180]){
   });
 }
 // Independent passive Links index probes: no link activation or external requests.
-async function passiveLinkIndex(t,width,mode,{height=760,long=false}={}){
-  const f=await taskChat(t,width),{p,handlers}=f;
+async function passiveLinkIndex(t,width,mode,{height=760,long=false,wheel=false}={}){
+  const f=await taskChat(t,width,false,false,{wheel}),{p,handlers}=f;
   await p.setViewportSize({width,height});await pauseAfterSetup(p);const source=handlers.thread_files;
   const item=(id,url)=>({id,member_id:"eng",created_at:now-id,links:[url]});
   const page=(thread,items,before=0)=>({thread,category:"links",items,before});
@@ -19617,6 +19617,60 @@ async function channelFixture(t,width,live=false,options={}){
   }
   return {...setup,state,enter};
 }
+
+for(const mode of ["DM","channel","discussion"])
+test("Chat · retained message times and day dividers follow a zone change in "+mode,async t=>{
+  if(browser.browserType().name()!=="chromium"){t.skip("Changing the native time zone requires Chromium CDP");return;}
+  const direct=mode==="DM",discussion=mode==="discussion";
+  const fixture=direct?await chatDesk(t,1180):await channelFixture(t,discussion?1180:320);
+  const {p,posts,user}=fixture,cdp=await p.context().newCDPSession(p);
+  const change=timezoneId=>cdp.send("Emulation.setTimezoneOverride",{timezoneId});
+  await change("UTC");
+  user.fresh_until=now+900;user.expires_at=now+3600;
+  await p.clock.setSystemTime((now+120)*1000);
+  const items=direct?[4,5].map(id=>({id,member_id:"coordinator",body:"Note "+id})):fixture.state.roots;
+  items[0].created_at=now-360;items[1].created_at=now+60;
+  if(direct){
+    fixture.handlers.messages=member=>({member,items,directions:{4:{task:1,status:"queued"}}});
+    await fixture.start();await p.click(fixture.aster);
+  }else{
+    await fixture.enter();
+    if(discussion)await p.click("#messages .thread-summary");
+  }
+  const pane=discussion?".discussion-list":"#messages";
+  const first=p.locator(pane+" [data-message='4'] .message-byline > time");
+  await first.waitFor();
+  if(discussion)await p.waitForSelector(".discussion-list [data-message='12']");
+  const draft=p.locator(discussion?"#discussion-draft":"#draft");
+  await draft.fill("Keep this draft");
+  const original=await first.elementHandle(),instant=await first.getAttribute("datetime");
+  const suffix=direct?" · Task #1 · Queued":"";
+  for(const [zone,count,locale] of [["UTC",1],["UTC",1,"fr-FR"],["America/Los_Angeles",2],["Asia/Tokyo",1]]){
+    if(locale){
+      await cdp.send("Emulation.setLocaleOverride",{locale:locale.replace("-","_")});
+      assert.equal(await p.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().locale),locale);
+      await p.clock.fastForward(6500);
+    }else if(zone!=="UTC"){
+      if(zone==="Asia/Tokyo")items.push({id:13,member_id:items[0].member_id,body:"More",created_at:now+90});
+      await change(zone);await p.clock.fastForward(6500);
+      if(zone==="Asia/Tokyo"&&!discussion)await p.waitForSelector("#messages [data-message='13']");
+    }
+    await p.waitForFunction(({pane,suffix})=>[...document.querySelectorAll(pane+" .message-byline > time")].every(el=>{
+      const d=new Date(el.dateTime),label=el.closest("article").dataset.message==="4"?suffix:"";
+      return el.title===d.toLocaleString()&&el.ariaLabel===el.title+label&&
+        el.textContent===d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+label;
+    }),{pane,suffix});
+    assert.ok(await original.evaluate((el,iso)=>el.isConnected&&el.dateTime===iso,instant));
+    if(!discussion){
+      const dates=await p.evaluate(()=>[...new Set([...document.querySelectorAll("#messages .message-byline > time")]
+        .map(el=>new Date(el.dateTime).toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})))]);
+      assert.equal(dates.length,count);
+      assert.deepEqual(await p.locator("#messages .message-day").allTextContents(),dates);
+    }
+    assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.value==="Keep this draft"));
+  }
+  assert.deepEqual(posts,[]);
+});
 
 for(const rail of [true,false])for(const scroll of [false,true])
 test("Chat zoom · "+(rail?"contact":"thread")+(scroll?" respects a reader scroll":" stays visible after Tab"),async t=>{
@@ -56960,4 +57014,365 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  else assert.ok(after.full&&after.hit,JSON.stringify(after));
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,mode] of [
+  [320,180,2,"retired"],[320,240,3,"retired"],[1180,180,2,"retired"],[1180,240,3,"retired"],
+  ...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","rebound","programmatic","newer","unchanged"].map(m=>[w,h,s,m]))
+])test("Shared Links · native partial entry retirement "+[width,height,scale,mode].join(" "),async t=>{
+  const {p,tab,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true,wheel:mode==="wheel"||mode==="rebound"});
+  const pane=p.locator("#side-shared");
+  await pane.evaluate((el,scale)=>{
+    const es=[el,...el.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  await tab.focus();
+  const placement=()=>p.evaluate(async()=>{
+    const {elementPlacement}=await import("/ui.js"),a=document.activeElement,r=a.getBoundingClientRect(),g=elementPlacement(a),root=document.querySelector("#side-shared"),b=g?.clip;
+    const top=b&&Math.max(r.top,b.top),bottom=b&&Math.min(r.bottom,b.bottom);
+    return {id:a.id,cls:a.className,event:a.closest(".shelf-entry")?.dataset.event,focus:a.matches(":focus-visible"),full:!!g?.full,
+      visible:!!g?.visible,hit:top<bottom&&a.contains(document.elementFromPoint(r.x+r.width/2,(top+bottom)/2)),top:r.top,bottom:r.bottom,clip:b,scroll:root.scrollTop,max:root.scrollHeight-root.clientHeight};
+  });
+  let before;
+  // Reach a later oversized link by actual Tab, no artificial pane scroll.
+  for(let i=0;i<20;i++){
+    await p.keyboard.press("Tab");before=await placement();
+    if(before.cls==="shelf-link"&&Number(before.event)<=75&&before.visible&&before.hit&&!before.full)break;
+  }
+  assert.ok(before?.cls==="shelf-link"&&before.visible&&before.hit&&!before.full&&before.focus,JSON.stringify(before));
+  const event=Number(before.event),old=await p.locator(`.shelf-entry[data-event="${event}"] .shelf-link`).elementHandle();
+  if(mode==="wheel"||mode==="rebound"){
+    const point=await pane.evaluate(el=>{
+      const r=el.getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2};
+    });
+    await p.mouse.move(point.x,point.y);
+    await pane.evaluate(el=>{
+      window.sharedPartialWheel=[];
+      el.addEventListener("wheel",e=>{if(e.isTrusted)sharedPartialWheel.push(e.deltaY);},{capture:true,passive:true});
+    });
+    const start=before.scroll;
+    const move=async(delta,want,events)=>{
+      await p.mouse.wheel(0,delta);
+      // Native smooth wheel delivery can outlast the virtual poll clock.
+      // Await the exact displacement and trusted wheel before sampling.
+      await p.waitForFunction(({want,events})=>document.querySelector("#side-shared").scrollTop===want&&
+        JSON.stringify(sharedPartialWheel)===JSON.stringify(events),{want,events});
+    };
+    await move(40,start+40,[40]);
+    if(mode==="rebound")await move(-40,start,[40,-40]);
+    before=await placement();assert.ok(before.event===String(event)&&before.focus&&before.visible&&!before.full,JSON.stringify(before));
+  }else if(mode==="programmatic"){
+    await pane.evaluate(el=>el.scrollTop+=15);const moved=await placement();
+    assert.ok(moved.scroll>before.scroll&&moved.visible&&!moved.full,JSON.stringify(moved));before=moved;
+  }
+  const prior=state.first,read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  if(mode==="newer"){
+    const pending=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+    t.after(()=>pending.response.resolve({thread:"dm:eng",category:"links",items:state.rows,before:0}));
+    const tick=p.clock.fastForward(16000);await pending.started.promise;
+    await p.locator("#side-close").focus();
+    state.held=null;state.rows=state.rows.filter(row=>row.id!==event);
+    pending.response.resolve({thread:"dm:eng",category:"links",items:state.rows,before:0});await tick;
+  }else{
+    if(mode!=="unchanged")state.rows=state.rows.filter(row=>row.id!==event);
+    await p.clock.fastForward(16000);
+  }
+  await read;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  if(mode!=="unchanged")await p.waitForFunction(el=>!el.isConnected,old);
+  const after=await placement();
+  console.log("SHARED_PARTIAL_TAB",JSON.stringify({width,height,scale,mode,before,after}));
+  if(mode==="retired")assert.ok(after.id==="side-shared-page-links"&&after.focus&&after.full&&after.hit,JSON.stringify(after));
+  else if(mode==="newer")assert.equal(after.id,"side-close");
+  else if(mode==="unchanged"){
+    assert.ok(await old.evaluate(el=>el.isConnected&&el===document.activeElement));assert.equal(after.scroll,before.scroll);
+  }else{
+    assert.equal(after.id,"side-shared-page-links");assert.ok(after.focus&&!after.visible&&Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
+  }
+  if(mode!=="newer")assert.equal(state.first,prior+1);
+  assert.deepEqual(posts,[]);await kept();
+});
+
+for(const width of [320,1180])for(const [timezoneId,edited] of [["America/Los_Angeles",false],["Pacific/Kiritimati",true]])test(`Chat · exact thread time across local midnight ${width} ${timezoneId}`,async t=>{
+ const {p,enter,posts,reads,state,user,handlers}=await channelFixture(t,width,false,{timezoneId});
+ // 08:00 UTC is 00:00 in LA and 22:00 in Kiritimati. Keep authority
+ // current in both browser zones while traversing the next civil midnight.
+ const midnight=timezoneId==="America/Los_Angeles"?now:now+7200;
+ user.fresh_until=midnight+300;user.expires_at=midnight+3600;
+ await p.clock.setSystemTime((midnight-90)*1000);
+ for(const [i,x] of [...state.roots,...state.replies].entries())x.created_at=midnight-360+i;
+ const latest=state.replies.at(-1).created_at;
+ state.roots.unshift({id:1,member_id:"eng",body:"Earlier fictional subject",created_at:midnight-180000});
+ state.replies.unshift({id:2,member_id:"eng",body:"Earlier fictional reply",created_at:midnight-179900,reply_to:1});
+ if(edited){const read=handlers.conversation;handlers.conversation=(...args)=>{const data=read(...args);for(const item of data.items)if(item.discussion?.root===4)item.discussion={...item.discussion,edited:true};return data;};}
+ await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time"),earlier=p.locator('#messages .thread-summary[data-root="1"] time');
+ const expected=await p.evaluate(at=>{const d=new Date(at*1000);return {short:d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}),day:d.toLocaleDateString([],{month:"short",day:"numeric"}),today:new Date().toDateString(),reply:d.toDateString()};},latest);
+ assert.equal(expected.today,expected.reply);const prefix=edited?"· Updated ":"· Last reply ";assert.equal(await stamp.innerText(),prefix+expected.short);
+ await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const original=await summary.elementHandle(),time=await stamp.elementHandle(),old=await earlier.elementHandle(),oldText=await earlier.innerText();
+ await p.evaluate(({time,old})=>{window.dayProbe={recent:0,old:0,text:time.firstChild,datetime:time.dateTime,title:time.title};for(const [node,key] of [[time,"recent"],[old,"old"]])new MutationObserver(records=>dayProbe[key]+=records.length).observe(node,{characterData:true,childList:true,subtree:true});},{time,old});
+ const count=()=>reads.filter(x=>x==="conversation").length;let before=count();await p.clock.fastForward(5500);await p.waitForTimeout(100);assert.ok(count()>before);assert.equal(await p.evaluate(()=>dayProbe.recent+dayProbe.old),0);assert.equal(await stamp.innerText(),prefix+expected.short);
+ before=count();await p.clock.fastForward(120000);await p.waitForFunction(d=>new Date().toDateString()!==d,expected.today);await p.waitForTimeout(100);assert.ok(count()>before);
+ assert.equal(await stamp.innerText(),prefix+expected.day);assert.equal(await earlier.innerText(),oldText);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok(await old.evaluate(el=>el.isConnected));
+ assert.deepEqual(await time.evaluate(el=>({connected:el.isConnected,text:el.firstChild===dayProbe.text,receipt:el.dateTime===dayProbe.datetime&&el.title===dayProbe.title,old:dayProbe.old,recent:dayProbe.recent})),{connected:true,text:true,receipt:true,old:0,recent:1});assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const change of ["zone","locale"])
+test(`Chat · exact thread time across same-day local ${change} change ${width}`,async t=>{
+ if(browser.browserType().name()!=="chromium"){t.skip("Native changing time zone requires Chromium CDP");return;}
+ const {p,enter,posts,reads,state,user,handlers}=await channelFixture(t,width);
+ const cdp=await p.context().newCDPSession(p);
+ const localeOnly=change==="locale",initial=localeOnly?"UTC":"America/Los_Angeles";
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:initial});
+ if(localeOnly)await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
+ const midnight=now,edited=width===1180;
+ user.fresh_until=midnight+300;user.expires_at=midnight+3600;
+ await p.clock.setSystemTime((midnight-90)*1000);
+ for(const [i,x] of [...state.roots,...state.replies].entries())x.created_at=midnight-360+i;
+ state.roots.unshift({id:1,member_id:"eng",body:"Earlier fictional subject",created_at:midnight-180000});
+ state.replies.unshift({id:2,member_id:"eng",body:"Earlier fictional reply",created_at:midnight-179900,reply_to:1});
+ if(edited){const read=handlers.conversation;handlers.conversation=(...args)=>{const data=read(...args);for(const item of data.items)if(item.discussion?.root===4)item.discussion={...item.discussion,edited:true};return data;};}
+ await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time"),earlier=p.locator('#messages .thread-summary[data-root="1"] time');
+ const project=()=>p.evaluate(()=>{
+  const day=new Date().toDateString(),{locale,timeZone:zone}=Intl.DateTimeFormat().resolvedOptions();
+  const labels=[...document.querySelectorAll('#messages .thread-summary > time')].map(el=>{
+   const d=new Date(el.dateTime),prefix=el.closest("[data-root]").dataset.root==="4"&&el.textContent.startsWith("· Updated")?"· Updated ":"· Last reply ";
+   return {label:prefix+(d.toDateString()===day?d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):d.toLocaleDateString([],{month:"short",day:"numeric"})),title:d.toLocaleString()};
+  });return {day,zone,locale,labels};
+ });
+ const before=await project();assert.equal(before.zone,initial);
+ if(localeOnly)assert.equal(before.locale,"en-US");
+ await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const original=await summary.elementHandle(),time=await stamp.elementHandle(),old=await earlier.elementHandle();
+ await p.evaluate(({time,old})=>{window.zoneProbe=[time,old].map(node=>({node,text:node.firstChild,receipt:node.dateTime,changes:[]}));for(const record of zoneProbe)new MutationObserver(records=>record.changes.push(...records.map(r=>r.attributeName||r.type))).observe(record.node,{characterData:true,childList:true,subtree:true,attributes:true});},{time,old});
+ const actual=()=>p.evaluate(()=>[...document.querySelectorAll('#messages .thread-summary > time')].map(el=>({label:el.textContent,title:el.title})));
+ const count=()=>reads.filter(x=>x==="conversation").length;
+ const pulse=async()=>{const prior=count();await p.clock.fastForward(5500);await p.waitForTimeout(100);assert.ok(count()>prior);};
+ assert.deepEqual(await actual(),before.labels);await pulse();
+ assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>r.changes)),[[],[]]);
+ if(localeOnly)await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ else await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"Pacific/Honolulu"});
+ const after=await project();assert.equal(after.zone,localeOnly?"UTC":"Pacific/Honolulu");assert.equal(after.day,before.day);
+ assert.equal(after.locale,localeOnly?"fr-FR":before.locale);
+ assert.notDeepEqual(after.labels,before.labels);await pulse();assert.deepEqual(await actual(),after.labels);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>({retained:r.node.isConnected&&r.node.firstChild===r.text&&r.node.dateTime===r.receipt,changes:r.changes.slice().sort()}))),[{retained:true,changes:["characterData","title"]},{retained:true,changes:localeOnly?["characterData","title"]:["title"]}]);
+ await p.evaluate(()=>zoneProbe.forEach(r=>r.changes.length=0));await pulse();assert.deepEqual(await actual(),after.labels);
+ assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>r.changes)),[[],[]]);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test(`Chat · exact thread time stationary across same-zone DST ${width}`,async t=>{
+ const {p,enter,posts,reads,state,user}=await channelFixture(t,width,false,{timezoneId:"America/Los_Angeles"});
+ const transition=Date.UTC(2027,2,14,10)/1000;
+ user.fresh_until=transition+300;user.expires_at=transition+3600;
+ await p.clock.setSystemTime((transition-90)*1000);
+ for(const [i,x] of [...state.roots,...state.replies].entries())x.created_at=transition-360+i;
+ await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time");
+ const before=await p.evaluate(()=>({date:new Date().toDateString(),offset:new Date().getTimezoneOffset(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone}));
+ await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const original=await summary.elementHandle(),time=await stamp.elementHandle();
+ await p.evaluate(node=>{window.dstProbe={node,text:node.firstChild,receipt:node.dateTime,title:node.title,label:node.textContent,changes:0};new MutationObserver(records=>dstProbe.changes+=records.length).observe(node,{characterData:true,childList:true,subtree:true,attributes:true});},time);
+ const count=()=>reads.filter(x=>x==="conversation").length,prior=count();await p.clock.fastForward(120000);await p.waitForTimeout(100);assert.ok(count()>prior);
+ const after=await p.evaluate(()=>({date:new Date().toDateString(),offset:new Date().getTimezoneOffset(),zone:Intl.DateTimeFormat().resolvedOptions().timeZone}));
+ assert.equal(after.date,before.date);assert.equal(after.zone,before.zone);assert.notEqual(after.offset,before.offset);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(await p.evaluate(()=>({retained:dstProbe.node.isConnected&&dstProbe.node.firstChild===dstProbe.text&&dstProbe.node.dateTime===dstProbe.receipt&&dstProbe.node.title===dstProbe.title&&dstProbe.node.textContent===dstProbe.label,changes:dstProbe.changes})),{retained:true,changes:0});assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])for(const mode of ["stationary","parked","newer","removed"])
+test("Community active project · passive disclosure focus "+[width,role,mode].join(" "),async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role,width,wheel:mode==="parked"});user.community=true;
+ const project=(i,member=false)=>({id:"active-"+i,label:"Generic feedback project "+i,brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,
+   members:member?[{id:9,revision:1,state:"active",posts:[]}]:[],evidence:[]});
+ let projects=Array.from({length:16},(_,i)=>project(i,i===4));
+ const fresh=()=>({owner:role==="owner",can_invite:role==="owner",now,projects});handlers.community=fresh;
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="active-4"] > summary'),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ await summary.press("Enter");assert.ok(await summary.evaluate(el=>el.parentElement.open));
+ const field=role==="viewer"?panel.locator('[data-project="active-4"] [data-key="post-9"] [name="body"]'):null;
+ if(field){await field.fill("Keep this private draft");await field.evaluate(e=>e.setSelectionRange(2,8,"backward"));}
+ const nested=role==="owner"&&mode==="stationary"?panel.locator('[data-project="active-4"] > [data-key="active-4"] > summary'):null;
+ const email=nested?panel.locator('[data-project="active-4"] > [data-key="active-4"] [name="email"]'):null;
+ if(nested){await nested.press("Enter");assert.ok(await nested.evaluate(e=>e.parentElement.open));await email.fill("pending@example.invalid");}
+ await summary.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const state=()=>p.evaluate(()=>{
+   const a=document.activeElement,r=a.getBoundingClientRect(),y=scrollY;
+   return {active:a.closest("[data-project]")?.dataset.project||a.id||a.textContent.trim().slice(0,70),summary:a.matches("#community-panel > [data-project] > summary"),
+     full:r.top>=-.5&&r.bottom<=innerHeight+.5,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y,top:r.top,bottom:r.bottom};
+ });
+ const initial=await state();assert.ok(initial.summary&&initial.active==="active-4"&&initial.full&&initial.hit,JSON.stringify(initial));
+ if(mode==="parked"){
+   await p.evaluate(()=>{window.activeProjectWheel=new Promise(resolve=>document.addEventListener("wheel",event=>{
+      if(event.isTrusted)document.addEventListener("scrollend",()=>resolve(true),{once:true});
+   },{once:true,passive:true}));});
+   await p.mouse.move(6,160);await p.mouse.wheel(0,width===1180&&role==="owner"?260:900);await p.waitForFunction(()=>window.activeProjectWheel);
+   const parked=await state();assert.ok(parked.summary&&parked.active==="active-4"&&!parked.full&&!parked.hit&&parked.y>initial.y,JSON.stringify(parked));
+ }
+ if(mode==="newer"){
+   const newer=field||p.locator("#logout");
+   await newer.focus();assert.ok(await newer.evaluate(el=>el===document.activeElement));
+ }
+ const before=await state();
+ const marker=mode==="parked"?await panel.evaluate(el=>{
+   for(const s of el.querySelectorAll(":scope > [data-project] > summary")){
+    const r=s.getBoundingClientRect();if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:s.parentElement.dataset.project,top:r.top,text:s.textContent};
+   }
+ }):null;
+ if(mode==="parked")assert.ok(marker&&marker.id!=="active-4",JSON.stringify(marker));
+ const count=reads.filter(op=>op==="community").length;
+ projects=[project(100),...projects.filter(x=>mode!=="removed"||x.id!=="active-4")];
+ await p.clock.fastForward(23000);await panel.locator('[data-project="active-100"] > summary').waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ const after=await state();
+ const afterMarker=marker?await panel.locator('[data-project="'+marker.id+'"] > summary').evaluate(el=>{const r=el.getBoundingClientRect();return {top:r.top,text:el.textContent,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};}):null;
+ console.log("COMMUNITY_ACTIVE_DISCLOSURE",JSON.stringify({width,role,mode,before,after,marker,afterMarker}));
+ if(mode==="removed"){assert.equal(await summary.count(),0);assert.ok(await refresh.evaluate(el=>el===document.activeElement));}
+ else{
+   assert.ok(await summary.evaluate(el=>el.parentElement.open));
+   if(nested){assert.ok(await nested.evaluate(e=>e.parentElement.open));assert.equal(await email.inputValue(),"pending@example.invalid");}
+   if(field)assert.deepEqual(await field.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Keep this private draft",2,8,"backward"]);
+   if(mode==="newer")assert.ok(await (field||p.locator("#logout")).evaluate(el=>el===document.activeElement));
+   else{
+     assert.ok(after.summary&&after.active==="active-4",JSON.stringify(after));
+     if(mode==="stationary")assert.ok(after.full&&after.hit,JSON.stringify(after));
+     else assert.ok(!after.full&&!after.hit&&afterMarker.hit&&afterMarker.text===marker.text&&Math.abs(afterMarker.top-marker.top)<=1,JSON.stringify({before,after,marker,afterMarker}));
+   }
+ }
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["summary","newer"])
+test("Community active project · sole closed choice survives answers "+width+" "+mode,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const questions=[101,100].map((id,i)=>({id,ticket:2-i,kind:"question",body:"Ordinary feedback question "+id+".",source:"",state:"pending",created:now-50-i}));
+ const person={id:9,revision:1,state:"active",credit:"",first_action:now-51,returned:null,posts:questions};
+ const project={id:"single-active",label:"Active feedback project",brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,members:[person],evidence:[]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),summary=panel.locator('[data-project="single-active"] > summary');
+ const field=panel.locator('[data-key="post-9"] [name="body"]'),outside=p.locator("#logout");
+ assert.ok(await summary.evaluate(el=>el.parentElement.open),"A new lone project still opens");
+ await field.fill("Keep this private draft");await field.evaluate(e=>e.setSelectionRange(2,8,"backward"));
+ await summary.press("Enter");assert.ok(await summary.evaluate(el=>!el.parentElement.open&&el===document.activeElement));
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+ const count=reads.filter(op=>op==="community").length;
+ const observed=[];
+ for(const [i,reply] of ["First ordinary answer.","Second ordinary answer."].entries()){
+   questions[i].reply=reply;questions[i].state="replied";person.revision++;
+   await p.clock.fastForward(23000);await panel.getByText(reply,{exact:true}).waitFor({state:"attached"});
+   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+   const state=await summary.evaluate(async el=>{
+     const {elementPlacement}=await import("/ui.js"),r=elementPlacement(el),b=r.rect;
+     return {open:el.parentElement.open,focus:el===document.activeElement,full:r.full,
+       hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
+   });
+   observed.push({...state,outside:await outside.evaluate(el=>el===document.activeElement)});
+   assert.equal(await field.inputValue(),"Keep this private draft");
+   if(mode==="summary")assert.deepEqual(await field.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[2,8,"backward"]);
+ }
+ console.log("COMMUNITY_SOLE_ACTIVE_DISCLOSURE",JSON.stringify({width,mode,observed}));
+ assert.ok(observed.every(state=>!state.open&&(mode==="summary"?state.focus&&state.full&&state.hit:state.outside&&!state.focus)),JSON.stringify(observed));
+ await summary.press("Enter");assert.ok(await summary.evaluate(el=>el.parentElement.open&&el===document.activeElement));
+ assert.ok(await panel.getByText("First ordinary answer.",{exact:true}).isVisible());
+ assert.ok(await panel.getByText("Second ordinary answer.",{exact:true}).isVisible());
+ assert.equal(await field.inputValue(),"Keep this private draft");
+ assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Community active project · newly appearing sole project opens "+width,async t=>{
+ const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
+ const project=(id)=>({id,label:"Active feedback "+id,brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,
+   members:[{id:id==="first"?9:10,revision:1,state:"active",posts:[]}],evidence:[]});
+ let current=project("first");handlers.community=()=>({owner:false,can_invite:false,now,projects:[current]});
+ await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const first=p.locator('#community-panel > [data-project="first"] > summary');
+ assert.ok(await first.evaluate(el=>el.parentElement.open));await first.press("Enter");assert.ok(await first.evaluate(el=>!el.parentElement.open));
+ const outside=p.locator("#logout");await outside.focus();
+ const count=reads.filter(op=>op==="community").length;current=project("second");
+ await p.clock.fastForward(23000);const second=p.locator('#community-panel > [data-project="second"] > summary');await second.waitFor();
+ assert.equal(await first.count(),0);assert.ok(await second.evaluate(el=>el.parentElement.open),"A genuinely new sole project has its initial open default");
+ assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["legal","overlimit","control","trim","nel"])test("Owner decision Unicode draft · "+mode+" at "+width,async t=>{
+ const {p,open,handlers,posts,items,receipt,dialog}=await decisionFixture(t,width);
+ handlers.decision=()=>{if(posts.length===1)return "drop";items.pop();return receipt;};
+ await open("/#activity");
+ const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}),field=dialog.locator("textarea"),send=dialog.getByRole("button",{name:"Send decision",exact:true});
+ await origin.press("Enter");await field.waitFor();
+ const qualifier="𐐀".repeat(1184)+" Do not release.",raw=mode==="legal"?"  "+qualifier+"  ":mode==="overlimit"?"a".repeat(1201):mode==="control"?"Keep it internal.\x01 Do not release.":mode==="trim"?"  \ufeffPreserve this direction.\ufeff  ":"\u0085  Preserve this direction.  \u0085";
+ await field.focus();await p.keyboard.insertText(raw);
+ const value=await field.inputValue();
+ if(mode==="overlimit"||mode==="control"){
+   assert.ok(value===raw&&await send.isDisabled(),JSON.stringify({valueLength:value.length,rawLength:raw.length,enabled:await send.isEnabled()}));
+   assert.equal(await field.getAttribute("aria-invalid"),"true");
+   const error=mode==="overlimit"?"Use up to 1200 characters for your answer.":"Use plain text for your answer.";
+   await dialog.getByText(error,{exact:true}).waitFor();
+   await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+   await origin.press("Enter");await field.waitFor();assert.equal(await field.inputValue(),raw);assert.ok(await send.isDisabled());await dialog.getByText(error,{exact:true}).waitFor();
+   await field.press("ControlOrMeta+a");await p.keyboard.insertText("Hold the build.");
+   assert.ok(await send.isEnabled());assert.equal(await field.getAttribute("aria-invalid"),null);
+   assert.equal(await dialog.getByText(error,{exact:true}).count(),0);assert.deepEqual(posts,[]);
+   await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);return;
+ }
+ const expected=mode==="legal"?qualifier:mode==="trim"?"\ufeffPreserve this direction.\ufeff":"Preserve this direction.";
+ assert.ok(await send.isEnabled());
+ await dialog.getByRole("button",{name:"Later",exact:true}).click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+ await origin.press("Enter");await field.waitFor();assert.equal(await field.inputValue(),value);assert.ok(await send.isEnabled());
+ await send.click();await dialog.getByText(/No confirmation/).waitFor();assert.equal(await field.inputValue(),value);
+ assert.equal(posts.length,1);assert.ok(posts[0].body.body===expected&&value===raw,JSON.stringify({mode,authoredPoints:[...raw].length,authoredUnits:raw.length,storedPoints:[...value].length,sentPoints:[...posts[0].body.body].length,sentSuffix:posts[0].body.body.slice(-16),expectedPoints:[...expected].length}));
+ assert.deepEqual(posts[0],{op:"decision",body:{request_id:posts[0].body.request_id,version:7,event_id:13,revision:18,member_id:"eng",work_id:22,work_version:3,body:expected}});
+ await send.click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[posts[0],posts[0]]);
+});
+
+for(const [width,height,scale] of [[320,240,3],[1180,240,3]])test("Shared Links · modeled delayed native Tab placement "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const pane=p.locator("#side-shared"),target=p.locator('.shelf-entry[data-event="75"] .shelf-link'),prior=p.locator('.shelf-entry[data-event="76"] .shelf-jump');
+  await pane.evaluate((el,scale)=>{
+    const es=[el,...el.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  await prior.focus();
+  const start=await target.evaluate(async a=>{
+    const pane=a.closest("#side-shared"),{elementPlacement}=await import("/ui.js");
+    a.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    const center=pane.scrollTop;pane.scrollTop=center-40;
+    const before=pane.scrollTop,place=elementPlacement(a);
+    window.delayedShelfTab={before,center,trace:[]};
+    document.addEventListener("keydown",e=>{
+      if(e.isTrusted&&e.key==="Tab")delayedShelfTab.trace.push(["down",pane.scrollTop,e.target.className]);
+    },{capture:true,once:true});
+    document.addEventListener("keyup",e=>{
+      if(!e.isTrusted||e.key!=="Tab"||document.activeElement!==a)return;
+      // Chromium settles native Tab before keyup here. Model the delayed
+      // browser default ordering by restoring the exact pre-Tab offset
+      // in capture, then applying that same target's center after keyup.
+      delayedShelfTab.trace.push(["native",pane.scrollTop]);
+      pane.scrollTop=before;delayedShelfTab.trace.push(["pre-keyup",pane.scrollTop]);
+    },{capture:true,once:true});
+    return {before,center,partial:place.visible&&!place.full};
+  });
+  assert.ok(start.partial&&start.center-start.before===40,JSON.stringify(start));
+  await p.keyboard.press("Tab");assert.ok(await target.evaluate(a=>a===document.activeElement&&a.matches(":focus-visible")));
+  const position=await target.evaluate(async a=>{
+    const pane=a.closest("#side-shared"),{elementPlacement}=await import("/ui.js");
+    delayedShelfTab.trace.push(["post-keyup",pane.scrollTop]);
+    a.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    const place=elementPlacement(a),r=a.getBoundingClientRect(),clip=place.clip;
+    delayedShelfTab.trace.push(["delayed-center",pane.scrollTop]);
+    return {scroll:pane.scrollTop,partial:place.visible&&!place.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,(Math.max(r.top,clip.top)+Math.min(r.bottom,clip.bottom))/2)),trace:delayedShelfTab.trace};
+  });
+  assert.deepEqual(position.trace[0],["down",start.before,"shelf-jump"]);assert.deepEqual(position.trace[2],["pre-keyup",start.before]);
+  assert.equal(position.scroll,start.center);assert.ok(position.partial&&position.hit,JSON.stringify(position));
+  const old=await target.elementHandle(),count=state.first;
+  state.rows=state.rows.filter(row=>row.id!==75);
+  const read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  await p.clock.fastForward(16000);await read;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  await p.waitForFunction(el=>!el.isConnected,old);
+  const landing=p.locator('.shelf-tab[data-category="links"]'),after=await landing.evaluate(async a=>{
+    const {elementPlacement}=await import("/ui.js"),r=a.getBoundingClientRect(),g=elementPlacement(a);
+    return {focus:a===document.activeElement&&a.matches(":focus-visible"),full:g.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:a.closest("#side-shared").scrollTop};
+  });
+  console.log("SHARED_DELAYED_TAB_ORDER",JSON.stringify({width,start,position,after}));
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.equal(state.first,count+1);assert.deepEqual(posts,[]);await kept();
 });

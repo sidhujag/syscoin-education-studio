@@ -53122,3 +53122,39 @@ for(const width of [568,1180])test("Chat maximize has an unambiguous dynamic act
  assert.ok(await control.evaluate(e=>e===document.activeElement));
  await kept();assert.deepEqual(posts,[]);
 });
+
+for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[320,568,300,1],[1180,1180,420,1]])test("Work passive · direct initiative touch targets "+width+"x"+height+" text="+scale,async t=>{
+ const {p,project,items,posts,reads}=await passiveCurrentBriefing(t,initial);
+ await p.setViewportSize({width,height});
+ const coarse=await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches);
+ assert.equal(coarse,initial<500);
+ const observed=[];
+ const inspect=async card=>{
+  const buttons=card.locator(":scope > .buttons > button");
+  await buttons.first().waitFor();
+  if(scale===2)await card.evaluate(d=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  const count=await buttons.count(),summary=card.locator("details > summary").first(),hasSummary=await summary.count()>0;
+  if(hasSummary)await summary.focus();else await buttons.first().focus();
+  for(let i=0;i<count;i++){
+   const target=buttons.nth(i);if(i||hasSummary)await p.keyboard.press("Tab");
+   const geom=await initiativeActionGeometry(target);
+   const size=await target.evaluate(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return {width:r.width,height:r.height,minHeight:s.minHeight,minWidth:s.minWidth}});
+   console.log("INITIATIVE_TARGET",JSON.stringify({width,height,scale,coarse,geom,size}));
+   assert.ok(geom.focus&&geom.hit&&geom.top>=-.5&&geom.left>=-.5&&geom.bottom<=geom.h+.5&&geom.right<=geom.w+.5,JSON.stringify(geom));
+   observed.push({label:geom.label,...size});
+  }
+ };
+ const before=reads.filter(op=>["messages","conversation","channel-read"].includes(op));
+ await inspect(project);
+ items[0]={...items[0],revision:7,category:"Decision",status:"needs_decision",work_id:5,work_version:1,question:"Fixture review?",route:"direct"};
+ await passiveBriefingTick(p);
+ const decision=p.locator('#initiatives [data-key="Decision-17"]');await decision.waitFor();
+ assert.equal(await decision.locator(":scope > .buttons button").first().innerText(),"Answer");
+ await inspect(decision);
+ for(const size of observed){
+  if(coarse)assert.ok(size.width>=43.9&&size.height>=43.9,"Actual coarse actionable target: "+JSON.stringify(size));
+  else assert.ok(["auto","0px"].includes(size.minHeight)&&["auto","0px"].includes(size.minWidth),JSON.stringify(size));
+ }
+ assert.deepEqual(reads.filter(op=>["messages","conversation","channel-read"].includes(op)),before);
+ assert.deepEqual(posts,[]);
+});

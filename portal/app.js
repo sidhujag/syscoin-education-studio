@@ -523,6 +523,14 @@ function clearOfflineNotice(){
 let signOutReader;
 function revealNoticeFocus(){
   const button=document.activeElement,panel=$("alert"),retry=$("logout");
+  const dismiss=panel.querySelector(".dismiss-notice");
+  // The capped panel can keep its size during text-only enlargement.
+  // Observe just its current control, releasing any detached predecessor.
+  if(dismiss!==observedNotice){
+    if(observedNotice)noticeSize.unobserve(observedNotice);
+    observedNotice=dismiss;
+    if(dismiss)noticeSize.observe(dismiss);
+  }
   if(panel.contains(retry)&&(panel.contains(button)||retry.hidden&&button===document.body)){
     // A reader may have scrolled back to the start of a tall warning.
     if(signOutReader?.focused())return;
@@ -531,7 +539,28 @@ function revealNoticeFocus(){
     target.scrollIntoView({block:"nearest",behavior:"instant"});
     return;
   }
-  if(!button||!panel.querySelector(".delivery-notice"))return;
+  // A capped sticky reader cannot expose an enlarged control taller than
+  // its whole scrollport. Use ordinary document flow only in that case.
+  const flow=!!dismiss&&dismiss.getBoundingClientRect().height>innerHeight*.45;
+  const changed=flow!==panel.classList.contains("delivery-flow");
+  // Keep a newer reader gesture across subsequent observer deliveries of
+  // the same mode change, until a new focus lifetime releases ownership.
+  if(changed){
+    const page=noticePageMotion.snapshot(),local=noticePanelMotion.snapshot();
+    noticeModeParked=!!(page||local);
+  }
+  const motion=(flow||noticeModeParked)&&(noticePageMotion.focused()||noticePanelMotion.focused());
+  const parked=noticeModeParked&&motion;
+  if(!parked)noticeModeParked=false;
+  panel.classList.toggle("delivery-flow",flow);
+  if(flow||parked){
+    if(flow&&!motion&&panel.contains(button)){
+      const box=button.getBoundingClientRect();
+      if(box.top<6||box.bottom>innerHeight-6)button.scrollIntoView({block:"nearest",behavior:"instant"});
+    }
+    return;
+  }
+  if(!button||!dismiss)return;
   if(!panel.contains(button)){
     // A sticky stack can cover the next keyboard target. Keep its outline
     // clear of the stack even when rotating between portrait and landscape.
@@ -552,6 +581,12 @@ function revealNoticeFocus(){
 }
 // A connection warning or its Retry button can move the focused message
 // inside an already full panel without changing the panel's height.
+let observedNotice=null,noticeModeParked=false;
+const noticeFocus=()=>document.activeElement?.matches("#alert .dismiss-notice")?document.activeElement:null;
+const noticePageMotion=watchReaderScroll({events:document,scrollEvents:window,focused:noticeFocus,
+  position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+const noticePanelMotion=watchReaderScroll({events:$("alert"),focused:noticeFocus,
+  position:()=>$("alert").scrollTop,limit:()=>Math.max(0,$("alert").scrollHeight-$("alert").clientHeight)});
 const noticeSize=new ResizeObserver(revealNoticeFocus);
 noticeSize.observe($("workspace-notice"));
 noticeSize.observe($("alert"),{box:"border-box"});

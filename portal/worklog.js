@@ -1647,14 +1647,17 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
     if(next.children.length===standing.children.length&&
         [...next.children].every((el,i)=>el.isEqualNode(standing.children[i])))return;
     const focus=standing.contains(document.activeElement)?document.activeElement:null;
-    const top=targets.profile.scrollTop;
+    const reveal=focus&&elementPlacement(focus)?.full,top=targets.profile.scrollTop;
     standing.replaceChildren(next);
+    let restored;
     if(focus){
       const same=focus.tagName==="BUTTON"&&Array.from(standing.querySelectorAll("button"))
         .find(action=>action.dataset.key===focus.dataset.key);
-      (same||title).focus({preventScroll:true});
+      restored=same||title;restored.focus({preventScroll:true});
     }
     targets.profile.scrollTop=top;
+    if(reveal&&restored===document.activeElement&&!elementPlacement(restored)?.full)
+      restored.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
   }
   async function loadStanding(actor,background=false){
     const active=()=>actor&&inside()&&session().standing===true&&panel==="profile"&&person===actor;

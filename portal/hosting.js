@@ -126,8 +126,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     return {item,id:valid?item.ref:"",mask};
   }
   const inviteLabel=({id,mask},mark)=>line(mask,mark||id.slice(0,8));
-  function inviteRow(row,source,mark){
-    const card=node("article"), summary=node("div"), actions=node("div","buttons");
+  function inviteRow(row,source,mark,prior){
     const {item,id}=row,valid=!!id,label=inviteLabel(row,mark);
     const delivery={queued:"queued",sending:"sending",sent:"sent",unknown:"delivery unconfirmed",failed:"delivery failed"};
     const terminal={revoked:"Revoked",expired:"Expired",claimed:"Claimed"};
@@ -141,6 +140,15 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     if(item.revision>(final?2:1))details.push(final?"Previously reissued":"Reissued");
     if(pending&&proof&&date(item.proof_expires))details.push("Verification expires "+date(item.proof_expires));
     if(pending&&date(item.expires))details.push("Invitation expires "+date(item.expires));
+    const current=!founder()||team.founder_email_ref===item.ref;
+    const reissue=valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending());
+    const revoke=valid&&current&&pending;
+    const readOnly=valid&&Object.hasOwn(terminal,item.state)&&!reissue&&!revoke;
+    const projection=readOnly?JSON.stringify([label,details]):null;
+    const previous=invitationRows.get(prior);
+    if(readOnly&&previous?.readOnly&&previous.ref===item.ref&&previous.revision===item.revision&&
+       previous.projection===projection)return prior;
+    const card=node("article"),summary=node("div"),actions=node("div","buttons");
     summary.append(node("strong","",label),node("small","",details.join(" · ")));
     card.append(summary);
     function button(action,title,question){
@@ -154,13 +162,12 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       };
       actions.append(b);
     }
-    const current=!founder()||team.founder_email_ref===item.ref;
-    if(valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
+    if(reissue)
       button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous invitation codes will stop working.");
-    if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
+    if(revoke)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
     if(actions.childElementCount)card.append(actions);
     invitationRows.set(card,{ref:item.ref,revision:item.revision,
-      readOnly:valid&&Object.hasOwn(terminal,item.state)&&!actions.childElementCount});
+      readOnly,projection});
     return card;
   }
   function drawInvitations(current,previous){
@@ -168,8 +175,18 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     // Keep short references unless two final labels look the same.
     const marks=identitySuffixes(entries.filter(row=>row.id),row=>row.mask,row=>row.id,
       {labels:(row,mark)=>[inviteLabel(row,mark)]});
-    const rows=entries.map(row=>inviteRow(row,current,marks.get(row.id)));
     const prior=[...invitations.children],selection=document.getSelection();
+    // A stable ordered batch can keep exactly equal terminal receipts while
+    // binding every actionable row to the fresh response. Other list changes
+    // continue through the existing selected-receipt reconciliation below.
+    const stable=current&&previous?.batch===team.batch&&canView()&&prior.length===entries.length&&
+      new Set(entries.map(row=>row.id)).size===entries.length&&
+      entries.every((row,i)=>row.id&&invitationRows.get(prior[i])?.ref===row.id);
+    const rows=entries.map((row,i)=>inviteRow(row,current,marks.get(row.id),stable?prior[i]:null));
+    if(stable&&rows.some((row,i)=>row===prior[i])){
+      rows.forEach((row,i)=>{if(row!==prior[i])prior[i].replaceWith(row);});
+      return;
+    }
     // Only the exact current read-only receipt may remain attached. All
     // actionable cards retain freshly bound handlers from this response.
     const selected=current&&previous?.batch===team.batch&&canView()&&document.hasFocus()&&

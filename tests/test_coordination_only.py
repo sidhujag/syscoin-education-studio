@@ -103,10 +103,10 @@ class PostgresRetirement(TestCase):
         state=self.read("settings")
         terms=dict(decision="assign",title="Old workflow",brief="Compare samples.",
                    criterion="A result per sample",trial_rule=None)
-        self.assertEqual(self.post("research-preview",terms).status_code,400)
+        self.assertEqual(self.post("research-preview",terms).status_code,404)
         submit=dict(terms,member_id="coordinator",subjects=["A","B"],version=state["version"],
                     request_id="retired-old-assignment")
-        self.assertEqual(self.post("research-scope",submit).status_code,400)
+        self.assertEqual(self.post("research-scope",submit).status_code,404)
         with org_store.database(self.service.swarm.db_path) as db:
             from tests.native_signed_checks import relations
             self.assertFalse(any(name.startswith("org_research_") for name,_ in relations(db)))

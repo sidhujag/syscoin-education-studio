@@ -64,7 +64,6 @@ class ReferenceTitles(TestCase):
             self.assertEqual(heads("Falcon"), (last, newer, latest))
 
     def test_complete_titles_without_index_terms_share_the_same_lookup(self):
-        from tests import historical_hosted_receipts as archived
         with self.p.db() as db:
             exact = self.note(db, "HTTPS")
             spaced = self.note(db, "HTTP   HTTPS", text="Transport setup.")

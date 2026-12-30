@@ -6,7 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_arrival, agent_arrival_mail as mail, cloud_voice as voice
-from studio import org_knowledge, org_review_links, org_sessions, org_spoken, org_store as store
+from studio import org_knowledge, org_spoken, org_store as store
 from studio.agent import Agent
 from tests import test_agent_resource_turn as resource, test_independent_voice as calls
 from tests.test_arrival_mail import QUESTION

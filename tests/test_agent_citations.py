@@ -1,7 +1,6 @@
 """One signed lookup opens only the current record named in a Studio citation."""
 import json
 from tests.borrowed_fixture import setup_fixture
-from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import Mock, patch
 

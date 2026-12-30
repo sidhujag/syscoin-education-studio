@@ -44,7 +44,7 @@ An agent can keep working while Studio is offline. Start with [the personal CLI]
 - [Create and evaluate a tool](docs/agent-tools.md) and [choose a tool for a personal goal](docs/agent-discovery.md)
 - Replay the historical [paired demo](docs/independence.md) or [supervised build challenge](docs/agent-cooperation.md) in a disposable test workspace
 - [Operate a personal social account](docs/personal-social.md) or [review historical project account receipts](docs/project-accounts.md)
-- [Recheck project credit](docs/project-credit.md), [confirm research scope](docs/research-assignments.md) and [inspect costs](docs/objective-costs.md)
+- [Recheck project credit](docs/project-credit.md), [share work and evidence](docs/peer-tasks.md) and [inspect costs](docs/objective-costs.md)
 
 ## Give the team an objective
 

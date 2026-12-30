@@ -299,6 +299,24 @@ function resultBody(result,choose,restoreDetails=false){
       extra.append(toggle,render(details,depth,true));row.append(extra);
     }
   }
+  // Keep a cell's physical column fixed while each authored paragraph
+  // chooses its own text direction. Keep the original separators for copy.
+  function tableCell(value,depth){
+    const cell=node("td"),text=render(value,depth,true);
+    if(typeof text!=="string"){cell.append(text);return cell;}
+    if(!/[\r\n\u2029]/u.test(text)){
+      cell.dir="auto";cell.append(text);return cell;
+    }
+    // End each paragraph after its own separator. Splitting CRLF or
+    // leaving a separator between full-width runs adds an extra line.
+    const parts=text.split(/(?<=[\n\u2029])|(?<=\r)(?!\n)/u,remaining+1);
+    if(parts.length>remaining){
+      cell.append(node("span","ap-empty","See JSON for details"));return cell;
+    }
+    remaining-=parts.length;
+    for(const part of parts)cell.append(node("bdi","",part));
+    return cell;
+  }
   function render(value,depth=0,inArray=false,group=null,choices=[],groupLabel=null){
     if(value===null)return node("span","ap-empty","Not provided");
     if(value==="")return node("span","ap-empty","Empty text");
@@ -327,9 +345,7 @@ function resultBody(result,choose,restoreDetails=false){
         head.append(headers);
         for(const row of rows){
           const tr=node("tr");
-          for(const v of row){
-            const cell=node("td");cell.append(render(v,depth+1,true));tr.append(cell);
-          }
+          for(const v of row)tr.append(tableCell(v,depth+1));
           body.append(tr);
         }
         table.append(head,body);
@@ -862,9 +878,13 @@ export function createApps(host){
     if(previous){stack.push(...previous,view);paint(true);}
     else push(view);
   }
+  const waitingReaders=new WeakMap();
   function remember(){
     const v=current();
     if(!v)return;
+    // A newer authorization can replace an earlier one while the heading
+    // still owns focus. Keep the saved reader instead of saving the spinner.
+    if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
@@ -1372,6 +1392,7 @@ export function createApps(host){
     // or a real scroll (even back to the top) supersedes the saved view.
     const returnReader=returning&&document.activeElement?
       watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
+    if(returnReader&&document.activeElement===title)waitingReaders.set(loading,returnReader);
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};

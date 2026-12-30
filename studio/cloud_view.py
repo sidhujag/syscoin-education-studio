@@ -2,7 +2,7 @@
 
 import time
 
-from . import org_founder, org_portraits, org_review_links, org_roster, org_store
+from . import org_founder, org_portraits, org_roster, org_store
 
 
 # Reports can double as private chat replies. Use the same visibility rule
@@ -40,7 +40,7 @@ def snapshot(swarm, now=None, *, owner=False):
         calls = db.execute("SELECT count(*) FROM org_turns WHERE charged=1 AND sent_at>%s",
                            (now - org_store.DAY,)).fetchone()[0]
         pending = org_founder.pending(db)
-        shared_event = f"{_SHARED_EVENT} AND NOT {org_review_links.unavailable(db)}"
+        shared_event = _SHARED_EVENT
         members = _members(db, shared_event) if owner or not pending else []
         org_portraits.members(db, members)
         from . import org_team_plan

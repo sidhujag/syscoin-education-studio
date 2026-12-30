@@ -1,6 +1,5 @@
-import { $, node, text, answerWithSources, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination } from "./ui.js";
+import { $, node, text, waitTime, showProgress, watchReaderScroll, ownedReader, setButtonDestination } from "./ui.js";
 import { storyboardPanel, storyboardSelection } from "./storyboard.js";
-import { researchEvidence } from "./research.js";
 
 const labels={
   needs_decision:"Your decision needed",
@@ -69,70 +68,7 @@ export function decisionWait(info,now,memberName){
 }
 
 function workStatus(item){
-  if(item.category==="Task"&&item.status==="completed"){
-    if(item.research_scope?.trial_rule_error)return "Evidence on hold";
-    const check=item.assessment?.status;
-    if(check==="needs_revision")return "Check found gaps";
-    if(check&&check!=="pass")return check==="pending"?"Check pending":"Check not confirmed";
-    const review={unscored:"Unscored",pending:"Review pending",met:"Verified",uncertain:"Inconclusive",
-      revise:"Follow-up requested",escalate:"Escalated",archived:"Review archived"}[item.quality?.status];
-    if(review)return review;
-  }
   return labels[item.status]||item.status.replaceAll("_"," ");
-}
-
-function receipt(item,memberName,measurements){
-  const detail=node("details","trace");
-  detail.append(node("summary","",item.answer?"Read result":"Execution details"));
-  if(item.answer){
-    const answer=answerWithSources(item.answer);answer.dir="auto";detail.append(answer);
-  }
-  const facts=[];
-  if(item.effort)facts.push(item.effort==="persistent"?"Persistent requested":"Max reasoning requested");
-  if(item.verify)detail.append(node("p","", "Success test · "+item.verify));
-  if(item.helpers&&!item.helper_count)facts.push("Up to "+item.helpers+" helpers requested");
-  if(item.turn_count)facts.push(item.turn_count+(item.turn_count===1?" turn":" turns"));
-  if(item.helper_count)facts.push(item.helper_count+(item.helper_count===1?" helper answered":" helpers answered"));
-  if(item.assessment){
-    const a=item.assessment;
-    const verdict={pending:"Independent check pending",pass:"Independent check passed",
-      needs_revision:"Independent check found gaps",cancelled:"Independent check cancelled"}[a.status];
-    detail.append(node("p","",(verdict||"Independent check unconfirmed")+(a.revised?" · Revised once":"")));
-  }
-  if(item.research_scope){
-    const r=item.research_scope;
-    detail.append(node("p","","Scope #"+r.scope_id+" v"+r.scope_revision+" · "+r.subjects.join(", ")),
-      node("small","","Required subjects confirmed by "+(r.reviewer==="owner"?"you":memberName(r.reviewer))+"."));
-    if(item.owner_check){
-      const check=item.owner_check;
-      if(r.trial_rule){
-        detail.append(node("strong","","Original requirement"));
-        researchEvidence(detail,r,measurements);
-      }
-      detail.append(node("strong","",check.accepted?"Evidence met the confirmed requirements":
-        "Unscored · Evidence did not meet the confirmed requirements"));
-      researchEvidence(detail,check,measurements);
-      detail.append(node("p","","Owner’s reason · "+check.reason));
-    }else researchEvidence(detail,r,measurements);
-  }else if(item.research_scope===null){
-    detail.append(node("small","","No independently confirmed scope. Start a new assignment to qualify for credit."));
-  }
-  if(item.quality){
-    const q=item.quality;
-    const label={unscored:"Unscored",pending:"Awaiting manager review",met:"Criterion met",uncertain:"Evidence inconclusive",
-      revise:"Another check requested",escalate:"Escalated",archived:"Review archived"}[q.status];
-    if("credit" in q)detail.append(node("small","",q.credit?"Earned one research milestone.":"No additional research credit."));
-    const scope=q.route?" · "+q.route+" up to $"+(q.cents/100).toFixed(2):"";
-    const coverage=q.targets?" · "+(q.targets-q.unknown)+" of "+q.targets+" assessed":"";
-    detail.append(node("p","",label+coverage+scope+(q.followup?" · Task #"+q.followup:"")));
-  }
-  if(item.searches)facts.push(item.searches+(item.searches===1?" search":" searches"));
-  if(item.commands)facts.push(item.commands+(item.commands===1?" command":" commands"));
-  if(item.cached!=null)facts.push(item.cached.toLocaleString()+" cached input tokens");
-  facts.push(item.spent!=null?"$"+(item.spent/100).toFixed(2)+" reported":"Cost unconfirmed");
-  detail.append(node("small","",facts.join(" · ")));
-  if(item.session)detail.append(node("code","pin",item.session));
-  return detail;
 }
 
 // Only open details awaiting their current storyboard read can carry a choice.
@@ -262,7 +198,7 @@ export function captureWorkPager(){
   };
 }
 
-function initiative(item,{memberName,measurements,elapsed,ask,available,details,decide,storyboard,coordinator},selection){
+function initiative(item,{memberName,elapsed,ask,available,details,decide,storyboard,coordinator},selection){
   const card=node("article","initiative");
   card.dataset.key=item.category+"-"+item.id;
   const clock=node("span","",elapsed(item.updated_at)),byline=node("small");
@@ -270,7 +206,6 @@ function initiative(item,{memberName,measurements,elapsed,ask,available,details,
   byline.append(memberName(item.lead_id)+" · ",clock);
   card.append(node("small","",workStatus(item)),node("strong","",item.title),byline);
   if(item.held_fields?.length)card.append(node("small","needed","Some details are hidden because their evidence changed."));
-  if(item.category==="Task")card.append(receipt(item,memberName,measurements));
   if(details&&["Project","Case"].includes(item.category))card.append(brief(item,details,memberName,storyboard,ask,available,selection));
   const buttons=node("div","buttons");
   if(item.category==="Decision"){
@@ -363,11 +298,11 @@ export function drawWork(items,actions,previous=expandedWork()){
     if(detail){
       const key=JSON.stringify([item.title,item.lead_id,item.status,item.updated_at,item.revision,item.media_revision,item.held_fields]);
       detail.dataset.version=key;
-      if(old&&old.dataset.version===key&&item.category!=="Task"){
+      if(old&&old.dataset.version===key){
         // Returning Work can retain the exact historical detail off-DOM.
         // Recheck its current contacts before putting it back on the page.
         if(!old.isConnected)reconcileWorkContacts(actions.available,old);
-        if(item.category==="Project"&&uniqueReader&&reader.dataset.key===card.dataset.key&&old.parentElement===reader){
+        if(["Project","Case"].includes(item.category)&&uniqueReader&&reader.dataset.key===card.dataset.key&&old.parentElement===reader){
           // Moving a selected brief through a detached card clears native
           // selection even if its original text and nodes are reused. Leave
           // that exact current brief attached and replace its surrounding

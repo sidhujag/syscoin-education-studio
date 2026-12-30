@@ -1,5 +1,4 @@
 """Room-scoped, owner-managed participation. No Google credentials or external calls."""
-from tests import historical_session_fixture as historical_sessions
 from hashlib import sha256
 from contextlib import ExitStack
 from unittest import TestCase
@@ -217,32 +216,3 @@ class People(TestCase):
         self.assertIsNone(api.identity(self.db, ADDRESS))
         self.assertEqual(api.people(self.db, key), [])
         self.assertNotEqual(self.add(key), who)
-
-
-
-class Title(TestCase):
-    def test_room_grant_never_unmasks_a_withdrawn_title(self):
-        from studio import org_sessions, org_knowledge, org_review_links
-        # Seed a completed historical review receipt and its exact heading link.
-        # Current projection is tested, never a hosted review turn.
-        workspace=self.enterContext(native_workspace("demo",now=NOW))
-        db=self.enterContext(store.database(workspace,write=True))
-        title="Result — Prior sample"
-        group=org_chat.change(db,NOW,dict(action="create_group",title=title,body="Historical finding",members=["engineering"]))
-        room=group["group_id"]
-        event=org_chat.post(db,NOW,dict(group_id=room,revision=1,body="Historical finding"))["event_id"]
-        note=org_knowledge.remember(db,sector="engineering",member_id="engineering",kind="lesson",
-                                    title="Recorded evidence",body="Prior sample",source="Historical receipt",now=NOW)
-        turn=db.execute("INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status) VALUES('engineering',1,%s,%s,%s,'completed') RETURNING id",(NOW,NOW+30,"historical")).fetchone()[0]
-        historical_sessions.install(db,include_workflow=False)
-        job=db.execute("""INSERT INTO org_sessions(turn,actor,sector,model,nonce,epoch,revision,title,kind,brief,helpers,cents,created,updated,state,event_id,note)
-          VALUES(%s,'engineering','engineering','historical','fixture',1,1,'Reviewed','research','Prior sample',0,0,%s,%s,'completed',%s,%s) RETURNING id""",(turn,NOW,NOW,event,note)).fetchone()[0]
-        org_review_links.bind(db,event,{job})
-        db.execute("""CREATE TABLE org_group_titles(room BIGINT REFERENCES org_chat_groups(id),event BIGINT NOT NULL,
-          job BIGINT NOT NULL,PRIMARY KEY(room,job),FOREIGN KEY(event,job) REFERENCES org_review_events(event,job))""")
-        db.execute("INSERT INTO org_group_titles VALUES(%s,%s,%s)",(room,event,job))
-        revision=org_chat._group(db,room)["revision"]
-        actor=api.change(db,NOW,dict(action="add",group_id=room,revision=revision,email=EMAIL,name=NAME),owner=OWNER)["id"]
-        self.assertEqual(api.channels(db,actor)[0]["title"],title)
-        db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s",(NOW+1,note))
-        self.assertEqual(api.channels(db,actor)[0]["title"],f"Group #{room} · source on hold")

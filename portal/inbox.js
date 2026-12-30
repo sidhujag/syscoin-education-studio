@@ -253,6 +253,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const active=document.activeElement,prior=list.contains(active)?active:null;
     const focused=prior?.dataset.thread,moved=focused&&(rowMotion.has(prior)||listReader.focused()===prior);
     const wasVisible=prior&&fullyVisible(prior)&&!moved;
+    const partlyVisible=prior&&!moved&&!wasVisible&&prior.matches(":focus-visible")&&elementPlacement(prior)?.visible;
     const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
     // At the very top, new unread heads should remain available immediately.
     const markers=dialog.open&&!wasVisible&&scroll>0?readingMarkers(prior,moved):[];
@@ -306,8 +307,10 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(owned&&document.activeElement===document.body){
       const target=rows.find(b=>b.dataset.thread===focused)||$("inbox-close");
       target.focus({preventScroll:true});
-      if(wasVisible)reveal(target);
-      else if(document.activeElement===target)restoreReadingMarker(rows,markers);
+      if(document.activeElement===target){
+        if(wasVisible||partlyVisible&&(target===$("inbox-close")||!elementPlacement(target)?.visible))reveal(target);
+        else restoreReadingMarker(rows,markers);
+      }
       // A passive replacement of the same row does not end its reader motion.
       // A real later focus change does.
       if(moved&&target.dataset.thread===focused&&document.activeElement===target){

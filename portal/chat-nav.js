@@ -464,7 +464,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     retry.focus({preventScroll:true});
     load(failed);
   };
-  $("rail-home").onclick=()=>{if(current()&&!blocked(switchReason))team();};
+  $("rail-home").onclick=e=>{if(current()&&!blocked(switchReason))team(!e.detail);};
   const shortcut=$("rail-knowledge"),key=/Mac|iPhone|iPad/.test(navigator.platform)?"⌘ K":"Ctrl K";
   shortcut.querySelector("kbd").textContent=key;
   shortcut.title="Search Knowledge ("+key+")";

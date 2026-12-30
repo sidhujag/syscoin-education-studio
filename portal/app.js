@@ -423,12 +423,23 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
   createReason,
   create:()=>picker.open(null),
   close:leaveChat,
-  team(){
+  team(keyboard){
+    // Confirm the section change while the current chat and draft are still
+    // intact. Closing a chat before a canceled route would lose its context.
+    const from=view,sectionDraft=workspaceSectionDraft("team");
+    if(sectionDraft&&!confirmSectionDiscard())return;
     leaveChat(false);
     if(!$("detail").open){
+      // The hashchange is the same accepted route, not a second consent.
+      // Scope the one-use permit to this exact origin and destination.
+      if(sectionDraft&&from===view&&location.hash!=="#team")
+        routeFocus={target:"team",confirmedFrom:from};
       location.hash="team";
       window.scrollTo(0,0);
-      document.querySelector('[data-view="team"]').focus({preventScroll:true});
+      const teamLink=document.querySelector('[data-view="team"]');
+      teamLink.focus({preventScroll:true});
+      if(keyboard&&document.activeElement===teamLink&&!elementPlacement(teamLink)?.full)
+        teamLink.scrollIntoView({block:"center",behavior:"instant"});
     }
   },
   history(){
@@ -3779,6 +3790,12 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
   }
 }
+function workspaceSectionDraft(target){
+  return target!==view&&!retired&&hasWorkspaceDraft({changingSection:true});
+}
+function confirmSectionDiscard(){
+  return confirm("Discard unsaved edits and drafts to leave this section?");
+}
 function navigate(verified){
   let target=location.hash.slice(1);
   const route=routeFocus?.target===target?routeFocus:null,trigger=route?.focused?route.launcher:null;
@@ -3786,8 +3803,7 @@ function navigate(verified){
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
      !(target==="settings"&&owner()))target="team";
-  if(target!==view&&!retired&&hasWorkspaceDraft({changingSection:true})&&
-     !confirm("Discard unsaved edits and drafts to leave this section?")){
+  if(route?.confirmedFrom!==view&&workspaceSectionDraft(target)&&!confirmSectionDiscard()){
     workIntent=false;workReturning=false;
     if(target==="settings")clearSharing();
     history.replaceState(view==="activity"?workEntry():null,"","#"+view);

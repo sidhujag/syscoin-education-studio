@@ -44,12 +44,12 @@ def _order(card):
 
 def _candidates(scope, before, *, public, search="", historical=False, member=""):
     """Bound each visible timestamp. A newer private output can only increase the estimate."""
-    # Owner Work also merges projects and other work, so its tie is the
-    # complete string key. Participant pages tie on the numeric peer ID.
+    # Work pages merge projects and other work, so their tie is the
+    # complete string key. The public summary ties on the numeric peer ID.
     key = "e.id" if public else "'peer:'||e.id::text COLLATE \"C\""
     audience = "AND e.audience='studio' AND e.state!='closed'" if public else ""
-    # Member-filtered owner history includes withdrawn roots retained by
-    # exact succession attribution. The complete Board still decides visibility.
+    # Member-filtered owner history and signed work pages include withdrawn
+    # roots retained by exact succession. The Board still decides visibility.
     states = "" if historical else "AND e.state IN ('open','claimed','closed')"
     history = "coalesce((SELECT max(at) FROM org_peer_task_events WHERE target=e.id),0)"
     params = dict(goal=scope.goal)
@@ -96,7 +96,7 @@ def _candidates(scope, before, *, public, search="", historical=False, member=""
             {states} {audience} {cursor}
             ORDER BY updated DESC,sort_key DESC""", params)
     for ref, actor, seat, state, stamp, sort_key in rows:
-        # A transfer invalidates open work. Only owner pages retain history.
+        # A transfer invalidates open work. Non-public pages may retain history.
         if (state == "closed" or state in ("open","claimed") and scope.current(actor, seat) or not public and (
                 scope.historical(actor, seat) or scope.retired_root_history(actor,seat))):
             yield ref, (stamp, sort_key)
@@ -362,20 +362,29 @@ class View:
                 return board, items
         return self.board, cards(self.board)
 
-    def _owner_candidates(self, member, cursor, query=""):
+    def _page_candidates(self, member, cursor, query=""):
         """Project only possible current or retained task branches, in bounded batches."""
         limit = _PAGE+1
-        items = [self._stamp(c) for c in org_activity.cards(self.db,self.now,member,
-                                                           before=cursor,limit=limit,search=query)]
+
+        def matches(card):
+            return (card and (not cursor or _order(card)<cursor)
+                    and (not member or member in (card["creator"],card["supervisor"],*card["assignees"]))
+                    and (not query or org_activity.title_matches(card,query)))
+
+        if self.owner:
+            initial = org_activity.cards(self.db,self.now,member,before=cursor,limit=limit,search=query)
+        else:
+            # Participant projects retain their existing exact visibility check.
+            initial = self._legacy(member,cursor)
+        items = [self._stamp(c) for c in initial if matches(c)]
         if self._scope:
-            rows = _candidates(self._scope,cursor,public=False,search=query,historical=bool(member),member=member)
+            rows = _candidates(self._scope,cursor,public=False,search=query,
+                               historical=bool(member) or not self.owner,member=member)
             while batch := list(islice(rows,2*limit)):
-                board = org_peers.Board(self._scope, opportunities=[key for key, _ in batch], task_order=True)
+                board = org_peers.Board(self._scope, opportunities=[key for key, _ in batch], task_order=self.owner)
                 for entry in board.records.values():
                     card = self._peer(entry,board)
-                    if (card and (not cursor or _order(card)<cursor)
-                            and (not member or member in (card["creator"],card["supervisor"],*card["assignees"]))
-                            and (not query or org_activity.title_matches(card,query))):
+                    if matches(card):
                         items.append(self._stamp(card,board))
                 items = sorted(items,key=_order,reverse=True)[:limit]
                 # Candidate timestamps bound each unseen card's actual order.
@@ -401,7 +410,7 @@ class View:
         if before and (not isinstance(before,str) or not before.startswith(pin) or len(before)==len(pin)):
             raise ValueError("Refresh the task search.")
         cursor = _cursor(before[len(pin):] if before else None)
-        items = self._owner_candidates(member,cursor,query)
+        items = self._page_candidates(member,cursor,query)
         shown=items[:_PAGE]
         next_cursor=pin+"%s:%s" % _order(shown[-1]) if len(items)>_PAGE else ""
         return dict(now=self.now,member=member,search=search,items=shown,names=self._names(shown),before=next_cursor)
@@ -415,8 +424,8 @@ class View:
                 raise ValueError("Choose an authorized task list.")
             return self._search(member,before,search)
         cursor = _cursor(before)
-        if self.owner and member and self._board is None:
-            items = self._owner_candidates(member,cursor)
+        if (member or not self.owner) and self._board is None:
+            items = self._page_candidates(member,cursor)
             shown = items[:_PAGE]
             next_cursor = "%s:%s" % _order(shown[-1]) if len(items) > _PAGE else ""
             return dict(now=self.now,member=member,items=shown,names=self._names(shown),before=next_cursor)

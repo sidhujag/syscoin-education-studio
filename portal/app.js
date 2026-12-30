@@ -4083,7 +4083,10 @@ $("team-working").onclick=()=>{
   if(!operatingRoster())return;
   onlyWorking=!$("alert").dataset.offline&&state.members.some(workingNow);
   rosterMode="people";$("find").value="";selectDepartment("");
-  $("team-people").focus({preventScroll:true});
+  const people=$("team-people");
+  people.focus({preventScroll:true});
+  if(document.activeElement===people&&!elementPlacement(people)?.full)
+    people.scrollIntoView({block:"nearest",behavior:"instant"});
 };
 $("team-hierarchy").onclick=()=>{
   rosterMode="hierarchy";onlyWorking=false;

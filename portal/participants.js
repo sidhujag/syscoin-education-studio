@@ -567,7 +567,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const pane=detail||main;
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
     const anchor=leaving?.type==="task"&&(pane.type==="tasks"||pane.type==="person")?"task:"+leaving.key:
-      leaving?.type==="person"&&(pane.type==="task"||pane.type==="people")?"member:"+leaving.id:null;
+      leaving?.type==="person"&&(pane.type==="task"||pane.type==="people")?"member:"+leaving.id:
+      event?.detail===0&&leaving?.type==="chat"&&pane.type==="task"&&leaving.thread?
+        "discussion:"+leaving.id+":"+leaving.thread:null;
     if(anchor){
       // The restored public list may have reordered or lost the row. Use
       // its exact key, not the first row or a detached button instance.
@@ -1856,6 +1858,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     taskMarks=identitySuffixes((overview.tasks||[]).map(({key,title})=>({id:key,title})),
       row=>row.title,row=>row.id);
     apps()?.workspace({space,sidebar,side,list});
+    // Capture the current keyboard stop in a pane that is being withdrawn,
+    // before hiding or replacing it. The response owns only this exact
+    // retired target, never a later directory or composer selection.
+    const active=document.activeElement,focusedPane=[main,detail].find(pane=>pane?.el.contains(active));
+    const retiringDetail=[detail,...stack].some(d=>d?.type==="chat"&&!channel(d.id));
+    const withdrawn=focusedPane&&(main?.type==="chat"&&!channel(main.id)||
+      focusedPane===detail&&retiringDetail);
+    const revealWithdrawn=withdrawn&&elementPlacement(active)?.full;
     // If a channel disappears, no stale posts, queued sends or thread previews survive.
     for(const key of drafts.keys())if(!channel(Number(key.split(":")[0])))forget(key);
     if(!main||main.id&&!channel(main.id)||main.type==="tasks"&&!overview.tasks||
@@ -1863,7 +1873,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       detail=null;stack=[];
       main=overview.channels.length?chat(overview.channels[0].id):info(overview.tasks?"tasks":"empty");
     }
-    if([detail,...stack].some(d=>d?.type==="chat"&&!channel(d.id))){detail=null;stack=[];}
+    if(retiringDetail){detail=null;stack=[];}
     let returnToChannel;
     if(detail?.type==="people"&&main.room?.revision!==channel(main.id)?.revision){
       if(detail.el.contains(document.activeElement))returnToChannel=main;
@@ -1881,6 +1891,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       focusNavigation(pane===sidebar?input:pane?.querySelector(".ph-heading h2"),!!revealRetry);
     }
     if(returnToChannel&&document.activeElement===document.body)base.focus({preventScroll:true});
+    if(withdrawn&&!active.isConnected&&document.activeElement===document.body&&!menu){
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading,!!revealWithdrawn);
+    }
     await pending;
     if(returnToChannel===main&&serial===readNumber&&isCurrent(visit)&&!detail&&!menu&&document.activeElement===base){
       const heading=base.querySelector("#ph-current");

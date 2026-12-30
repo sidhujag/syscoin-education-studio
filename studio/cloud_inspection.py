@@ -154,7 +154,7 @@ def _attention(db, actor, now, view):
         yield "A permission is limited. Check its target and remaining allowance in Learning."
     if view["tools"]:
         yield "This member has a tool or skill awaiting review."
-    requests = sum(item["lead_id"] == actor for item in org_decisions.owner_requests(db, now))
+    requests = sum(1 for _ in org_decisions.owner_requests(db, now, member=actor))
     if requests:
         yield f"Owner decisions · {requests}. Open Work to review and answer."
 

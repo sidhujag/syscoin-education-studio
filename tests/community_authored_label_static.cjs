@@ -3,8 +3,8 @@ const fs=require("node:fs"),path=require("node:path"),assert=require("node:asser
 const {before,after,test}=require("node:test"),{chromium,webkit}=require("playwright-core");
 const read=name=>fs.readFileSync(path.join(__dirname,"../portal",name),"utf8");
 const css=read("style.css"),source=read("community.js"),ui=read("ui.js");
-const section=source.match(/function section\(title(?:,authored=false)?\)\{[\s\S]*?\n}/)?.[0];
-const projectCall=source.match(/const box=section\(p\.label(?:,true)?\);/)?.[0];
+const section=source.match(/function section\(title(?:,authored=false(?:,marker)?)?\)\{[\s\S]*?\n}/)?.[0];
+const projectCall=source.match(/const box=section\(p\.label(?:,true(?:,projectNames\.get\(p\.id\)\?\.marker)?)?\);/)?.[0];
 const fixedCall=source.match(/section\(project\?"Invite one more viewer":"Start an opt-in project"\)/)?.[0];
 const node=ui.match(/export function node\(tag, cls, value\) \{[\s\S]*?\n}/)?.[0]?.replace(/^export /,"");
 assert.ok(section&&projectCall&&fixedCall&&node,"exact neutral label constructors");
@@ -48,7 +48,7 @@ test("Community authored disclosure punctuation "+[width,scale,dir,lang,length].
   await page.setContent('<!doctype html><html dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+' .hide-marker::marker{color:transparent!important}</style><main class="shell"><details id="community" class="panel learn" open><summary>Community projects</summary><div id="community-panel" class="initiative"></div></details></main></html>');
   const title=titles[lang][length];
   // Execute only the neutral actual constructor and exact authored call.
-  await page.addScriptTag({content:"(()=>{"+node+"\n"+section+"\nconst p={label:"+JSON.stringify(title)+"};"+projectCall+'box.dataset.project="fictional";const panel=document.querySelector("#community-panel");panel.append(box,section("Invite one more viewer"),section("Start an opt-in project"));})();'});
+  await page.addScriptTag({content:"(()=>{"+node+"\n"+section+"\nconst p={id:\"fictional\",label:"+JSON.stringify(title)+"},projectNames=new Map();"+projectCall+'box.dataset.project="fictional";const panel=document.querySelector("#community-panel");panel.append(box,section("Invite one more viewer"),section("Start an opt-in project"));})();'});
   await page.evaluate(scale=>{
     const es=[document.querySelector("#community"),...document.querySelectorAll("#community *")],sizes=es.map(x=>parseFloat(getComputedStyle(x).fontSize));
     es.forEach((x,i)=>x.style.fontSize=sizes[i]*scale+"px");

@@ -25166,6 +25166,31 @@ test("Work intent · closing a disclosure before the roster cancels its read",as
   assert.deepEqual(reads.filter(n=>["worklog","learning","peers"].includes(n)),["peers"]);
 });
 
+for(const width of [320,1180])for(const reopen of [true,false])test("Work intent · cold peer "+(reopen?"reopen":"close")+" before roster at "+width,async t=>{
+  const page=await portal(t,{width}),{p,open,posts,reads}=page,gate=coldWork(page);
+  await open("/#activity");
+  const head=p.locator("#peers > summary"),panel=p.locator("#peers");
+  await head.press("Enter");await p.waitForSelector("#peers[open][aria-busy=true]");
+  const sections=()=>reads.filter(op=>["worklog","learning","peers"].includes(op));
+  assert.deepEqual(sections(),[]);
+  await head.evaluate(e=>{
+    const d=e.parentElement;window.coldPeerClicks=[];
+    e.addEventListener("click",event=>coldPeerClicks.push([event.isTrusted,d.open]));
+  });
+  if(reopen)await head.dblclick();else await head.press("Enter");
+  assert.deepEqual(await p.evaluate(()=>coldPeerClicks),reopen?[[true,true],[true,false]]:[[true,true]]);
+  await p.waitForSelector(reopen?"#peers[open][aria-busy=true]":"#peers:not([open]):not([aria-busy])");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.deepEqual(sections(),[]);
+  gate.team();gate.finish();
+  await p.waitForSelector("#activity:not([aria-busy])");
+  if(reopen)await panel.filter({hasText:"Peer work will appear"}).waitFor();
+  assert.deepEqual(sections(),reopen?["peers"]:[]);
+  assert.equal(await panel.evaluate(e=>e.open),reopen);
+  assert.ok(await head.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(posts,[]);
+});
+
 test("Work intent · leaving cancels an open request even on a late roster response",async t=>{
   const page=await portal(t),{p,open,reads}=page,gate=coldWork(page);
   await open("/#activity");
@@ -55445,6 +55470,57 @@ for(const [width,dir,len] of [[320,"ltr",39],[561,"rtl",38],[568,"ltr",39],[1180
  assert.equal(await draft.inputValue(),dir==="rtl"?"BMz":"BzM");assert.deepEqual(posts,[]);
  assert.ok(settled.full&&settled.focus==="draft"&&nav.full,JSON.stringify({settled,nav}));
 });
+
+for(const width of [320,1180])for(const [scope,gesture] of [["receipts","double click"],["receipts","keyboard"],["peer work","double click"],["peer work","keyboard"]])test("Shared work · current page after native reopen "+scope+" "+gesture+" "+width,async t=>{
+ const f=await sharedUsePage(t,{width}),{p,page,previous,cards,posts,queries,handlers}=f;
+ await p.setViewportSize({width,height:340});
+ const nested=scope==="receipts",pending=Promise.withResolvers(),started=Promise.withResolvers();
+ const peer=peerPage(),oldPeer={...peer,before:0,records:[{...peer.records[0],id:3,title:"Separate older peer record"}]},reads=[];
+ const freshPeer={...peer,records:[{...peer.records[0],title:"Fresh current peer record"},...peer.records.slice(1)]};
+ t.after(()=>pending.resolve(nested?previous:oldPeer));
+ if(nested)f.receipts=before=>{if(before){started.resolve(before);return pending.promise;}return {...page,events:page.events.map(r=>({...r,summary:"Current fresh receipt"}))};};
+ else handlers.peers=(_m,before)=>{reads.push(before);if(before){started.resolve(before);return pending.promise;}return freshPeer;};
+ const older=p.locator(nested?"#uses-older":"#peer-older"),refresh=p.locator(nested?"#uses-refresh":"#peer-refresh"),target=p.locator(nested?"#uses-records":"#peer-records");
+ await older.press("Enter");assert.equal(await started.promise,nested?"13":"4");
+ const summary=p.locator(nested?"#peer-uses > summary":"#peers > summary");
+ await summary.focus();await summary.evaluate(e=>{
+   const d=e.parentElement;window.nativeReopenTrace=[];
+   e.addEventListener("click",event=>nativeReopenTrace.push(["click",event.isTrusted,d.open]));
+   d.addEventListener("toggle",event=>nativeReopenTrace.push(["toggle",event.oldState,event.newState,d.open]));
+ });
+ if(gesture==="double click")await summary.dblclick();
+ else{await p.keyboard.press("Enter");await p.waitForFunction(id=>!document.getElementById(id).open,nested?"peer-uses":"peers");await p.keyboard.press("Enter");}
+ assert.deepEqual(await p.evaluate(()=>nativeReopenTrace.filter(row=>row[0]==="click")),[["click",true,true],["click",true,false]]);
+ assert.ok(await summary.evaluate(e=>e.parentElement.open&&e===document.activeElement));
+ const response=p.waitForResponse(r=>r.url().includes("op=peers")&&r.url().endsWith(nested?"resource=uses&before=13":"before=4"));
+ pending.resolve(nested?previous:oldPeer);await (await response).finished();
+ await refresh.waitFor({state:"visible"});await p.waitForFunction(id=>!document.getElementById(id).disabled,nested?"uses-refresh":"peer-refresh");
+ const state=await target.evaluate(e=>({rows:[...e.querySelectorAll("summary")].map(n=>n.textContent),text:e.textContent}));
+ const trace=await p.evaluate(()=>nativeReopenTrace);
+ console.log("SHARED_NATIVE_REOPEN",JSON.stringify({width,scope,gesture,queries,reads,state,trace}));
+ assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.parentElement.open));
+ assert.deepEqual(posts,[]);
+ if(nested){assert.deepEqual(queries,[null,"13",null]);assert.match(state.text,/Current fresh receipt/);assert.doesNotMatch(state.text,/Paid request #2/);}
+ else{assert.deepEqual(reads,["4",null]);assert.match(state.text,/Fresh current peer record/);assert.doesNotMatch(state.text,/Separate older peer record/);}
+});
+
+for(const width of [320,1180])test("Shared work · duplicate open notification keeps current read and focus "+width,async t=>{
+ const {p,reads,queries,posts}=await sharedUsePage(t,{width});
+ const action=p.locator("#uses-refresh");
+ await focusReceipt(action);assert.ok((await receiptFocus(action)).focus);
+ const before=reads.filter(r=>r==="peers").length;
+ await p.evaluate(()=>{
+   for(const id of ["peers","peer-uses"]){
+     const d=document.getElementById(id);
+     // Reassigning the existing boolean attribute does not reopen a reader.
+     d.setAttribute("open","");d.dispatchEvent(new Event("toggle"));
+   }
+ });
+ await p.clock.runFor(300);
+ assert.equal(reads.filter(r=>r==="peers").length,before);
+ assert.deepEqual(queries,[null]);assert.deepEqual(posts,[]);
+ assert.ok((await receiptFocus(action)).focus);
+});
 for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[1180,340,1,"ltr"],[320,180,2,"ltr"],[320,180,2,"rtl"],[1180,240,2,"ltr"],[1180,240,2,"rtl"]])for(const mode of scale===1?["failure","update and removal"]:["update and removal"])
 test("Calendar manual tag keyboard selection · "+width+"x"+height+" "+scale+"x "+dir+" "+mode,async t=>{
  const {p,user,handlers,open,posts}=await portal(t,{width});user.voice=true;handlers.snapshot().members[1].independent=true;
@@ -55531,4 +55607,135 @@ for(const [width,scale,dir] of [[320,1,"ltr"],[1180,1,"ltr"],[320,3,"ltr"],[320,
  assert.deepEqual(await observe(),before,"Passive reorder keeps exact release names and markers");
  assert.deepEqual(lookups,[],"No release detail or other operation was activated");
  assert.ok(posts.every(({op,body})=>op==="apps"&&body.action==="catalog"));
+});
+
+for(const width of [320,1180])test("Community selected distinct cohort · keyboard, failed refresh and exact retry at "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width});user.community=true;
+ const ids=["ad04ae41865f4c9c83ad5c3b4bbc27f8","bf28612b3ffc42949ad35a4ab231df0c"];
+ let projects=ids.map((id,i)=>({id,label:"W".repeat(79)+(i?"Y":"X"),kind:"general",brief:"Ordinary feedback.",
+  start:now-1210000,initial_end:now-605200,end:now-400,members:[],evidence:[]}));
+ const fresh=()=>({owner:true,can_invite:true,now,projects});handlers.community=fresh;
+ await open("/#activity");await p.click("#community > summary");const panel=p.locator("#community-panel");
+ await panel.getByText("Start an opt-in project",{exact:true}).click();
+ const select=panel.locator('select[name="baseline"]'),context=panel.locator(".community-baseline-context"),
+  draft=panel.locator('[name="label"]'),refresh=panel.getByRole("button",{name:"Refresh projects",exact:true});
+ await draft.fill("Fictional unsent draft");await select.focus();
+ const state=async(id)=>{
+  assert.equal(await select.inputValue(),id);
+  if(!id){assert.ok(await context.isHidden());assert.equal(await context.textContent(),"");assert.equal(await select.getAttribute("aria-describedby"),null);return;}
+  const option=await select.evaluate(e=>e.selectedOptions[0].label);
+  assert.ok(option.startsWith(projects.find(row=>row.id===id).label));
+  assert.equal(await context.textContent(),"Selected cohort · "+option);
+  assert.ok(await context.isVisible());assert.equal(await select.getAttribute("aria-describedby"),"community-baseline-context");
+  assert.equal(await draft.inputValue(),"Fictional unsent draft");
+ };
+ await state("");
+ await p.keyboard.press("ArrowDown");await state(ids[0]);
+ await p.keyboard.press("ArrowDown");await state(ids[1]);
+ assert.ok(await select.evaluate(el=>el===document.activeElement));
+ handlers.community=()=>({status:503,error:"Unavailable"});
+ await refresh.focus();await p.keyboard.press("Enter");
+ await panel.getByText(/Could not refresh projects/).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ await state(ids[1]);
+ handlers.community=fresh;projects=projects.slice().reverse();
+ const old=await select.elementHandle();await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForFunction(el=>!el.isConnected,old);
+ await state(ids[1]);assert.deepEqual(await select.locator("option").evaluateAll(es=>es.map(e=>e.value)),["",...ids.slice().reverse()]);
+ projects=projects.filter(row=>row.id!==ids[1]);const retired=await select.elementHandle();await refresh.focus();await p.keyboard.press("Enter");
+ await p.waitForFunction(el=>!el.isConnected,retired);await state("");
+ assert.equal(await draft.inputValue(),"Fictional unsent draft");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["unchanged","managed","removed"])for(const method of ["Escape","Cancel"])test("Agent1 Profile portrait picker return "+width+" "+mode+" "+method,async t=>{
+ const f=await portal(t,{width}),{p,open,handlers,posts}=f;let changed=false;const retired=mode!=="unchanged";
+ const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,owner_portrait:"p01",members:snapshot.members.map(m=>({...m,portrait:changed&&mode==="removed"?"":"p02",appearance_managed:changed&&mode==="managed"}))});
+ await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Keep this unrelated draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const pane=p.locator("#person-more"),opener=pane.locator(".portrait-profile button");
+ await opener.waitFor();await p.setViewportSize({width,height:340});await opener.press("Enter");
+ const dialog=p.locator(".portrait-picker");await dialog.waitFor();assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p02");
+ await p.keyboard.press("ArrowRight");assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p03");
+ if(retired){changed=true;await p.clock.fastForward(16500);await opener.waitFor({state:"hidden"});}
+ assert.ok(await dialog.isVisible());
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const state=await p.evaluate(async()=>{const e=document.activeElement,g=(await import("/ui.js")).elementPlacement(e);return {tag:e.tagName,id:e.id,cls:e.className,aria:e.getAttribute("aria-label"),full:g?.full,text:e.textContent.slice(0,80),pane:document.querySelector("#person-more").hidden};});
+ console.log("PROFILE_PORTRAIT_RETURN",JSON.stringify({width,mode,method,state}));
+ assert.ok(!state.pane);
+ assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");assert.deepEqual(posts,[]);
+ if(retired)assert.ok(await pane.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+ else assert.ok(await opener.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+});
+for(const width of [320,1180])for(const mode of ["unchanged","managed","removed","newer focus"])
+test("Direct Profile portrait control retirement preserves neutral focus · "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});p.setDefaultTimeout(10000);
+ let changed=false;const original=handlers.snapshot(),managed=mode==="managed"||mode==="newer focus";
+ handlers.snapshot=()=>({...original,owner_portrait:"p01",members:original.members.map(m=>({...m,
+   portrait:changed?mode==="removed"?"":"p03":"p02",appearance_managed:changed&&managed}))});
+ await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+ const person=await p.locator("#person").innerText();await p.fill("#draft","Keep this unrelated draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const pane=p.locator("#person-more"),opener=pane.locator(".portrait-profile button"),close=p.locator("#side-close");
+ await opener.waitFor();await p.setViewportSize({width,height:340});
+ await close.focus();for(let i=0;i<20&&!await opener.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;return {active:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),tag:e.tagName,id:e.id};});
+ const before=await geo(opener);assert.ok(before.active&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const exact=await opener.elementHandle();
+ assert.equal(await p.locator(".portrait-picker").count(),0,"No modal was opened in this direct control fixture");
+ if(mode==="newer focus")await close.focus();
+ changed=true;await p.clock.fastForward(16500);
+ if(mode==="unchanged")await p.waitForFunction(()=>document.querySelector(".portrait-profile .avatar").dataset.portrait==="p03");
+ else await opener.waitFor({state:"hidden"});
+ const target=mode==="newer focus"?close:mode==="unchanged"?opener:pane,after=await geo(target);
+ console.log("DIRECT_PROFILE_PORTRAIT_RETIRE",JSON.stringify({width,mode,before,after,actualFocus:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,className:document.activeElement.className}))}));
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.querySelector(".portrait-profile button")));
+ assert.ok(after.active&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await p.locator("#person").innerText(),person);assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+ if(mode==="managed"||mode==="removed"){
+  await p.keyboard.press("Enter");assert.ok(await pane.evaluate(e=>e===document.activeElement));
+  assert.equal(await p.locator(".portrait-picker").count(),0);
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const terminal of [401,403,409])for(const width of [320,1180])for(const mode of terminal===401?["refocused status"]:["owned","refocused status","newer outside"])
+test("Storyboard refocused status expiry · "+terminal+" "+width+" "+mode,async t=>{
+ const {p,open,posts,handlers,media}=await storyboardPage(t,width);
+ await p.setViewportSize({width,height:340});
+ const started=Promise.withResolvers(),held=Promise.withResolvers(),expiredResult={status:terminal,error:"Expired"};
+ t.after(()=>held.resolve(expiredResult));handlers.storyboard=body=>{assert.equal(body.action,"export");started.resolve();return held.promise;};
+ await open("/#activity");await p.click(".initiative summary");
+ const preview=p.locator(".storyboard").getByRole("button",{name:"Preview",exact:true}),
+   status=p.locator(".storyboard [role=status]"),outside=p.locator("#work-back");
+ await preview.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ await p.keyboard.press("Enter");await started.promise;
+ assert.ok(await status.evaluate(el=>el===document.activeElement));const old=await status.elementHandle();
+ if(mode!=="owned"){
+   await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   if(mode==="refocused status")await status.click();
+ }
+ const active=mode==="newer outside"?outside:status;
+ const before=await active.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight&&r.height>0,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,tag:el.tagName};});
+ assert.ok(before.focus);
+ if(mode!=="newer outside")assert.ok(before.full&&before.hit,JSON.stringify(before));
+ held.resolve(expiredResult);
+ if(terminal===401){
+   await p.waitForURL("**/signin.html");
+   assert.equal(await p.locator(".storyboard").count(),0);
+   assert.deepEqual(posts.filter(r=>r.op==="storyboard").map(r=>r.body),[{project_id:media.project_id,work_id:media.work_id,pin:media.pin,review_id:media.review_id,action:"export",language:"en"}]);
+   return;
+ }
+ const expiry=p.getByText("This preview expired. Refresh Work.",{exact:true});await expiry.waitFor({state:"attached"});
+ const result=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,text:document.activeElement.textContent.slice(0,80),y:scrollY}));
+ console.log("STORY_REFOCUSED_EXPIRY",JSON.stringify({terminal,width,mode,before,result}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));
+ assert.deepEqual(posts.map(r=>r.body),[{project_id:media.project_id,work_id:media.work_id,pin:media.pin,review_id:media.review_id,action:"export",language:"en"}]);
+ if(mode==="newer outside")assert.ok(await outside.evaluate(el=>el===document.activeElement));
+ else{
+   assert.ok(await expiry.evaluate(el=>el===document.activeElement),JSON.stringify(result));
+   if(mode==="refocused status")assert.equal(result.y,Math.min(before.y,await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight))));
+ }
 });

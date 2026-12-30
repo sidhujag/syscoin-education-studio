@@ -282,10 +282,16 @@ export function storyboardPanel(work,send,ask,selection){
         if(ownsFocus())handoff(link);
         notice.textContent="";
       }else if([401,403,409].includes(error.status)){
-        const follow=ownsFocus(),expired=node("p","","This preview expired. Refresh Work.");
+        const follow=ownsFocus(),retiring=active()&&document.activeElement===notice,
+          expired=node("p","","This preview expired. Refresh Work.");
         selections.delete(panel);
         panel.replaceChildren(expired);
         if(follow){expired.tabIndex=-1;handoff(expired);}
+        // A later deliberate focus on the status is not the old operation's
+        // reveal intent. Its removal still needs a neutral keyboard stop.
+        else if(retiring&&!notice.isConnected&&document.activeElement===document.body){
+          expired.tabIndex=-1;expired.focus({preventScroll:true});
+        }
       }
       else notice.textContent=error.message||"Reopen this storyboard and try again.";
     }finally{

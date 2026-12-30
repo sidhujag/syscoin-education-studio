@@ -1233,6 +1233,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #work-tools>details{margin:0}
 #work-tools>.row{flex-wrap:wrap;margin-bottom:12px}
 #community{margin-bottom:18px}
+.community-baseline-context{min-width:0;overflow-wrap:anywhere}
 #briefing:not([hidden])+#community{margin-top:20px}
 .tag #work-paused span{display:none}
 @media(max-width:390px){

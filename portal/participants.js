@@ -558,7 +558,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
-      else if(!compact.matches&&event?.detail===0&&list.contains(event.currentTarget))
+      else if(event?.detail===0&&list.contains(event.currentTarget))
         next.directoryReturn=event.currentTarget.dataset.anchor;
       detail=next;
     }

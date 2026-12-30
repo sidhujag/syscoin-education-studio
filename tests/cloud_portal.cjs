@@ -53253,3 +53253,18 @@ for(const [width,height,scale,dir] of [[400,180,3,"ltr"],[400,180,3,"rtl"],[400,
  const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Channel People exact remove identity for same and authored-suffix names at "+width,async t=>{
+ const {p,state,enter,posts}=await channelFixture(t,width),ids=[1,2,3,4].map(i=>"human-"+String(i).repeat(32));
+ state.group.people=[{id:ids[0],name:"Alex Reed"},{id:ids[1],name:"Alex Reed"},{id:ids[2],name:"Alex Reed · "+ids[0]},{id:ids[3],name:"Taylor Chen"}];
+ await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#manage-group").press("Enter");
+ await p.locator("#group-picker").waitFor();await p.locator("#group-humans").press("Enter");
+ const rows=p.locator("#people-list .contact");await rows.nth(3).waitFor();assert.equal(await rows.count(),4);
+ const actual=await rows.evaluateAll(es=>es.map(e=>({name:e.querySelector("strong").textContent,label:e.querySelector("button").getAttribute("aria-label"),button:e.querySelector("button").textContent})));
+ const ax=await Promise.all((await rows.all()).map(e=>e.ariaSnapshot()));console.log("PEOPLE_REMOVE_IDENTITY",JSON.stringify({width,actual,ax}));
+ const expected=["Alex Reed · "+ids[0],"Alex Reed · "+ids[1],"Alex Reed · "+ids[0]+" · "+ids[2],"Taylor Chen"];
+ assert.deepEqual(actual.map(x=>x.name),expected);assert.deepEqual(actual.map(x=>x.label),expected.map(x=>"Remove "+x));assert.ok(actual.every(x=>x.button==="Remove"));
+ for(let i=0;i<expected.length;i++)assert.ok(ax[i].includes("Remove "+expected[i]));
+ const target=rows.nth(1).getByRole("button",{name:"Remove "+expected[1],exact:true});await target.focus();assert.ok(await target.evaluate(e=>e===document.activeElement&&e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))));
+ assert.deepEqual(posts,[]);
+});

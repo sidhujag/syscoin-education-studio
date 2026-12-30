@@ -163,7 +163,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative strong{font-size:17px;line-height:1.35;letter-spacing:-.02em}
 .initiative .buttons{flex-wrap:wrap;gap:7px}
 .initiative button{padding:7px 12px;font-size:13px}
-@media(any-pointer:coarse){#initiatives .initiative>.buttons>button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#initiatives .initiative>.buttons>button,#briefing #project-back,#briefing #show-more{min-width:44px;min-height:44px}}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
@@ -246,7 +246,10 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
  main.shell:has(>#alert>#logout){min-height:100dvh;align-content:safe center;padding-block:5px}
 }
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
-.delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+/* Keep the warning beside Dismiss at ordinary sizes, but give enlarged
+   text a full reading line instead of fragmenting short words. */
+.delivery-notice>span{flex:1 1 min(8em,100%)}
 #alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}
 .dismiss-notice{flex:none;min-height:44px}
 .field button{white-space:nowrap;flex:none}
@@ -480,6 +483,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{flex-wrap:wrap}
 #organize{border-top:1px solid var(--hair);margin-top:20px;padding-top:14px}
 #organize summary{cursor:pointer;font-size:14px}
+@media(any-pointer:coarse){#organize>summary,#owner-wait>summary{min-height:44px;align-content:center}}
 #cleanup-results .trash-row{display:flex;align-items:baseline;gap:10px;padding-block:7px}
 #cleanup-results input{width:auto;flex:none}
 #cleanup-results details,#cleanup-results button{min-width:0;max-width:100%;overflow-wrap:anywhere}
@@ -1252,7 +1256,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #peer-records .peer-text{unicode-bidi:plaintext}
 .peer-contact{max-width:100%;white-space:normal;overflow-wrap:anywhere}
 @media(any-pointer:coarse){.peer-contact{min-height:44px}}
-@media(any-pointer:coarse){.learn-pages>button{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){.learn-pages>button,#peer-newer,#peer-older,#peer-refresh{min-width:44px;min-height:44px}}
 .learn summary{cursor:pointer;line-height:1.45}
 .learn>summary{font-size:17px;font-weight:550}
 .learn .buttons{flex-wrap:wrap;margin-top:12px}
@@ -1536,7 +1540,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
    below a readable line. Keep its existing scrollport and let the modal
    scroll when both cannot fit together. */
 @media(max-height:460px){
- #team-task[open]{overflow:auto}
+ #team-task[open]{overflow:auto;overscroll-behavior:contain}
  #team-task>.row{flex:none;flex-wrap:wrap}
  #team-task-work{min-height:min(100dvh,max(112px,4em));overscroll-behavior:auto}
 }

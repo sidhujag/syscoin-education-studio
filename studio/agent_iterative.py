@@ -237,7 +237,7 @@ def create_local_goal(db, agent, config, objective, key, *, brief="", reserved=F
     The caller has already resolved a standing allowance and verified its
     source/capability. No new grant, provider call or shared publication.
     """
-    from . import agent_store
+    from . import agent_memory, agent_store
     key = agent_store.identifier(key)
     objective, brief = text(objective,4000), text(brief,59000,empty=True)
     if (type(reserved) is not bool or not isinstance(config,dict)
@@ -262,6 +262,10 @@ def create_local_goal(db, agent, config, objective, key, *, brief="", reserved=F
     configure(db,goal,config)
     if reserved:
         agent_store.reserve_goal(db,goal)
+    # Bind private work at creation, as Agent.goal does. An attention
+    # decision processes incoming sources and is not itself a work result.
+    if not config.get("local_attention"):
+        agent_memory.bind_progress(db,goal)
     return goal
 
 

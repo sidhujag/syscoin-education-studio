@@ -30,6 +30,21 @@ for(const width of [320,1180])for(const selected of ["team","settings","channels
  const focused=await other.evaluate(details),still=await target.evaluate(details);
  console.log("NAV",JSON.stringify({width,selected,forcedColors,idle,chosen,focused,still,samePixels}));
  assert.ok(focused.focus&&focused.outline==="solid"&&parseFloat(focused.outlineWidth)>=2);
+ // Include the outer 3px offset and 2px focus ring, not just the label's
+ // box. A solid computed outline can still paint nothing (transparent).
+ const b=await other.boundingBox(),x=Math.max(0,Math.floor(b.x-6)),y=Math.max(0,Math.floor(b.y-6));
+ const clip={x,y,width:Math.min(width,Math.ceil(b.x+b.width+6))-x,height:Math.min(340,Math.ceil(b.y+b.height+6))-y};
+ const capture=()=>p.screenshot({clip,animations:"disabled"});
+ const ring=await capture();
+ await other.evaluate(e=>e.style.setProperty("outline-style","none","important"));
+ const noRing=await capture();
+ await other.evaluate(e=>e.style.removeProperty("outline-style"));
+ const restored=await capture();
+ for(const image of [ring,restored]){
+  const paint=await rasterChange(p,noRing,image);
+  assert.ok(paint.sameSize&&paint.changed>3&&paint.maxRGB>2,"Visible keyboard focus outline: "+JSON.stringify(paint));
+ }
+ assert.deepEqual(await other.evaluate(details),focused);
  assert.equal(focused.line,"none");
  assert.equal(samePixels,false,"A current route must have different native paint");
  assert.equal(chosen.line,"underline");assert.equal(still.line,"underline");

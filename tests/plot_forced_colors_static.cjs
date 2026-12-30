@@ -64,7 +64,24 @@ for(const host of Object.keys(containers))for(const width of [320,1180])for(cons
   assert.ok(hidden.sameSize&&hidden.changed>3&&hidden.maxRGB>2,JSON.stringify(hidden));
   await marker.evaluate(e=>e.style.removeProperty("display"));
   restoredRaster(await rasterChange(p,raster,await svg.screenshot({animations:"disabled",scale:"css"})));
-  assert.deepEqual(await p.locator(".ap-range span").allTextContents(),["98","12"]);
+  const labels=p.locator(".ap-range span");assert.deepEqual(await labels.allTextContents(),["98","12"]);
+  for(const [i,label] of (await labels.all()).entries()){
+    await label.scrollIntoViewIfNeeded();
+    const shot=()=>label.screenshot({animations:"disabled",scale:"css"});
+    const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>3&&c.maxRGB>32;
+    const ink=async()=>{
+      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("opacity","0","important");return old;});
+      try{return await rasterChange(p,before,await shot());}
+      finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
+    };
+    const before=await shot(),change=await ink();assert.ok(painted(change),JSON.stringify({i,change}));
+    restoredRaster(await rasterChange(p,before,await shot()));
+    if(host==="panel"&&width===320&&scale===1&&forced==="none"&&i===0){
+      await label.evaluate(e=>e.style.setProperty("opacity","0","important"));
+      const absent=await ink();assert.ok(!painted(absent),"Invisible scale label must fail paint oracle");restoredRaster(absent);
+      await label.evaluate(e=>e.style.removeProperty("opacity"));restoredRaster(await rasterChange(p,before,await shot()));
+    }
+  }
   assert.deepEqual(await p.locator(".ap-series li").allTextContents(),["12","55","98"]);
   assert.ok((await p.locator(".ap-series ol").ariaSnapshot()).includes("3 values in order"));
   assert.equal(await p.evaluate(()=>clicks),0);assert.deepEqual(requests,[]);

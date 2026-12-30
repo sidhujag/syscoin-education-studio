@@ -834,3 +834,18 @@ for(const width of [320,1180])for(const full of [false,true])for(const [kind,tit
  await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
  assert.equal(await p.evaluate(()=>actions.includes("call")),false);
 });
+
+for(const width of [320,1180])for(const kind of ["blank","collision"])for(const shape of ["fields","columns"])test("Saved Braille labels · "+[kind,shape,width].join(" "),async t=>{
+ const keys=kind==="blank"?["\u2800","\u2800\u2800","\u2801","A\u2800B"]:["A\u2800B","A B",'"\\u2800"',"\u2800","\u2801"];
+ const expected=kind==="blank"?['"\\u2800"','"\\u2800\\u2800"',"\u2801","A\u2800B"]:
+   ['"A\\u2800B"','"A\\u0020B"','"\\\"\\\\u2800\\\""','"\\u2800"',"\u2801"];
+ const values=keys.map((_,i)=>i+1),data=shape==="fields"?Object.fromEntries(keys.map((k,i)=>[k,values[i]])):{columns:keys,rows:[values]};
+ const page=await mount(t,width,{summary:"Saved classroom records",data},{inline:true});
+ await page.locator(".ap-open").press("Enter");await page.locator(".ap-json summary").waitFor();
+ const labels=page.locator(shape==="fields"?".ap-result>.ap-values>dt":".ap-result th"),cells=page.locator(shape==="fields"?".ap-result>.ap-values>dd":".ap-result td");
+ assert.deepEqual(await labels.allTextContents(),expected);
+ assert.deepEqual(await cells.allTextContents(),values.map(String));
+ assert.ok(await labels.evaluateAll(els=>els.every(el=>{const r=document.createRange();r.selectNodeContents(el);return [...r.getClientRects()].some(b=>b.width>0&&b.height>0);})));
+ await page.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await page.textContent(".ap-json pre")),data);
+ assert.deepEqual(await page.evaluate(()=>actions),["shared","catalog"]);
+});

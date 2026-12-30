@@ -54098,3 +54098,174 @@ for(const [width,scale,dir,authored,rtl,wrapped] of [
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","refocus reorder","refocus retire","wheel newer","wheel human newer"])
+test(`Learning archived Study · held read respects ${mode} at ${width}`,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+  board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+ },{wheel:true});
+ await p.setViewportSize({width,height:340});
+ const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary'),target=summary(110),outer=section.locator(":scope > summary");
+ const late=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>late.resolve(data));handlers.learning=()=>{started.resolve();return late.promise;};
+ const count=reads.filter(op=>op==="learning").length;await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+ await target.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const geometry=locator=>locator.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,h:r.height,y:scrollY};});
+ const initial=await geometry(target);assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
+ await p.evaluate(()=>{window.studyHeldWheel=[];document.addEventListener("wheel",e=>studyHeldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+ await p.mouse.move(width/2,170);await p.mouse.wheel(0,-30);await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(250);
+ assert.deepEqual(await p.evaluate(()=>studyHeldWheel),[[true,-30]]);
+ const moved=await geometry(target);assert.ok(moved.focus&&moved.top>=0&&moved.bottom<=340&&moved.y<initial.y,JSON.stringify({initial,moved}));
+ const refocus=mode.startsWith("refocus"),retire=mode.endsWith("retire"),newer=mode.endsWith("newer");
+ if(refocus){await nextAction(p,true);assert.ok(!await target.evaluate(e=>e===document.activeElement));await nextAction(p);assert.ok(await target.evaluate(e=>e===document.activeElement));}
+ if(mode==="wheel human newer"){
+   // Reach the outer disclosure through native keyboard traversal, then
+   // actually read lower on the page without changing its focus again.
+   for(let n=0;n<40&&!await outer.evaluate(e=>e===document.activeElement);n++)await nextAction(p,true);
+   await p.waitForTimeout(250);
+   const visible=await geometry(outer),hit=await outer.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+   // Native Tab may round a fractional CSS edge by less than half a pixel.
+   assert.ok(visible.focus&&hit&&visible.top>=-.5&&visible.bottom<=340+.5,JSON.stringify({visible,hit}));
+   const delta=await target.evaluate(e=>Math.round(e.getBoundingClientRect().top-150));
+   await p.evaluate(()=>{window.outerStudyWheel=[];document.addEventListener("wheel",e=>outerStudyWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+   await p.mouse.move(width/2,170);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(()=>{const r=document.querySelector('#experiments [data-study-id="110"]>summary').getBoundingClientRect();return r.top>=0&&r.bottom<=340;});
+   await p.waitForTimeout(250);
+   assert.deepEqual(await p.evaluate(()=>outerStudyWheel),[[true,delta]]);
+ }else if(newer)await outer.evaluate(e=>e.focus({preventScroll:true}));
+ const prior=await geometry(target),marker=await target.evaluate(e=>{
+  const rows=[...e.parentElement.parentElement.querySelectorAll(":scope > details[data-study-id]")],row=rows.find(row=>{const s=row.querySelector(":scope > summary"),r=s.getBoundingClientRect();return s!==e&&r.top>=0&&r.bottom<=innerHeight;});
+  return row&&{id:Number(row.dataset.studyId),top:row.querySelector(":scope > summary").getBoundingClientRect().top};
+ });
+ assert.ok(marker&&prior.top>=0&&prior.bottom<=340,JSON.stringify({prior,marker}));
+ if(newer)assert.ok(await outer.evaluate(e=>e===document.activeElement));else assert.ok(prior.focus);
+ await p.evaluate(()=>{window.studyHeldReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+  if(this.matches("#experiments > summary,#experiments details[data-study-id] > summary"))studyHeldReveals.push(this.parentElement.dataset.studyId||"outer");return native.apply(this,args);
+ };});
+ const rows=data.studies.filter(s=>s.id!==110);if(!retire)rows.push({...data.studies[10],title:"Reordered archived study"});rows[0]={...rows[0],title:"Fresh snapshot marker"};
+ late.resolve({...data,studies:rows});await summary(100).getByText(/Fresh snapshot marker/).waitFor({state:"attached"});await waitOutcomeRefresh(p);
+ const focus=retire||newer?outer:target,after=await geometry(focus),neighbor=await geometry(summary(marker.id)),reveals=await p.evaluate(()=>studyHeldReveals);
+ console.log("STUDY_HELD_MOTION",JSON.stringify({width,mode,initial,moved,prior,marker,after,neighbor,reveals}));
+ assert.ok(after.focus,JSON.stringify({prior,after}));assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,count+1);
+ if(refocus)assert.ok(after.top>=0&&after.bottom<=340&&reveals.includes(retire?"outer":"110"),JSON.stringify({after,reveals}));
+ else if(newer)assert.ok(after.y===prior.y&&reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,after,marker,neighbor,reveals}));
+ else assert.ok(reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,marker,after,neighbor,reveals}));
+});
+
+for(const [width,height] of [[1180,760],[320,1000]])for(const mode of ["stationary","wheel","refocus"])test(`Learning archived Study · ${mode} visible outer survives moved marker ${width}x${height}`,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+  board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+ },{wheel:true});
+ await p.setViewportSize({width,height});
+ const section=p.locator("#experiments"),outer=section.locator(":scope > summary"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+ const late=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>late.resolve(data));handlers.learning=()=>{started.resolve();return late.promise;};
+ const count=reads.filter(op=>op==="learning").length;
+ await refresh.press("Enter");await started.promise;
+ await nextAction(p,true);
+ const geometry=locator=>locator.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,h:r.height,y:scrollY,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const initial=await geometry(outer),original=await outer.elementHandle();
+ assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=height&&initial.y===0,JSON.stringify(initial));
+ if(mode!=="stationary"){
+  await p.evaluate(()=>{window.visibleOuterWheel=[];document.addEventListener("wheel",e=>visibleOuterWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+  await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,30);await p.waitForFunction(y=>scrollY>y,initial.y);await p.waitForTimeout(250);
+  assert.deepEqual(await p.evaluate(()=>visibleOuterWheel),[[true,30]]);
+  if(mode==="refocus"){await nextAction(p);assert.ok(!await outer.evaluate(el=>el===document.activeElement));await nextAction(p,true);assert.ok(await outer.evaluate(el=>el===document.activeElement));}
+ }
+ const before=await geometry(outer);
+ assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=height,JSON.stringify({mode,initial,before}));
+ if(mode==="wheel")assert.ok(before.y>initial.y,JSON.stringify({mode,initial,before}));
+ const marker=await section.evaluate(el=>{
+   for(const row of el.querySelectorAll("details[data-study-id]")){
+     const s=row.querySelector(":scope > summary"),r=s.getBoundingClientRect();
+     if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:Number(row.dataset.studyId),top:r.top};
+   }
+ });
+ assert.ok(marker,JSON.stringify({before,marker}));
+ await p.evaluate(()=>{window.stationaryStudyInputs=[];for(const type of ["wheel","keydown","touchstart","pointerdown"])document.addEventListener(type,e=>{if(e.isTrusted)stationaryStudyInputs.push(type);},{capture:true,passive:true});
+  window.stationaryStudyReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches("#experiments > summary,#experiments details[data-study-id] > summary"))stationaryStudyReveals.push(this.parentElement.dataset.studyId||"outer");return native.apply(this,args);};
+ });
+ const item=data.studies.find(row=>row.id===marker.id),rows=data.studies.filter(row=>row!==item);
+ rows.push(item,{...item,id:999,title:"Additional fictional reading"});
+ late.resolve({...data,studies:rows});await section.locator('[data-study-id="999"] > summary').waitFor({state:"attached"});await waitOutcomeRefresh(p);
+ const after=await geometry(outer),moved=await geometry(section.locator(`[data-study-id="${marker.id}"]>summary`)),events=await p.evaluate(()=>({inputs:stationaryStudyInputs,reveals:stationaryStudyReveals}));
+ console.log("STUDY_STATIONARY_OUTER",JSON.stringify({width,height,mode,initial,before,marker,after,moved,events}));
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(events.inputs,[]);assert.deepEqual(events.reveals,[]);
+ if(mode==="wheel")assert.ok(after.focus&&after.y>before.y&&moved.hit&&Math.abs(moved.top-marker.top)<=1,JSON.stringify({before,after,marker,moved}));
+ else{
+  assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=height&&after.y===before.y&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after,marker,moved}));
+  assert.ok(moved.top>height&&moved.top>marker.top,JSON.stringify({marker,moved}));
+ }
+ assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
+});
+
+test("Team task short reader · wheel at the outer boundary cannot move Team behind modal",async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,320,{wheel:true});
+ await p.setViewportSize({width:320,height:640});await p.emulateMedia({reducedMotion:"reduce"});
+ const read=handlers.worklog;handlers.worklog=(...args)=>({...read(...args),summary:"Fictional long task overview. ".repeat(120)});
+ await open();await p.locator("#branches .task-jump").press("Enter");
+ await p.waitForSelector("#team-task .task-title");await p.setViewportSize({width:320,height:180});
+ await p.locator("#team-task,#team-task *").evaluateAll(els=>{const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.fontSize=sizes[i]*3+"px");});
+ const before=await p.evaluate(()=>{
+  const d=document.querySelector("#team-task"),w=document.querySelector("#team-task-work");
+  w.scrollTop=w.scrollHeight;d.scrollTop=Math.max(0,d.scrollHeight-d.clientHeight-60);
+  const r=w.getBoundingClientRect(),y=Math.min(innerHeight-12,(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2),x=innerWidth/2;
+  return {body:scrollY,bodyMax:document.scrollingElement.scrollHeight-innerHeight,outer:d.scrollTop,outerMax:d.scrollHeight-d.clientHeight,inner:w.scrollTop,innerMax:w.scrollHeight-w.clientHeight,x,y,hit:w.contains(document.elementFromPoint(x,y))};
+ });
+ assert.ok(before.bodyMax>before.body+20&&before.outerMax>0&&before.innerMax>0&&before.hit,JSON.stringify(before));
+ assert.ok(before.outer<before.outerMax-10&&Math.abs(before.inner-before.innerMax)<=1,JSON.stringify(before));
+ await p.mouse.move(before.x,before.y);await p.mouse.wheel(0,320);await p.waitForTimeout(350);
+ const chained=await p.evaluate(()=>({body:scrollY,outer:document.querySelector("#team-task").scrollTop,inner:document.querySelector("#team-task-work").scrollTop}));
+ assert.ok(chained.outer>before.outer&&Math.abs(chained.outer-before.outerMax)<=1&&chained.body===before.body&&chained.inner===before.inner,JSON.stringify({before,chained}));
+ await p.mouse.wheel(0,320);await p.waitForTimeout(350);
+ const after=await p.evaluate(()=>({body:scrollY,outer:document.querySelector("#team-task").scrollTop,inner:document.querySelector("#team-task-work").scrollTop}));
+ console.log("TEAM_TASK_OUTER_BOUNDARY",JSON.stringify({before,chained,after}));
+ assert.equal(after.body,before.body);assert.equal(after.outer,chained.outer);assert.equal(after.inner,before.inner);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,180,2],[320,180,3],[568,180,3]])test("Team task short reader · linked discussion returns exact outer and inner anchor "+[width,height,scale].join(" "),async t=>{
+ const {p,open,posts,reads,handlers}=await chatDesk(t,width);
+ await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
+ const log=handlers.worklog;
+ handlers.worklog=(...args)=>({...log(...args),summary:"Check the client with the same history. ".repeat(18),
+   commitments:[{member:"eng",state:"working",progress:{next_action:"Compare both clients.",blockers:"Pending review."},
+     progress_source:{id:18,at:now-10}}]});
+ handlers.inbox=()=>({unread:1,latest:[{thread:"dm:eng",id:78,title:"Sam",sender:"eng",count:1,kind:"dm"}]});
+ handlers.seen=()=>({ok:true});
+ await open();await p.click("#team-people");await p.fill("#find","Sam");
+ await p.click('#filters [data-group="engineering"]');
+ const origin=p.locator("#people .task-jump"),source=p.locator("#team-task .task-conversation");
+ await origin.scrollIntoViewIfNeeded();await origin.focus();const start=(await origin.boundingBox()).y;
+ await origin.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
+ await p.clock.fastForward(1100);
+ assert.deepEqual(reads.filter(op=>["worklog","messages","conversation"].includes(op)),["worklog"]);
+ assert.equal(await p.innerText("#chat-count"),"1");assert.deepEqual(posts,[]);
+ assert.deepEqual(await p.locator("#team-task .task-next > *").allTextContents(),["Blockers","Pending review.","Next action","Compare both clients."]);
+ await p.locator("#team-task>.row button").evaluateAll((els,scale)=>{
+   const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=sizes[i]*scale+"px");
+ },scale);
+ await p.click("#team-task .task-roles summary");
+ await source.scrollIntoViewIfNeeded();await source.focus();const top=(await source.boundingBox()).y;
+ const geometry=()=>source.evaluate(el=>{const d=el.closest("dialog"),w=el.closest("#team-task-work"),r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {top:r.top,outer:d.scrollTop,outerMax:d.scrollHeight-d.clientHeight,inner:w.scrollTop,focused:el===document.activeElement,hit:el.contains(document.elementFromPoint(x,y))};});
+ const before=await geometry();assert.ok(before.focused&&before.hit&&before.outer>0&&before.outerMax>0,JSON.stringify(before));
+ await source.press("Enter");await p.waitForSelector("#team-task .task-target:has-text('Test on Android')");
+ await p.keyboard.press("Escape");await p.waitForSelector("#team-task .task-conversation:focus");
+ await p.keyboard.press("Enter");await p.click("#team-task .task-open");
+ await p.waitForSelector("#messages [data-message='44']:focus");
+ assert.equal(await p.getAttribute("#close","aria-label"),"Back to task");
+ assert.equal(await p.textContent("#team-task-work"),"");
+ // Move the exact match down while chat is open, with room below to
+ // restore its original viewport offset even on a short landscape phone.
+ const roster=handlers.snapshot().members,developer=roster.find(m=>m.id==="dev-1");
+ roster.unshift({...developer,id:"sam-1",name:"Sam Lee"});
+ roster.push({...developer,id:"sam-2",name:"Sam Rivera"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#people [data-member=sam-1]",{state:"attached"});
+ await p.click("#close");await p.waitForSelector("#team-task .task-conversation:focus");
+ assert.ok(await p.isVisible("#team-task .task-roles[open]"));
+ const after=await geometry();console.log("TEAM_TASK_SHORT_RETURN",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(after.focused&&after.hit&&Math.abs(after.top-before.top)<2&&Math.abs(after.outer-before.outer)<=1&&Math.abs(after.inner-before.inner)<=1,JSON.stringify({before,after}));
+ assert.ok(Math.abs((await source.boundingBox()).y-top)<2);
+ await p.keyboard.press("Escape");await p.waitForSelector("#people .task-jump:focus");
+ assert.equal(await p.inputValue("#find"),"Sam");assert.equal(await p.getAttribute('#filters [data-group="engineering"]',"aria-pressed"),"true");
+ assert.ok(Math.abs((await origin.boundingBox()).y-start)<2);
+ assert.ok(!reads.includes("messages"));assert.ok(!posts.some(({op,body})=>op==="seen"&&body.thread==="dm:eng"));
+});

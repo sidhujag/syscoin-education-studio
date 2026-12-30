@@ -264,6 +264,85 @@ def observation_search_text(item, *, line=None):
     return "\n".join(filter(None,(_attribution(body),line)))
 
 
+def work_observation_id(goal, step):
+    return f"work:{goal}:{step}"
+
+
+def _work_observation_key(ident):
+    match=re.fullmatch(r"work:([0-9a-f]{32}):([1-9][0-9]{0,18})",ident)
+    return (match[1],int(match[2])) if match and int(match[2])<2**63 else None
+
+
+def _work_scope(db, goal):
+    from . import agent_memory
+    row=(db.execute("SELECT scope FROM agent_goal_scope WHERE goal=?",(goal,)).fetchone()
+         if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_scope'").fetchone() else None)
+    return (row[0] if row else "")==agent_memory.owner(db)
+
+
+def _work_observations(db, agent=None, *, only=None, recent=None):
+    """Project already-recorded pure tool observations, not another history store."""
+    from . import agent_memory, agent_public_scope, agent_tools
+    current=_actor(db)
+    if agent and (agent.identity,agent.actor)!=(current.identity,current.actor):
+        return
+    if not agent_tools.installed(db) or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
+        return
+    source,where,args="checkpoints c",[],[]
+    if only is not None:
+        keys=[key for ident in only if (key:=_work_observation_key(ident))]
+        if not keys:
+            return
+        # Seek each exact (goal,step) rather than scanning all history.
+        source="json_each(?) k CROSS JOIN checkpoints c ON c.goal=json_extract(k.value,'$[0]') AND c.step=json_extract(k.value,'$[1]')"
+        args.append(agent_store.encode(keys))
+    if recent is not None:
+        if not agent_memory.settings(db):
+            return
+        # The ordinary bounded window shows a goal's final answer once it
+        # exists; older tool observations remain searchable and openable.
+        where.extend(["g.state!='completed'", "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
+        args.append(recent)
+    extra=" AND "+" AND ".join(where) if where else ""
+    goals={}
+    for row in db.execute(f"""SELECT c.goal,c.step,c.value,c.receipt,c.recorded,c.rowid,p.value AS choice
+        FROM {source} JOIN goals g ON g.id=c.goal
+        JOIN checkpoints p ON p.goal=c.goal AND p.step=c.step-1 AND p.phase='iterate'
+        WHERE c.phase='iterate_tool' AND c.step<g.step AND typeof(c.recorded)='integer'
+        AND CASE WHEN json_valid(c.receipt) THEN json_type(c.receipt,'$.tool')='object' ELSE 0 END{extra}""",args):
+        goal,step=row["goal"],row["step"]
+        if goal not in goals:
+            goals[goal]=_iteration(db,goal,experience=True) if recent is None or _work_scope(db,goal) else None
+        if not (work:=goals[goal]):
+            continue
+        public=agent_public_scope.history(db,goal)
+        if public and public["begin"]<=step and (public["end"] is None or step<=public["end"]):
+            continue
+        try:
+            value,usage,choice=(json.loads(row[k]) for k in ("value","receipt","choice"))
+            pin=usage["tool"]
+            request=agent_store.digest([current.identity,goal,step])
+            if (set(usage)!={"tool","usage_ref"} or choice["tool_plan"]["tool"]!=pin
+                    or usage["usage_ref"]!="wasm:"+agent_tools.wasm.digest([current.actor,request])):
+                continue
+            tool,receipt=agent_tools._verified_run(db,current.actor,usage["usage_ref"])
+            if any(tool[k]!=pin[k] for k in ("id","name","version","digest")):
+                continue
+            expected=dict(ok=True,value=receipt["value"]) if receipt["ok"] else dict(ok=False,error=receipt["error"])
+            if value!=expected:
+                continue
+            result=receipt["value"] if receipt["ok"] else receipt["error"]
+            result=result if isinstance(result,str) and result else agent_store.encode(result)
+            key=work_observation_id(goal,step)
+            if _safe(key,work[0]["objective"],tool["name"],result):
+                yield key,"work",row["recorded"],row["rowid"],(work[0]["objective"],tool["name"],result),dict(
+                    audience="agent_private",tool=tool["name"],who=tool["name"],origin="internal",source_kind="tool_result",
+                    goal=goal,step=step,ok=receipt["ok"])
+        except (ValueError,KeyError,TypeError,IndexError):
+            continue
+
+
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
@@ -352,6 +431,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
                 id,source,at,line=(record.pop(k) for k in ("id","source","at","text"))
                 yield id,source,at,row["rowid"],(line,),record
 
+    yield from _work_observations(db,agent,only=only)
     if local is None:
         return
     assignment = ("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id "
@@ -501,7 +581,9 @@ def observation_excerpt(item,line,terms):
 
 def _record(key, source, at, parts, meta):
     if source == "work":
-        labels = ("Work objective", "Assigned task (observed)", "Own answer") if meta.get("assignment") else ("Question", "Evidence", "Answer")
+        labels = (("Work objective", "Tool", "Observed result") if meta.get("source_kind")=="tool_result"
+                  else ("Work objective", "Assigned task (observed)", "Own answer") if meta.get("assignment")
+                  else ("Question", "Evidence", "Answer"))
         text = "\n".join(f"{name}\n{part}" for name, part in zip(labels, parts) if part)
     else:
         text = parts[0]
@@ -658,7 +740,7 @@ def record_pin(db,ident,agent=None,memo=None):
             from . import agent_observation_turn as attention
             if record["source"] in attention.SOURCES:
                 memo.observations.add(ident)
-            elif record["source"] in ("note", "transferred note", "practice"):
+            elif record["source"] in ("note", "transferred note", "practice") or record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
             elif record["source"] == "work" and ident not in memo.checked_work:
                 # Explicit opens can reach the same private result via a
@@ -755,19 +837,19 @@ def _work_candidates(db, agent, *, limit=None, ident=None, authored=False, memo=
 
 
 def recent_work(db, agent=None, *, limit=4, authored=False):
-    """Newest private final answers, optionally restricted to verified model authorship."""
+    """Newest private recorded answers and ongoing pure work observations."""
     from . import agent_history
     if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
         raise ValueError("Choose a bounded recent work count.")
     keys = _work_candidates(db, agent, limit=min(agent_history.MAX_REFERENCES, 2*limit), authored=authored)
-    if not keys:
-        return []
     found = []
     # Use the same authorized source and whole-record stamp as record_pin.
     # Only the answer goes into context. Never split the formatted record
     # on a label that might also occur in an objective, brief or answer.
-    for key, source, at, order, fields, meta in _sources(db, "", limit, agent,
-            include_observations=False, include_reflections=False, only=keys):
+    from itertools import chain
+    completed=_sources(db,"",limit,agent,include_observations=False,include_reflections=False,only=keys) if keys else ()
+    observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
+    for key,source,at,order,fields,meta in chain(completed,observations):
         if source != "work" or not (answer := _snippet(fields[-1], set())):
             continue
         record = _record(key, source, at, fields, meta)
@@ -781,7 +863,16 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
 
 def work_pin(db, ident, agent=None, memo=None, *, authored=False):
     """Recheck one answer under the same source rules, even outside the recent window."""
-    if not isinstance(ident, str) or ident not in _work_candidates(db, agent, ident=ident, authored=authored, memo=memo):
+    if not isinstance(ident,str):
+        return None
+    if key:=_work_observation_key(ident):
+        from . import agent_memory
+        current=_actor(db)
+        if (not agent_memory.settings(db) or not _work_scope(db,key[0])
+                or agent and (agent.identity,agent.actor)!=(current.identity,current.actor)):
+            return None
+        return record_pin(db,ident,agent,memo)
+    if ident not in _work_candidates(db,agent,ident=ident,authored=authored,memo=memo):
         return None
     memo = {} if memo is None else memo
     pin = record_pin(db, ident, agent, memo)
@@ -813,8 +904,8 @@ def context_origins(db, pins):
         return None
     memo = _ContextMemo()
     for ident, expected in pins.items():
-        pin = (record_pin(db, ident, memo=memo) if ":" in ident
-               else work_pin(db, ident, memo=memo, authored=True))
+        pin = (work_pin(db,ident,memo=memo,authored=True) if ":" not in ident or _work_observation_key(ident)
+               else record_pin(db,ident,memo=memo))
         if not pin or pin != expected or memo.over_limit():
             return None
     for key in memo.observations:

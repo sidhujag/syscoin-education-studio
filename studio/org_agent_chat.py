@@ -12,6 +12,8 @@ from .client_invites import TTL
 _MAX = 2**63-1
 _CHANGED = "Check the current channel, invitation and audience."
 _READS = {"list", "get", "contacts", "invitations", "card"}
+_ROOM_PENDING_INVITES = """FROM org_channel_invites WHERE room=%s AND state='pending'
+    AND expires>%s ORDER BY event DESC LIMIT 64"""
 
 
 def native(db, room):
@@ -304,8 +306,7 @@ def _read(db, now, applicant, scope, data):
             # All candidates belong to the already checked room. Reuse its
             # current audience, not the caller-specific administration flag.
             view["invitations"] = [dict(id=r["event"],member=target["member"],expires=r["expires"])
-                for r in db.execute("""SELECT * FROM org_channel_invites WHERE room=%s AND state='pending'
-                    AND expires>%s ORDER BY event DESC LIMIT 64""",(group_id,now))
+                for r in db.execute("SELECT * "+_ROOM_PENDING_INVITES,(group_id,now))
                 if (valid:=_valid_invite(db,now,scope,r,current_room=(group,participants))) for target in [valid[2]]]
         return view
     if action=="list" and set(data)=={"action","before"}:
@@ -584,6 +585,18 @@ def _receipt_view(db,now,applicant,result,*,action):
     return answer
 
 
+def _room_scope(db, now, applicant, room, *, read_only):
+    """Project only the current room and its existing bounded invite candidates."""
+    actor=applicant["member"]
+    targets=[]
+    if _member_after(db,room,actor) is not None:
+        targets=[row[0] for row in db.execute("SELECT member_id FROM org_chat_members WHERE group_id=%s",(room,))]
+        if _invitations(db) and (admin:=native(db,room)) and admin["admin"]==applicant["id"]:
+            targets.extend(row[0] for row in db.execute(f"""WITH candidates AS (SELECT issuer,target {_ROOM_PENDING_INVITES})
+                SELECT a.member FROM candidates c JOIN org_arrivals a ON a.id IN (c.issuer,c.target)""",(room,now)))
+    return org_peer_access.Scope.current_actors(db,now,actor,targets,read_only=read_only)
+
+
 def exchange(db, now, applicant, data):
     if applicant["sponsor"] or store.member(db,applicant["member"])["reading_project"] is not None:
         raise store.Conflict(_CHANGED)
@@ -619,6 +632,8 @@ def exchange(db, now, applicant, data):
     elif action=="list":
         # The page and exact creator stays need only the current caller.
         scope=org_peer_access.Scope.current_actors(db,now,applicant["member"],read_only=communication)
+    elif action=="get" and set(data)=={"action","group_id"} and type(data["group_id"]) is int and 0<data["group_id"]<=_MAX:
+        scope=_room_scope(db,now,applicant,data["group_id"],read_only=communication)
     else:
         scope=org_peer_access.Scope(db,now,applicant["member"],read_only=communication)
     if action in _READS:

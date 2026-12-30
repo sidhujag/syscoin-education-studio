@@ -56961,3 +56961,30 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["report FEFF","invoice FEFF","invoice FEFF only","report control","invoice control","invoice control only","NEL"])test("Learning reference edge integrity · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts}=await learningPage(t,width,"activity");
+ await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice or allocation");
+ const form=p.locator("#experiments form:has([name=numerator])"),field=name=>form.locator("[name="+name+"]"),report=field("source_ref"),invoice=field("expense_ref"),submit=form.getByRole("button",{name:"Record observation",exact:true});
+ await field("numerator").fill("2");await field("denominator").fill("10");await field("cost").fill("1.25");
+ await report.fill("report-17");await invoice.fill("invoice-07");
+ const edit=async(input,value)=>{await input.focus();await p.keyboard.press("ControlOrMeta+a");await p.keyboard.insertText(value);assert.equal(await input.inputValue(),value);};
+ const record=async()=>{let question;p.once("dialog",d=>{question=d.message();return d.accept();});await submit.click();await p.getByText(/Observation recorded/).waitFor();return question;};
+ if(mode==="NEL"){
+   await edit(report,"\u0085  report-17  \u0085");await edit(invoice,"\u0085  invoice-07  \u0085");
+   assert.ok(await submit.isEnabled(),JSON.stringify({report:await report.evaluate(el=>el.validationMessage),invoice:await invoice.evaluate(el=>el.validationMessage)}));
+   const question=await record();assert.equal(posts.length,1);
+   assert.deepEqual(posts[0].body,{action:"observe",id:7,revision:2,numerator:2,denominator:10,source_ref:"report-17",cost_micros:1250000,expense_ref:"invoice-07",request_id:posts[0].body.request_id});
+   assert.ok(question.includes("report-17")&&question.includes("invoice-07"));return;
+ }
+ const input=mode.startsWith("report")?report:invoice,base=mode.startsWith("report")?"report-17":"invoice-07";
+ const raw=mode.endsWith("FEFF only")?"\ufeff":mode.endsWith("control only")?"\x0c":mode.endsWith("FEFF")?"\ufeff"+base:"\x0b"+base;
+ await edit(input,raw);
+ const disabled=await submit.isDisabled();
+ if(!disabled)await record();
+ assert.ok(disabled&&posts.length===0,JSON.stringify({mode,raw,disabled,posted:posts.map(r=>({source_ref:r.body.source_ref,expense_ref:r.body.expense_ref}))}));
+ const hint=p.locator("#"+await input.getAttribute("aria-describedby"));
+ assert.equal(await input.getAttribute("aria-invalid"),"true");assert.ok(await hint.isVisible());
+ assert.match(await hint.innerText(),mode.includes("control")?/plain text/:/Start with|2–100/);
+ await edit(input,base);assert.ok(await submit.isEnabled());assert.ok(await hint.isHidden());assert.deepEqual(posts,[]);
+});

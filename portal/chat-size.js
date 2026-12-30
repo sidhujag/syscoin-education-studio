@@ -338,7 +338,7 @@ export function sizeChat({resize}){
     if(getComputedStyle(modal).overflowY!=="auto"||(!side.hidden&&!main.querySelector(":scope > .row:not([hidden])")))return;
     const top=modal.getBoundingClientRect().top+modal.clientTop,box=target.getBoundingClientRect();
     if(box.top<top||box.bottom>top+modal.clientHeight)
-      target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+      target.scrollIntoView({block:box.height>modal.clientHeight?"start":"center",inline:"nearest",behavior:"instant"});
   }
   modal.addEventListener("focusin",revealFocus);
   modal.addEventListener("input",e=>{

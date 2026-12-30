@@ -206,11 +206,12 @@ for(const width of [320,1040])test("Text-only presentation skips hidden canvas p
   await reader();
 });
 
-test("A presentation hidden only on its final tick completes without another resize",async t=>{
+for(const reveal of ["same task","later frame callback"])
+test("A presentation hidden only on its final tick completes without another resize · "+reveal,async t=>{
   const p=await mount(t,1040),start=Date.UTC(2026,0,1);
   await p.clock.install({time:start});await p.clock.pauseAt(start+1000);
   const data={title:deck.title,steps:[deck.steps[0]]};
-  await p.evaluate(data=>{
+  await p.evaluate(({data,reveal})=>{
     const stage=document.querySelector("#stage"),interval=window.setInterval,started=performance.now();
     stage.style.width="540px";
     // Bracket the real last tick within one task, before a size observer
@@ -220,14 +221,16 @@ test("A presentation hidden only on its final tick completes without another res
       stage.style.width="539px";
       window.hiddenAtEnd=!stage.querySelector("canvas").getClientRects().length;
       tick();
-      stage.style.width="540px";
+      const restore=()=>{stage.style.width="540px";};
+      if(reveal==="same task")restore();
+      else requestAnimationFrame(restore);
     },delay);
     try{player.offer(data);}finally{window.setInterval=interval;}
     return new Promise(resolve=>{
       const ready=new ResizeObserver(()=>{ready.disconnect();resolve();});
       ready.observe(stage.querySelector("canvas"));
     });
-  },data);
+  },{data,reveal});
   const matches=progress=>p.evaluate(({data,progress})=>{
     const canvas=document.querySelector("#stage canvas"),reference=document.createElement("canvas");
     reference.width=canvas.width;reference.height=canvas.height;
@@ -236,6 +239,11 @@ test("A presentation hidden only on its final tick completes without another res
   },{data,progress});
   await p.clock.fastForward(7900);assert.ok(await matches(7900/8000));
   await p.clock.runFor(200);assert.ok(await p.evaluate(()=>hiddenAtEnd));
+  // Let native layout run without resizing the pane or advancing the clock.
+  await p.evaluate(()=>new Promise(resolve=>{
+    const ready=new ResizeObserver(()=>{ready.disconnect();resolve();});
+    ready.observe(document.querySelector("#stage canvas"));
+  }));
   assert.ok(await matches(1));
 });
 

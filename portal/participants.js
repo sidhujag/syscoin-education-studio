@@ -271,7 +271,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   const sidebar=node("aside","ph-sidebar"),identity=node("div","ph-identity");
   const notice=status(),filter=node("label","ph-search"),input=node("input");
   const list=node("div","ph-list"),base=node("div","ph-main"),side=node("div","ph-side");
-  const space=node("div","ph-space"),directoryReader=watchDirectoryReader(list);
+  const space=node("div","ph-space");
+  let directoryReader;
   // A text-only public detail can itself overflow inside the outer panel.
   // WebKit needs an explicit keyboard stop for that otherwise inert reader.
   const infoReaders=new Map(),infoSize=new ResizeObserver(entries=>{
@@ -508,7 +509,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     window.removeEventListener("resize",fitWorkspace);
     window.visualViewport?.removeEventListener("resize",fitField);
     activeBox=null;
-    watchComposers();mast.disconnect();directoryReader.close();infoSize.disconnect();infoReaders.clear();
+    watchComposers();mast.disconnect();directoryReader?.close();directoryReader=null;infoSize.disconnect();infoReaders.clear();
   }
   // On short screens the page can scroll independently of each pane.
   // Reveal a new destination, even when its opener was below the fold.
@@ -1925,6 +1926,9 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(!session()){clear();return;}
     const serial=++readNumber,visit=epoch;
     if(!space.isConnected){
+      // Clear ends the old directory reader lifetime. Re-arm the same
+      // passive list only for this new mounted workspace.
+      directoryReader=watchDirectoryReader(list);
       // A retry may already own the neutral status. Do not detach it.
       if(!notice.isConnected)root.append(notice);
       root.append(space,viewport);

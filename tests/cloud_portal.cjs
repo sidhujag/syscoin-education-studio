@@ -58197,3 +58197,42 @@ for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw 
    assert.equal(posts.length,1);assert.equal(posts[0].body.usage_ref,validRef);assert.ok(question.includes(validRef));
  }
 });
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])test("Community repeated proposal exact identity "+width+" "+role,async t=>{
+ const {p,user,open,handlers,posts,reads}=await portal(t,{role,width});user.community=true;
+ const proposal=id=>({id,ticket:null,kind:"proposal",state:"pending",body:"Fictional same proposal",reply:"",source:"",created:now-30});
+ const question={id:100,ticket:51,kind:"question",state:"pending",body:"Fictional separate question",reply:"",source:"",created:now-40};
+ const member={id:8,revision:3,state:"active",credit:"Fictional reader",first_action:now-120,returned:0,posts:[proposal(101),question]};
+ const project={id:"proposal-cohort",label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,members:[member],evidence:[]};
+ handlers.community=()=>({owner:role==="owner",can_invite:false,now,projects:[project]});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const box=p.locator('[data-project="proposal-cohort"]');if(role==="owner")await box.locator(":scope > summary").click();
+ const rows=box.locator("article > div.initiative"),headings=()=>rows.locator(":scope > strong").allTextContents();assert.equal(await rows.count(),2);
+ assert.deepEqual(await headings(),["Proposal","Question · #51"]);
+ if(role==="owner"){
+   const original=rows.nth(0);assert.equal(await original.getByRole("button",{name:"Share reply",exact:true}).count(),1);
+   await original.getByRole("textbox",{name:"Reply visible to this contributor",exact:true}).fill("Fictional distinct first reply draft");
+ }
+ const before=reads.filter(x=>x==="community").length;
+ member.posts.unshift({...proposal(102),created:now-1});member.revision++;
+ await passiveCommunityPulse(p);await p.waitForFunction(()=>document.querySelectorAll('#community-panel [data-project="proposal-cohort"] article > div.initiative').length===3);
+ assert.deepEqual(await headings(),["Proposal · #102","Proposal · #101","Question · #51"]);
+ const exact=await rows.evaluateAll(es=>es.map(row=>({text:row.innerText,key:row.querySelector("form")?.dataset.key,label:row.querySelector("strong")?.textContent})));
+ assert.ok(exact[1].text.includes("Fictional same proposal")&&exact[0].text.includes("Fictional same proposal"));
+ const ax=await Promise.all([rows.nth(1).ariaSnapshot(),rows.nth(0).ariaSnapshot()]);
+ assert.notEqual(ax[0],ax[1]);assert.match(ax[0],/Proposal · #101/);assert.match(ax[1],/Proposal · #102/);
+ if(role==="owner"){
+   assert.deepEqual(exact.map(x=>x.key),["reply-102-pending","reply-101-pending","reply-100-pending"]);
+   assert.equal(await rows.nth(2).getByRole("button",{name:"Share reply",exact:true}).count(),1);
+   const first=box.getByRole("textbox",{name:"Reply visible to this contributor · Proposal · #101",exact:true}),second=box.getByRole("textbox",{name:"Reply visible to this contributor · Proposal · #102",exact:true});
+   assert.equal(await first.inputValue(),"Fictional distinct first reply draft");
+   await second.fill("Fictional independent second reply draft");
+   const submit=box.getByRole("button",{name:"Share reply · Proposal · #102",exact:true});
+   assert.equal(await submit.evaluate(el=>el.form.dataset.key),"reply-102-pending");
+   const dialog=Promise.withResolvers();p.once("dialog",async d=>{dialog.resolve(d.message());await d.dismiss();});
+   await submit.click();assert.match(await dialog.promise,/only with this contributor/);
+   assert.equal(await first.inputValue(),"Fictional distinct first reply draft");assert.equal(await second.inputValue(),"Fictional independent second reply draft");
+   assert.match(ax[0],/button "Share reply · Proposal · #101"/);assert.match(ax[1],/button "Share reply · Proposal · #102"/);
+ }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
+ assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
+});

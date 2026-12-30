@@ -156,3 +156,22 @@ test("Native selected full distinct suffix remains visible "+[width,dir].join(" 
  await p.evaluate(list=>fixtureDraw(list,true),list.map(row=>({...row,end:2000001})));await settled(p);
  await contextState(p,"");assert.ok(!await select.isVisible());
 });
+for(const [width,dir] of [[320,"ltr"],[320,"rtl"],[1180,"ltr"]])
+test("Selected cohort distinguishes an authored marker prefix "+width+" "+dir,async t=>{
+ const list=projects(false);
+ list[2].label="Project "+ids[0]+" · "+list[0].label;
+ const p=await pageFor(t,width,dir,list),select=p.locator('select[name="baseline"]'),context=p.locator(".community-baseline-context");
+ const descriptions=[];
+ await select.focus();
+ for(const id of ids){
+  await select.selectOption(id);await settled(p);
+  descriptions.push(await context.textContent());
+ }
+ assert.equal(new Set(descriptions).size,ids.length,JSON.stringify(descriptions));
+ await contextState(p,ids[2],true);
+ await p.evaluate(list=>fixtureDraw(list,true),list.slice().reverse());await settled(p);
+ await contextState(p,ids[2],true);
+ assert.equal(await context.textContent(),descriptions[2]);
+ await p.evaluate(list=>fixtureDraw(list,true),list.slice(1));await settled(p);
+ await contextState(p,ids[2],false);
+});

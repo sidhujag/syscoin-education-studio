@@ -25,11 +25,12 @@ function field(form,title,name,limit=0,choices=null,required=true){
   return input;
 }
 // Titles are authored independently of the exact project identifier.
-// Reserve both collapsed project summaries and the earlier-cohort labels.
+// The selected cohort leads with its marker, unlike the option and summary.
+// Reserve all three forms so authored text cannot imitate a generated label.
 function projectLabels(projects){
   const rows=projects.filter(p=>typeof p.id==="string"&&p.id).map(p=>({id:p.id,label:p.label,when:date(p.start)}));
   const marks=identitySuffixes(rows,p=>p.label,p=>"Project "+p.id,{
-    labels:(p,mark)=>[line(p.label,mark),line(p.label,p.when,mark)]
+    labels:(p,mark)=>[line(p.label,mark),line(p.label,p.when,mark),line(mark,p.label,p.when)]
   });
   return new Map(rows.map(p=>{
     const marker=marks.get(p.id),description=line(p.label,p.when);

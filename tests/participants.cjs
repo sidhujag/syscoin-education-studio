@@ -6415,3 +6415,48 @@ for(const width of [320,1280])for(const refocus of [false,true])test("Preview re
  assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
  assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);
 });
+
+for(const width of [320,1180])for(const mode of ["parked","same","visible","removed","renamed","newer"])test("Public task member detail reader after update "+width+" "+mode,async t=>{
+  const {wheelReader}=require("./support/draft_reader.cjs");
+  const p=await mount(t,width,"UTC",{height:480,passiveDirectory:true});
+  await p.evaluate(async()=>{
+    const members=Array.from({length:28},(_,i)=>({id:"member-"+i,name:"Reading member "+i,role:"Educational reviewer"}));
+    fixture.info.members=members;
+    fixture.info.tasks=[{key:"peer:100",title:"Fictional public lesson",state:"open",workers:members.slice(0,24).map(m=>m.id),links:[]}];
+    await home.refresh();
+  });
+  await p.locator('.ph-main [data-anchor="task:peer:100"]').press("Enter");
+  const side=p.locator(".ph-side"),pane=side.locator(".ph-content"),row=pane.locator('[data-anchor="member:member-10"]');
+  const measure=()=>row.evaluate(e=>{const p=e.parentElement,r=e.getBoundingClientRect(),b=p.getBoundingClientRect();return {
+    focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,paneTop:b.top+p.clientTop,paneBottom:b.top+p.clientTop+p.clientHeight,scroll:p.scrollTop,max:p.scrollHeight-p.clientHeight,viewport:innerHeight};});
+  await pane.locator('[data-anchor="member:member-9"]').focus();await p.keyboard.press("Tab");
+  await row.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const start=await measure();assert.ok(start.focus&&start.keyboard&&start.top>=start.paneTop&&start.bottom<=Math.min(start.paneBottom,start.viewport),JSON.stringify(start));
+  if(mode!=="visible")await wheelReader(p,pane,300);
+  const before=await measure();assert.ok(before.focus&&(mode==="visible"?before.top>=before.paneTop:before.bottom<before.paneTop&&before.scroll>start.scroll),JSON.stringify({start,before}));
+  const marker=await pane.evaluate(e=>{
+    const b=e.getBoundingClientRect(),top=Math.max(0,b.top+e.clientTop),bottom=Math.min(innerHeight,b.top+e.clientTop+e.clientHeight);
+    return [...e.querySelectorAll("button[data-anchor]")].map(el=>({el,r:el.getBoundingClientRect()})).filter(({el,r})=>r.top>=top&&r.bottom<=bottom&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))).map(({el,r})=>({key:el.dataset.anchor,top:r.top,text:el.textContent}))[0];
+  });assert.ok(marker&&(mode==="visible"||marker.key!=="member:member-10"),JSON.stringify(marker));
+  await p.evaluate(mode=>{
+    fixture.calls.length=0;
+    const task=fixture.info.tasks[0];
+    if(mode==="same")task.state="working";else task.workers.unshift(...fixture.info.members.slice(24).map(m=>m.id));
+    if(mode==="removed")task.workers=task.workers.filter(id=>id!=="member-10");
+    if(mode==="renamed")fixture.info.members[10].name="Updated reading member";
+    fixture.holdDirectory=true;fixture.pending=home.refresh();
+  },mode);
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  const back=side.getByRole("button",{name:"Back",exact:true});
+  if(mode==="newer"){await back.focus();assert.ok(await back.evaluate(e=>e===document.activeElement));}
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+  const after=mode==="removed"?null:await measure(),current=await pane.locator('[data-anchor="'+marker.key+'"]').evaluate(e=>{const r=e.getBoundingClientRect();return {top:r.top,text:e.textContent,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("PUBLIC_MEMBER_DETAIL_UPDATE",JSON.stringify({width,mode,start,before,after,marker,current}));
+  if(mode==="parked"||mode==="same")assert.ok(after.focus&&after.bottom<after.paneTop&&current.text===marker.text&&current.hit&&Math.abs(current.top-marker.top)<=1,JSON.stringify({before,after,marker,current}));
+  else if(mode==="visible")assert.ok(after.focus&&after.top>=after.paneTop&&after.bottom<=Math.min(after.paneBottom,after.viewport),JSON.stringify(after));
+  else if(mode==="removed"){assert.equal(await row.count(),0);assert.ok(await side.locator("h2").evaluate(e=>e===document.activeElement));}
+  else if(mode==="renamed"){assert.ok(after.focus);assert.equal(after.scroll,before.scroll);assert.equal(await row.getAttribute("aria-label"),"Updated reading member");}
+  else assert.ok(await back.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);await noParticipantWrites(p);
+});
+

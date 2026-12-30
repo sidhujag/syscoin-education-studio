@@ -9,7 +9,7 @@ const origin="https://studio.example.invalid";
 const now=1800000000;
 // Home can scroll the page on macOS without moving a textarea caret.
 const lineStartKey=process.platform==="darwin"?"Meta+ArrowLeft":"Home";
-const {nextAction,resizeViewport,scrollUp,pressEditingArrow}=require("./support/draft_reader.cjs");
+const {nextAction,resizeViewport,scrollUp,pressEditingArrow,wheelReader}=require("./support/draft_reader.cjs");
 async function chooseMessageAction(p,id,name){
   const row=p.locator('#messages article[data-message="'+id+'"]');
   await row.getByRole("button",{name:"More actions for message "+id,exact:true}).click();
@@ -52101,7 +52101,10 @@ for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[1180,241,3,"rtl"]])tes
  const placement=()=>email.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return{focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),x:r.x+r.width/2,y:r.y+r.height/2,outer:document.querySelector("#group-picker").scrollTop,inner:document.querySelector("#people-form").scrollTop};});
  await p.waitForFunction(async()=>{const e=document.querySelector("#people-email"),r=e.getBoundingClientRect();return e===document.activeElement&&(await import("/ui.js")).elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
  const before=await placement();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
- await p.mouse.move(before.x,before.y);await p.mouse.wheel(0,-80);await p.waitForFunction(old=>document.querySelector("#group-picker").scrollTop!==old.outer||document.querySelector("#people-form").scrollTop!==old.inner,before);await p.waitForTimeout(180);const away=await placement();await p.waitForTimeout(150);const settled=await placement();
+ await wheelReader(p,p.locator("#people-form"),-80);
+ const away=await placement();assert.ok(away.inner!==before.inner||away.outer!==before.outer);
+ await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
+ const settled=await placement();
  assert.ok(settled.focus&&away.outer===settled.outer&&away.inner===settled.inner,JSON.stringify({before,away,settled}));assert.equal(await email.inputValue(),"fictional@example.invalid");assert.deepEqual(posts,[]);
 });
 
@@ -53091,7 +53094,7 @@ for(const [width,height,scale,dir] of [[320,180,2,"ltr"],[1180,241,3,"rtl"]])tes
  const geometry=()=>person.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),f=e.closest("form").getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:e.value,rect:r.toJSON(),clip:g?.clip,inner:e.closest("form").scrollTop,outer:e.closest("dialog").scrollTop,port:{left:Math.max(0,f.left,d.left),right:Math.min(innerWidth,f.right,d.right),top:Math.max(0,f.top,d.top),bottom:Math.min(innerHeight,f.bottom,d.bottom)}};});
  await p.locator("#group-humans").focus();await p.keyboard.down("Tab");await p.waitForFunction(()=>document.activeElement?.id==="people-name");await p.waitForTimeout(120);
  const before=await geometry();assert.ok(before.focus&&before.port.bottom>before.port.top,JSON.stringify(before));
- const wheel=async(delta)=>{const m=await geometry(),c=m.port;await p.mouse.move((c.left+c.right)/2,(c.top+c.bottom)/2);await p.mouse.wheel(0,delta);await p.waitForTimeout(220);return geometry();};
+ const wheel=async delta=>{await wheelReader(p,p.locator("#people-form"),delta);return geometry();};
  let parked=await wheel(-400);
  if(parked.full||parked.inner===before.inner&&parked.outer===before.outer)parked=await wheel(720);
  assert.ok(parked.focus&&!parked.full&&(parked.inner!==before.inner||parked.outer!==before.outer),JSON.stringify({before,parked}));

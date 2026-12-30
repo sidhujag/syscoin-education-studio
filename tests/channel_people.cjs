@@ -3,6 +3,7 @@ const {before,after,test}=require("node:test");
 const assert=require("node:assert/strict");
 const path=require("node:path");
 const {chromium}=require("playwright-core");
+const {wheelReader}=require("./support/draft_reader.cjs");
 
 const origin="https://studio.example.invalid",email="frank@example.org",name="Frank Lee";
 const identity="human-"+"a".repeat(32),now=1800000000;
@@ -432,20 +433,6 @@ for(const width of [320,1180])for(const action of ["add","remove"])test("Channel
   assert.ok(visiblePeopleFocus(result),JSON.stringify(result));
   assert.equal(posts.length,1);await clean(p);
 });
-
-// A wheel can deliver several deltas after the first offset change. Capture
-// the reader's choice after that gesture ends, before releasing the response.
-async function wheelReader(p,reader,delta){
- const r=await reader.boundingBox();
- await p.mouse.move(r.x+r.width/2,r.y+r.height/2);
- await reader.evaluate(port=>{
-   window.readerWheel=new Promise(resolve=>port.addEventListener("wheel",()=>{
-     port.addEventListener("scrollend",()=>resolve(true),{once:true});
-   },{once:true,passive:true}));
- });
- await p.mouse.wheel(0,delta);
- await p.waitForFunction(()=>window.readerWheel);
-}
 
 for(const width of [320,1180])for(const mode of ["invalid","auth","lost","offline","newer","scroll"])test("Channel People focus · "+mode+" access response retains safe keyboard ownership at "+width,async t=>{
   const f=await mount(t,width,{mode:"wait",wheel:mode==="scroll"}),{p,posts}=f;

@@ -12923,62 +12923,18 @@ test("Owner surface · saved methods and provider outcomes stay separate from si
   assert.equal(posts.length,0);
 });
 
-async function mailPage(t,width,setup=()=>{}){
-  return learningPage(t,width,"settings",board=>{
-    board.mail={contacts:[],items:[],inquiries:[]};
+test("Learning permissions · retired central correspondence has no actions",async t=>{
+  const {p,posts}=await learningPage(t,320,"settings",board=>{
     board.targets=[];
-    setup(board);
+    board.mail={inquiries:[],contacts:[{id:9,status:"active",name:"Former contact",actor:"eng",
+      address:"former@example.invalid",purpose:"Prior consent",source:4,confirmed_at:now-60,expires_at:now+60,withdrawn:null}],
+      items:[{id:1,status:"queued",action:"email_reply",actor:"eng",created:now-60,finished:null,
+        max_micros:1000,receipt:"",issue:""}]};
   });
-}
-function mailResult(board,b,id,status){
-  return {...board,request_id:b.request_id,result:{id,status}};
-}
-
-test("Correspondence · only queued or checking work can be cancelled, even on replay",async t=>{
-  const states=["queued","checking","sending","accepted","unknown","failed","cancelled"];
-  const {p,data,inspect,posts,handlers,click}=await mailPage(t,320,board=>{
-    board.targets=[];
-    board.mail.items=states.map((status,i)=>({id:i+1,actor:"dev-1",action:i===1?"meeting":"email_reply",
-      created:now-60,finished:i>2?now-1:null,receipt:i===3?"sample-receipt":"",max_micros:1000,issue:"",status}));
-  });
-  await inspect("Historical email contacts");
-  for(let i=1;i<=states.length;i++)await inspect("Email #"+i);
-  const cancel='#correspondence button:text-is("Cancel unsent email")';
-  assert.equal(await p.locator(cancel).count(),2);
-  assert.match(await p.innerText("#correspondence"),/Calendar reply/);
-  assert.match(await p.innerText("#correspondence"),/delivery unconfirmed/);
-  handlers.learning_action=b=>{
-    data.mail.items[0].status="cancelled";
-    return mailResult(data,b,posts.length===1?2:1,"cancelled");
-  };
-  p.on("dialog",d=>d.accept());await click(cancel);await p.getByText(/No confirmation/).waitFor();
-  assert.ok(await p.locator(cancel).last().isDisabled());
-  await click('#permissions button:text-is("Retry same request")');
-  await p.getByText(/Email #1 cancelled before sending/).waitFor();
-  assert.deepEqual(posts,[posts[0],posts[0]]);
-  assert.deepEqual(posts[0].body,{action:"mail_cancel",id:1,request_id:posts[0].body.request_id});
-});
-
-test("Correspondence · historical consent withdrawal recovers only the exact original receipt",async t=>{
-  const {p,data,inspect,posts,handlers,click}=await mailPage(t,320,board=>{
-    board.mail.contacts=[{id:9,actor:"eng",name:"Former contact",address:"former@example.invalid",
-      purpose:"Prior consent",source:4,confirmed_at:now-60,expires_at:now+60,withdrawn:null,status:"unavailable"}];
-  });
-  await inspect("Historical email contacts");await inspect("Former contact");
-  const withdraw='#correspondence button:text-is("Withdraw consent")';
-  assert.equal(await p.locator(withdraw).count(),1);
-  assert.equal(await p.locator("#correspondence form").count(),0);
-  handlers.learning_action=b=>{
-    data.mail.contacts[0].status="withdrawn";data.mail.contacts[0].withdrawn=now;
-    return mailResult(data,b,posts.length===1?99:9,"withdrawn");
-  };
-  p.on("dialog",d=>d.accept());await click(withdraw);await p.getByText(/No confirmation/).waitFor();
-  assert.ok(await p.locator(withdraw).isDisabled());
-  await click('#permissions button:text-is("Retry same request")');
-  await p.getByText(/Consent withdrawn for contact #9/).waitFor();
-  assert.deepEqual(posts,[posts[0],posts[0]]);
-  assert.deepEqual(posts[0].body,{action:"mail_withdraw",id:9,request_id:posts[0].body.request_id});
-  assert.equal(await p.locator(withdraw).count(),0);
+  assert.equal(await p.locator("#correspondence").count(),0);
+  assert.equal(await p.getByRole("button",{name:"Cancel unsent email",exact:true}).count(),0);
+  assert.equal(await p.getByRole("button",{name:"Withdraw consent",exact:true}).count(),0);
+  assert.deepEqual(posts,[]);
 });
 
 function memberChoices(member,revision=0,voice="",recall=6){

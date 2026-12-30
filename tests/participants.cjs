@@ -5994,6 +5994,51 @@ for(const width of [320,1180])test("Participant channel local dates after a time
   await client.detach();
 });
 
+test("Participant cached channel regroups days on a zone change without reading again",async t=>{
+  const p=await mount(t,1180),client=await p.context().newCDPSession(p);
+  await client.send("Emulation.setTimezoneOverride",{timezoneId:"UTC"});
+  await p.evaluate(async()=>{
+    fixture.messages[1].find(m=>m.id===42).created_at=Date.parse("2027-01-16T00:30:00Z")/1000;
+    fixture.info.channels[0].revision++;
+    await home.refresh("chat");
+  });
+  const days=p.locator(".ph-main .ph-day");
+  const stamp=await p.locator(".ph-main [data-message='42'] time").elementHandle();
+  const reads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").length);
+  const prior=await reads();
+  assert.equal(await days.count(),2);
+  for(const timezoneId of ["America/Los_Angeles","UTC"]){
+    await client.send("Emulation.setTimezoneOverride",{timezoneId});
+    await p.evaluate(()=>home.refresh("chat"));
+    assert.equal(await days.count(),timezoneId==="UTC"?2:1);
+    assert.ok(await stamp.evaluate(el=>el.isConnected&&el.title===new Date(el.dateTime).toLocaleString()));
+    assert.equal(await reads(),prior);
+  }
+  await client.detach();
+});
+
+test("Participant channel retained times follow a locale change in the same zone",async t=>{
+  const p=await mount(t,320,"UTC"),client=await p.context().newCDPSession(p);
+  const stamp=p.locator(".ph-main [data-message='42'] time");
+  const saved=await stamp.elementHandle(),instant=await stamp.getAttribute("datetime");
+  const draft=typed(p,"Message #Release planning");
+  await draft.fill("Keep this draft");
+  for(const locale of ["fr-FR","ar-EG","en-US"]){
+    await client.send("Emulation.setLocaleOverride",{locale:locale.replace("-","_")});
+    const expected=await p.evaluate(async iso=>{
+      await home.refresh("chat");
+      const d=new Date(iso),{locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();
+      return {locale,timeZone,title:d.toLocaleString(),text:d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})};
+    },instant);
+    assert.equal(expected.locale,locale);assert.equal(expected.timeZone,"UTC");
+    assert.deepEqual(await saved.evaluate(el=>[el.isConnected,el.dateTime,el.title,el.textContent]),
+      [true,instant,expected.title,expected.text]);
+    assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.value==="Keep this draft"));
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+  await client.detach();
+});
+
 for(const width of [320,1180])for(const mode of ["composer","message action","thread composer","newer search"])
 test("Participant channel withdrawal keeps neutral focus · "+mode+" at "+width,async t=>{
  const p=await mount(t,width,"UTC",{height:640});p.setDefaultTimeout(10000);
@@ -6416,6 +6461,113 @@ for(const width of [320,1280])for(const refocus of [false,true])test("Preview re
  assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);
 });
 
+
+// A terminal directory read retires the current workspace, not a newer
+// header focus. Its noninteractive status is the safe keyboard landing.
+for(const width of [320,1180])for(const status of [401,403])for(const mode of ["owned","newer"])
+test("Participant terminal workspace · passive focus "+mode+" "+status+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:340,passiveDirectory:true});
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),outside=button(p,"Sign out"),notice=p.locator("#participant-home > .ph-notice");
+ // Start at the real drawer/search keyboard stop without activating a row.
+ await search.focus();
+ await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {
+   focus:el===document.activeElement,visible:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await measure(search);assert.ok(before.focus&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ await p.evaluate(status=>{fixture.calls.length=0;fixture.directoryError=status;fixture.holdDirectory=true;fixture.pendingTerminal=home.refresh();},status);
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingTerminal;});
+ await notice.waitFor();assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.equal(await notice.getAttribute("role"),"status");
+ const after=await measure(mode==="newer"?outside:notice);
+ console.log("TERMINAL_WORKSPACE_FOCUS",JSON.stringify({width,status,mode,before,after,active:await p.evaluate(()=>document.activeElement.className||document.activeElement.tagName)}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await notice.getAttribute("tabindex"),mode==="owned"?"-1":null);
+ assert.equal(await p.locator("#participant-home > *").count(),1);
+ assert.equal(await p.locator("#participant-home button").count(),0);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+});
+
+for(const width of [320,1180])for(const status of [401,403])for(const mode of ["owned","newer denial","newer recovery","prior retry",...(width===320?["visible outside denial","visible outside recovery"]:[])])
+test("Participant terminal workspace · retry focus "+mode+" "+status+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:340,passiveDirectory:true});
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),notice=p.locator("#participant-home > .ph-notice");
+ const heading=p.locator(".ph-main .ph-heading h2");
+ const surviving=mode.startsWith("visible outside"),denial=mode.endsWith("denial"),recovery=mode.endsWith("recovery");
+ let outside=button(p,"Sign out"),outsideNode;
+ const focused=locator=>locator.evaluate(e=>e===document.activeElement);
+ const exactOutside=()=>outsideNode.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return e.isConnected&&e===document.activeElement&&elementPlacement(e)?.full&&
+     e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ });
+ async function focusOutside(){
+   // Keep the actual Sign out retirement cases. Separately exercise a
+   // visible external control that survives compact workspace recovery.
+   if(surviving){
+     await p.evaluate(()=>{
+       const alert=document.querySelector("#alert"),action=document.createElement("button");
+       action.id="fixture-outside-action";action.textContent="Review access notice";
+       alert.replaceChildren(action);alert.hidden=false;
+     });
+     outside=p.locator("#fixture-outside-action");
+   }
+   outsideNode=await outside.elementHandle();await outside.focus();
+   assert.ok(await exactOutside());
+ }
+ await search.focus();await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ assert.ok(await focused(search));
+ async function begin(error){
+   await p.evaluate(error=>{
+     fixture.calls.length=0;delete fixture.releaseDirectory;
+     if(error)fixture.directoryError=error;else delete fixture.directoryError;
+     fixture.holdDirectory=true;fixture.pendingTerminal=home.refresh();
+   },error);
+   await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ }
+ async function finish(){
+   await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingTerminal;});
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+ }
+ if(mode==="prior retry"){
+   await begin(500);await finish();
+   assert.ok(await focused(search));assert.ok(await button(p,"Try again").isEnabled());
+ }
+ await begin(status);await finish();
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.ok(await focused(notice));assert.equal(await notice.getAttribute("tabindex"),"-1");
+ const original=await notice.elementHandle();
+ await begin(status);
+ assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));
+ if(denial)await focusOutside();
+ await finish();
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.ok(await focused(denial?outside:notice));
+ assert.equal(await notice.getAttribute("tabindex"),denial?null:"-1");
+ assert.equal(await p.locator("#participant-home > *").count(),1);
+ assert.equal(await p.locator("#participant-home button").count(),0);
+ await begin(null);
+ assert.ok(await focused(denial?outside:notice));
+ if(recovery)await focusOutside();
+ await finish();
+ assert.equal(await heading.innerText(),"Tasks");
+ assert.equal(await notice.getAttribute("tabindex"),null);
+ const hiddenHeader=outsideNode&&!surviving&&width===320;
+ const landing=!outsideNode||hiddenHeader?heading:outside;
+ assert.ok(await focused(landing));
+ if(hiddenHeader)assert.ok(await outsideNode.evaluate(e=>e.isConnected&&!e.getClientRects().length&&e!==document.activeElement));
+ else if(outsideNode)assert.ok(await exactOutside());
+ assert.ok(await landing.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();
+   return elementPlacement(e)?.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+ }));
+});
+
+
 for(const width of [320,1180])test("Public Tasks · parked reader survives prepended rows "+width,async t=>{
  const {wheelReader}=require("./support/draft_reader.cjs");
  const p=await passiveTaskDirectory(t,width),pane=p.locator(".ph-main .ph-content"),selected=pane.locator('[data-anchor="task:peer:10"]');
@@ -6485,4 +6637,138 @@ for(const width of [320,1180])test("Public Tasks · repeated parked reader ancho
  }
  console.log("PUBLIC_TASK_ANCHOR_CYCLES",JSON.stringify({width,tracks}));
  assert.ok(tracks.every(track=>track.steps.every(s=>Math.abs(s.delta)<=1)),JSON.stringify(tracks));
+});
+
+
+for(const width of [320,1180])for(const mode of ["parked","same","visible","removed","renamed","newer"])test("Public task member detail reader after update "+width+" "+mode,async t=>{
+  const {wheelReader}=require("./support/draft_reader.cjs");
+  const p=await mount(t,width,"UTC",{height:480,passiveDirectory:true});
+  await p.evaluate(async()=>{
+    const members=Array.from({length:28},(_,i)=>({id:"member-"+i,name:"Reading member "+i,role:"Educational reviewer"}));
+    fixture.info.members=members;
+    fixture.info.tasks=[{key:"peer:100",title:"Fictional public lesson",state:"open",workers:members.slice(0,24).map(m=>m.id),links:[]}];
+    await home.refresh();
+  });
+  await p.locator('.ph-main [data-anchor="task:peer:100"]').press("Enter");
+  const side=p.locator(".ph-side"),pane=side.locator(".ph-content"),row=pane.locator('[data-anchor="member:member-10"]');
+  const measure=()=>row.evaluate(e=>{const p=e.parentElement,r=e.getBoundingClientRect(),b=p.getBoundingClientRect();return {
+    focus:e===document.activeElement,keyboard:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,paneTop:b.top+p.clientTop,paneBottom:b.top+p.clientTop+p.clientHeight,scroll:p.scrollTop,max:p.scrollHeight-p.clientHeight,viewport:innerHeight};});
+  await pane.locator('[data-anchor="member:member-9"]').focus();await p.keyboard.press("Tab");
+  await row.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const start=await measure();assert.ok(start.focus&&start.keyboard&&start.top>=start.paneTop&&start.bottom<=Math.min(start.paneBottom,start.viewport),JSON.stringify(start));
+  if(mode!=="visible")await wheelReader(p,pane,300);
+  const before=await measure();assert.ok(before.focus&&(mode==="visible"?before.top>=before.paneTop:before.bottom<before.paneTop&&before.scroll>start.scroll),JSON.stringify({start,before}));
+  const marker=await pane.evaluate(e=>{
+    const b=e.getBoundingClientRect(),top=Math.max(0,b.top+e.clientTop),bottom=Math.min(innerHeight,b.top+e.clientTop+e.clientHeight);
+    return [...e.querySelectorAll("button[data-anchor]")].map(el=>({el,r:el.getBoundingClientRect()})).filter(({el,r})=>r.top>=top&&r.bottom<=bottom&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))).map(({el,r})=>({key:el.dataset.anchor,top:r.top,text:el.textContent}))[0];
+  });assert.ok(marker&&(mode==="visible"||marker.key!=="member:member-10"),JSON.stringify(marker));
+  await p.evaluate(mode=>{
+    fixture.calls.length=0;
+    const task=fixture.info.tasks[0];
+    if(mode==="same")task.state="working";else task.workers.unshift(...fixture.info.members.slice(24).map(m=>m.id));
+    if(mode==="removed")task.workers=task.workers.filter(id=>id!=="member-10");
+    if(mode==="renamed")fixture.info.members[10].name="Updated reading member";
+    fixture.holdDirectory=true;fixture.pending=home.refresh();
+  },mode);
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  const back=side.getByRole("button",{name:"Back",exact:true});
+  if(mode==="newer"){await back.focus();assert.ok(await back.evaluate(e=>e===document.activeElement));}
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pending;});
+  const after=mode==="removed"?null:await measure(),current=await pane.locator('[data-anchor="'+marker.key+'"]').evaluate(e=>{const r=e.getBoundingClientRect();return {top:r.top,text:e.textContent,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("PUBLIC_MEMBER_DETAIL_UPDATE",JSON.stringify({width,mode,start,before,after,marker,current}));
+  if(mode==="parked"||mode==="same")assert.ok(after.focus&&after.bottom<after.paneTop&&current.text===marker.text&&current.hit&&Math.abs(current.top-marker.top)<=1,JSON.stringify({before,after,marker,current}));
+  else if(mode==="visible")assert.ok(after.focus&&after.top>=after.paneTop&&after.bottom<=Math.min(after.paneBottom,after.viewport),JSON.stringify(after));
+  else if(mode==="removed"){assert.equal(await row.count(),0);assert.ok(await side.locator("h2").evaluate(e=>e===document.activeElement));}
+  else if(mode==="renamed"){assert.ok(after.focus);assert.equal(after.scroll,before.scroll);assert.equal(await row.getAttribute("aria-label"),"Updated reading member");}
+  else assert.ok(await back.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list"]);await noParticipantWrites(p);
+});
+
+
+for(const width of [320,1180])for(const kind of ["list","detail"])test("Public Tasks · near-bottom fractional anchor and rebound "+kind+" "+width,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ let p,pane,key,extras;
+ if(kind==="list"){
+   p=await passiveTaskDirectory(t,width);pane=p.locator(".ph-main .ph-content");key="task:peer:10";
+ }else{
+   p=await mount(t,width,"UTC",{height:480,passiveDirectory:true,mouse:true});
+   await p.evaluate(async()=>{
+     fixture.info.members=Array.from({length:36},(_,i)=>({id:"member-"+i,name:"Reading member "+i,role:"Reviewer"}));
+     fixture.info.tasks=[{key:"peer:100",title:"Fictional public task",state:"open",workers:fixture.info.members.slice(0,24).map(m=>m.id),links:[]}];
+     await home.refresh();
+   });
+   await p.locator('.ph-main [data-anchor="task:peer:100"]').press("Enter");
+   pane=p.locator(".ph-side .ph-content");key="member:member-10";
+ }
+ const row=pane.locator('[data-anchor="'+key+'"]');
+ await row.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+ const position=()=>pane.evaluate((e,key)=>{
+   const b=e.getBoundingClientRect(),top=Math.max(0,b.top+e.clientTop),bottom=Math.min(innerHeight,b.top+e.clientTop+e.clientHeight),active=e.querySelector('[data-anchor="'+key+'"]'),r=active.getBoundingClientRect();
+   return {scroll:e.scrollTop,max:e.scrollHeight-e.clientHeight,focus:active===document.activeElement,parked:r.bottom<top,full:r.top>=top&&r.bottom<=bottom,top,bottom};
+ },key);
+ const start=await position();assert.ok(start.focus&&start.full,JSON.stringify(start));
+ await wheelReader(p,pane,10000);let edge=await position();assert.ok(edge.focus&&edge.parked&&edge.max-edge.scroll<=1,JSON.stringify(edge));
+ await wheelReader(p,pane,-30);const parked=await position();assert.ok(parked.focus&&parked.parked&&parked.max-parked.scroll>=25&&parked.max-parked.scroll<=35,JSON.stringify(parked));
+ const exact=kind==="list"?await row.elementHandle():null;
+ const pick=()=>pane.evaluate(e=>{
+   const b=e.getBoundingClientRect(),top=Math.max(0,b.top+e.clientTop),bottom=Math.min(innerHeight,b.top+e.clientTop+e.clientHeight),middle=(top+bottom)/2;
+   const rows=[...e.querySelectorAll(":scope > [data-anchor]")].map(x=>({x,r:x.getBoundingClientRect()})).filter(({x,r})=>r.top>=top&&r.bottom<=bottom&&x.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   rows.sort((a,b)=>Math.abs((a.r.top+a.r.bottom)/2-middle)-Math.abs((b.r.top+b.r.bottom)/2-middle));const mark=rows[0];
+   return mark&&{key:mark.x.dataset.anchor,top:mark.r.top,text:mark.x.textContent};
+ });
+ const readMarker=async marker=>pane.locator('[data-anchor="'+marker.key+'"]').evaluate(e=>{const r=e.getBoundingClientRect();return {top:r.top,text:e.textContent,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const change=(prepend,index)=>p.evaluate(async({kind,prepend,index})=>{
+   if(kind==="list"){
+     if(prepend)fixture.info.tasks.unshift(...Array.from({length:4},(_,j)=>({key:"peer:"+(101+index*4+j),title:"New public task "+j,state:"open",workers:[],links:[]})));
+     else fixture.info.tasks.splice(0,4);
+   }else{
+     const workers=fixture.info.tasks[0].workers;
+     if(prepend)workers.unshift("member-"+(24+index));else workers.shift();
+   }
+   await home.refresh();
+ },{kind,prepend,index});
+ await p.evaluate(()=>fixture.calls.length=0);
+ const marker=await pick();assert.ok(marker&&marker.key!==key,JSON.stringify(marker));
+ const steps=[];
+ async function verify(mark,phase){
+   const state=await position(),current=await readMarker(mark);steps.push({phase,scroll:state.scroll,max:state.max,delta:current.top-mark.top,hit:current.hit});
+   assert.ok(state.focus&&state.parked&&current.text===mark.text&&current.hit,JSON.stringify({state,mark,current,steps}));
+   if(exact)assert.ok(await exact.evaluate(e=>e.isConnected&&document.activeElement===e));
+   return {state,current};
+ }
+ if(kind==="list"){
+   // Rollback repeatedly clamps the temporary old offset above the new end.
+   // The final target still lies inside the pane, so the residue is useful.
+   for(let i=0;i<8;i++){await change(true,i);await verify(marker,"prepend "+i);await change(false,i);await verify(marker,"rollback "+i);}
+ }else{
+   // The member row carries a 54.796875px fractional native height at
+   // ordinary text. Successive additions must not accumulate that remainder.
+   for(let i=0;i<8;i++){await change(true,i);await verify(marker,"prepend "+i);}
+   for(let i=7;i>=0;i--){await change(false,i);await verify(marker,"rollback "+i);}
+ }
+ // Leave a nonzero fractional correction, then make an actual round trip
+ // that settles in each direction at distinct offsets and returns exactly.
+ await change(true,0);const beforeWheel=await verify(marker,"before rebound");
+ await wheelReader(p,pane,12);const away=await position();assert.ok(away.focus&&away.scroll>=beforeWheel.state.scroll+10,JSON.stringify({beforeWheel,away}));
+ await wheelReader(p,pane,-12);const returned=await position();assert.equal(returned.scroll,beforeWheel.state.scroll,JSON.stringify({beforeWheel,away,returned}));
+ const rebound=await pick();assert.ok(rebound&&rebound.key!==key);
+ // Compare the next actual scroll to the engine's independent native
+ // rounding of the physical marker movement, with no old fractional carry.
+ await change(false,0);const after=await verify(rebound,"after rebound");
+ const ideal=after.current.top+after.state.scroll-rebound.top;
+ assert.ok(ideal>0&&ideal<after.state.max,JSON.stringify({ideal,after}));
+ const expected=await p.evaluate(ideal=>{
+   const probe=document.createElement("div"),child=document.createElement("div");
+   Object.assign(probe.style,{position:"fixed",left:"-100px",top:"0",width:"50px",height:"50px",overflow:"auto",visibility:"hidden"});
+   child.style.height=Math.ceil(ideal+100)+"px";probe.append(child);document.body.append(probe);probe.scrollTop=ideal;
+   const actual=probe.scrollTop;probe.remove();return actual;
+ },ideal);
+ console.log("PUBLIC_TASK_NEAR_BOTTOM_ANCHOR",JSON.stringify({kind,width,marker,parked,steps,beforeWheel,away,returned,rebound,ideal,expected,after}));
+ assert.ok(steps.every(s=>Math.abs(s.delta)<=1),JSON.stringify(steps));
+ // The original content and exact scroll offset are both representable
+ // again after rollback. An intermediate clamp must not lose that carry.
+ const returnedOffsets=kind==="list"?steps.filter(s=>s.phase.startsWith("rollback")):[steps[15]];
+ assert.ok(returnedOffsets.every(s=>s.scroll===parked.scroll),JSON.stringify({parked,returnedOffsets}));
+ assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
 });

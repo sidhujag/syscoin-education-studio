@@ -19380,8 +19380,8 @@ for(const width of [320,1180])test("Shared Links · deliberate focus movement su
 });
 
 
-async function passiveHandoutIndex(t,width,mode,{height=440,long=false}={}){
-  const f=await portal(t,{width}),{p,handlers,open}=f;
+async function passiveHandoutIndex(t,width,mode,{height=440,long=false,rasterScreenshot=false}={}){
+  const f=await portal(t,{width,rasterScreenshot}),{p,handlers,open}=f;
   handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:now-90,body:"The reading notes are listed under Files."}]});
   await pauseBeforeOpen(p,2);
   const item=(id,title="Reading notes "+id,version=1)=>({id,member_id:"eng",created_at:now-id,work:{id:id+100,version,title}});
@@ -53904,4 +53904,88 @@ test("Knowledge · native Show more target footprint "+[width,height,scale,coars
  else assert.ok(observed.height<44,JSON.stringify(observed));
  assert.deepEqual(pages,["first"]);await p.keyboard.press("Enter");await p.locator('[data-item="tool:2"]').waitFor();
  assert.deepEqual(pages,["first","next:tool:1"]);assert.equal(await p.inputValue("#draft"),"Retain my exact draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["long","short","removed","failure","unchanged","newer focus","resize"])test("Shared Files text reader · "+mode+" at "+width,async t=>{
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:340,rasterScreenshot:mode!=="short"});
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
+ const files=[];p.on("download",file=>files.push(file));
+ const body=mode==="short"?"Synthetic short reading.":mode==="resize"?Array.from({length:7},(_,i)=>"Line "+(i+1)).join("\n"):Array.from({length:55},(_,i)=>"Fictional reading line "+(i+1)+": compare the two observations.").join("\n");
+ handlers.briefing=()=>({message_id:81,work:{...state.rows[0].work,body}});
+ await summary.focus();await p.keyboard.press("Enter");await save.waitFor();
+ const reader=row.locator(".shelf-work [role=region],.shelf-work [role=paragraph],.shelf-work p").first();
+ assert.equal(await reader.textContent(),body);
+ if(mode==="long"&&width===320){await p.emulateMedia({forcedColors:"active",colorScheme:"dark"});await reader.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));}
+ if(mode==="short"){assert.equal(await reader.getAttribute("tabindex"),null);await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));assert.deepEqual(files,[]);assert.deepEqual(posts,[]);return;}
+ await p.waitForFunction(()=>{const e=document.querySelector('.shelf-work [role=region]');return e?.tabIndex===0;});
+ assert.equal(await reader.getAttribute("aria-label"),"Text for "+state.rows[0].work.title);await p.keyboard.press("Tab");
+ const before=await reader.evaluate(e=>({focus:e===document.activeElement,visible:e.matches(":focus-visible"),y:e.scrollTop,limit:e.scrollHeight-e.clientHeight,outer:document.querySelector("#side-shared").scrollTop}));
+ assert.ok(before.focus&&before.visible&&before.limit>0,JSON.stringify(before));
+ const marked=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.setProperty("outline-style","none","important"));const bare=await p.screenshot({animations:"disabled"});await reader.evaluate(e=>e.style.removeProperty("outline-style"));
+ const ring=await rasterChange(p,bare,marked);assert.ok(ring.sameSize&&ring.changed>3&&ring.maxRGB>2,JSON.stringify(ring));
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector('.shelf-entry[data-event="81"] .shelf-document');return e===document.activeElement&&e.scrollTop>0&&Math.abs(e.scrollHeight-e.clientHeight-e.scrollTop)<=1;});
+ assert.equal(await p.evaluate(()=>document.querySelector("#side-shared").scrollTop),before.outer);
+ if(mode==="resize"){
+   await p.setViewportSize({width,height:760});
+   await p.waitForFunction(()=>document.activeElement.getAttribute("tabindex")==="-1");
+   assert.equal(await reader.getAttribute("role"),"region");await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));
+   await p.waitForFunction(()=>{const e=document.querySelector(".shelf-work [role=paragraph]");return e&&!e.hasAttribute("tabindex");});
+   await p.setViewportSize({width,height:340});await p.waitForFunction(()=>document.querySelector(".shelf-work [role=region]")?.tabIndex===0);
+ }else if(mode!=="long"){
+   const record=await reader.elementHandle(),count=state.reads;
+   const held={started:Promise.withResolvers(),response:Promise.withResolvers()};state.held=held;
+   const tick=p.clock.fastForward(16000);await held.started.promise;
+   const outside=p.locator("#side-close");if(mode==="newer focus")await outside.focus();
+   state.held=null;held.response.resolve(mode==="failure"?{status:503,error:"Synthetic list unavailable."}:page("dm:eng",mode==="unchanged"?state.rows:[]));await tick;
+   await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   if(mode==="unchanged")assert.ok(await record.evaluate(e=>e.isConnected&&e===document.activeElement&&e.scrollTop>0));
+   else if(mode==="newer focus")assert.ok(await outside.evaluate(e=>e===document.activeElement));
+   else assert.ok(await (mode==="failure"?p.locator(".shelf-retry"):tab).evaluate(e=>e===document.activeElement));
+   assert.equal(state.reads,count+1);
+ }else{await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));}
+ assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
+});
+
+for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180,1,"rtl"]])test("Shared Files text reader · authored line direction "+[width,scale,dir].join(" "),async t=>{
+ const {p,state,handlers,posts,reads}=await passiveHandoutIndex(t,width,"ready",{height:340});
+ const lines=["مرحبا 12.5!","English 78.9?","שלום 10.2!"],body=lines.join("\n");
+ handlers.briefing=()=>({message_id:81,work:{...state.rows[0].work,body}});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary");
+ await summary.focus();await p.keyboard.press("Enter");const text=row.locator(".shelf-document>span");await text.waitFor();
+ if(scale===2)await text.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));
+ const measure=()=>text.evaluate(el=>{
+   const n=el.firstChild,r=document.createRange(),rect=el.getBoundingClientRect(),selection=getSelection();
+   selection.setBaseAndExtent(n,n.length,n,0);let start=0;
+   const measured=n.data.split("\n").map(line=>{
+     const chars=[];for(let i=0;i<line.length;i++){if(/\S/.test(line[i])){r.setStart(n,start+i);r.setEnd(n,start+i+1);
+       // WebKit can return a zero-width previous-line bidi caret alongside
+       // the actual glyph. The union spans lines; require exactly one
+       // positive glyph box for this ordinary nonspace character.
+       const boxes=[...r.getClientRects()].filter(b=>b.width>0&&b.height>0);
+       if(boxes.length!==1)throw Error("Expected one positive glyph rectangle, got "+boxes.length);
+       const b=boxes[0];chars.push({left:b.left,right:b.right,top:b.top,width:b.width,height:b.height});}}
+     start+=line.length+1;const end=chars.at(-1),words=chars.slice(0,-1);
+     return {positive:chars.every(c=>c.width>0&&c.height>0),singleLine:chars.every(c=>Math.abs(c.top-end.top)<1),contained:chars.every(c=>c.left>=rect.left-.5&&c.right<=rect.right+.5),left:end.right<=Math.min(...words.map(c=>c.left))+1,right:end.left>=Math.max(...words.map(c=>c.right))-1};
+   });
+   const result={body:n.data,selection:selection.toString(),backward:selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0,measured};selection.removeAllRanges();return result;
+ });
+ const stateOf=await measure();
+ const verifyText=result=>{
+   assert.equal(result.body,body);assert.equal(result.selection,body);assert.ok(result.backward);
+   assert.ok(result.measured.every(r=>r.positive&&r.singleLine&&r.contained),JSON.stringify(result));
+ };
+ const order=result=>result.measured.map((r,i)=>i===1?r.right:r.left);
+ verifyText(stateOf);assert.deepEqual(order(stateOf),[true,true,true],JSON.stringify({width,scale,dir,...stateOf}));
+ // Nonvacuous negative control: identical text and actual visible glyphs,
+ // but restore inherited paragraph direction, which must misorder at
+ // least one mismatched-language line. Restore the actual style and recheck.
+ const prior=await text.evaluate(e=>{const prop="unicode-bidi",value=e.style.getPropertyValue(prop),priority=e.style.getPropertyPriority(prop);e.style.setProperty(prop,"normal","important");return {value,priority};});
+ try{
+   const wrong=await measure();verifyText(wrong);
+   assert.deepEqual(order(wrong),dir==="ltr"?[false,true,false]:[true,false,true],JSON.stringify(wrong));
+ }finally{await text.evaluate((e,{value,priority})=>value?e.style.setProperty("unicode-bidi",value,priority):e.style.removeProperty("unicode-bidi"),prior);}
+ const restored=await measure();verifyText(restored);assert.deepEqual(order(restored),[true,true,true]);
+ assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(posts,[]);
 });

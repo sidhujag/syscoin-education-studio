@@ -54559,7 +54559,9 @@ test("Knowledge keyboard Back retains exact visible card after desktop resize ·
  if(mode==="parked"){
    const before=await geometry(),b=await scroll.boundingBox();
    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
-   await p.waitForFunction(old=>document.querySelector("#knowledge-results").scrollTop<old,before.scrollTop);
+   // WebKit may deliver multiple scroll offsets for one wheel gesture.
+   await p.waitForFunction(target=>Math.abs(document.querySelector("#knowledge-results").scrollTop-target)<=1,before.scrollTop-35);
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
  }
  const before=await geometry();
  assert.ok(before.focused&&before.hit&&(mode==="parked"?!before.full:before.full),JSON.stringify(before));

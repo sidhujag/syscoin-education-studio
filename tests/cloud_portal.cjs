@@ -15592,6 +15592,54 @@ for(const lost of [true,false])test("Email invitation · no blind replay on "+(l
   assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress}]);
 });
 
+for(const width of [320,1180])for(const mode of ["conflict","lost reply","unavailable again","changed team","removed proposal","closed"])
+test("Email invitation · pending edits after "+mode+" at "+width,async t=>{
+  const f=await emailPage(t,{width,proposals:[suggestion]}),{p,posts,team,email,handlers}=f;
+  const address=p.locator("#invite-address"),note=p.locator("#invite-message"),send=p.locator("#email-send");
+  const started=Promise.withResolvers(),reply=Promise.withResolvers();
+  t.after(()=>reply.resolve());
+  f.submit=()=>{started.resolve();return reply.promise;};
+  const second="second@example.invalid",text="Review our first tutorial.";
+  await p.selectOption("#invite-proposal",String(suggestion.id));
+  await address.fill(inviteAddress);await note.fill("First invitation.");
+  p.once("dialog",d=>d.accept());await send.press("Enter");await started.promise;
+  assert.equal(await address.inputValue(),"");assert.equal(await note.inputValue(),"");
+  await address.fill(second);await note.fill(text);
+  reply.resolve(mode==="lost reply"?"drop":{status:409,error:"Changed"});
+  await p.locator("#assembly-message").filter({hasText:"Refresh"}).waitFor();
+  const draft=async()=>[await address.inputValue(),await note.inputValue()];
+  assert.deepEqual(await draft(),[second,text]);assert.ok(await send.isDisabled());
+  assert.ok(await p.locator("#assembly-heading").evaluate(el=>el===document.activeElement));
+  assert.ok(!(await p.innerText("#assembly")).includes(text));assert.equal(posts.length,1);
+  if(mode==="closed"){
+    await p.locator("#hosting > summary").press("Enter");
+    await p.waitForFunction(()=>!document.querySelector("#invite-address").value);
+    assert.deepEqual(await draft(),["",""]);return;
+  }
+  if(mode==="changed team")team.batch="batch-2";
+  if(mode==="removed proposal")email.proposals=[];
+  const refresh=p.locator("#hosting-refresh");
+  if(mode==="unavailable again"){
+    const read=handlers.assembly;
+    handlers.assembly=()=>({status:503,error:"Unavailable"});
+    await refresh.press("Enter");
+    await p.locator("#assembly-message").filter({hasText:"Couldn’t check shared work"}).waitFor();
+    assert.deepEqual(await draft(),[second,text]);handlers.assembly=read;
+  }
+  await refresh.press("Enter");await p.waitForSelector("#email-send:enabled");
+  assert.equal(posts.length,1);
+  if(mode==="changed team"||mode==="removed proposal"){
+    assert.deepEqual(await draft(),["",""]);assert.equal(await p.inputValue("#invite-proposal"),"");return;
+  }
+  assert.deepEqual(await draft(),[second,text]);assert.equal(await p.inputValue("#invite-proposal"),String(suggestion.id));
+  f.submit=()=>f.submitReceipt();
+  p.once("dialog",d=>d.accept());await send.press("Enter");
+  await p.locator("#assembly-message").filter({hasText:"Invitation recorded"}).waitFor();
+  assert.deepEqual(emailWrites(posts),[
+    {action:"email_invite",email:inviteAddress,note:"First invitation.",proposal:suggestion.id},
+    {action:"email_invite",email:second,note:text,proposal:suggestion.id}]);
+});
+
 test("Email invitation · a late response cannot replace a newer status",async t=>{
   const f=await emailPage(t),{p,email,posts}=f;
   const pending=Promise.withResolvers(),started=Promise.withResolvers();

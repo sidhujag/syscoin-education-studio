@@ -333,7 +333,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       const r=el.getBoundingClientRect(),bounds=scroller.getBoundingClientRect();
       return r.top>=bounds.top-1&&r.bottom<=bounds.bottom+1;
     };
-    const focusVisible=section&&inView(active);
+    const focusVisible=section&&elementPlacement(active)?.full;
     const top=scroller.getBoundingClientRect().top;
     const anchor=scroller.scrollTop&&items.find(b=>b.getClientRects().length&&b.getBoundingClientRect().bottom>top);
     const y=anchor&&anchor.getBoundingClientRect().top;
@@ -386,7 +386,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
         target.focus({preventScroll:true});
         if(!focus||focusVisible)target.scrollIntoView({block:"nearest"});
       }
-    }else if(focusVisible&&!inView(active)){
+    }else if(focusVisible&&!elementPlacement(active)?.full){
       // Moving other rows can keep the focused node connected yet clip it.
       // Reveal just that row when a refresh displaced visible keyboard focus.
       active.scrollIntoView({block:"nearest"});

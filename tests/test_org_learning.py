@@ -324,6 +324,8 @@ class Learning(TestCase):
             self.assertEqual(end["status"],"stopped")
             self.assertEqual(end["decision"],"stop")
             self.assertEqual(end["spend_micros"],1_200_000)
+            if "budget_micros" in extra:
+                self.assertEqual(end["reason"],"Recorded cost exceeded the experiment budget.")
             with self.assertRaises(store.Conflict):
                 self.observe(end,source_ref="another")
         row=self.due(metric="repeat_questions",sample=dict(numerator=3))

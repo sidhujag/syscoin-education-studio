@@ -227,6 +227,10 @@ function focusedInitiativeTitle(){
   const active=document.activeElement;
   return active.matches("#initiatives > .initiative > strong[tabindex]")?active:null;
 }
+function focusedInitiativeSummary(){
+  const active=document.activeElement;
+  return active.matches("#initiatives > .initiative > details > summary")?active:null;
+}
 let initiativeReader;
 function focusedDecisionSummary(){
   const active=document.activeElement;
@@ -238,7 +242,7 @@ function focusedWorkPager(){
 }
 function watchWorkReader(){
   return initiativeReader??=watchReaderScroll({events:document,scrollEvents:window,
-    focused:()=>focusedInitiativeAction()||focusedInitiativeTitle()||focusedDecisionSummary()||focusedWorkPager(),
+    focused:()=>focusedInitiativeAction()||focusedInitiativeTitle()||focusedInitiativeSummary()||focusedDecisionSummary()||focusedWorkPager(),
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
 }
 // A passive read can retire either page control. Capture its ownership
@@ -333,9 +337,10 @@ export function reconcileWorkContacts(available,root=$("initiatives")){
 export function drawWork(items,actions,previous=expandedWork()){
   const root=$("initiatives"),active=document.activeElement,action=focusedInitiativeAction(),title=focusedInitiativeTitle();
   watchWorkReader();
-  const prior=root.contains(active)&&(action||title||active.matches(".initiative > details > summary"))&&active.closest("article.initiative");
+  const tracked=action||title||focusedInitiativeSummary();
+  const prior=root.contains(active)&&tracked&&active.closest("article.initiative");
   const uniquePrior=prior&&[...root.children].filter(card=>card.dataset.key===prior.dataset.key).length===1;
-  const moved=carriedActionMotion.has(active)||(action||title)&&initiativeReader.focused()===active;
+  const moved=carriedActionMotion.has(active)||tracked&&initiativeReader.focused()===active;
   const reveal=prior&&visibleWorkRead(active)&&!moved;
   const selection=document.getSelection(),reader=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
     root.contains(selection.anchorNode)&&root.contains(selection.focusNode)&&[...root.children].find(row=>{

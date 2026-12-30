@@ -3456,6 +3456,40 @@ for(const [width,height,scale,long] of [[320,340,1,false],[320,340,2,false],[568
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
 
+for(const width of [320,1180])test("Viewer profile keeps the unchanged public activity selection beside a refreshed caption at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height:340});
+  const members=handlers.snapshot().members,person=members.find(row=>row.id==="coordinator");
+  Object.assign(person,{name:"Fictional lead",role:"Documentation guide",independent:true,working:false});
+  members.push({id:"reading-2",name:"Another fictional reader",role:"Public documentation reviewer",sector:"studio",independent:true,working:false});
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="coordinator"]').press("Enter");await p.waitForSelector("#detail[open].view-only");
+  const description=p.locator("#description"),activity=description.locator(".profile-activity");
+  await activity.waitFor();assert.equal(await description.locator("[data-manager]").count(),0);
+  const original=await activity.evaluateHandle(el=>{
+    const text=el.firstChild,from=text.data.indexOf("No shared"),to=from+"No shared".length;
+    if(from<0)throw Error("Expected a stable public activity label");
+    getSelection().setBaseAndExtent(text,to,text,from);return text;
+  });
+  const state=()=>activity.evaluate((el,text)=>{const s=getSelection();return {text:s.toString(),same:s.anchorNode===text&&s.focusNode===text,
+    node:el.firstChild===text,range:[s.anchorOffset,s.focusOffset],caption:el.previousSibling?.data};},original);
+  const before=await state();assert.ok(before.same&&before.node&&before.text==="No shared",JSON.stringify(before));
+  // Only the public fictional display caption in the in-memory snapshot changes.
+  person.role="Public documentation reviewer";
+  await p.clock.fastForward(5300);await description.getByText(/Public documentation reviewer/).waitFor();
+  const after=await state();console.log("Agent2 public profile activity selection",JSON.stringify({width,before,after}));
+  assert.match(after.caption,/Public documentation reviewer/);
+  assert.deepEqual({...after,caption:before.caption},before);
+  // A different displayed identity must not inherit the old caption node or
+  // selection even when its public activity words are identical.
+  const oldPrefix=await description.evaluateHandle(el=>el.firstChild);
+  await p.locator("#close").press("Enter");await p.locator('#people [data-member="reading-2"]').press("Enter");
+  await p.locator("#person").filter({hasText:"Another fictional reader"}).waitFor();
+  assert.ok(await oldPrefix.evaluate(text=>!text.isConnected));
+  assert.equal(await activity.evaluate(el=>getSelection().toString()),"");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;
@@ -10500,7 +10534,7 @@ for(const width of [320,1180]){
     const body=await p.innerText("#experiments");
     for(const value of ["Accepted project · Count completions · v2","Compare both groups after 14 days.",
         "+35 percentage points · target met","example/guide · v0.7.1 · staging","d".repeat(40),
-        "#54 · PR #5","cannot establish what caused a change"])assert.ok(body.includes(value),value);
+        "#54 · PR #5","by the start of the experiment","cannot establish what caused a change"])assert.ok(body.includes(value),value);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(posts,[]);
   });
@@ -10540,6 +10574,7 @@ for(const width of [320,1180]){
     await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
     await p.fill("[name=numerator]","5");await p.fill("[name=denominator]","6");
     await p.fill("[name=source_ref]","aggregate-1");await p.fill("[name=cost]","1.25");
+    assert.equal(await p.getByRole("textbox",{name:"This experiment’s share in USD (optional)",exact:true}).getAttribute("name"),"allocation");
     await p.fill("[name=allocation]","1.250001");
     const submit='#experiments button:text-is("Record observation")';
     assert.ok(await p.isDisabled(submit));
@@ -10550,6 +10585,7 @@ for(const width of [320,1180]){
     p.once("dialog",d=>{prompt=d.message();return d.accept();});
     await click(submit);
     await p.getByText(/Observation recorded/).waitFor();
+    assert.match(prompt,/Experiment share/);
     assert.match(prompt,/invoice-17.*\$0\.500001/);
     assert.equal(posts.length,1);
     assert.deepEqual(posts[0].body,{action:"observe",id:7,revision:2,numerator:5,denominator:6,
@@ -10589,6 +10625,8 @@ for(const width of [320,1180]){
     });
     await inspect("Cost by objective");await inspect("Recent confirmed charges");
     const text=await p.innerText("#experiments");
+    assert.match(text,/References for experiment invoices/);
+    assert.match(text,/To use an existing charge in an experiment/);
     assert.ok(text.includes("usage:turn:12")&&text.includes("$0.000701"));
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
@@ -10608,21 +10646,26 @@ for(const width of [320,1180]){
         unknown:1,inputs:0,outputs:0,outcomes:1,reported_micros:null,per_outcome_micros:null,kinds:{studies:1}}];
       board.unpriced_studies=[7];
     });
-    await inspect("Cost by objective");await inspect("Record a late study invoice");
+    await inspect("Cost by objective");await inspect("Record a late experiment invoice");
     const button='#experiments button:text-is("Confirm invoice")';
+    assert.equal(await p.getByRole("combobox",{name:"Experiment",exact:true}).getAttribute("name"),"price_study");
     await p.selectOption("[name=price_study]","7");
     await p.fill("[name=price_ref]","summer-cohort-1");
     assert.ok(await p.isDisabled(button));
-    await p.fill("[name=price_total]","1.25");p.once("dialog",d=>d.accept());
+    await p.fill("[name=price_total]","1.25");
+    let prompt;
+    p.once("dialog",d=>{prompt=d.message();return d.accept();});
     handlers.learning_action=b=>{
       data.unpriced_studies=[];
       Object.assign(data.objectives[0],{reported_micros:1250000,unknown:0,per_outcome_micros:1250000});
       return {...data,request_id:b.request_id,result:{id:7,cost_micros:1250000}};
     };
-    await click(button);await p.getByText(/Invoice recorded for study #7/).waitFor();
+    await click(button);await p.getByText(/Invoice recorded for experiment #7/).waitFor();
+    assert.match(prompt,/invoice on experiment #7 · summer-cohort-1/);
     assert.deepEqual(posts[0].body,{action:"study_price",id:7,source_ref:"summer-cohort-1",
       cost_micros:1250000,request_id:posts[0].body.request_id});
-    await inspect("Cost by objective");
+    await inspect("Cost by objective");await inspect("Current objective");
+    assert.match(await p.innerText("#experiments"),/Experiments\s+1/);
     assert.match(await p.innerText("#experiments"),/\$1\.25 per verified result/);
     assert.equal(await p.locator("[name=price_study]").count(),0);
   });
@@ -10690,11 +10733,11 @@ for(const width of [320,1180]){
     });
     await inspect("Faster first transfer");
     assert.match(await p.innerText("#experiments"),/Baseline per success\s+\$0\.007001/);
-    await inspect("Studies and decisions");
+    await inspect("Experiments and decisions");
     const progress=await p.innerText("#experiments");
     for(const word of ["2 running","1 waiting on you","1m 30s","Average wait","0s","Of those, negative"])
       assert.ok(progress.includes(word),word);
-    await inspect("Cost per outcome");await inspect("Study findings");await inspect("Lead · Sam (eng)");
+    await inspect("Cost per outcome");await inspect("Experiment findings");await inspect("Lead · Sam (eng)");
     await inspect("Managed tasks with criteria");await inspect("Read from a service");
     await inspect("Write to a service");await inspect("Publications");
     const text=await p.innerText("#experiments");
@@ -11041,7 +11084,7 @@ for(const width of [320,568,1180])for(const scale of [1,2])test("Pass48 passive 
   });
   await p.emulateMedia({forcedColors:"active"});
   const section=p.locator("#experiments");
-  const detail=section.locator(".learn-item").filter({hasText:"Studies and decisions"});
+  const detail=section.locator(".learn-item").filter({hasText:"Experiments and decisions"});
   const summary=detail.locator(":scope>summary");
   await summary.focus();await p.keyboard.press("Enter");
   assert.ok(await detail.evaluate(e=>e.open));
@@ -13031,7 +13074,7 @@ test("Owner surface · saved methods and provider outcomes stay separate from si
   });
   await inspect("Faster first transfer");await inspect("First cohort");
   const report=await p.innerText("#experiments");
-  assert.match(report,/previous study/);assert.match(report,/Experiment #22/);
+  assert.match(report,/Previous experiment/);assert.match(report,/Experiment #22/);
   assert.match(report,/Less than \$0.000001/);
   assert.ok(report.indexOf("Outcomes")<report.indexOf("Past experiments"));
   await inspect("Sample exercise");
@@ -15931,7 +15974,7 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   const shown=await report.innerText();
   for(const value of ["Model selection and credentials stay on the worker.","lab:local-one","23 in / 8 out",
     "Price unknown","$0.00","Next review by Sam","2 approvals left","Awaiting independent check","Awaiting approval",
-    "Checked · peer:1234500:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications",
+    "Checked · peer:1234500:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications","Experiments",
     "$0.000001 per call","$1.25 per outcome","1 negative","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
   const handoff=await report.locator("p").filter({hasText:"Handoff · v2"}).innerText();
@@ -18999,9 +19042,9 @@ for(const width of [320,390,1180]){
     assert.equal(await p.getAttribute(".shelf-link","href"),"https://docs.example.invalid/wallet/readme");
     await p.click(".shelf-jump");
     await p.waitForSelector('[data-message="81"].target-message');
-    assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),"true");
+    assert.equal(await p.getAttribute("#expand-chat","data-maximized"),"true");
     await p.keyboard.press("Escape");
-    await p.waitForSelector('#expand-chat[aria-pressed="false"]');await kept();
+    await p.waitForSelector('#expand-chat[data-maximized="false"]');await kept();
     assert.deepEqual(posts,[]);
   });
   test("Task sidebar · keep reading position across a poll, two panels and expansion at "+width,async t=>{
@@ -19884,7 +19927,7 @@ for(const [from,to,height,modes] of [
  const {p,start,aster,channel,reads,posts}=await chatDesk(t,mode==="touch"?320:from);if(mode==="touch")await p.setViewportSize({width:from,height:760});await start();
  await p.click(mode.startsWith("group")?channel:aster);await p.waitForSelector("#messages article");
  const draft=p.locator("#draft"),expand=p.locator("#expand-chat"),fallback=p.locator("#rail-toggle"),maximized=mode.includes("maximized");await expand.waitFor();await draft.fill("Keep this exact unsent draft");await draft.evaluate(e=>e.setSelectionRange(5,12));await pauseAfterSetup(p);
- await expand.focus();if(maximized)await p.keyboard.press("Enter");assert.ok(await expand.evaluate(e=>e===document.activeElement));assert.equal(await expand.getAttribute("aria-pressed"),String(maximized));
+ await expand.focus();if(maximized)await p.keyboard.press("Enter");assert.ok(await expand.evaluate(e=>e===document.activeElement));assert.equal(await expand.getAttribute("data-maximized"),String(maximized));
  if(mode==="touch")assert.ok(await p.evaluate(()=>matchMedia("(pointer:coarse)").matches));
  if(mode==="newer")await draft.focus();
  if(mode==="blur")await p.evaluate(()=>document.activeElement.blur());
@@ -19894,12 +19937,12 @@ for(const [from,to,height,modes] of [
    }
    console.log("MAXIMIZE_NATIVE_DEPARTURE",JSON.stringify({from,to,mode,trace}));assert.ok(trace.some(s=>!s.hasFocus&&s.active==="BODY"));
  }
- const measure=()=>p.evaluate(()=>{const a=document.activeElement,e=document.querySelector("#expand-chat"),f=document.querySelector("#rail-toggle"),r=a.getBoundingClientRect(),b=f.getBoundingClientRect();return {focus:a.id||a.tagName,hasFocus:document.hasFocus(),expandVisible:!!e.getClientRects().length,expandPressed:e.getAttribute("aria-pressed"),fallback:[b.left,b.top,b.right,b.bottom],active:[r.left,r.top,r.right,r.bottom],activeHit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const measure=()=>p.evaluate(()=>{const a=document.activeElement,e=document.querySelector("#expand-chat"),f=document.querySelector("#rail-toggle"),r=a.getBoundingClientRect(),b=f.getBoundingClientRect();return {focus:a.id||a.tagName,hasFocus:document.hasFocus(),expandVisible:!!e.getClientRects().length,expandMaximized:e.getAttribute("data-maximized"),fallback:[b.left,b.top,b.right,b.bottom],active:[r.left,r.top,r.right,r.bottom],activeHit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
  const before=await measure(),count=reads.length;await p.setViewportSize({width:to,height});await expand.waitFor({state:"hidden"});await p.clock.runFor(50);await p.waitForTimeout(70);const after=await measure();console.log("MAXIMIZE_RETIRE",JSON.stringify({from,to,mode,before,after}));
  assert.equal(reads.length,count);assert.deepEqual(posts,[]);assert.equal(await draft.inputValue(),"Keep this exact unsent draft");assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
  const departed=mode==="blur"||mode.startsWith("native");assert.equal(after.focus,departed?"BODY":mode==="newer"?"draft":"rail-toggle");
- if(!departed)assert.ok(after.activeHit,JSON.stringify(after));if(mode.startsWith("native"))assert.equal(after.hasFocus,false);assert.equal(after.expandPressed,String(maximized));
- await p.setViewportSize({width:from,height:760});await expand.waitFor();await p.clock.runFor(50);await p.waitForTimeout(50);const returned=await measure();assert.equal(returned.focus,after.focus);if(mode.startsWith("native"))assert.equal(returned.hasFocus,false);assert.equal(await expand.getAttribute("aria-pressed"),String(maximized));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ if(!departed)assert.ok(after.activeHit,JSON.stringify(after));if(mode.startsWith("native"))assert.equal(after.hasFocus,false);assert.equal(after.expandMaximized,String(maximized));
+ await p.setViewportSize({width:from,height:760});await expand.waitFor();await p.clock.runFor(50);await p.waitForTimeout(50);const returned=await measure();assert.equal(returned.focus,after.focus);if(mode.startsWith("native"))assert.equal(returned.hasFocus,false);assert.equal(await expand.getAttribute("data-maximized"),String(maximized));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
 for(const from of [1180,568])test("Pass56 Maximize header remains focused without compact Chats rail "+from,async t=>{
  const {p,open,handlers,reads,posts}=await portal(t,{width:from});handlers.messages=member=>({member,items:[{id:3,member_id:"eng",body:"Synthetic current conversation",created_at:now-20}]});await open();await p.click("#branches button");await p.waitForSelector("#messages article");
@@ -22781,7 +22824,7 @@ test("Owner chats · a maximized desktop keeps its size when changing conversati
   await p.click("#rail-toggle");await p.waitForSelector("#chat-rail",{state:"hidden"});
   await p.click("#rail-toggle");await p.click(aster);
   await p.waitForSelector("#messages:has-text('Hello from coordinator')");
-  assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),"true");
+  assert.equal(await p.getAttribute("#expand-chat","data-maximized"),"true");
   assert.ok(await p.isVisible("#detail.maximized #rail-search"));
   assert.equal(await p.getAttribute(aster,"aria-current"),"true");
   await p.click("#rail-tasks");await p.waitForSelector("#side-work .task-card");
@@ -27400,6 +27443,44 @@ for(const width of [320,1180])for(const mode of ["same clipped","same offscreen"
   const after=await summary.evaluate(el=>{const r=el.getBoundingClientRect();return {y:scrollY,top:r.top,bottom:r.bottom,focus:el===document.activeElement};});
   assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const mode of ["wheel","wheel across reports","wheel then refocus"])
+test("Work passive · fully visible initiative summary respects "+mode+" at "+width,async t=>{
+  const {p,items,clock,first,project,support,posts,reads}=await passiveCurrentBriefing(t,width,{wheel:true});
+  await p.setViewportSize({width,height:460});
+  items.unshift(...Array.from({length:4},(_,i)=>({...first,id:30+i,title:"Earlier reading "+"long title ".repeat(7)+i})));
+  items.push(...Array.from({length:5},(_,i)=>({...first,id:40+i,title:"Later reading "+"long title ".repeat(7)+i})));
+  await passiveBriefingTick(p);
+  const summary=project.locator(":scope > details > summary"),heading=p.locator("#initiatives-title");
+  await summary.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const before=await initiativeActionGeometry(summary),beforeHeading=await initiativeActionGeometry(heading),count=reads.filter(op=>op==="briefing").length;
+  assert.ok(before.focus&&before.full&&before.hit&&beforeHeading.bottom<0,JSON.stringify({before,beforeHeading}));
+  await p.evaluate(()=>{window.workSummaryWheel=false;document.addEventListener("wheel",e=>window.workSummaryWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+  const bounds=await summary.boundingBox();await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await boardWheel(p,70);
+  const chosen=await initiativeActionGeometry(summary),chosenHeading=await initiativeActionGeometry(heading);
+  assert.ok(await p.evaluate(()=>workSummaryWheel));
+  assert.ok(chosen.focus&&chosen.full&&chosen.hit&&chosen.y>before.y+40&&chosenHeading.bottom<0,JSON.stringify({before,chosen,chosenHeading}));
+  await p.evaluate(()=>{window.workSummaryReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.id==="initiatives-title")workSummaryReveals.push(this.id);return original.apply(this,args);
+  };});
+  if(mode==="wheel across reports"){
+    const index=items.findIndex(i=>i.category==="Case"&&i.id===18);items[index]={...items[index],title:"Other support current reading"};
+    await passiveBriefingTick(p);await support.getByText("Other support current reading",{exact:true}).waitFor();
+    const same=await initiativeActionGeometry(summary);assert.ok(same.focus&&same.full&&same.y===chosen.y,JSON.stringify({chosen,same}));
+    clock.now=now+2;await passiveBriefingTick(p);assert.deepEqual(await initiativeActionGeometry(summary),same);
+  }
+  if(mode==="wheel then refocus"){
+    await p.locator("#work-back").evaluate(el=>el.focus({preventScroll:true}));await summary.evaluate(el=>el.focus({preventScroll:true}));
+    assert.deepEqual(await initiativeActionGeometry(summary),chosen);
+  }
+  items.splice(items.findIndex(i=>i.category==="Project"&&i.id===17),1);await passiveBriefingTick(p);await project.waitFor({state:"detached"});
+  const after=await initiativeActionGeometry(heading),reveals=await p.evaluate(()=>workSummaryReveals),max=await p.evaluate(()=>document.scrollingElement.scrollHeight-innerHeight);
+  console.log("WORK_SUMMARY_WHEEL",JSON.stringify({width,mode,before,chosen,chosenHeading,after,reveals,max}));
+  assert.ok(after.focus,JSON.stringify(after));assert.deepEqual(posts,[]);
+  assert.equal(reads.filter(op=>op==="briefing").length,count+(mode==="wheel across reports"?3:1));
+  if(mode==="wheel then refocus")assert.ok(after.full&&after.hit&&reveals.includes("initiatives-title"),JSON.stringify({chosen,after,reveals}));
+  else{assert.deepEqual(reveals,[]);assert.ok(after.bottom<0&&Math.abs(after.y-Math.min(chosen.y,max))<=1,JSON.stringify({chosen,after,max}));}
+});
+
 for(const width of [320,1180])test("Work passive · newer deliberate scroll during Work Retry is not revealed at "+width,async t=>{
   const {p,open,handlers,posts}=await chatDesk(t,width),base=handlers.briefing,worklog=handlers.worklog;
   handlers.worklog=(...args)=>{const page=worklog(...args);return page.items?{...page,items:Array.from({length:16},(_,i)=>({...page.items[0],key:"peer:"+(i+1),title:"Ordinary reading task "+(i+1)}))}:page;};
@@ -28586,7 +28667,7 @@ test("Private video · short landscape portrait does not cover call controls "+w
  await callUpdate(p,{agent_camera_id:"cam1",agent_camera:true});
  await p.locator(".call-room canvas").waitFor();
  const expand=p.locator("#expand-chat");
- if(await expand.isVisible()&&await expand.getAttribute("aria-pressed")!=="true")await expand.click();
+ if(await expand.isVisible()&&await expand.getAttribute("data-maximized")!=="true")await expand.click();
  await p.setViewportSize({width,height});
  await p.evaluate(dir=>{document.documentElement.dir=dir;},dir);
  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
@@ -34168,6 +34249,61 @@ for(const width of [320,1180])test("Chats rail · same-name current colleagues a
  await rowB.click();await p.waitForSelector("#messages:has-text('Hello from dev-1')");assert.deepEqual(posts,[]);
 });
 
+// Local filtering must not rebuild identities for the whole roster on
+// each keystroke. The current overview already projected these labels.
+for(const width of [320,1180])test("Chats rail · local filters reuse the current display labels at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Local Label Sample",role:"Reviewer",sector:"education",portrait:null});
+ Object.assign(dev,{name:eng.name,role:"Planner",sector:eng.sector,portrait:null});
+ roster.push(...Array.from({length:96},(_,i)=>({id:"label-sample-"+i,name:(i<60?"Other sample ":"Outside page sample ")+i,role:"Reviewer",sector:"education"})));
+ await start();await pauseAfterSetup(p);
+ const query=p.locator("#rail-search"),rows=p.locator("#rail-dms [data-thread]");
+ const rowA=p.locator('#rail-dms [data-thread="dm:eng"]'),rowB=p.locator('#rail-dms [data-thread="dm:dev-1"]');
+ const ids=()=>rows.evaluateAll(els=>els.map(e=>e.dataset.thread));
+ const labels=()=>Promise.all([rowA,rowB].map(row=>row.locator(".rail-contact-detail").innerText()));
+ assert.deepEqual(await labels(),["Reviewer · education","Planner · education"]);
+ const before=reads.length;
+ await p.evaluate(()=>{
+  const normalize=String.prototype.normalize;let count=0;
+  String.prototype.normalize=function(form){
+   if(form==="NFC"&&String(this).startsWith("Outside page sample "))count++;
+   return normalize.call(this,form);
+  };
+  window.stopOffpageLabelCount=()=>{String.prototype.normalize=normalize;return count;};
+ });
+ let count;
+ try{
+  // These names are never on this local page, even after clearing the query.
+  for(const term of ["Local Label","local label sample","dev-1","no matching sample",""]){
+   await query.fill(term);
+   if(term==="Local Label"||term==="local label sample"){
+    assert.deepEqual(await ids(),["dm:eng","dm:dev-1"]);
+    assert.deepEqual(await labels(),["Reviewer · education","Planner · education"]);
+   }else if(term==="dev-1"){
+    assert.deepEqual(await ids(),["dm:dev-1"]);
+    assert.equal(await rowB.getAttribute("aria-label"),"Local Label Sample, Planner · education");
+   }else if(term==="no matching sample")assert.deepEqual(await ids(),[]);
+   else assert.equal((await ids()).length,40);
+  }
+ }finally{count=await p.evaluate(()=>stopOffpageLabelCount());}
+ console.log("RAIL_LABEL_WORK",JSON.stringify({width,offpageNormalizations:count,localReads:reads.length-before}));
+ assert.equal(reads.length,before);assert.equal(count,0,"Do not reproject offpage display names while filtering");
+ // A new overview, unlike local filtering, supplies a new display map.
+ await rowA.scrollIntoViewIfNeeded();await rowA.focus();dev.role=eng.role;
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector('#rail-dms [data-thread="dm:eng"] .rail-contact-detail')?.textContent==="Reviewer · education · eng");
+ assert.deepEqual(await labels(),["Reviewer · education · eng","Reviewer · education · dev-1"]);
+ assert.ok(await rowA.evaluate(e=>e===document.activeElement));
+ await query.fill("dev-1");assert.deepEqual(await ids(),["dm:dev-1"]);
+ assert.equal(await rowB.getAttribute("aria-label"),"Local Label Sample, Reviewer · education · dev-1");
+ await query.fill("");dev.name="Second Local Label";
+ await p.clock.fastForward(5200);await rowA.locator(".rail-contact-detail").waitFor({state:"detached"});
+ assert.equal(await rowB.locator(".rail-name").innerText(),dev.name);
+ assert.equal(await rowB.locator(".rail-contact-detail").count(),0);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats rail · same-role collision follows current roster and preserves exact focused unread identity at "+width,async t=>{
  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
  const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
@@ -37622,7 +37758,7 @@ for(const width of [320,521,568,768,900,1180])for(const scale of [1,2])test("Pas
      costs:{studies:{attempts:8,outcomes:2,negative:1,adopted:1,unknown:0,reported_micros:0,per_outcome_micros:0,members:[]}}});
  });
  await p.setViewportSize({width,height:340});
- const summary=p.locator("#experiments summary").filter({hasText:"Studies and decisions"}),card=summary.locator("..");
+ const summary=p.locator("#experiments summary").filter({hasText:"Experiments and decisions"}),card=summary.locator("..");
  await summary.focus();await p.keyboard.press("Enter");assert.ok(await card.evaluate(e=>e.open));
  await card.evaluate((el,scale)=>{
   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
@@ -37668,7 +37804,7 @@ for(const width of [320,1180])for(const mode of ["same selection","adjacent focu
     }
   });
   await p.setViewportSize({width,height:420});
-  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Studies and decisions"}),
+  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Experiments and decisions"}),
     card=summary.locator(".."),refresh=section.getByRole("button",{name:"Refresh",exact:true});
   const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};t.after(()=>late.resolve(data));
   const before=reads.filter(n=>n==="learning").length;
@@ -37755,7 +37891,7 @@ for(const width of [320,1180])for(const mode of ["rounded oldest","rounded avera
         oldest_seconds:3660,answered_30d:4,mean_seconds_30d:3660,superseded_30d:0,unavailable:0}}});
   });
   await p.setViewportSize({width,height:420});
-  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Studies and decisions"}),
+  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Experiments and decisions"}),
     card=summary.locator(".."),refresh=section.getByRole("button",{name:"Refresh",exact:true});
   const before=reads.filter(n=>n==="learning").length,held=Promise.withResolvers(),started=Promise.withResolvers();
   handlers.learning=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve(data));
@@ -40440,7 +40576,7 @@ for(const [width,height,scale,maximized,compact] of [
   };
   await p.setViewportSize({width,height});await start();await p.click(channel);await p.waitForSelector("#messages article");
   if(maximized)await p.click("#expand-chat");
-  assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),String(maximized));
+  assert.equal(await p.getAttribute("#expand-chat","data-maximized"),String(maximized));
   await pauseAfterSetup(p);
   const draft=p.locator("#draft"),note="Keep this draft exact.";
   await draft.fill(note);await draft.evaluate(el=>el.setSelectionRange(5,10));
@@ -49785,7 +49921,7 @@ for (const width of [320,1180])for(const mode of ["focus","selection","adjacent 
   await p.setViewportSize({width,height:420});
   const section=p.locator("#experiments"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
   const outer=section.locator("summary").filter({hasText:"Cost per outcome"}).first(),
-        category=section.locator("summary").filter({hasText:"Study findings"}).first(),
+        category=section.locator("summary").filter({hasText:"Experiment findings"}).first(),
         member=section.locator("summary").filter({hasText:/Lead · (Sam|Samantha) \(eng\)/}).first();
   const study=section.locator('[data-study-id="7"]');
   if(mode.startsWith("adjacent")){
@@ -52966,4 +53102,23 @@ for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[390,
  await p.waitForSelector("#people-form",{state:"hidden"});
  assert.equal(await add.getAttribute("aria-pressed"),"true");
  assert.deepEqual(posts,[]);
+});
+
+for(const width of [568,1180])test("Chat maximize has an unambiguous dynamic action name at "+width,async t=>{
+ const {p,kept,posts}=await taskChat(t,width);
+ const control=p.locator("#expand-chat"),dialog=p.locator("#detail");
+ const check=async full=>{
+  const name=full?"Restore chat":"Maximize chat";
+  await p.getByRole("button",{name,exact:true}).waitFor();
+  assert.equal(await control.getAttribute("aria-pressed"),null,"A changing action label is not a pressed toggle");
+  assert.doesNotMatch(await control.ariaSnapshot(),/\[pressed(?:=[^\]]+)?\]/);
+  assert.equal(await control.getAttribute("data-maximized"),String(full));
+  assert.equal(await control.getAttribute("title"),name);
+  assert.equal(await dialog.evaluate(e=>e.classList.contains("maximized")),full);
+ };
+ await check(false);await control.press("Enter");await check(true);
+ assert.ok(await control.evaluate(e=>e===document.activeElement));
+ await control.press("Space");await check(false);
+ assert.ok(await control.evaluate(e=>e===document.activeElement));
+ await kept();assert.deepEqual(posts,[]);
 });

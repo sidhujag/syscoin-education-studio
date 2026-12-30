@@ -1,4 +1,4 @@
-import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date, identitySuffixes, line } from "./ui.js";
+import { $, node, button, ownedReader, watchReaderScroll, localTimestamp as date, identitySuffixes, line, trimUnicodeWhitespace } from "./ui.js";
 
 // Each existing measure has its own sample unit. Withdrawals are people
 // even on question-level measures, not omitted or withdrawn questions.
@@ -14,13 +14,27 @@ const stats={
 };
 const withUnit=(n,[one,many])=>n+" "+(n===1?one:many);
 const labels={invited:"Invited",active:"Participating",withdrawn:"Withdrawn",declined:"Declined",revoked:"Removed",cancelled:"Cancelled"};
+const fieldChecks=new WeakMap();
 function field(form,title,name,limit=0,choices=null,required=true){
   const label=node("label","",title);
   const input=node(choices?"select":limit>100&&name!=="email"?"textarea":"input");
   if(choices)for(const [key,value] of Object.entries(choices))input.add(new Option(value,key));
-  else input.maxLength=limit;
   input.required=required;input.name=name;
-  if(name==="email")input.type="email";
+  if(name==="email"){input.type="email";input.maxLength=limit;}
+  else if(!choices){
+    // Store.clean validates raw controls, then counts trimmed Unicode codepoints.
+    // Keep the full draft intact so a user can correct it before submitting.
+    const check=()=>{
+      const raw=input.value,trimmed=trimUnicodeWhitespace(raw);
+      input.setCustomValidity(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(raw)?"Use plain text.":
+        [...trimmed].length>limit?"Use up to "+limit+" characters.":
+        raw&&!trimmed&&(required||name==="source")?"Enter text.":"");
+      if(input.validity.customError)input.setAttribute("aria-invalid","true");
+      else input.removeAttribute("aria-invalid");
+    };
+    fieldChecks.set(input,check);
+    input.addEventListener("input",check);
+  }
   label.append(input);form.append(label);
   return input;
 }
@@ -68,7 +82,11 @@ function section(title,authored=false,marker){
 function form(title,save){
   const f=node("form","initiative"),submit=node("button","primary",title);
   submit.type="submit";
-  f.onsubmit=e=>{e.preventDefault();save(Object.fromEntries(new FormData(f)));};
+  f.onsubmit=e=>{
+    e.preventDefault();
+    for(const control of f.elements)fieldChecks.get(control)?.();
+    if(f.reportValidity())save(Object.fromEntries(new FormData(f)));
+  };
   return [f,submit];
 }
 
@@ -429,6 +447,7 @@ export function communityPanel(api){
           return;
         }
         replacement.value=field.value;
+        fieldChecks.get(replacement)?.();
         baselineContexts.get(replacement)?.();
         if(field===focused){
           replacement.focus({preventScroll:true});

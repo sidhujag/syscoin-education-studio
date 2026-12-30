@@ -5758,6 +5758,47 @@ for(const status of [401,403])test("Participant terminal authorization notice is
  assert.equal(await p.locator("#participant-home button").count(),0);
 });
 
+for(const width of [320,900,1180])for(const change of ["removed","readded","pending","refused"])test("People return after membership change · "+change+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480});
+ const side=p.locator(".ph-side"),people=p.locator(".ph-main .ph-people");
+ await people.press("Enter");
+ await side.locator('[data-anchor="member:ana"]').press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ await p.evaluate(change=>{
+   fixture.calls.length=0;
+   fixture.groupMembers=["kai"];
+   fixture.info.channels[0].revision++;
+   if(change==="readded"){fixture.groupMembers.push("ana");fixture.info.channels[0].revision++;}
+   fixture.wait=change==="pending";
+   if(change==="refused")fixture.channelError=403;
+   fixture.refreshing=home.refresh();
+ },change);
+ if(change==="pending")await p.waitForFunction(()=>fixture.release);
+ else await p.evaluate(()=>fixture.refreshing);
+ assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await back.press("Enter");
+ if(change==="pending"||change==="refused"){
+   assert.ok(await side.isHidden());
+   assert.ok(await p.locator("#ph-current").evaluate(el=>el===document.activeElement));
+   assert.equal(await people.count(),0);
+   if(change==="pending"){
+     await p.evaluate(async()=>{fixture.release();await fixture.refreshing;});
+   }else{
+     await p.getByText("This conversation is no longer available.",{exact:true}).waitFor();
+     await p.evaluate(async()=>{fixture.channelError=0;await home.refresh();});
+   }
+   await people.press("Enter");
+ }else{
+   const target=change==="removed"?side.locator("h2"):side.locator('[data-anchor="member:ana"]');
+   assert.ok(await target.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+   assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list","channel-read"]);
+ }
+ assert.equal(await side.locator("h2").innerText(),"People");
+ const members=await side.locator("button.ph-member").evaluateAll(rows=>rows.map(r=>r.dataset.anchor));
+ assert.deepEqual(members,change==="readded"?["member:kai","member:ana"]:["member:kai"]);
+ await noParticipantWrites(p);
+});
+
 for(const width of [320,1180])for(const [surface,mode] of [["task","same"],["task","reordered"],["task","removed"],["people","same"]])test("Nested member Back restores invoking row · "+[surface,mode,width].join(" "),async t=>{
  const p=await mount(t,width,undefined,{height:480,passiveDirectory:surface==="task"});
  await p.evaluate(async surface=>{
@@ -5785,4 +5826,23 @@ for(const width of [320,1180])for(const [surface,mode] of [["task","same"],["tas
  if(mode==="removed"){assert.equal(active.tag,"H2");assert.equal(await row.count(),0);await p.keyboard.press("Tab");assert.ok(await side.locator('[data-anchor="member:member-0"]:focus').count());}
  else{assert.equal(active.anchor,"member:member-18");await p.keyboard.press("Tab");const next=mode==="same"?"19":"21";assert.ok(await side.locator('[data-anchor="member:member-'+next+'"]:focus').count());}
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),mode==="same"?[]:[["channel-list",null]]);
+});
+
+for(const width of [320,1180])test("Participant People exact roster projection lookup bound "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480});
+ await p.evaluate(async()=>{const members=Array.from({length:1000},(_,i)=>({id:"scale-member-"+i,name:"Reader "+i,role:"Educational reviewer"}));fixture.info.members=members;fixture.groupMembers=members.slice(-64).map(m=>m.id);await home.refresh();});
+ const rosterIds=Array.from({length:1000},(_,i)=>"scale-member-"+i).sort();
+ assert.deepEqual(await p.evaluate(()=>fixture.info.members.map(m=>m.id).sort()),rosterIds);
+ assert.deepEqual(await p.locator('.ph-list button[data-anchor^="member:"]').evaluateAll(es=>es.map(e=>e.dataset.anchor.slice(7)).sort()),rosterIds);
+ await menu(p,width);await p.locator('[data-anchor="channel:1"]').press("Enter");const people=p.locator(".ph-main .ph-people");await people.waitFor();
+ // Count roster comparisons, not timing noise; require all supported room rows.
+ await p.evaluate(()=>{window.memberChecks=0;window.originalFind=Array.prototype.find;Array.prototype.find=function(fn,thisArg){if(typeof this[0]?.id!=="string"||!this[0].id.startsWith("scale-member-"))return originalFind.call(this,fn,thisArg);return originalFind.call(this,(...args)=>{memberChecks++;return fn.apply(thisArg,args);});};});
+ await people.press("Enter");const side=p.locator(".ph-side"),rows=side.locator('button.ph-member[data-anchor]');await rows.last().waitFor();
+ const expected=Array.from({length:64},(_,i)=>"member:scale-member-"+(936+i));
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.anchor)),expected);const checked=await p.evaluate(()=>memberChecks);console.log("MEMBER_LOOKUPS",JSON.stringify({width,checked}));
+ assert.ok(checked<=1000,JSON.stringify({width,checked}));
+ await p.evaluate(async()=>{fixture.info.members.at(-1).role="Changed reviewer role";await home.refresh();});
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.anchor)),expected);assert.equal(await rows.last().locator("small").textContent(),"Changed reviewer role");
+ assert.ok(await p.evaluate(()=>memberChecks)<=1000);
+ await p.evaluate(()=>Array.prototype.find=originalFind);assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
 });

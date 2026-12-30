@@ -477,7 +477,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
-@media(any-pointer:coarse){#inbox-close{min-width:44px;min-height:44px}}
+@media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
 #inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
 /* Keep the focused full-width row visible inside its clipped scrollport. */
 #inbox-items .lineitem:focus-visible{outline-offset:-2px}
@@ -1329,7 +1329,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 }
 /* Private conversation sidebar. The owner opens one page at a time. */
 .thread-shelf{font-size:14px;overflow-wrap:anywhere;margin-top:12px}
-.shelf-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid var(--hair)}
+.shelf-tabs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,3.4em),1fr));border-bottom:1px solid var(--hair)}
 .shelf-tabs .shelf-tab{border:0;padding:10px 2px;background:none;color:var(--muted);font-size:14px;border-radius:7px 7px 0 0}
 .shelf-tabs .shelf-tab[aria-selected=true]{color:var(--mint);box-shadow:inset 0 -2px var(--mint);font-weight:600}
 .shelf-status{display:block;text-align:center;padding:18px 4px 8px}
@@ -1438,7 +1438,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-page .task-title{margin:4px 0 9px;scroll-margin-block:6px;font-size:20px;line-height:1.24}
 .task-nav,.task-filter,.task-byline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .task-nav{justify-content:space-between;margin:0 0 10px}
-.task-nav>strong{font-size:15px;flex:1}
+.task-nav>strong{font-size:15px;flex:1 1 min-content;overflow-wrap:break-word}
 .task-action,.task-back,.task-unlink,.task-refresh,.task-open{padding:7px 10px;font-size:13px}
 .task-back,.task-refresh,.task-unlink{font-weight:500;padding:6px;background:transparent;border:none;color:var(--muted)}
 .task-refresh{margin-left:auto;outline-offset:-2px}
@@ -1938,7 +1938,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  color:var(--muted);font-size:14px}
 #detail .chat-head #top-knowledge[aria-expanded=true]{color:var(--mint);background:#183d31}
 #detail.channel-chat .chat-head #chat-avatar{display:none}
-#detail.channel-chat #person::before{content:"# "}
+#detail.channel-chat #person::before{content:attr(data-prefix)}
 #detail.channel-chat .chat-head .identity{margin-left:0}
 @container heading (min-width:530px) and (width >= 34em){
  #detail.channel-chat .chat-head #sector:not(:empty)::after{content:" · Studio channel"}
@@ -2661,6 +2661,24 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail:not(.view-only,.rail-only,.board-only) .chat-head #profile-toggle{
   line-height:1;margin-block-end:0}
 }
+/* A duplicate identity can need a second line. Keep it and the reader reachable. */
+#detail:is([data-side=work],[data-side=shared]):has(#chat-member-key:not([hidden])){
+ overflow-y:auto;overscroll-behavior-y:contain
+}
+/* A short Work or Shared reader needs a full enlarged line under the chat heading. */
+@container chat (height < 5.5em){
+ #detail:is([data-side=work],[data-side=shared]):has(#chat-member-key:not([hidden])) #chat-body{
+  min-height:max(44px,1.9em)
+ }
+ #detail:is([data-side=work],[data-side=shared]) .chat-head{
+  padding-block:0;
+  & .identity{display:flex;align-items:center;gap:2px;min-width:0}
+  & .identity h2{flex:0 1 auto;min-width:0;display:block}
+  & #profile-toggle{display:flex;align-items:center;max-width:100%;gap:2px;margin-block-end:0}
+  & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
+  & #chat-member-key{flex:0 0 auto;max-width:100%}
+ }
+}
 /* If the heading and an action cannot each fit one enlarged line or a
    touch target, put Close beside the reader as on a short phone. */
 @container short-side (height < max(96px,3em)){
@@ -2679,6 +2697,17 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  @media(min-width:860px){
   #detail[data-side=profile] #person-more{margin-inline-start:8px}
  }
+}
+
+/* Work and Shared readers need the heading's line plus the larger task or file glyphs. */
+@container short-side (max(96px,3em) <= height < max(96px,4em)){
+ #detail:is([data-side=work],[data-side=shared]) #chat-side .side-head{
+  grid-area:1/2/-1;container:none;padding:0 2px;border-bottom:0}
+ #detail:is([data-side=work],[data-side=shared]) #chat-side :is(#side-work,#side-shared){
+  grid-area:1/1/-1;padding-block:6px}
+ #detail:is([data-side=work],[data-side=shared]) .thread-shelf{margin-top:0}
+ #detail:is([data-side=work],[data-side=shared]) #side-title{
+  position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
 }
 @container chat (max-height:540px){
  /* Keep the channel decisions clear of the reader's overlay scrollbar. */

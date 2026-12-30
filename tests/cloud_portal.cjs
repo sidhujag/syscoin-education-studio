@@ -1057,7 +1057,8 @@ for(const width of [320,1180])test("Community focus · passive unrelated project
 });
 
 for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","offscreen","clipped","wheel return","raw return","key","touch","newer Tab","resize stationary","resize reader","boundary"])test("Community manual reader context · "+mode+" at "+width,async t=>{
- const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
+ const movesByWheel=["wheel","resize reader","wheel return"].includes(mode);
+ const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,{wheel:movesByWheel||mode==="boundary"});
  const refresh=panel.getByRole("button",{name:"Refresh projects",exact:true}),parking=p.locator("#community > summary");
  if(mode==="boundary")await p.setViewportSize({width,height:600});
  await refresh.evaluate((el,mode)=>{
@@ -1077,15 +1078,31 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","off
  const parked=await geometry(),parkTab=await parking.evaluate(el=>({tab:el.tabIndex,attr:el.getAttribute("tabindex")}));
  if(mode.includes("resize")){await p.setViewportSize({width:width===320?568:320,height:300});await p.waitForTimeout(150);}
  const resized=await geometry();
- if(["wheel","resize reader","wheel return"].includes(mode)){
-   await p.mouse.move(6,160);await p.mouse.wheel(0,180);await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);
-   if(mode.endsWith("return")){const delta=(await geometry()).y-resized.y;await p.mouse.wheel(0,-delta);await p.waitForFunction(y=>scrollY===y,resized.y);await p.waitForTimeout(150);}
+ if(movesByWheel){
+   // A wheel event can scroll over several frames. Sample after the whole
+   // move so a reverse wheel returns to the starting row.
+   const distance=Math.min(180,resized.max-resized.y);
+   assert.ok(distance>0,JSON.stringify(resized));
+   await p.mouse.move(6,160);await p.mouse.wheel(0,180);
+   await p.waitForFunction(y=>scrollY===y,resized.y+distance);
+   if(mode.endsWith("return")){
+     await p.mouse.wheel(0,-distance);
+     await p.waitForFunction(y=>scrollY===y,resized.y);
+   }
  }
  if(mode.startsWith("raw")){
    await p.evaluate(()=>scrollBy({top:180,behavior:"instant"}));await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);
    if(mode.endsWith("return")){await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),resized.y);await p.waitForTimeout(150);}
  }
- if(mode==="key"){await p.keyboard.press("PageDown");await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);}
+ if(mode==="key"){
+   // Page Down travels a browser-defined distance. Measure its settled
+   // position while the refresh is still pending.
+   await p.evaluate(()=>document.addEventListener("scrollend",event=>{
+     if(event.isTrusted)window.communityPageEnd=scrollY;
+   }));
+   await p.keyboard.press("PageDown");
+   await p.waitForFunction(y=>window.communityPageEnd>y&&scrollY===window.communityPageEnd,resized.y);
+ }
  if(mode==="touch"){
    const cdp=await p.context().newCDPSession(p);if(width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
    const send=(type,y)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints:y===undefined?[]:[{x:145,y}]});
@@ -1163,8 +1180,8 @@ for(const width of [320,1180])test("Public receipts · delayed final removal pre
  await p.waitForSelector("#project-accounts",{state:"hidden"});assert.ok(await outside.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
 });
 
-async function passiveCommunityRead(t,width,single=false){
-  const f=await portal(t,{role:"viewer",width}),{p,user,handlers,open}=f;user.community=true;
+async function passiveCommunityRead(t,width,{single=false,wheel=false}={}){
+  const f=await portal(t,{role:"viewer",width,wheel}),{p,user,handlers,open}=f;user.community=true;
   const project=(i)=>({id:"reading-"+i,label:"Educational project "+i,kind:"general",brief:"Ordinary reading notes "+i,start:now-100,initial_end:now+604800,end:now+1209600,members:[],evidence:[]});
   const projects=Array.from({length:single?1:16},(_,i)=>project(i));
   handlers.community=()=>({owner:false,can_invite:false,now,projects});
@@ -1241,7 +1258,7 @@ async function passiveCommunityPulse(p){
   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
 }
 for(const width of [320,1180])for(const mode of ["single","plural","replacement"])test("Community manual Refresh respects the known read-only project disclosure · "+mode+" at "+width,async t=>{
- const {p,project,projects,panel,summary,reads,posts}=await passiveCommunityRead(t,width,mode!=="plural");
+ const {p,project,projects,panel,summary,reads,posts}=await passiveCommunityRead(t,width,{single:mode!=="plural"});
  const first=summary(0),opened=()=>panel.locator(":scope > [data-project][open]").evaluateAll(rows=>rows.map(row=>row.dataset.project));
  if(mode==="plural"){
    assert.deepEqual(await opened(),[]);
@@ -1264,7 +1281,7 @@ for(const width of [320,1180])for(const mode of ["single","plural","replacement"
 
 async function passiveProjectGeometry(summary){return summary.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,open:el.parentElement.open,top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight};});}
 for(const width of [320,1180])for(const mode of ["same visible","removed visible","same clipped","same offscreen","unchanged","single deliberately closed","newer focus"])test("Ultra23 passive Community reading · "+mode+" at "+width,async t=>{
-  const single=mode.startsWith("single"),{p,project,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,single);
+  const single=mode.startsWith("single"),{p,project,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,{single});
   const target=summary(single?0:5),marker=single?target:summary(12);
   await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
   const initial=await passiveProjectGeometry(target);assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=initial.h,JSON.stringify(initial));
@@ -1307,7 +1324,7 @@ for(const width of [320,1180])for(const mode of ["same visible","removed visible
 });
 
 for(const width of [320,1180])for(const mode of ["touch","key","wheel","no motion","untrusted","stationary touch","touch then newer focus"])test("Community passive viewport · "+mode+" during held read at "+width,async t=>{
-  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
+  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,{wheel:mode==="wheel"});
   const target=summary(5),marker=summary(4);
   const cdp=mode.includes("touch")?await p.context().newCDPSession(p):null;
   if(cdp&&width>=500)await cdp.send("Emulation.setTouchEmulationEnabled",{enabled:true,maxTouchPoints:1});
@@ -1358,7 +1375,7 @@ for(const width of [320,1180])for(const mode of ["touch","key","wheel","no motio
   if(cdp){assert.ok(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches));await cdp.detach();}
 });
 for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community passive viewport · "+mode+" without actual motion retains legitimate reveal at "+width,async t=>{
-  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
+  const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,{wheel:mode==="wheel"});
   await p.setViewportSize({width,height:600});
   const target=summary(0);await target.press("Enter");
   await target.evaluate(el=>{el.focus({preventScroll:true});window.scrollTo({top:0,behavior:"instant"});});
@@ -1378,7 +1395,7 @@ for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community 
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
 });
 for(const width of [320,568,1180])test("Content60 passive public heading accessible language at "+width,async t=>{
- const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,true);
+ const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,{single:true});
  await p.emulateMedia({forcedColors:"active"});
  const title=p.locator("#community > summary"),refresh=panel.locator("[data-community-refresh]");
  const names=["Community projects","Refresh projects"];
@@ -1403,7 +1420,7 @@ for(const width of [320,568,1180])test("Content60 passive public heading accessi
 });
 
 for(const width of [320,1180])test("Content60 passive phase label generated language at "+width,async t=>{
- const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,true);
+ const {p,panel,summary,reads,posts}=await passiveCommunityRead(t,width,{single:true});
  await p.emulateMedia({forcedColors:"active"});
  const box=panel.locator('[data-project="reading-0"]');assert.ok(await box.evaluate(e=>e.open));
  const labels=["Initial week","Follow-up"];
@@ -1423,7 +1440,7 @@ for(const width of [320,1180])test("Content60 passive phase label generated lang
 });
 
 for(const width of [320,568,1180])test("Content53 passive Community read warning at "+width,async t=>{
- const {p,panel,summary,projects,handlers,reads,posts}=await passiveCommunityRead(t,width,true);
+ const {p,panel,summary,projects,handlers,reads,posts}=await passiveCommunityRead(t,width,{single:true});
  await p.emulateMedia({forcedColors:"active"});
  const title=p.locator("#community > summary"),refresh=panel.locator("[data-community-refresh]");
  assert.equal(await title.textContent(),"Community projects");
@@ -53614,7 +53631,7 @@ for(const width of [320,1180])for(const mode of ["newer focus","reader scroll","
 
 for(const [width,height,dir,forcedColors,colorScheme] of [[320,180,"ltr","none","dark"],[320,240,"rtl","active","light"],[568,220,"ltr","active","dark"],[1180,340,"rtl","none","dark"],[1180,340,"ltr","active","light"]])test("Knowledge detail reader · visible keyboard focus indicator "+[width,height,dir,forcedColors,colorScheme].join(" "),async t=>{
  const {rasterChange}=require("./support/static_raster.cjs");
- const {p,item,posts}=await libraryDesk(t,width);
+ const {p,item,posts}=await libraryDesk(t,width,false,{rasterScreenshot:true});
  item.body=Array.from({length:38},(_,i)=>"Fictional reference passage "+(i+1)+": compare the earlier and later reading.").join("\n");
  await p.emulateMedia({forcedColors,colorScheme});
  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
@@ -53670,13 +53687,14 @@ for(const width of [320,1180])test("Knowledge inline Evidence · native collapse
 
 for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","wheel unchanged poll","stationary reorder","stationary retire","refocus reorder","refocus retire"])
 test(`Community passive viewport · ${mode} before polling at ${width}`,async t=>{
-  const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
+  const moved=!mode.startsWith("stationary");
+  const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width,{wheel:moved});
   const target=summary(5),marker=summary(4),refresh=panel.locator("[data-community-refresh]");
   await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
   await p.keyboard.press("Enter");
   const initial=await passiveProjectGeometry(target),original=await target.elementHandle(),count=reads.filter(op=>op==="community").length;
   assert.ok(initial.focus&&initial.open&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
-  const moved=!mode.startsWith("stationary"),ownMotion=mode.startsWith("wheel"),retire=mode.endsWith("retire"),extra=mode.includes("unchanged poll");
+  const ownMotion=mode.startsWith("wheel"),retire=mode.endsWith("retire"),extra=mode.includes("unchanged poll");
   if(moved){
     await p.evaluate(()=>{window.communityEarlierWheel=[];window.addEventListener("wheel",e=>communityEarlierWheel.push([e.isTrusted,e.deltaY]),{capture:true});});
     await p.mouse.move(145,100);await p.mouse.wheel(0,-40);
@@ -53717,7 +53735,7 @@ test(`Community passive viewport · ${mode} before polling at ${width}`,async t=
 
 for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","refocus reorder","refocus retire"])
 test(`Community passive viewport · restored replacement ${mode} at ${width}`,async t=>{
-  const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
+  const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width,{wheel:true});
   const target=summary(5),marker=summary(4),refresh=panel.locator("[data-community-refresh]");
   await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
   await p.keyboard.press("Enter");
@@ -53760,7 +53778,7 @@ test(`Community passive viewport · restored replacement ${mode} at ${width}`,as
 
 for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,"ltr","none","dark","renew"],[320,180,2,"rtl","active","dark","renew"],[320,240,2,"ltr","active","light","renew"],[320,180,3,"ltr","none","dark","add"],[320,180,3,"rtl","active","dark","add"],[1180,340,1,"ltr","none","dark","renew"]])test("Channel People · oversized keyboard button focus paint "+[width,height,scale,dir,forcedColors,mode].join(" "),async t=>{
  const {rasterChange}=require("./support/static_raster.cjs");
- const {p,enter,user,posts}=await channelFixture(t,width);
+ const {p,enter,user,posts}=await channelFixture(t,width,false,{rasterScreenshot:true});
  if(mode==="renew")user.fresh_until=now-1;
  await enter();
  if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
@@ -53790,7 +53808,8 @@ for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,
 
 for(const [width,height,scale,mode] of [[390,240,2,"stationary"],[390,240,2,"wheel"],[390,240,2,"refocus"],[390,240,2,"clipped"],[390,240,2,"newer focus"],[320,240,2,"unchanged height"],[1180,340,1,"unchanged height"]])
 test(`Work decision report · passive label growth respects ${mode} at ${width}`,async t=>{
-  const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+  const wheel=mode==="wheel"||mode==="refocus";
+  const {p,open,user,handlers,reads,posts}=await portal(t,{width,wheel});user.briefing=true;
   const project={id:7,category:"Project",lead_id:"eng",title:"Fictional educational notes",status:"active",updated_at:now};
   const owner_wait={open:1,oldest_at:now-59,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,history:[{id:9,status:"answered",route:"direct",title:"Fictional reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
   handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
@@ -53802,7 +53821,7 @@ test(`Work decision report · passive label growth respects ${mode} at ${width}`
   const geometry=()=>summary.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {text:e.textContent,focus:e===document.activeElement,full:elementPlacement(e)?.full,top:r.top,bottom:r.bottom,w:r.width,h:r.height,y:scrollY,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.id}});
   const initial=await geometry(),old=await summary.elementHandle(),count=reads.filter(op=>op==="briefing").length;
   assert.ok(initial.focus&&initial.full&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
-  if(mode==="wheel"||mode==="refocus"){
+  if(wheel){
     await p.evaluate(()=>{window.workReportWheel=[];window.addEventListener("wheel",e=>workReportWheel.push([e.isTrusted,e.deltaY]),{capture:true});});
     await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-8);await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(200);
     assert.deepEqual(await p.evaluate(()=>workReportWheel),[[true,-8]]);

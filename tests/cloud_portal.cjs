@@ -1079,8 +1079,16 @@ for(const width of [320,1180])for(const mode of ["stationary","wheel","raw","off
  if(mode.includes("resize")){await p.setViewportSize({width:width===320?568:320,height:300});await p.waitForTimeout(150);}
  const resized=await geometry();
  if(movesByWheel){
-   await p.mouse.move(6,160);await p.mouse.wheel(0,180);await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);
-   if(mode.endsWith("return")){const delta=(await geometry()).y-resized.y;await p.mouse.wheel(0,-delta);await p.waitForFunction(y=>scrollY===y,resized.y);await p.waitForTimeout(150);}
+   // A wheel event can scroll over several frames. Sample after the whole
+   // move so a reverse wheel returns to the starting row.
+   const distance=Math.min(180,resized.max-resized.y);
+   assert.ok(distance>0,JSON.stringify(resized));
+   await p.mouse.move(6,160);await p.mouse.wheel(0,180);
+   await p.waitForFunction(y=>scrollY===y,resized.y+distance);
+   if(mode.endsWith("return")){
+     await p.mouse.wheel(0,-distance);
+     await p.waitForFunction(y=>scrollY===y,resized.y);
+   }
  }
  if(mode.startsWith("raw")){
    await p.evaluate(()=>scrollBy({top:180,behavior:"instant"}));await p.waitForFunction(y=>scrollY>y,resized.y);await p.waitForTimeout(150);

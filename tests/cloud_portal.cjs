@@ -52311,6 +52311,39 @@ for(const [width,height,dir,forcedColors,colorScheme] of [[320,180,"ltr","none",
  assert.ok((await measure()).focus);assert.deepEqual(posts,[]);
 });
 
+for(const state of ["pending","open"])for(const lost of [false,true])
+test("Knowledge selected card · newer Evidence read "+state+" "+(lost?"withdrawn":"updated"),async t=>{
+  const {p,handlers,open,user,posts}=await portal(t,{width:1180});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const note={key:"note:17",kind:"note",scope:"Studio",title:"Kitchen rota",status:"local",
+    summary:"Tuesday",body:"Morning shift",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
+  const current={...note,summary:"Wednesday",body:"Afternoon shift"};
+  const first=Promise.withResolvers(),started=Promise.withResolvers(),reads=[];
+  t.after(()=>first.resolve({item:note}));
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+    reads.push(q.get("item"));
+    if(reads.length===1){started.resolve();return state==="open"?{item:note}:first.promise;}
+    return lost?{status:404,error:"Withdrawn"}:{item:current};
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+  const evidence=row.getByRole("button",{name:"Evidence",exact:true});
+  await row.locator(".kb-card").press("Enter");await started.promise;
+  if(state==="open")await detail.getByText(note.body,{exact:true}).waitFor();
+  await evidence.press("Enter");
+  if(lost)await row.waitFor({state:"detached"});
+  else await row.getByText(current.summary,{exact:true}).waitFor();
+  first.resolve({item:note});
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.deepEqual(reads,[note.key,note.key]);
+  assert.deepEqual(await detail.locator(".kb-text").allTextContents(),lost?[]:[current.body]);
+  assert.ok(await (lost?p.locator("#knowledge-refresh"):evidence).evaluate(e=>e===document.activeElement));
+  if(!lost)assert.equal(await row.locator(".kb-summary").textContent(),current.summary);
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Knowledge inline Evidence · native collapsed and expanded state at "+width,async t=>{
   const {p,row,item,handlers,posts,terms,reads}=await libraryDesk(t,width);
   delete item.task_key;item.source="https://example.invalid/reference";

@@ -25,7 +25,7 @@ async function setup(t){
       const page=items.map(item=>{
         const entry=node("article","kb-entry"),card=node("button","kb-card"),row=node("div","kb-row");
         card.dataset.item=item.id;present(card,item);
-        row.append(node("button","","Details"),node("button","","Copy"));entry.append(card,row);
+        const destination=node("button","","Details");destination.dataset.destination="";row.append(destination,node("button","","Copy"));entry.append(card,row);
         entries.set(item.id,{entry,card});return entry;
       });list.append(...page);distinguishCards();
     };
@@ -66,4 +66,40 @@ test("Pages, changed captions, reordered collisions and removed cards retain exa
   const marked=(id,title)=>({...plain(id,title),marker:" · note:"+id,labels:["Details · note:"+id,"Copy · note:"+id]});
   const a=plain(1,"École"),b=marked(2,"E\u0301cole"),c=plain(3,"Unique"),d=marked(4,"École"),am=marked(1,"École");
   assert.deepEqual(r,[[a,c],[am,c,b,d],[d,c,b,am],[d,marked(3,"École"),b,am],[d,c,b,am],[c,a]]);
+});
+
+test("Changed summaries update the reader without rescanning unrelated identity labels",async t=>{
+  const page=await setup(t),r=await page.evaluate(()=>{
+    const items=Array.from({length:100},(_,i)=>make(i+1,i%12===0?"Comparable title":undefined));
+    for(let i=0;i<items.length;i+=20)appendPage(items.slice(i,i+20));
+    const before=snapshot(),sweeps=getSweeps();
+    for(let i=0;i<items.length;i++)update(items[i].id,{...items[i],summary:"Current summary "+i});
+    return {sweeps:getSweeps()-sweeps,same:JSON.stringify(snapshot())===JSON.stringify(before),
+      summaries:items.map(item=>getCard(item.id).querySelector(".kb-summary").textContent)};
+  });
+  assert.deepEqual(r,{sweeps:0,same:true,summaries:Array.from({length:100},(_,i)=>"Current summary "+i)});
+});
+
+test("Identity and destination changes still reconcile complete collision labels",async t=>{
+ const p=await setup(t),result=await p.evaluate(()=>{
+  const a={...make(1,"Comparable title"),release:"peer:1:1",kind:"tool",state:"approved",revision:1,checks:1,uses:0},b={...a,id:"note:2",release:"peer:2:1"};
+  appendPage([a,b]);const stages=[];
+  const sample=label=>stages.push({label,marks:snapshot().map(r=>r.marker),actions:snapshot().map(r=>r.labels),sweeps:getSweeps()});
+  sample("base");
+  for(const [label,fields] of [["summary",{summary:"Changed summary"}],["title",{title:"Different"}],["byline",{byline:"Another member"}],["date",{timestamp:1800000000}],["status",{status:"checked"}],["revision",{revision:2}],["usage",{checks:2}],["kind",{skill:true}],["destination",{source:"https://example.invalid"}]]){
+    update(b.id,{...b,...fields});sample(label);update(b.id,b);sample(label+" restored");
+  }
+  update(b.id,null);sample("removed");return stages;
+ });
+ const base=result[0];assert.deepEqual(base.marks,[" · note:1"," · note:2"]);
+ for(const r of result){
+  if(r.label==="removed")assert.deepEqual(r.marks,[null]);
+  else if(["title","byline","date","status","revision","usage","kind"].includes(r.label))assert.deepEqual(r.marks,[null,null],r.label);
+  else assert.deepEqual(r.marks,base.marks,r.label);
+  if(r.label==="destination")assert.deepEqual(r.actions[1],["Source · note:2","Copy · note:2"]);
+ }
+  for(let i=1;i<result.length;i++){
+    const delta=result[i].sweeps-result[i-1].sweeps;
+    assert.equal(delta,result[i].label.startsWith("summary")?0:1,result[i].label);
+  }
 });

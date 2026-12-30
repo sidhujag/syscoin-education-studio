@@ -4092,9 +4092,14 @@ $("team-hierarchy").onclick=()=>{
 };
 $("team-people").onclick=()=>{rosterMode="people";directory();};
 $("directory-clear").onclick=()=>{
-  onlyWorking=false;$("find").value="";
+  const field=$("find");
+  onlyWorking=false;field.value="";
+  // Move the actual keyboard stop before rendering hides Clear, so
+  // native retirement does not move the reader to a different position.
+  field.focus({preventScroll:true});
   selectDepartment("");
-  $("find").focus();
+  if(document.activeElement===field&&!elementPlacement(field)?.full)
+    field.scrollIntoView({block:"nearest",behavior:"instant"});
 };
 $("workspace-goal-link").onclick=$("work-paused").querySelector("a").onclick=()=>{openSharing=true;};
 $("team-sharing").onclick=$("setup-coordinator").onclick=()=>{

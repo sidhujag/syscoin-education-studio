@@ -67,6 +67,15 @@ function workFile(row,item,request){
         url??=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"})),"Download text");
       const reader=node("div","shelf-document"),reading=node("span","",text);
       reader.append(reading);
+      // At either edge native Home/End can scroll the surrounding list
+      // instead. Keep both keys in the text, including after a resize.
+      reader.onkeydown=e=>{
+        if(e.defaultPrevented||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey)return;
+        if(e.key!=="Home"&&e.key!=="End")return;
+        e.preventDefault();
+        reader.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        reader.scrollTop=e.key==="Home"?0:reader.scrollHeight;
+      };
       body.replaceChildren(reader,download);
       // A short document remains an ordinary paragraph. WebKit does not
       // implicitly tab to a scrolling view; give only overflowing text a

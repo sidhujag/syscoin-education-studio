@@ -54076,7 +54076,25 @@ for(const width of [320,1180])for(const mode of ["long","short","removed","failu
    else if(mode==="newer focus")assert.ok(await outside.evaluate(e=>e===document.activeElement));
    else assert.ok(await (mode==="failure"?p.locator(".shelf-retry"):tab).evaluate(e=>e===document.activeElement));
    assert.equal(state.reads,count+1);
- }else{await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));}
+ }else{
+   // Holding a boundary key must not scroll the file list out from under
+   // the focused text. Check the actual first and last characters.
+   await p.clock.resume();await p.setViewportSize({width,height:180});
+   const edge=async key=>{
+     await p.keyboard.press(key);await p.waitForTimeout(400);
+     const state=await reader.evaluate((el,end)=>{
+       const pane=el.closest("#side-shared"),text=el.firstChild.firstChild,at=end?text.length-1:0;
+       const range=new Range();range.setStart(text,at);range.setEnd(text,at+1);
+       const glyph=range.getBoundingClientRect(),box=el.getBoundingClientRect(),outer=pane.getBoundingClientRect();
+       return {focus:el===document.activeElement,outer:pane.scrollTop,limit:el.scrollHeight-el.clientHeight,y:el.scrollTop,
+         visible:glyph.height>0&&glyph.top>=Math.max(0,box.top,outer.top)-.5&&glyph.bottom<=Math.min(innerHeight,box.bottom,outer.bottom)+.5};
+     },key==="End");
+     assert.ok(state.focus&&state.visible&&state.limit>0&&Math.abs(state.y-(key==="End"?state.limit:0))<=1,JSON.stringify({key,state}));
+     return state.outer;
+   };
+   for(const key of ["Home","End"])assert.equal(await edge(key),await edge(key));
+   await p.keyboard.press("Tab");assert.ok(await save.evaluate(e=>e===document.activeElement));
+ }
  assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(files,[]);assert.deepEqual(posts,[]);
 });
 

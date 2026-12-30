@@ -6039,3 +6039,28 @@ test("Public task identity · exact collision, literal marker, filtered detail a
  assert.equal(await task(sidebar,5).locator("strong").textContent(),rows[2].title);
  assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
 });
+
+for(const width of [320,1180])test("Public task identity · distinct rendered letters and preserved emoji "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:580}),make=(i,title)=>({key:"peer:"+i,title,state:"open",workers:["ana"],links:[]});
+ const a="Review A\ufe0f",b="Review B\ufe0f",emoji="Check \u2708\ufe0f";
+ const show=rows=>p.evaluate(async tasks=>{fixture.info.tasks=tasks;await home.refresh();},rows);
+ await show([make(3,a),make(4,b),make(5,emoji)]);
+ await menu(p,width);await p.locator('.ph-list [data-anchor="tasks"]').press("Enter");
+ const main=p.locator(".ph-main"),first=main.locator('[data-anchor="task:peer:3"]'),label=first.locator("strong");
+ await first.waitFor();
+ assert.deepEqual(await main.locator(".ph-task strong").allTextContents(),["Review A","Review B",emoji]);
+ const shot=()=>first.screenshot({animations:"disabled",scale:"css"});
+ const before=await shot(),repeat=await shot();
+ await show([make(3,b),make(4,a),make(5,emoji)]);
+ assert.equal(await label.textContent(),"Review B");
+ const {rasterChange}=require("./support/static_raster.cjs");
+ assert.equal((await rasterChange(p,before,repeat)).changed,0);
+ assert.ok((await rasterChange(p,before,await shot())).changed>0);
+ await show([make(3,b),make(4,"Review B"),make(5,emoji)]);
+ assert.equal(await label.textContent(),"Review B · peer:3");
+ await first.press("Enter");
+ const title=p.locator(".ph-side .ph-title");await title.waitFor();
+ assert.equal(await title.textContent(),"Review B · peer:3");
+ assert.deepEqual(await p.evaluate(()=>fixture.info.tasks.map(t=>t.title)),[b,"Review B",emoji]);
+ await noParticipantWrites(p);
+});

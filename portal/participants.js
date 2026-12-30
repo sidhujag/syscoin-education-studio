@@ -656,10 +656,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return b;
   }
   function taskTitle(tag,cls,item){
-    const title=node(tag,cls,item.title),mark=taskMarks.get(item.key);
+    const label=memberDisplayName(item.title),title=node(tag,cls,label),mark=taskMarks.get(item.key);
     if(mark){
       const exact=node("bdi","",mark);exact.dir="ltr";
-      title.replaceChildren(...(authoredDisplayName(item.title)?[node("bdi","",item.title)," · "]:[]),exact);
+      title.replaceChildren(...(authoredDisplayName(label)?[node("bdi","",label)," · "]:[]),exact);
     }
     return title;
   }

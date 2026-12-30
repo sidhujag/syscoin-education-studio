@@ -56131,3 +56131,51 @@ test("Settings resource expiry retires only current edit focus · "+width+" "+mo
  assert.equal(await key.inputValue(),"");
  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count);
 });
+
+for(const width of [320,1180])for(const mode of ["same revision","changed revision","changed chat head","newer close"])
+test("Inbox decision passive focus · exact current revision "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+ const latest=[
+   {thread:"decision:13",id:18,kind:"decision",sender:"eng",title:"Fictional decision",count:1},
+   {thread:"dm:coordinator",id:20,kind:"dm",sender:"coordinator",title:"Coordinator",count:1}
+ ];
+ handlers.inbox=()=>({unread:latest.reduce((n,row)=>n+row.count,0),latest});
+ await open("/#activity");await p.setViewportSize({width,height:340});
+ await p.locator("#open-inbox").press("Enter");
+ const inbox=p.locator("#chat-inbox"),decision=inbox.locator('[data-thread="decision:13"]'),
+   conversation=inbox.locator('[data-thread="dm:coordinator"]'),close=inbox.locator("#inbox-close");
+ await decision.waitFor();await conversation.waitFor();
+ const chosen=mode==="changed chat head"?conversation:decision;
+ await chosen.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=target=>target.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),id:el.id,thread:el.dataset.thread};
+ });
+ const before=await geometry(chosen),old=await chosen.elementHandle();
+ assert.ok(before.focused&&before.full&&before.hit,JSON.stringify(before));
+ const count=reads.filter(op=>op==="snapshot").length,privateReads=reads.filter(op=>["conversation","messages","worklog"].includes(op));
+ const original=handlers.snapshot,entered=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());handlers.snapshot=async(...args)=>{entered.resolve();await held.promise;return original(...args);};
+ const tick=p.clock.fastForward(16000);await entered.promise;
+ if(mode==="newer close"){
+   await close.focus();const current=await geometry(close);assert.ok(current.focused&&current.full&&current.hit,JSON.stringify(current));
+ }
+ if(mode==="changed revision"||mode==="newer close"){
+   latest[0].id++;latest[0].title="Updated fictional decision";
+ }else{
+   latest[1].id++;latest[1].count++;
+ }
+ handlers.snapshot=original;held.resolve();await tick;
+ await p.waitForFunction(el=>!el.isConnected,old);
+ if(mode==="changed revision"||mode==="newer close"){
+   await decision.getByText("Decision needed · Updated fictional decision",{exact:true}).waitFor();
+ }else assert.equal(await conversation.locator(".count").textContent(),"2");
+ const target=mode==="changed revision"||mode==="newer close"?close:chosen;
+ const after=await geometry(target),actual=await p.evaluate(()=>({id:document.activeElement.id,thread:document.activeElement.dataset.thread}));
+ console.log("INBOX_DECISION_PASSIVE_FOCUS",JSON.stringify({width,mode,before,after,actual}));
+ assert.ok(await inbox.isVisible());assert.equal(await decision.count(),1);assert.equal(await conversation.count(),1);
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);assert.deepEqual(reads.filter(op=>["conversation","messages","worklog"].includes(op)),privateReads);
+ assert.deepEqual(posts,[]);
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({after,actual}));
+});

@@ -57544,3 +57544,62 @@ for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"sta
  if(["wheel","wheel return","raw","raw return"].includes(mode))assert.ok(!after.hit&&after.bottom<0,JSON.stringify({mode,prior,after}));
  assert.equal(reads.filter(n=>n==="learning").length,count);assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"rtl"]])test("Direct Work · immediate native task search field "+[width,height,scale,dir].join(" "),async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width,nativeClock:true,wheel:true});
+  Object.assign(user,{conversations:true,briefing:true});
+  const queries=[],card={key:"peer:31",title:"Fictional task",state:"working",updated:now,closed:false,creator:"eng",assignees:["eng"],stamp:"stable",audience:"studio"};
+  handlers.worklog=(member,b,c,q)=>{queries.push(q.get("search")||"");return {now,names:{eng:"Sam"},member:member||"",items:[card],before:"",search:q.get("search")||""};};
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  await open("/#activity");
+  const section=p.locator("#task-directory"),summary=section.locator(":scope > summary"),field=section.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  await summary.waitFor();
+  if(!await section.evaluate(el=>el.open))await summary.press("Enter");
+  await field.waitFor();await section.locator(".task-card").first().waitFor();
+  await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const box=document.querySelector("#workspace"),nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+  await p.setViewportSize({width,height});
+  await section.evaluate(async d=>{const {elementPlacement}=await import("/ui.js");window.workFieldSample=null;d.addEventListener("input",e=>{
+    if(!e.isTrusted||!e.target.matches(".task-search input"))return;const a=e.target,r=a.getBoundingClientRect(),g=elementPlacement(a);
+    workFieldSample={focus:a===document.activeElement,full:g?.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:a.value,rect:r.toJSON(),clip:g?.clip,y:scrollY};
+  });});
+  const measure=()=>field.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:g?.clip,value:e.value,y:scrollY};});
+  const n=queries.length;
+  await summary.focus();await p.keyboard.press("Tab");await p.keyboard.type("F");
+  const current=await measure(),sample=await p.evaluate(()=>workFieldSample);await p.waitForTimeout(200);const settled=await measure();
+  console.log("DIRECT_WORK_FIELD",JSON.stringify({width,height,scale,dir,sample,current,settled,queries:queries.slice(n)}));
+  assert.ok(sample?.focus&&sample.full&&sample.hit&&sample.value==="F",JSON.stringify(sample));
+  assert.ok(current.focus&&current.full&&current.hit&&current.value==="F",JSON.stringify(current));
+  assert.ok(settled.focus&&settled.full&&settled.hit&&settled.value==="F",JSON.stringify(settled));
+  assert.deepEqual(queries.slice(n),[]);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"rtl"]])test("Direct Work · held Tab preserves deliberately parked task query "+[width,height,scale,dir].join(" "),async t=>{
+  const {p,user,open,handlers,posts}=await portal(t,{width,nativeClock:true,wheel:true});
+  Object.assign(user,{conversations:true,briefing:true});
+  const queries=[],cards=Array.from({length:18},(_,i)=>({key:"peer:"+(31+i),title:"Fictional task "+i,state:"working",updated:now,closed:false,creator:"eng",assignees:["eng"],stamp:"stable",audience:"studio"}));
+  handlers.worklog=(member,b,c,q)=>{queries.push(q.get("search")||"");return {now,names:{eng:"Sam"},member:member||"",items:cards,before:"",search:q.get("search")||""};};
+  handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  await open("/#activity");
+  const section=p.locator("#task-directory"),summary=section.locator(":scope > summary"),field=section.getByRole("searchbox",{name:"Search tasks by title or ID"});
+  await summary.waitFor();
+  if(!await section.evaluate(el=>el.open))await summary.press("Enter");
+  await field.waitFor();await section.locator(".task-card").first().waitFor();
+  await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const box=document.querySelector("#workspace"),nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+  await p.setViewportSize({width,height});
+  const measure=()=>field.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),value:e.value,y:scrollY};});
+  const n=queries.length;
+  await summary.focus();await p.keyboard.down("Tab");await p.waitForFunction(()=>document.activeElement.matches(".task-search input"));await p.waitForTimeout(120);
+  const before=await measure();assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+  await p.evaluate(()=>{window.workWheel=[];window.workWheelEnd=[];window.addEventListener("wheel",e=>{if(e.isTrusted)workWheel.push(e.deltaY);},{capture:true,passive:true});document.addEventListener("scrollend",e=>{if(e.isTrusted)workWheelEnd.push(scrollY);});});
+  await p.mouse.move(10,height/2);await p.mouse.wheel(0,500);
+  await p.waitForFunction(y=>workWheel.includes(500)&&workWheelEnd.some(n=>n>y+100),before.y);
+  const parked=await measure();assert.ok(parked.focus&&!parked.full&&parked.y>before.y,JSON.stringify({before,parked}));
+  await p.keyboard.up("Tab");await p.waitForTimeout(180);const released=await measure();
+  assert.equal(released.y,parked.y);assert.ok(released.focus&&!released.full,JSON.stringify({parked,released}));
+  await section.evaluate(async d=>{const {elementPlacement}=await import("/ui.js");window.workParkedEdit=null;d.addEventListener("input",e=>{if(e.isTrusted&&e.target.matches(".task-search input")){const a=e.target,r=a.getBoundingClientRect();workParkedEdit={focus:a===document.activeElement,full:elementPlacement(a)?.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),value:a.value};}});});
+  await p.keyboard.type("F");const edited=await measure(),actual=await p.evaluate(()=>workParkedEdit);
+  console.log("DIRECT_WORK_PARKED",JSON.stringify({width,height,scale,dir,before,parked,released,edited,actual}));
+  assert.ok(edited.focus&&edited.full&&edited.hit&&edited.value==="F",JSON.stringify(edited));
+  assert.deepEqual(actual,{focus:true,full:true,hit:true,value:"F"});
+  assert.ok(queries.slice(n).every(q=>q===""),"Unsubmitted draft starts no search");assert.deepEqual(posts,[]);
+});

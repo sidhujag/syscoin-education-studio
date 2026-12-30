@@ -4,7 +4,12 @@ Only the signed-in workspace owner can open the learning desk. Changes also requ
 
 ## Reading experiments
 
-A shared experiment is a plan to learn whether a method improves a chosen outcome, not a centrally hosted research assignment. The subject and owner-reported metric can describe any team's objective. Members choose the method, tools, cases, baseline, planned window, minimum sample, target and stop rule. The current structured comparison measures aggregate numerator/denominator rates and, when known, cost per outcome; richer measurements can be attached as shared work and reviewed as evidence.
+A shared experiment tests whether a method improves a chosen outcome. Members choose the method, tools, cases, target and stop rule. The source determines how to set up the comparison.
+
+- **Owner reports** can measure any team objective. Specify the baseline, observation window and minimum sample.
+- **Community** uses the project’s comparison and two-week window. Leave the baseline and dates out of the proposal. Each group needs at least five participants. You can request a higher minimum.
+
+Studio compares aggregate rates and, when costs are known, reports cost per successful outcome. Members can attach other measurements as shared work for review.
 
 - **Result:** the measured comparison, including missing observations, costs and whether it meets the registered target. For example, 70 successes out of 100 baseline cases compared with 85 out of 100 trial cases is a 15-percentage-point increase.
 - **Evidence:** the original observations, current source references, independently accepted deliverables and fresh reviewer checks that support or challenge the comparison. A result is not itself independent proof, and an unverified report is not a verified finding.

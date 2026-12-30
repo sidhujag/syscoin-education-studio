@@ -91,13 +91,20 @@ def _forward_pairs(db, params, names, count):
     # and the covering peer-seek count. One extra raw event detects an
     # incomplete interval, which uses the unchanged full pair seek below.
     # This is not a history budget: every visible thread remains eligible.
+    # Bind both the composite actor edge and scalar ID. The former avoids
+    # a broad primary-key scan under skewed recipient/sender statistics;
+    # the latter bounds the existing mixed-direction endpoint index.
     size = min(count,params.get("batch",20))+1
     rows = db.execute("""WITH sent AS MATERIALIZED (
         SELECT id,peer_id AS other,kind FROM org_events
-        WHERE member_id=%(actor)s AND id>%(after)s AND id<%(before)s ORDER BY id LIMIT %(size)s
+        WHERE member_id=%(actor)s AND id>%(after)s AND id<%(before)s
+          AND (member_id,id)>(%(actor)s,%(after)s) AND (member_id,id)<(%(actor)s,%(before)s)
+        ORDER BY id LIMIT %(size)s
     ), received AS MATERIALIZED (
         SELECT id,member_id AS other,kind FROM org_events
-        WHERE peer_id=%(actor)s AND id>%(after)s AND id<%(before)s ORDER BY id LIMIT %(size)s
+        WHERE peer_id=%(actor)s AND id>%(after)s AND id<%(before)s
+          AND (peer_id,id)>(%(actor)s,%(after)s) AND (peer_id,id)<(%(actor)s,%(before)s)
+        ORDER BY id LIMIT %(size)s
     ), coverage AS (
         SELECT (SELECT count(*) FROM sent)<%(size)s AND (SELECT count(*) FROM received)<%(size)s AS complete
     ) SELECT c.complete,p.other,p.thread FROM coverage c LEFT JOIN LATERAL (

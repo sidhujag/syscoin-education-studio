@@ -33,9 +33,20 @@ for(const [width,height,outer,y] of [[320,180,20,1052],[320,240,0,1020],[320,340
  if(mode==="stationary"){await setStale(false);await setStale(true);}
  else for(const delta of [500,260,350]){
    const chosen=await geometry();
+   const expected=await p.evaluate(({y,delta})=>{
+     const list=document.querySelector("#inbox-items"),end=Math.min(list.scrollHeight-list.clientHeight,y+delta);
+     const guard=new AbortController();let wheel=false;window.reconnectWheelEnded=false;
+     list.addEventListener("wheel",e=>{if(e.isTrusted&&Math.sign(e.deltaY)===Math.sign(delta))wheel=true;},{capture:true,passive:true,signal:guard.signal});
+     list.addEventListener("scrollend",e=>{
+       if(e.isTrusted&&wheel&&Math.abs(list.scrollTop-end)<=1){window.reconnectWheelEnded=true;guard.abort();}
+     },{signal:guard.signal});
+     return end;
+   },{y:chosen.scroll,delta});
+   assert.ok(expected>chosen.scroll,"The fixture must have room for a newer wheel movement");
    await p.mouse.move((chosen.clip.left+chosen.clip.right)/2,(chosen.clip.top+chosen.clip.bottom)/2);
    await p.mouse.wheel(0,delta);
-   await p.waitForFunction(y=>geometry().scroll>y,chosen.scroll);await p.waitForTimeout(80);
+   // The native wheel may still be moving after a fixed delay, especially in WebKit.
+   await p.waitForFunction(()=>window.reconnectWheelEnded);
    await setStale(false);await setStale(true);
  }
  assert.deepEqual(requests,[]);

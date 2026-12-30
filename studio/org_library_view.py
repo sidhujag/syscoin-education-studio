@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from heapq import nlargest
 from itertools import islice
 
-from . import org_agent_library as library, org_guides, org_knowledge as knowledge
+from . import client_terms, org_agent_library as library, org_guides, org_knowledge as knowledge
 from . import org_peer_access as access, org_peers, org_store as store
 from .agent_store import digest
 
@@ -206,6 +206,8 @@ def _ranker(query):
     """Prepare lexical terms once for the caller's current reference search."""
     terms = set(islice(dict.fromkeys(knowledge._terms(query)), knowledge.MAX_TERMS)) if query else set()
 
+    needle = next(iter(terms)) if len(terms)==1 else None
+
     def rank(item):
         exact = score = 0
         if query:
@@ -218,7 +220,14 @@ def _ranker(query):
                 for field, weight in (("title", 4), ("byline", 3), ("source", 2), ("body", 1), ("example", 1)):
                     text = search.get(field,item[field])
                     if text:
-                        score += weight * len(terms.intersection(library._projected_terms(text)))
+                        if needle is not None:
+                            # A whole normalized term must also occur as a substring.
+                            # Skip tokenizing unrelated fields, but still require the exact word.
+                            normalized = client_terms._normalized(text)
+                            if needle in normalized and needle in library._projected_terms(normalized, normalized=True):
+                                score += weight
+                        else:
+                            score += weight * len(terms.intersection(library._projected_terms(text)))
             if not exact and not score and query not in title:
                 return None
         return exact, score, item["timestamp"], item["key"]

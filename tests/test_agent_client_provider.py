@@ -52,6 +52,65 @@ class PlainWorker(TestCase):
         self.assertEqual(packet["input"][0]["content"][-1]["type"],"input_image")
         self.assertNotIn("simulated-operator-credential",str(packet))
 
+    def test_nonstring_error_code_keeps_http_status_usage_and_cooldown(self):
+        model = import_module("_minimal_worker.model")
+        usage = dict(input_tokens=31, output_tokens=5, cost_micros=7,
+                     input_tokens_details={"cached_tokens":11})
+        cases = ((429, {}, self.responses._RATE, 17, True, False, False),
+                 (429, [], self.responses._RATE, 17, True, False, False),
+                 (400, {}, self.responses._INVALID, None, False, False, False),
+                 (503, [], self.responses._SERVICE, None, False, True, False),
+                 (429, None, self.responses._RATE, 17, True, False, False),
+                 (429, 413, self.responses._RATE, 17, True, False, False),
+                 (503, "rate_limit_exceeded", self.responses._RATE, 17, True, False, False),
+                 (429, "insufficient_quota", self.responses._QUOTA, None, False, False, True),
+                 (401, {}, self.responses._AUTH, None, False, False, True),
+                 (403, "insufficient_quota", self.responses._AUTH, None, False, False, True))
+        for accounts in (False, True):
+            for status,code,reason,wait,retryable,uncertain,fatal in cases:
+                with self.subTest(accounts=accounts,status=status,code=code):
+                    send = self.wire(self.responses,dict(error=dict(code=code),usage=usage),status)
+                    send.return_value.getresponse.return_value.__enter__.return_value.headers = {"Retry-After":"17"}
+                    cooldown,blocked,throttle = [],[],[]
+                    api = self.responses.Provider(lambda:"simulated-operator-credential",
+                                                  observe=cooldown.append,block=blocked.append)
+                    with self.assertRaises(model.StepError) as raised:
+                        api._send({},b"{}",{"type":"string"},128,90,lambda:True,
+                                  accounts=accounts,on_throttle=throttle.append)
+                    error = raised.exception
+                    self.assertIs(type(error),model.StepError)
+                    self.assertEqual((str(error),error.usage,error.usage.cost_micros,error.usage.cached),
+                                     (reason,(31,5),7,11))
+                    self.assertEqual((error.wait,error.retryable,error.uncertain,error.fatal,error.unspent),
+                                     (wait,retryable,uncertain,fatal,False))
+                    self.assertEqual((cooldown,blocked,throttle),
+                                     ([17],[reason] if fatal else [],[17] if accounts and status==429 else []))
+                    send.return_value.connect.assert_called_once()
+                    send.return_value.request.assert_called_once()
+                    self.assertEqual(send.return_value.request.call_args.args,("POST","/v1/responses"))
+                    send.return_value.close.assert_called_once()
+
+    def test_only_explicit_overload_can_confirm_unspent_pool_refusal(self):
+        pool = import_module("_minimal_worker.agent_model_pool")
+        model = import_module("_minimal_worker.model")
+        for code in ("server_is_overloaded",{},[]):
+            with self.subTest(code=code):
+                send = self.wire(self.responses,dict(error=dict(code=code,type="service_unavailable_error",
+                                 message="Unavailable",param=None)),503)
+                send.return_value.getresponse.return_value.__enter__.return_value.headers = {"Retry-After":"1"}
+                cooldown = []
+                api = self.responses.Provider(lambda:"simulated-operator-credential",observe=cooldown.append)
+                with self.assertRaises(model.StepError) as raised:
+                    api._send({},b"{}",{"type":"string"},128,90,lambda:True,accounts=True)
+                explicit = code=="server_is_overloaded"
+                error = raised.exception
+                self.assertIs(type(error),pool.Refused if explicit else model.StepError)
+                self.assertEqual((error.usage,error.unspent,error.retryable,error.uncertain),
+                                 (None,explicit,explicit,not explicit))
+                self.assertEqual(cooldown,[1])
+                send.return_value.request.assert_called_once()
+                send.return_value.close.assert_called_once()
+
     def test_anthropic_counts_cache_usage_without_a_hosted_adapter(self):
         adapter = import_module("_minimal_worker.client_anthropic")
         model = next(iter(adapter._MODELS))

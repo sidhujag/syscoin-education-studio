@@ -388,6 +388,10 @@ def _tokens(text):
 
 def _topic_matches(tokens):
     """Match each requested noun once, including ambiguous plural forms."""
+    tokens = tuple(tokens)
+    if not tokens:
+        # Symbol-only lookups have no lexical topics to match in any field.
+        return lambda field: set()
     from functools import lru_cache
     from lemminflect import getInflection, getLemma
     from pluralizer import Pluralizer

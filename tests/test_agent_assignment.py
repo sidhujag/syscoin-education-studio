@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 from studio import agent_assignment, agent_inference as ai, agent_iterative, agent_models, agent_local, agent_messages
 from tests import test_peer_participation as peers, test_agent_initiative as base, provider_fixtures as http
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
 
@@ -31,9 +32,13 @@ def reflection_call(kw, draft):
 
 def native_actions(kw):
     assert kw["schema"] is None
-    functions=kw["functions"]
-    assert "task_update" in {t["name"] for t in functions}
-    return next((t["parameters"]["properties"]["choice"]["enum"] for t in functions if t["name"]=="work_tool"),[])
+    functions=actual_functions(kw)
+    if "board_action" in functions:
+        return functions["board_action"]["properties"]["choice"]["enum"]
+    if "manage_observations" in functions:
+        return []
+    assert "task_update" in functions
+    return functions.get("work_tool",{}).get("properties",{}).get("choice",{}).get("enum",[])
 
 
 
@@ -58,17 +63,17 @@ class Assigned(TestCase):
         self.approve(calls=calls)
         if continuation:
             self.agent.continuation(dict(route=base.LOCAL,effort="low",steps=5,budget_micros=0))
-        self.model=self.enterContext(patch.object(agent_models,"complete"))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.agent.remember("An unrelated private note must not follow this team assignment.")
         self.seen=[]
         def respond(route,prompt,**kw):
             packet=json.loads(prompt)
-            actions=native_actions(kw) if kw.get("functions") else kw["schema"]["properties"]["action"]["enum"]
+            actions=native_actions(kw)
             self.seen.append((packet,actions))
             self.assertNotIn("unrelated private note",prompt)
             if len(self.seen)==1:
                 if private:
-                    self.assertEqual(set(actions),{"accept_1","decline_1","skip"})
+                    self.assertEqual(set(actions),{"accept_1","decline_1"})
                 else:
                     self.assertIn("accept_1",actions)
                     self.assertNotIn("work_1",actions)
@@ -489,10 +494,10 @@ class Assigned(TestCase):
         seen=[]
         def decide(route,prompt,**kw):
             self.assertNotIn(marker,prompt)
-            body=json.loads(prompt);fields=kw["schema"]["properties"] if kw["schema"] else {}
+            body=json.loads(prompt)
             self.assertNotIn("local_observations",body)
-            self.assertNotIn("consider",fields)
-            actions=native_actions(kw) if kw.get("functions") else fields["action"]["enum"]
+            self.assertNotIn("manage_observations",actual_functions(kw))
+            actions=native_actions(kw)
             seen.append(actions)
             if len(seen)==1:
                 return json.dumps(peers.decision("accept","I can check the assigned input.")),(90,10)
@@ -526,7 +531,7 @@ class Assigned(TestCase):
                 ai.grant(db,self.agent.actor,route=base.LOCAL,private=True,calls=12)
             self.agent.prefer(base.LOCAL)
             self.approve(calls=calls)
-            self.model=self.enterContext(patch.object(agent_models,"complete"))
+            self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture))
         self.agent.continuation(dict(route=base.LOCAL,effort="low",steps=5,budget_micros=0,
                                      observation_sources=["studio_chat"]))
         self.w.now+=1
@@ -541,9 +546,8 @@ class Assigned(TestCase):
     def _attention_model(self,*,during_offer):
         def decide(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=kw["schema"]["properties"] if kw["schema"] else {}
-            actions=native_actions(kw) if kw.get("functions") else fields["action"]["enum"]
-            if "consider" in fields:
+            actions=native_actions(kw)
+            if "manage_observations" in actual_functions(kw):
                 self.assertEqual(packet["local_observations"][0]["text"],"A separate observation.")
                 # Leave the exact offered page deliberately pending. It must
                 # not starve the deferred task with repeated paid attention.
@@ -557,7 +561,7 @@ class Assigned(TestCase):
             if "work_1" in actions:
                 self.assertNotIn("local_attention",actions)
                 return json.dumps(dict(action="work_1",title="",text="Consider exact assignment.")),(90,10)
-            if kw.get("functions"):
+            if "task_update" in actual_functions(kw):
                 return agent_models.NativeTurn("The assigned work stays private."),(90,10)
             return json.dumps(base.SKIP),(90,10)
         self.model.side_effect=decide
@@ -598,9 +602,9 @@ class Assigned(TestCase):
     def test_attention_does_not_settle_public_board_novelty(self):
         event=self._attention_setup(calls=2,invite=False)
         def decide(route,prompt,**kw):
-            packet=json.loads(prompt);fields=kw["schema"]["properties"]
-            actions=fields["action"]["enum"]
-            if "consider" in fields:
+            packet=json.loads(prompt)
+            actions=native_actions(kw)
+            if "manage_observations" in actual_functions(kw):
                 # Defer all. The same page is not a new automatic opportunity.
                 return json.dumps(dict(action="answer",text="Local consideration complete.",
                     next="keep",consider=[])),(90,10)
@@ -624,8 +628,7 @@ class Assigned(TestCase):
     def test_withdrawn_attention_page_leaves_board_source_unsettled(self):
         event=self._attention_setup(calls=3)
         def choose(route,prompt,**kw):
-            fields=kw["schema"]["properties"] if kw["schema"] else {}
-            actions=native_actions(kw) if kw.get("functions") else fields["action"]["enum"]
+            actions=native_actions(kw)
             self.assertIn("accept_1",actions)
             if "local_attention" in actions:
                 agent_messages.consume_observations(self.agent, [event])
@@ -675,9 +678,9 @@ class Assigned(TestCase):
             self.assertNotIn(field,other)
         def revise(route,prompt,**kw):
             packet=json.loads(prompt)
-            if not kw.get("functions"):
+            if "board_action" in actual_functions(kw):
                 self.assertTrue(packet["team_only"])
-                self.assertIn("work_1",kw["schema"]["properties"]["action"]["enum"])
+                self.assertIn("work_1",native_actions(kw))
                 return json.dumps(dict(action="work_1",title="",text="Consider revised request.")),(90,10)
             self.assertIn("previous_submission",packet["brief"])
             return agent_models.NativeTurn("Keep the revised work private for now."),(90,10)
@@ -695,7 +698,7 @@ class Assigned(TestCase):
         # decision after an isolated task. It cannot recreate this work.
         def quiet(route,prompt,**kw):
             self.assertNotIn("previous_submission",prompt)
-            self.assertNotIn("work_1",kw["schema"]["properties"]["action"]["enum"])
+            self.assertNotIn("work_1",native_actions(kw))
             return json.dumps(base.SKIP),(90,10)
         self.model.side_effect=quiet
         self.assertIn(self.wake(),("ready","waiting"))

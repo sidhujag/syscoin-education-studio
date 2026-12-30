@@ -1881,9 +1881,18 @@ class UnifiedExperience(TestCase):
             self.assertEqual(recalled["thought"],titles[other])
             self.assertNotIn(other,prompt)
             self.assertEqual(recalled["who"],"claimed sender: "+senders[other])
-            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
+            # The actor sees the same recent sources across private turns.
+            # Only the selected mail item can be managed or answered.
+            recent=memory["recent_observations"]
+            labels={(item["text"],item["source"],item["audience"]) for item in recent if "text" in item}
+            self.assertLessEqual({(DM,"studio_chat","direct"),(CORRECTION,"studio_chat","group"),
+                                   (CAPTION,"studio_calls","private_call")},labels)
+            self.assertNotIn(row["id"],{item["id"] for item in recent})
+            for private in (GROUP,NOTE,LESSON):
                 self.assertNotIn(private,prompt)
             fields=actual_functions(kw)
+            for private in (DM,CAPTION,GROUP,CORRECTION,NOTE,LESSON):
+                self.assertNotIn(private,str((packet,fields)))
             self.assertEqual(fields["reply_email"]["properties"]["id"]["enum"],[row["id"]])
             self.assertEqual(fields["manage_observations"]["properties"]["discard"]["items"]["enum"],[row["id"]])
             for private in (other,titles[other],ids[other],*senders.values()):

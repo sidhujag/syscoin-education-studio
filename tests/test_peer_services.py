@@ -17,6 +17,7 @@ from studio import org_formation, org_grants, org_peer_resources, org_peer_servi
 from studio import org_store, organization
 from studio.agent_store import digest
 from tests.peer_workspace import PeerWorkspace, peer_workspace
+from tests.native_work_fixture import NativeMemoryFixture
 from tests.native_pg_metrics import measure_reads,index_exists
 from tests.independent_fixtures import current
 from tests.test_org_requests import PowerLoss, profile
@@ -435,7 +436,7 @@ class SignedServices(TestCase):
             return json.dumps(value),(20,10)
         with (patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.w.fleet(0))),
               patch.object(agent_arrival,"https",return_value=self.w.transport),
-              patch.object(agent_models,"complete",side_effect=choose)):
+              patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose)):
             inbox.wake("worker","work")
             self.assertEqual(inbox.respond(argv,inbox.take()),["waiting"])
             self.assertEqual(inbox.take(),{})

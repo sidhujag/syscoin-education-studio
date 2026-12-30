@@ -47,20 +47,18 @@ class Attention(TestCase):
         return attention.qualify("studio_chat",key,scope,json.loads(raw))
 
     def choices(self,kw):
-        if kw.get("functions"):
-            tool=next((t for t in kw["functions"] if t["name"]=="work_tool"),None)
-            return tool["parameters"]["properties"]["choice"]["enum"] if tool else []
-        return kw["schema"]["properties"]["action"]["enum"]
+        self.assertIsNone(kw["schema"])
+        functions=actual_functions(kw)
+        tool=functions.get("board_action") or functions.get("work_tool")
+        return tool["properties"]["choice"]["enum"] if tool else []
 
     def model_answer(self,route,prompt,**kw):
         body=json.loads(prompt)
-        fields=kw["schema"]["properties"] if not kw.get("functions") else {}
         self.assertEqual(route,ROUTE)
         if "local_observations" not in body:
             self.assertNotIn(SECRET,prompt)
             self.assertIn("local_attention",self.choices(kw))
-            # Public initiative's schema and local ordinary Choice differ.
-            if "title" in fields:
+            if "board_action" in actual_functions(kw):
                 return json.dumps(dict(action="local_attention",title="",text="")),(30,8)
             return self.choice("local_attention")
         self.assertIsNone(kw["schema"])

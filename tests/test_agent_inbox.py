@@ -8,6 +8,7 @@ from unittest.mock import patch
 from studio import agent_arrival, agent_cloud, agent_inference, agent_memory_mail, agent_models, agent_online, agent_worker
 from tests import test_agent_memory_mail as memory, test_agent_push as push
 from tests.test_agent_hiring import PARENT
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 class Inbox(TestCase):
@@ -37,7 +38,7 @@ class Inbox(TestCase):
             agent_inference.grant(db, p.agent.actor, route="llama:demo", private=True, calls=4)
         p.agent.prefer("llama:demo")
         self.enterContext(patch.object(agent_cloud, "deployment", side_effect=lambda: nullcontext(p.f.fleet)))
-        self.model = self.enterContext(patch.object(agent_models, "complete",
+        self.model = self.enterContext(patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
             return_value=memory.offer("Build seven.", lesson=self.lesson)))
         self.sequence = count(1)
         self.inbox = agent_online.Inbox()

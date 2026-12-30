@@ -10,7 +10,7 @@ from studio import agent_inference, agent_iterative, agent_memory, agent_local, 
 from studio.agent import Agent
 from tests.agent_fixture import operator_directory
 from tests.borrowed_fixture import setup_fixture
-from tests.native_work_fixture import NativeMemoryFixture
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 from tests import test_agent_personal_reflections as reflections
 from tests.test_agent_personal_reflections import lesson
 
@@ -278,7 +278,8 @@ class CardPagingCases:
         calls=[]
         def model(route,prompt,**kw):
             calls.append(json.loads(prompt))
-            self.assertIn("answer_card",kw["schema"]["properties"]["action"]["enum"])
+            self.assertIsNone(kw["schema"])
+            self.assertIn("reply_card",actual_functions(kw))
             if len(calls)==1:
                 return decision("history",dict(query="",cursor="",open=[note]))
             self.assertEqual(calls[-1]["local_history"]["items"][0]["id"],note)

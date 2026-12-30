@@ -1,5 +1,6 @@
 """Real signed owner DM and private call over framed pipes, with both providers simulated."""
 from unittest import TestCase
+from tests.native_work_fixture import NativeMemoryFixture
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -19,7 +20,7 @@ class Recall(TestCase):
         call.setUp()
         self.f = call.f
         self.f.agent.prefer(hiring.pool.MODEL)
-        self.model = self.enterContext(patch.object(agent_models,"complete",
+        self.model = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,
             return_value=mail.offer(lesson=LESSON)))
 
     def ask(self, body, **extra):

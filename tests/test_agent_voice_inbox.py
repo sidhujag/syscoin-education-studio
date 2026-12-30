@@ -6,6 +6,7 @@ from studio import cloud_voice as voice
 from tests import test_agent_memory_mail as mail, test_independent_voice as calls
 from tests import test_independent_voice_mail as room
 from tests.test_agent_mail_context import decision
+from tests.native_work_fixture import actual_functions
 
 
 ASK = "what about that?"
@@ -143,7 +144,8 @@ class Inbox(TestCase):
         initial,=[m for m in agent_messages.poll(self.w.f.a,self.p.exchange)["result"]["messages"] if m["id"]==event]
         card={"title":"Checks","text":"Ready.","data":{"ready":True}}
         def choose(*args,**kwargs):
-            self.assertIn("answer_card",kwargs["schema"]["properties"]["action"]["enum"])
+            self.assertIsNone(kwargs["schema"])
+            self.assertIn("reply_card",actual_functions(kwargs))
             self.open()
             return mail.offer(json.dumps(card),action="answer_card")
         self.model.side_effect=choose

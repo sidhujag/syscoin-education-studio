@@ -668,7 +668,7 @@ function serviceReviews(body,rows,people,commit){
           evidence=Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,"0")).join("");
           status.textContent="SHA-256 · "+evidence;
           file.dispatchEvent(new Event("input",{bubbles:true}));
-        }catch{status.textContent="Could not read the record. Choose the file again.";}
+        }catch{if(file.files[0]===selected)status.textContent="Could not read the record. Choose the file again.";}
       };
       return ()=>{
         if(!observation.value||!confirmed.checked||!evidence||checked!==file.files[0])return;
@@ -948,9 +948,17 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
   function sharingControls(state=sharingState()){
     if(!here())return;
     const needed=body.querySelector(".sharing-needed");if(!needed)return;
-    const form=body.querySelector("#service-permission fieldset"),prior=needed.querySelector("button");
-    const retiring=prior&&document.activeElement===prior&&(sharing||state==="unavailable");
-    const reveal=retiring&&elementPlacement(prior)?.full&&!sharingReader?.snapshot();
+    const form=body.querySelector("#service-permission fieldset"),prior=needed.querySelector("button"),active=document.activeElement;
+    // The same passive shared-work reader can own either its review
+    // launcher or a current draft field before that fieldset is disabled.
+    sharingReader??=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const target=document.activeElement;
+      return here()&&(body.querySelector(".sharing-needed button")===target||
+        body.querySelector("#service-permission fieldset")?.contains(target)&&!target.matches(":disabled"))?target:null;
+    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
+    const fieldRetires=!sharing&&form?.contains(active)&&!active.matches(":disabled");
+    const retiring=fieldRetires?active:prior===active&&(sharing||state==="unavailable")?prior:null;
+    const reveal=retiring&&elementPlacement(retiring)?.full&&!sharingReader.snapshot();
     needed.hidden=sharing&&!!form;
     const copy=sharing?"No eligible agents. Refresh to check again.":"Open shared work, then refresh to grant access.";
     if(sharing){if(needed.textContent!==copy)needed.textContent=copy;}
@@ -958,13 +966,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       if(!prior)needed.replaceChildren(copy+" ",button("Review shared work",reviewSharing));
       const review=needed.querySelector("button");review.hidden=state==="unavailable";
       if(state==="waiting")review.setAttribute("aria-disabled","true");else review.removeAttribute("aria-disabled");
-      sharingReader??=watchReaderScroll({events:document,scrollEvents:window,
-        focused:()=>here()&&body.querySelector(".sharing-needed button")===document.activeElement?document.activeElement:null,
-        position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
     }
     if(form&&!sharing)form.disabled=true;
-    if(retiring&&[prior,document.body].includes(document.activeElement)){
-      const target=sharing&&form?body.querySelector("#service-permission > summary"):box.querySelector(":scope > summary");
+    if(retiring&&[retiring,document.body].includes(document.activeElement)){
+      const target=form&&(fieldRetires||sharing)?body.querySelector("#service-permission > summary"):box.querySelector(":scope > summary");
       target.focus({preventScroll:true});if(reveal&&document.activeElement===target)revealControl(target);
     }
   }

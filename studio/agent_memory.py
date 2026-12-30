@@ -2117,7 +2117,7 @@ def _iteration_context_stage(db, goal, request, frame):
     return pin
 
 
-def _recent_current(db, recent, memo):
+def _recent_current(db, recent, memo, retired):
     """Reopen this turn's direct inputs once. The original leaves are checked separately."""
     if not recent or (isinstance(memo, agent_recall._ContextMemo) and memo.direct):
         return True
@@ -2126,7 +2126,7 @@ def _recent_current(db, recent, memo):
         if key.startswith("reflection:"):
             row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",
                              (key.removeprefix("reflection:"),)).fetchone()
-            if (not row or key.removeprefix("reflection:") in _retired_reflections(db)
+            if (not row or key.removeprefix("reflection:") in retired()
                     or digest(json.loads(row[0])) != expected):
                 return False
         elif agent_recall.record_pin(db, key, memo=direct) != expected:
@@ -2134,10 +2134,20 @@ def _recent_current(db, recent, memo):
     return True
 
 def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None, studio_reads=None):
-    if not _recent_current(db, recent, memo):
+    retired_set=None
+    def retired():
+        # This validation shares a snapshot, never the surrounding writer's
+        # lifetime: a later call must see any newly retired producer.
+        nonlocal retired_set
+        if db.in_transaction is not True:
+            return _retired_reflections(db)
+        if retired_set is None:
+            retired_set=_retired_reflections(db)
+        return retired_set
+    if not _recent_current(db, recent, memo, retired):
         return None
     cards = []
-    hidden=_retired_reflections(db) if parents else ()
+    hidden=retired() if parents else ()
     for key,expected in parents.items():
         if key in hidden:
             return None

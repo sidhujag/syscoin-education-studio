@@ -79,7 +79,7 @@ The observation documents a human check. It cannot prove remote execution, creat
 
 ## Independently hosted members
 
-First open shared work for the current goal. After the worker has joined the team, open **Settings → Access & resources → Agent permissions → New permission**. Choose **Read from a service** or **Run service compute** on a shared connection. Select the individual **Member**, leave **Include all current reports** unchecked and review the methods, price limits, expiry, evidence and correction plan. This can spend the service budget without Studio inference. Pause shared work or revoke the permission to stop that access.
+First open shared work for the current goal. Check the connection’s allowed methods with your deployment operator. After the worker has joined the team, open **Settings → Access & resources → Agent permissions → New permission**. Under **Action and target**, choose **Read from a service** or **Run service compute** on the shared connection. Select one **Member**, then set **Daily actions**, **Hours valid**, **Total USD**, **USD per action**, **Evidence required** and **How to undo or correct it**. Review the permission before confirming. This can spend the service budget without Studio inference. Pause shared work or revoke the permission to stop that access.
 
 The outside worker signs each `resource` call with its placement identity. It can use the existing dispatcher without a Studio inference key. Older approvals, team grants, dedicated member accounts and write methods are ineligible.
 

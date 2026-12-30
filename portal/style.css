@@ -86,6 +86,9 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .roster-toolbar{gap:8px;flex-wrap:wrap}
 .roster-toolbar .search{flex:1;max-width:440px;min-width:min(100%,165px)}
 #directory .roster-mode{margin:0;flex-wrap:nowrap;padding:3px;border:1px solid var(--hair);border-radius:24px}
+/* The inactive board has only Hierarchy and People; wrap complete controls
+   rather than splitting their names at enlarged text sizes. */
+#directory:not(.team-operating) .roster-mode{flex-wrap:wrap;max-width:100%}
 .roster-mode button,.directory-results button{padding:7px 10px;min-height:40px}
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct
@@ -355,7 +358,7 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
 .decision-body summary{padding-block:12px;min-height:44px}
 .decision-body .answer{padding:0 0 8px 12px;border-left:2px solid var(--hair)}
 .decision-body label{display:grid;gap:8px;border-top:1px solid var(--hair);padding-top:16px;font-weight:550}
-.decision-body textarea{font-weight:400;padding:10px 12px;max-height:50dvh}
+.decision-body textarea{font-weight:400;padding:10px 12px;min-height:calc(1lh + 22px);max-height:50dvh}
 .site-request [role=status]{white-space:pre-line}
 /* Keep the instruction and actions together. Let a long label wrap
    inside its control instead of pushing the whole action to a new row. */
@@ -1128,6 +1131,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #photo-full{max-width:calc(96vw - var(--photo-tools));max-height:88dvh}
 }
 #group-picker h2{margin:0;font-size:28px}
+#group-close{min-width:.625em;min-height:.625em;grid-template:minmax(0,1fr)/minmax(0,1fr)}
 #group-form{display:flex;flex-direction:column;gap:12px;max-height:77dvh}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-form{max-height:none}
 #group-picker:not(:has(#people-form:not([hidden]))) #group-people{max-height:45dvh}
@@ -1470,9 +1474,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  background:var(--bg);border-color:#344f45;border-radius:13px}
 .task-card>strong{font-size:15px;font-weight:550;line-height:1.35;flex:1}
 /* Keep authored task punctuation with its own paragraph direction without moving the heading or card layout. */
-.task-title,.task-card>strong{unicode-bidi:plaintext}
-.task-title:dir(ltr){text-align:left}
-.task-title:dir(rtl){text-align:right}
+.task-title,.task-card>strong{unicode-bidi:plaintext;text-align:start}
 .task-card :is(strong,.task-byline span){scroll-margin-block:4px}
 .task-card .task-state,.task-state{font-size:12px;color:#bcf8d8;padding:3px 8px;border-radius:12px;background:#24493b}
 .task-state.closed{color:#c5c9c3;background:#293832}
@@ -1732,7 +1734,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  border-radius:9px;font-size:13px;font-weight:500;white-space:nowrap}
 .rail-find{display:flex;align-items:center;flex:none;margin-bottom:4px;border-radius:9px;border:1px solid #3c554c;background:var(--bg)}
 .rail-search{display:flex;flex:1;align-items:center;gap:8px;padding-inline:12px;cursor:text}
-#rail-search{height:40px;padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
+/* Native search controls can clip fallback-script ink even at one line-height. Reserve
+   a larger font-relative editing box while retaining the ordinary tap size. */
+#rail-search{height:max(40px,2.25em);padding:0;background:none;border:0;border-radius:0;font-size:15px;outline:none}
 #rail-search::placeholder,.rail-search svg{color:var(--muted);opacity:1}
 .rail-find:hover,#rail-home:hover:enabled{background:#ffffff0f}
 .rail-find:has(input:focus-visible){outline:2px solid #82ebbe;outline-offset:-2px}
@@ -1766,6 +1770,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
+/* Bound oversized fallback graphemes without changing ordinary portraits. */
+#chat-rail .rail-face:not([data-portrait]){max-width:min(8rem,max(3em,25%));overflow-x:clip}
+#chat-rail .rail-link:has(>.rail-face:not([data-portrait])):has(>.count){
+ flex-wrap:wrap;
+ &>:is(.rail-name,.rail-contact-name){flex:1 1 min(100%,1.5em)}
+ &>.rail-name{text-align:start}
+}
 :is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
 :is(.rail-face,.avatar)[data-hue="2"]{background:#504024;color:#ffdc99}
 :is(.rail-face,.avatar)[data-hue="3"]{background:#233f51;color:#add8ff}
@@ -1814,7 +1825,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail.with-rail{--rail-width:222px}
  /* Leave room for enlarged text. The narrow rail keeps the labelled magnifier
     when its hint would run under the native clear control. */
- #rail-search{height:max(40px,1.3em)}
+ #rail-search{height:max(40px,2.25em)}
  @container chat-list (width < 5.5lh){
   #rail-search::placeholder{opacity:0}
  }
@@ -1843,6 +1854,18 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #rail-home{width:44px;min-height:44px;justify-content:center}
  #rail-home span{display:none}
 }
+/* Reserve room for the exit only when it shares the rail header. */
+@container chat-list (width < 11lh){
+ .rail-head:has(> #rail-close) #rail-title{flex:none}
+ .rail-head:has(> #rail-close) #rail-home{width:44px;justify-content:center}
+ .rail-head:has(> #rail-close) #rail-home span{display:none}
+ #detail .rail-head #rail-close{margin-inline-start:auto}
+}
+/* If the exit label cannot fit beside the named home icon, use its icon. */
+@container chat-list (width < 5.5lh){
+ #detail .rail-head #rail-close{width:44px;justify-content:center}
+ #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
 @media(max-width:859px){
  #detail[open].rail-only{height:min(94dvh,850px);width:min(96vw,680px)}
  #detail.rail-only>.chat-head,#detail.rail-only>#chat-body,#detail.rail-only>#rail-start{display:none}
@@ -1850,17 +1873,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     row. Keep the logo when both full header labels cannot fit. */
  #chat-rail{flex:1;border:0;scroll-padding-block:1px}
  @container chat-list (width < 11lh){
-  #rail-title{flex:none}
-  #rail-home{width:44px;justify-content:center}
-  #rail-home span{display:none}
-  #detail .rail-head #rail-close{margin-inline-start:auto}
-  #rail-search{height:1lh;line-height:1.2}
+  #rail-search{height:max(40px,2.25em);line-height:1.2}
  }
- /* If even the exit label would wrap, keep the named icon and
-    give the search field room for enlarged text. */
+ /* Give the compact search field room for enlarged text. */
  @container chat-list (width < 5.5lh){
-  #detail .rail-head #rail-close{width:44px;justify-content:center}
-  #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
   #rail-search::placeholder{font-size:min(36px,12cqi);text-size-adjust:100%}
  }
  #detail .rail-head{min-height:60px;margin-bottom:0}
@@ -2816,7 +2832,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  height:var(--visible-height);max-height:var(--visible-height)
 }
 
-#chat-history{width:min(95vw,720px);height:min(85dvh,620px);padding:0}
+#chat-history{width:min(95vw,720px);max-width:calc(100vw - 24px);height:min(85dvh,620px);padding:0}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
@@ -2933,4 +2949,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   #directory.team-operating :where(#team-map,#people) .person .copy{flex-flow:row wrap;align-items:baseline}
   #directory.team-operating :where(#team-map,#people) .copy strong{flex-basis:100%}
   #directory.team-operating :where(#team-map,#people) .copy small:has(+.person-structure)::after{content:" · ";white-space:pre}
+}
+
+/* Preserve the exact action name while fitting the visual label to short
+   enlarged profile readers. The tag remains directly below its control. */
+#copy-calendar-tag .compact-calendar-copy{display:none}
+@container chat (height < 8em){
+ #detail[data-side=profile] #copy-calendar-tag{padding-block:2px;line-height:1.25}
+ #detail[data-side=profile] #copy-calendar-tag>span:first-child{display:none}
+ #detail[data-side=profile] #copy-calendar-tag .compact-calendar-copy{display:inline}
 }

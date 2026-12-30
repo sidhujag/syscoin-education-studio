@@ -223,6 +223,18 @@ export function rememberPosition(box,{requireAnchor=false}={}){
   };
 }
 
+// Exact layout viewport and optional single reader client box. Unlike
+// elementPlacement, this does not include other ancestors or a tolerance.
+export function readerBounds(pane){
+  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+pane.clientLeft:0;
+  return {top:Math.max(0,top),bottom:Math.min(innerHeight,r?top+pane.clientHeight:innerHeight),
+    left:Math.max(0,left),right:Math.min(innerWidth,r?left+pane.clientWidth:innerWidth)};
+}
+export function fullyInReader(control,pane){
+  const r=control.getBoundingClientRect(),b=readerBounds(pane);
+  return r.width>0&&r.height>0&&r.top>=b.top&&r.bottom<=b.bottom&&r.left>=b.left&&r.right<=b.right;
+}
+
 // A focused control can still be deliberately clipped or scrolled out of
 // view. Capture its placement against every scrollport and the visual viewport
 // before replacing it; only reveal a previously fully visible owned control.

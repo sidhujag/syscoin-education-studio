@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
+import { $, node, text, setMemberName, memberDisplayName, channelTitle, channelDisambiguators, identitySuffixes, line, watchReaderScroll, elementPlacement, ownedReader } from "./ui.js";
 
 function decisionLabel(title){
   if(!title)return "Decision needed";
@@ -242,14 +242,22 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // reordering the notification watermark's source.
     const groups=channelDisambiguators(current.filter(row=>row.thread.startsWith("group:"))
       .map(row=>({id:row.thread.slice(6),title:row.title||""})));
+    // The Inbox can contain several independent questions from the same
+    // agent. Reserve complete displayed decision labels, including an
+    // authored title that already looks like an exact reference.
+    const decisionRows=decisions.map(row=>({...row,id:row.thread}));
+    const decisionMarks=identitySuffixes(decisionRows,row=>decisionLabel(row.title),row=>"Decision #"+row.thread.slice(9),{
+      labels:(row,mark)=>[memberDisplayName(name(row.sender))+" "+line(decisionLabel(row.title),mark)]
+    });
     const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map(row=>{
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
       const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
         row.title||"channel #"+row.thread.slice(6);
-      readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,group,row.count]));
+      const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
+      readingMarks.set(button,JSON.stringify([row.thread,row.id,row.sender,name(row.sender),row.kind,decision||group,row.count]));
       copy.append(setMemberName(node("strong"),name(row.sender)),node("small","",
-        row.kind==="decision"?decisionLabel(row.title):
+        row.kind==="decision"?decision:
           row.kind==="dm"?"Direct message":(row.kind==="mention"?"Mentioned you in ":"Replied in ")+group));
       button.append(copy);
       if(row.kind!=="decision")button.append(node("small","count",row.count));

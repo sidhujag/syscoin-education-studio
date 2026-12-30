@@ -156,7 +156,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }
     const current=!founder()||team.founder_email_ref===item.ref;
     if(valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
-      button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous links will stop working.");
+      button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous invitation codes will stop working.");
     if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
     if(actions.childElementCount)card.append(actions);
     invitationRows.set(card,{ref:item.ref,revision:item.revision,

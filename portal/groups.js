@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberRole, memberDisambiguators, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, memberDisambiguators, identitySuffixes, authoredDisplayName, line, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -24,11 +24,13 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   }
   function showPeople(message="",renew=expired()){
     const members=group.people||[],archived=!!group.status?.archived;
+    const marks=identitySuffixes(members,p=>p.name,p=>p.id);
     const rows=members.map(p=>{
+      const label=line(authoredDisplayName(p.name),marks.get(p.id));
       const row=node("div","contact"),remove=node("button","sub","Remove");
-      remove.type="button";remove.ariaLabel="Remove "+p.name;
+      remove.type="button";remove.ariaLabel="Remove "+label;
       remove.onclick=()=>{if(remove.isConnected)savePerson(p);};
-      row.append(setMemberName(node("strong","copy"),p.name),remove);
+      row.append(setMemberName(node("strong","copy"),label),remove);
       return row;
     });
     roster.replaceChildren(...(rows.length?rows:[node("small","","No people added yet.")]));

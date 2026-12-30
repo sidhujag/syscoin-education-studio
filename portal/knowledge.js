@@ -203,7 +203,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
     // A summary is clamped to three lines, so hidden authored tails
     // cannot reliably distinguish otherwise matching reference labels.
-    cardLabels.set(b,content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent));
+    const parts=content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent),prior=cardLabels.get(b);
+    const labelsChanged=parts.some((part,i)=>part!==prior?.[i]);
+    cardLabels.set(b,parts);
     // Keep the previous marker in the equality comparison. A fresh read
     // with unchanged content must not replace a selected card's text.
     const old=b.querySelector(":scope > .kb-meta > .kb-identity");
@@ -215,7 +217,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const caption=b.parentElement?.querySelector(":scope > .kb-row [data-destination]")?.lastChild;
     const rename=caption?.nodeType===Node.TEXT_NODE&&caption.data!==destinationLabel(item);
     if(rename)caption.data=destinationLabel(item);
-    if(list.contains(b)&&(changed||rename))distinguishCards();
+    if(list.contains(b)&&(labelsChanged||rename))distinguishCards();
   }
   function resolved(b,item){
     // Keep an open dispute filter honest when the underlying review changes

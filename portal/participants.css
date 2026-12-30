@@ -125,9 +125,11 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
 #participant-home .ph-list .ph-face{height:26px;width:26px;border-radius:9px;font-size:10px}
 /* Keep fallback initials together at enlarged text sizes; photos keep their slot. */
 #participant-home .ph-list .ph-face:not([data-portrait]){
-  width:max-content;min-width:max(26px,1.5em);height:auto;aspect-ratio:1;
+  width:max-content;min-width:max(26px,1.5em);max-width:min(8rem,max(3em,35%));height:auto;aspect-ratio:1;
   padding-inline:.2em;white-space:nowrap;line-height:1.25
 }
+/* A single oversized grapheme must not consume the name or the rail width. */
+#participant-home .ph-list button.ph-member .ph-text>strong{overflow-x:clip;text-overflow:ellipsis}
 #participant-home .ph-member strong{font-size:15px;font-weight:500}
 #participant-home .ph-member>small{margin-inline-start:auto}
 #participant-home .ph-head{

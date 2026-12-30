@@ -15,6 +15,32 @@ class DirectorySnapshot(TestCase):
         self.team=t=test_peer_placement.Placement()
         setup_fixture(self,t)
 
+    def test_wordless_directory_and_large_chart_do_not_read_full_roster(self):
+        with self.team.db() as db:
+            db.executemany("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                personality,interests,active,created_at)
+                VALUES(%s,%s,'studio',%s,%s,'Evidence auditor','Global','','',1,1)""",
+                ((f"directory-{i}", "coordinator" if i < 16 else f"directory-{(i-16)//16}",
+                  "manager" if i < 4 else "staff", f"Directory person {i:02d}")
+                 for i in range(64)))
+            self.assertEqual(db.execute("SELECT count(*) FROM org_members WHERE active=1").fetchone()[0],65)
+            expected={**org_directory.overview(db),"partial":True,"matches":[]}
+            for query in ("", "  ", "☀", "… 🔧 _"):
+                with self.subTest(query=query):
+                    with trace_statements() as trace:
+                        self.assertEqual(org_directory.lookup(db,query),[])
+                    self.assertEqual(len(trace),0)
+                    with trace_statements() as trace:
+                        self.assertEqual(org_directory.chart(db,query),expected)
+                    self.assertEqual(len(trace),2)
+            with trace_statements() as trace:
+                self.assertEqual(org_directory.search(db,"@roster"),expected)
+            self.assertEqual(len(trace),2)
+            with trace_statements() as trace:
+                rows=org_directory.lookup(db,"Evidence auditor")
+            self.assertEqual(len(trace),1)
+            self.assertEqual(len(rows),6)
+
     def test_current_deep_directory_uses_same_ranked_roster(self):
         t=self.team
         managers=[t.submit(f"Hierarchy {i:02d}") for i in range(14)]

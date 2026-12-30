@@ -53784,3 +53784,46 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])for(const sameName of [false,true])test("Pass36 parked photo copies retain distinct recovery identity at "+width+(sameName?" with identical filenames":""),async t=>{
+ const {p,handlers,posts}=await previewDM(t,width);
+ handlers.upload=()=>({ok:true});
+ const names=sameName?["paste.png","paste.png"]:["proof-of-address.png","receipt.png"],colors=["#ca5","#4ac"];
+ for(let i=0;i<2;i++){
+  const started=Promise.withResolvers(),reply=Promise.withResolvers();t.after(()=>reply.resolve({status:400,error:"Synthetic refused."}));
+  handlers.message=body=>{started.resolve(body);return reply.promise;};
+  await p.fill("#draft","");
+  await p.evaluate(async({name,color})=>{
+   const canvas=document.createElement("canvas");canvas.width=160;canvas.height=90;
+   const ctx=canvas.getContext("2d");ctx.fillStyle=color;ctx.fillRect(0,0,160,90);
+   const file=new File([await new Promise(r=>canvas.toBlob(r))],name,{type:"image/png"}),dt=new DataTransfer();dt.items.add(file);
+   document.getElementById("draft").dispatchEvent(new ClipboardEvent("paste",{clipboardData:dt,bubbles:true,cancelable:true}));
+  },{name:names[i],color:colors[i]});
+  await p.waitForSelector("#attachments .thumb img[src]");
+  assert.match(await p.getAttribute("#attachments .thumb img","alt"),new RegExp(names[i].replace(".","\\.")));
+  await p.press("#draft","Enter");const message=await started.promise;assert.equal(message.body,"Photo");assert.equal(message.media.length,1);
+  await p.keyboard.type("Newer unsent note "+i);
+  reply.resolve({status:400,error:"Synthetic refused."});
+  await p.waitForFunction(n=>document.querySelectorAll("#messages .unsent").length===n,i+1);
+  await p.waitForSelector("#post:enabled");
+  assert.equal(await p.inputValue("#draft"),"Newer unsent note "+i);
+ }
+ const rows=p.locator("#messages .unsent"),captures=[];
+ for(let i=0;i<2;i++) captures.push({text:await rows.nth(i).innerText(),ax:await rows.nth(i).ariaSnapshot(),restore:await rows.nth(i).getByRole("button",{name:/Restore draft/}).getAttribute("aria-label"),dismiss:await rows.nth(i).getByRole("button",{name:/Dismiss unsent copy/}).getAttribute("aria-label")});
+ console.log("PARKED_COPIES "+JSON.stringify({width,captures,posts:posts.filter(r=>r.op==="message").map(r=>({body:r.body.body,media:r.body.media}))}));
+ const submitted=posts.filter(r=>r.op==="message");assert.equal(submitted.length,2);assert.notEqual(submitted[0].body.media[0],submitted[1].body.media[0]);
+ assert.notEqual(captures[0].text,captures[1].text,"visually distinct parked photo identities");
+ assert.notEqual(captures[0].ax,captures[1].ax,"native accessibility distinct parked photo identities");
+ assert.ok(captures.every((row,i)=>row.text.includes(names[i])&&row.ax.includes(names[i])&&row.restore.includes(names[i])&&row.dismiss.includes(names[i])),"preserve exact original file identity in each parked copy");
+ assert.notEqual(captures[0].restore,captures[1].restore);assert.notEqual(captures[0].dismiss,captures[1].dismiss);
+ for(let i=0;i<2;i++)assert.ok(captures[i].text.includes("Draft "+(i+1)),"stable local identity");
+ await p.fill("#draft","");
+ await rows.nth(1).getByRole("button",{name:/Restore draft/}).press("Enter");
+ await p.waitForSelector("#attachments .thumb img[src]");
+ assert.equal(await p.getAttribute("#attachments .thumb img","alt"),names[1]);assert.equal(await rows.count(),1);
+ assert.match(await rows.first().innerText(),/Draft 1/);
+ assert.match(await rows.first().getByRole("button",{name:/Restore draft/}).getAttribute("aria-label"),/Draft 1/);
+ const actualColor=await p.locator("#attachments .thumb img").evaluate(img=>{const canvas=document.createElement("canvas");canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0);return [...ctx.getImageData(8,8,1,1).data].slice(0,3)});
+ assert.ok(actualColor[0]<110&&actualColor[1]>135&&actualColor[2]>165,JSON.stringify(actualColor));
+ assert.equal(posts.filter(r=>r.op==="message").length,2);
+});

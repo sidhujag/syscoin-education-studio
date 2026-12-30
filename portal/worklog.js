@@ -35,10 +35,11 @@ function responsibleMembers(card){
   return card.work_assignees.filter(id=>participants.has(id));
 }
 const button=(caption,run,cls="task-action")=>control(caption,run,cls);
-function relativeTime(at,now){
+const taskDateOptions={month:"short",day:"numeric",year:"numeric"};
+function relativeTime(at,now,day=null){
   const date=new Date(at*1000),s=Math.max(0,now-at);
   return s<60?"Just now":s<3600?Math.floor(s/60)+"m ago":s<86400?Math.floor(s/3600)+"h ago":
-    s<604800?Math.floor(s/86400)+"d ago":date.toLocaleDateString(undefined,{month:"short",day:"numeric",year:"numeric"});
+    s<604800?Math.floor(s/86400)+"d ago":day&&Number.isFinite(date.getTime())?day(date):date.toLocaleDateString(undefined,taskDateOptions);
 }
 function time(at,now){
   const date=new Date(at*1000),t=node("time","",relativeTime(at,now));
@@ -915,8 +916,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       lastRead=Date.now();
       if(mark===signature&&previous===page){
         // A clock-only read has new labels, not a new page or focus target.
+        let format;
+        const day=date=>(format??=new Intl.DateTimeFormat(undefined,taskDateOptions).format)(date);
         if(Number.isFinite(observed))for(const t of root.querySelectorAll("time[data-task-time]")){
-          const label=relativeTime(Number(t.dataset.taskTime),observed);
+          const label=relativeTime(Number(t.dataset.taskTime),observed,day);
           if(t.textContent!==label)t.textContent=label;
         }
         return;

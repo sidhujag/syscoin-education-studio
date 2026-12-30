@@ -1066,3 +1066,32 @@ class Assigned(TestCase):
 
     def test_stopped_assignment_retires_already_settled_model_receipt(self):
         self.settled_assignment_retirement("completed",transfer=False)
+
+    def test_native_task_progress_and_private_answer_remain_distinct(self):
+        from studio import agent_recall, agent_context
+        self.prepare(calls=7,model_calls=7);self.agent.memory(enabled=True);goal=self.start()
+        effect="Task progress: calibration SPRUCE-1917 recorded."
+        spoken="Private narration about WILLOW-2216."
+        self.model.side_effect=None
+        self.model.return_value=task_update(effect,step="update",continue_work=True,spoken=spoken),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertIn(effect,str(self.history()["events"]))
+        self.assertNotIn(spoken,str(self.history()["events"]))
+        cold=self.w.reopen(0)
+        with cold.store() as db:
+            exact=agent_recall.exact_record(db,f"work:{goal}:0",cold,current_work=True)
+            self.assertEqual(exact["source_kind"],"task_update")
+            self.assertIn(effect,exact["text"])
+            self.assertNotIn(spoken,exact["text"])  # The final goal answer has its own original identity.
+            own=agent_recall.exact_record(db,goal,cold,current_work=True)
+            self.assertIn(spoken,own["text"])
+            self.assertNotIn(effect,own["text"])
+            rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+            current=[agent_context.payload(r) for r in rows]
+            outgoing,=[r for r in current if effect in r["text"]]
+            private,=[r for r in current if spoken in r["text"]]
+            self.assertEqual((outgoing["id"],outgoing["direction"]),(f"work:{goal}:0","outgoing"))
+            self.assertEqual(private["id"],goal)
+            self.assertEqual(private["audience"],"agent_private")
+            self.assertNotIn("direction",private)
+        self.assertEqual(self.model.call_count,3)

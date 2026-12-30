@@ -30,12 +30,24 @@ export function resourcePanel({api,visible,expires}){
   function update(){
     // A Settings refresh can retire editing rights without a new report.
     const active=document.activeElement;
-    if(!fresh()&&resourceVisible()&&removal(active)){
-      const reveal=elementPlacement(active)?.full;
+    const retiring=!fresh()&&resourceVisible()&&$("resources").contains(active)&&
+      active.matches("button,input,select,textarea");
+    const reveal=retiring&&elementPlacement(active)?.full;
+    if(retiring&&removal(active)){
       refresh.focus({preventScroll:true});
       if(reveal&&document.activeElement===refresh)revealResourceControl(refresh);
     }
     resourceControls();
+    // Expiry can close the editor or disable a provider control. Refresh
+    // may only become available after that reconciliation clears the form.
+    if(retiring&&resourceVisible()&&[active,document.body].includes(document.activeElement)&&
+       (active.disabled||!active.getClientRects().length)){
+      const next=[refresh,$("reauth").querySelector("a"),summary]
+        .find(el=>!el.disabled&&el.getClientRects().length);
+      next?.focus({preventScroll:true});
+      if(next&&reveal&&document.activeElement===next&&!elementPlacement(next)?.full)
+        revealResourceControl(next);
+    }
   }
   function drawRetired(wait){
     const previous=new Map([...retiredList.children].map(item=>[item.dataset.permission,item]));

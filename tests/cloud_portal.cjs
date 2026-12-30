@@ -16271,6 +16271,70 @@ test("Independent CPU · signed job detail is explicit, inert and cleared on exp
   assert.deepEqual(posts,[{op:"assembly",body:{action:"compute_inspect",id:41,batch:team.batch}}]);
 });
 
+for(const width of [320,1180]){
+  test("Independent CPU · quick failed inspection returns to Refresh and recovers "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,inspection,posts}=f;
+    f.submit=()=>({status:503,error:"Temporarily unavailable"});
+    const inspect=box.getByText("Inspect #41",{exact:true});
+    await inspect.focus();await p.keyboard.press("Enter");
+    await p.locator("#assembly-message").filter({hasText:"No confirmation"}).waitFor();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await p.evaluate(()=>document.activeElement.id),"hosting-refresh");
+    assert.equal(await box.count(),0);
+    await p.keyboard.press("Enter");
+    await box.locator(":scope > summary").click();
+    f.submit=()=>({...team,inspection});
+    await inspect.click();
+    await p.locator("#peer-inspection").getByText("Signed receipt").waitFor();
+    assert.deepEqual(posts.map(e=>e.body.action),["compute_inspect","compute_inspect"]);
+  });
+
+  test("Independent CPU · completion during inspection survives an unchanged check "+width,async t=>{
+    const f=await independentCPU(t,{width,existing:true}),{p,box,team,job,grant,inspection,posts}=f;
+    team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+    const completed={...job};
+    Object.assign(job,{state:"queued",started:0,finished:0});
+    Object.assign(grant,{queued:1,completed:0});
+    await p.click("#hosting-refresh");
+    await box.getByText(/Check build totals · queued/).waitFor();
+    f.submit=()=>{
+      Object.assign(job,completed);
+      Object.assign(grant,{queued:0,completed:1});
+      return {...team,inspection};
+    };
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection");
+    await detail.getByText("Signed receipt").click();
+    const receipt=detail.locator("details[open]");
+    assert.match(await receipt.innerText(),/runner-signature/);
+    const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+    await p.clock.fastForward(16100);await (await read).finished();
+    await p.waitForSelector("#hosting-refresh:enabled");
+    assert.equal(await receipt.count(),1);
+    assert.match(await receipt.innerText(),/runner-signature/);
+    await detail.getByText("Hide details").click();
+    assert.ok(await box.getByText("Inspect #41",{exact:true}).evaluate(el=>document.activeElement===el));
+    assert.equal(posts.length,1);
+  });
+}
+
+for(const change of ["removed","different program","different status"]){
+  test("Independent CPU · no receipt for a mismatched current row · "+change,async t=>{
+    const f=await independentCPU(t,{existing:true}),{p,box,team,job,compute,inspection,posts}=f;
+    f.submit=()=>{
+      if(change==="removed")compute.jobs=[];
+      else if(change==="different program")job.program_sha256="c".repeat(64);
+      else job.state="failed";
+      return {...team,inspection};
+    };
+    await box.getByText("Inspect #41",{exact:true}).click();
+    const detail=p.locator("#peer-inspection");
+    await detail.getByText(/scope changed/).waitFor();
+    assert.doesNotMatch(await detail.textContent(),/worker-signature|runner-signature|print\(42\)/);
+    assert.equal(posts.length,1);
+  });
+}
+
 test("Independent CPU · closing and reopening discards a late inspection",async t=>{
   const f=await independentCPU(t,{existing:true}),{p,box,team,inspection}=f;
   const late=Promise.withResolvers(),started=Promise.withResolvers();
@@ -55978,6 +56042,94 @@ test("CPU passive historical reader · "+width+" "+kind+" "+mode,async t=>{
  if(mode==="expiry"){assert.ok(await inspect.isDisabled()&&await revoke.isDisabled());await p.locator("#hosting-confirm a").waitFor();}
  else{if(!(kind==="job"&&mode==="removed"))assert.ok(await inspect.isEnabled());assert.ok(await revoke.isEnabled());}
  assert.equal(reads.filter(n=>n==="assembly").length,count+1);assert.deepEqual(posts,[]);
+});
+
+for(const [width,mode] of [[1180,"retry before resize"],[1320,"retry before resize"],[1180,"retry after resize"],[1180,"escape resize"],[1180,"stationary"],[1180,"parked"],[1180,"pointer open"],[1180,"pointer back"]])
+test("Knowledge detail retry retains original card return · "+width+" "+mode,async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,width);
+ const rows=Array.from({length:15},(_,i)=>({...item,key:"method:"+(100+i),title:"Reading reference "+i,task_key:""}));
+ const requests=[];
+ handlers.knowledge=(_m,_b,_j,q)=>{
+   if(!q.has("item"))return {items:rows,before:"",total:rows.length,disputed:0};
+   const id=q.get("item");requests.push(id);
+   return requests.length===1?{status:503,error:"Fictional unavailable record"}:{item:rows.find(r=>r.key===id)};
+ };
+ await p.fill("#draft","Keep this unrelated draft.");await p.click("#top-knowledge");
+ const card=p.locator('[data-item="method:107"]'),scroll=p.locator("#knowledge-results");await card.waitFor();
+ const geometry=()=>card.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),s=document.querySelector("#knowledge-results"),b=s.getBoundingClientRect(),
+     pl=elementPlacement(e),title=e.querySelector("strong"),tr=title.getBoundingClientRect();
+   return {focused:e===document.activeElement,full:pl?.full,clip:pl?.clip,
+     hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),titleFull:elementPlacement(title)?.full,
+     top:r.top,bottom:r.bottom,height:r.height,titleTop:tr.top,titleBottom:tr.bottom,scrollTop:s.scrollTop,
+     scrollHeight:s.clientHeight,scrollBounds:[b.top,b.bottom],viewport:innerHeight};
+ });
+ await card.evaluate(e=>{e.focus({preventScroll:true});const s=document.querySelector("#knowledge-results"),b=s.getBoundingClientRect(),r=e.getBoundingClientRect();s.scrollTop+=r.bottom-(b.top+s.clientHeight-10);});
+ if(mode==="parked"){
+   const before=await geometry(),b=await scroll.boundingBox();
+   await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,-35);
+   // WebKit may deliver multiple scroll offsets for one wheel gesture.
+   await p.waitForFunction(target=>Math.abs(document.querySelector("#knowledge-results").scrollTop-target)<=1,before.scrollTop-35);
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ }
+ const before=await geometry();
+ assert.ok(before.focused&&before.hit&&(mode==="parked"?!before.full:before.full),JSON.stringify(before));
+ if(mode==="pointer open")await card.click();else await p.keyboard.press("Enter");
+ const retry=p.locator("#knowledge-detail").getByRole("button",{name:"Try again",exact:true});await retry.waitFor();
+ const shrink=mode==="stationary"?0:mode==="parked"?20:Math.floor(before.height*.8);
+ if(shrink&&mode==="retry after resize")await p.setViewportSize({width,height:760-shrink});
+ await retry.press("Enter");await p.locator("#knowledge-detail h3").getByText(rows[7].title,{exact:true}).waitFor();
+ if(shrink&&mode!=="retry after resize")await p.setViewportSize({width,height:760-shrink});
+ const back=p.locator("#knowledge-back");
+ if(mode==="pointer back")await back.click();
+ else if(mode==="escape resize")await p.keyboard.press("Escape");else await back.press("Enter");
+ await card.waitFor();
+ const after=await geometry();console.log("KNOWLEDGE_DESKTOP_BACK",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focused,JSON.stringify(after));
+ if(mode.includes("resize"))assert.ok(after.full&&after.titleFull&&after.hit,JSON.stringify(after));
+ else{
+   assert.ok(Math.abs(after.scrollTop-before.scrollTop)<=1&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+   assert.equal(after.full,mode==="stationary");
+ }
+ assert.deepEqual(requests,["method:107","method:107"]);assert.deepEqual(posts,[]);await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+});
+
+for(const width of [320,1180])for(const mode of ["SSH input","SSH cancel","provider input","provider check","removal control","current Refresh","newer outside"])
+test("Settings resource expiry retires only current edit focus · "+width+" "+mode,async t=>{
+ const {p,user,inventory,posts,reads}=await resourcesPage(t,{width});p.setDefaultTimeout(10000);
+ await p.setViewportSize({width,height:440});
+ const refresh=p.locator("#resource-refresh"),editor=p.locator("#ssh"),label=p.locator("#ssh-label"),key=p.locator("#compute-key");
+ const opensEditor=mode.startsWith("SSH")||mode==="newer outside";
+ let target=refresh;
+ if(opensEditor){
+  await p.locator("#ssh-open").press("Enter");await label.waitFor();await label.fill("Fictional unsaved server label");
+  target=mode==="SSH cancel"?p.locator("#ssh-cancel"):mode==="newer outside"?p.locator("#prefs"):label;
+ }else if(mode==="provider input"){
+  await key.fill("fictional-unsaved-value");target=key;
+ }else if(mode==="provider check"||mode==="removal control"){
+  const slot=await p.inputValue("#provider");
+  Object.assign(inventory.providers[slot],{configured:true,revision:1,hint:"••••test"});
+  await refresh.click();
+  target=p.locator(mode==="provider check"?"#compute-check":"#compute-remove");await target.waitFor();
+ }
+ await target.focus();await target.scrollIntoViewIfNeeded();
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;
+  return {same:e===document.activeElement,full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),disabled:!!e.disabled};});
+ const before=await geo(target);assert.ok(before.same&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const prior=await target.elementHandle(),count=reads.filter(op=>op==="resources").length;
+ user.fresh_until=now-1;await p.clock.fastForward(5300);await p.waitForSelector("#reauth");
+ if(opensEditor)await editor.waitFor({state:"hidden"});
+ if(mode!=="newer outside"&&mode!=="current Refresh")await p.waitForFunction(el=>el.disabled||!el.getClientRects().length,prior);
+ const next=mode==="newer outside"?target:refresh,after=await geo(next);
+ console.log("RESOURCE_EXPIRY_FOCUS",JSON.stringify({width,mode,before,after,actual:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id}))}));
+ assert.ok(after.same&&after.full&&after.hit&&!after.disabled,JSON.stringify(after));
+ assert.ok(await prior.evaluate(e=>e.isConnected));
+ if(opensEditor){
+  assert.ok(await editor.isHidden());assert.equal(await label.inputValue(),"");
+  assert.equal(await p.inputValue("#ssh-key"),"");assert.equal(await p.inputValue("#ssh-phrase"),"");
+ }
+ assert.equal(await key.inputValue(),"");
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="resources").length,count);
 });
 
 for(const width of [320,1180])for(const mode of ["same revision","changed revision","newer focus"])

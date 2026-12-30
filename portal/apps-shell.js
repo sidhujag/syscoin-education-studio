@@ -1,4 +1,4 @@
-import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog } from "./ui.js";
+import { $, node, rememberPosition, showProgress, button, pathIcon, elementPlacement, watchReaderScroll, ownedReader, displayMark, focusChatReader, closeDialog, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { appSource, createApps } from "./apps.js";
 
 // Loaded only for an authenticated session with Apps. The generic panel
@@ -114,22 +114,20 @@ export function appShell({owner,allowed,api,target,changed,knowledge,openReferen
     const key=JSON.stringify(items);
     if(key===titleKey)return;
     titleKey=key;
-    const seen=new Set(),shortcuts=[];
+    const seen=new Set(),shortcuts=[],current=[];
+    for(const app of items){const id=String(app.id);if(!seen.has(id)){seen.add(id);current.push({id,app});}}
+    const marks=identitySuffixes(current,entry=>entry.app.name,entry=>entry.id,{reserved:[[directory,directory.textContent]]});
     const previous=new Map([...nav.querySelectorAll(".apps-pin")].map(b=>[b.dataset.app,b]));
     const focused=nav.contains(document.activeElement)&&document.activeElement.closest(".apps-pin");
     const visit=readingPin,follow=visit?.pin===focused&&!pinMotion.focused()&&visit===readingPin;
     const prior=elementPlacement(focused);
-    for(const app of items){
-      const id=String(app.id);
-      if(seen.has(id))continue;
-      seen.add(id);
+    for(const {id,app} of current){
       const b=previous.get(id)||button("",null,"apps-pin");
       b.dataset.app=id;
       // Keep the same button (also the return target of an open panel),
       // but never keep an outdated catalog item in its click handler.
       b.onclick=()=>launch(app,b);
-      const duplicate=items.some(a=>a.id!==app.id&&a.name===app.name);
-      const title=duplicate?app.name+" · "+app.id:app.name;
+      const title=line(authoredDisplayName(app.name),marks.get(id));
       if(!b.firstChild)b.append(glyph("pin"),node("span","",title));
       else if(b.lastElementChild.textContent!==title)b.lastElementChild.textContent=title;
       b.title=app.name+" · "+appSource(app);

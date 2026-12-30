@@ -654,7 +654,9 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #versions-close{flex:none;font-size:24px}
 @media(max-height:390px){
  dialog.message-dialog{padding:12px 16px}
- #message-edit{max-height:100dvh}
+ /* A fixed gutter can leave less than a single line above a keyboard.
+    Use the normal dialog allowance whenever it gives the editor more space. */
+ #message-edit{max-height:max(92dvh,100dvh - 24px)}
  #edit-form{gap:7px}
  #edit-body{height:26dvh}
 }

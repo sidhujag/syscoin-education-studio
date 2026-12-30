@@ -333,7 +333,7 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
       const r=el.getBoundingClientRect(),bounds=scroller.getBoundingClientRect();
       return r.top>=bounds.top-1&&r.bottom<=bounds.bottom+1;
     };
-    const focusVisible=section&&inView(active);
+    const focusVisible=section&&elementPlacement(active)?.full;
     const top=scroller.getBoundingClientRect().top;
     const anchor=scroller.scrollTop&&items.find(b=>b.getClientRects().length&&b.getBoundingClientRect().bottom>top);
     const y=anchor&&anchor.getBoundingClientRect().top;
@@ -378,14 +378,15 @@ export function chatNavigation({api,allowed,roster,memberLabels,thread,tools,add
     }
     // If a member, channel or page action is gone, do not silently leave
     // keyboard focus on the body or move it to a different conversation.
-    // The section's own disclosure is a safe, visible return point.
+    // The section's own disclosure is a safe return point, but a reader
+    // who moved a conversation row out of view has not requested a reveal.
     if(section&&(!active.isConnected||!active.getClientRects().length||document.activeElement!==active)){
       const target=restored||[...sections].find(b=>b.getAttribute("aria-controls")===section.id);
       if(target&&document.activeElement!==target){
         target.focus({preventScroll:true});
-        if(!restored||focusVisible)target.scrollIntoView({block:"nearest"});
+        if(!focus||focusVisible)target.scrollIntoView({block:"nearest"});
       }
-    }else if(focusVisible&&!inView(active)){
+    }else if(focusVisible&&!elementPlacement(active)?.full){
       // Moving other rows can keep the focused node connected yet clip it.
       // Reveal just that row when a refresh displaced visible keyboard focus.
       active.scrollIntoView({block:"nearest"});

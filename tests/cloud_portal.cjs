@@ -56452,3 +56452,22 @@ test("Knowledge · exact selected "+passage+" during "+mode+" evidence refresh a
   assert.ok(await detail.evaluate(el=>document.activeElement===el));
   assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
 });
+
+
+for(const [which,width,target] of [["work",840,"#draft"],["work",320,"#messages"],["shared",840,"#messages .message-more"],["shared",320,"#draft"],["work",320,"#side-close"],["shared",1000,"#draft"]])test("Owner side rotation focus "+[which,width,target].join(" "),async t=>{
+ const {p,posts,kept}=await taskChat(t,1180,true);
+ await p.locator(which==="work"?"#open-work":"#open-shared").press("Enter");
+ await p.waitForSelector("#side-"+which);
+ const source=p.locator(target).first();
+ await p.locator("#draft").evaluate(e=>e.setSelectionRange(2,9,"backward"));
+ if(target==="#messages")await p.evaluate(async()=>{const {focusChatReader}=await import("/ui.js");focusChatReader();});
+ else await source.focus();
+ assert.equal(await source.evaluate(e=>document.activeElement===e),true);
+ const before=await source.evaluate(e=>({width:e.clientWidth,rect:e.getBoundingClientRect().toJSON()}));assert.ok(before.width);
+ await p.setViewportSize({width,height:760});await p.clock.runFor(200);
+ const result=await p.evaluate(async target=>{const {elementPlacement}=await import("/ui.js");const a=document.activeElement,d=document.getElementById("draft"),s=document.getElementById("chat-side"),b=elementPlacement(a);return {active:a.id||a.className,source:document.querySelector(target)===a,hidden:!document.getElementById("chat").clientWidth,side:s.clientWidth,full:b?.full,hit:a.contains(document.elementFromPoint(b?.rect.x+b?.rect.width/2,b?.rect.y+b?.rect.height/2)),draft:[d.selectionStart,d.selectionEnd,d.selectionDirection]};},target);
+ console.log("OWNER_SIDE_ROTATION",JSON.stringify({which,width,target,result}));
+ await kept();assert.deepEqual(result.draft,[2,9,"backward"]);assert.deepEqual(posts,[]);
+ if(target==="#side-close"||width>840)assert.ok(result.source,JSON.stringify(result));
+ else assert.ok(result.hidden&&result.active==="chat-side"&&result.full&&result.hit,JSON.stringify(result));
+});

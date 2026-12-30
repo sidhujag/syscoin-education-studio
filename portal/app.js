@@ -502,7 +502,7 @@ function hasWorkspaceDraft({changingSection=false}={}){
     community.hasDraft()||participant?.hasDraft()||hosting.hasDraft()||
     (!changingSection||channelsOnly())&&apps?.hasDraft();
 }
-const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
+const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
 function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }

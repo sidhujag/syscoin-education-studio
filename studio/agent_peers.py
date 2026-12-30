@@ -89,6 +89,7 @@ def _outbox(db):
         workspace TEXT, reference TEXT, operation TEXT, epoch INTEGER NOT NULL,
         checksum TEXT NOT NULL, payload TEXT NOT NULL, result TEXT,
         PRIMARY KEY(workspace,reference,operation))""")
+    db.execute("CREATE INDEX IF NOT EXISTS peer_outbox_operation ON peer_outbox(operation)")
 
 
 _PASS_INDEX = "peer_outbox_current_pass"

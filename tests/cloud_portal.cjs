@@ -53858,7 +53858,7 @@ for(const width of [320,568])test(`Chats rail · enlarged outer-clipped result r
  assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1&&Math.abs(after.outer-Math.min(before.outer,after.outerMax))<=1,JSON.stringify({before,after}));
 });
 
-for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","refocus reorder","refocus retire","wheel newer"])
+for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","refocus reorder","refocus retire","wheel newer","wheel human newer"])
 test(`Learning archived Study · held read respects ${mode} at ${width}`,async t=>{
  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
   board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
@@ -53876,7 +53876,21 @@ test(`Learning archived Study · held read respects ${mode} at ${width}`,async t
  const moved=await geometry(target);assert.ok(moved.focus&&moved.top>=0&&moved.bottom<=340&&moved.y<initial.y,JSON.stringify({initial,moved}));
  const refocus=mode.startsWith("refocus"),retire=mode.endsWith("retire"),newer=mode.endsWith("newer");
  if(refocus){await nextAction(p,true);assert.ok(!await target.evaluate(e=>e===document.activeElement));await nextAction(p);assert.ok(await target.evaluate(e=>e===document.activeElement));}
- if(newer)await outer.evaluate(e=>e.focus({preventScroll:true}));
+ if(mode==="wheel human newer"){
+   // Reach the outer disclosure through native keyboard traversal, then
+   // actually read lower on the page without changing its focus again.
+   for(let n=0;n<40&&!await outer.evaluate(e=>e===document.activeElement);n++)await nextAction(p,true);
+   await p.waitForTimeout(250);
+   const visible=await geometry(outer),hit=await outer.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+   // Native Tab may round a fractional CSS edge by less than half a pixel.
+   assert.ok(visible.focus&&hit&&visible.top>=-.5&&visible.bottom<=340+.5,JSON.stringify({visible,hit}));
+   const delta=await target.evaluate(e=>Math.round(e.getBoundingClientRect().top-150));
+   await p.evaluate(()=>{window.outerStudyWheel=[];document.addEventListener("wheel",e=>outerStudyWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+   await p.mouse.move(width/2,170);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(()=>{const r=document.querySelector('#experiments [data-study-id="110"]>summary').getBoundingClientRect();return r.top>=0&&r.bottom<=340;});
+   await p.waitForTimeout(250);
+   assert.deepEqual(await p.evaluate(()=>outerStudyWheel),[[true,delta]]);
+ }else if(newer)await outer.evaluate(e=>e.focus({preventScroll:true}));
  const prior=await geometry(target),marker=await target.evaluate(e=>{
   const rows=[...e.parentElement.parentElement.querySelectorAll(":scope > details[data-study-id]")],row=rows.find(row=>{const s=row.querySelector(":scope > summary"),r=s.getBoundingClientRect();return s!==e&&r.top>=0&&r.bottom<=innerHeight;});
   return row&&{id:Number(row.dataset.studyId),top:row.querySelector(":scope > summary").getBoundingClientRect().top};
@@ -53892,6 +53906,6 @@ test(`Learning archived Study · held read respects ${mode} at ${width}`,async t
  console.log("STUDY_HELD_MOTION",JSON.stringify({width,mode,initial,moved,prior,marker,after,neighbor,reveals}));
  assert.ok(after.focus,JSON.stringify({prior,after}));assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,count+1);
  if(refocus)assert.ok(after.top>=0&&after.bottom<=340&&reveals.includes(retire?"outer":"110"),JSON.stringify({after,reveals}));
- else if(newer)assert.ok(after.y===prior.y&&reveals.length===0,JSON.stringify({prior,after,reveals}));
+ else if(newer)assert.ok(after.y===prior.y&&reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,after,marker,neighbor,reveals}));
  else assert.ok(reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,marker,after,neighbor,reveals}));
 });

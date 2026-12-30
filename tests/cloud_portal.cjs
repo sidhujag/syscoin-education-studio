@@ -28071,7 +28071,8 @@ for(const width of [320,1180])test("Chat controls · task changes keep the open 
   items[0].tasks.unshift({key:"peer:80",title:"Second release"});
   items[0].tasks[1].title="Updated release";
   link.changed();await chip.nth(1).waitFor();
-  assert.deepEqual(await chip.allInnerTexts(),["Second release","Updated release"]);
+  assert.deepEqual(await chip.locator(".linked-task-title").allInnerTexts(),["Second release","Updated release"]);
+  assert.deepEqual(await chip.locator(".linked-task-key").allInnerTexts(),["peer:80","peer:79"]);
   assert.ok(await chip.nth(1).evaluate(el=>el===document.activeElement));
   items[0].tasks.pop();link.changed();await chip.nth(1).waitFor({state:"detached"});
   assert.ok(await p.locator("#messages:focus").isVisible());
@@ -53039,8 +53040,9 @@ for(const width of [320,1180])test("Chat linked tasks · exact same and authored
   const title="Review release",key="peer:79",authored=title+" · "+key;
   items[0].tasks=[{key,title},{key:"peer:80",title},{key:"peer:81",title:authored},{key:"peer:82",title:"Unique title"}];
   link.changed();const chips=row.locator(".linked-task");await chips.nth(3).waitFor();
-  const labels=await chips.allInnerTexts();
-  assert.deepEqual(labels,[authored,title+" · peer:80",authored+" · peer:81","Unique title"]);
+  const labels=await chips.evaluateAll(es=>es.map(e=>e.ariaLabel));
+  assert.deepEqual(labels,[authored,title+" · peer:80",authored+" · peer:81","Unique title · peer:82"]);
+  assert.deepEqual(await chips.locator(".linked-task-key").allInnerTexts(),[key,"peer:80","peer:81","peer:82"]);
   assert.equal(new Set(labels).size,4);
   const ids=await chips.evaluateAll(es=>es.map(e=>e.dataset.workTrigger));
   assert.deepEqual(ids,["9:peer:79","9:peer:80","9:peer:81","9:peer:82"]);
@@ -53059,8 +53061,45 @@ for(const width of [320,1180])test("Chat linked tasks · exact same and authored
   await chips.nth(0).focus();await p.keyboard.press("Tab");
   assert.ok(await chips.nth(1).evaluate(e=>e===document.activeElement));
   items[0].tasks[0].title="Updated title";link.changed();
-  await p.waitForFunction(()=>document.querySelector('[data-work-trigger="9:peer:80"]')?.textContent==="Review release");
-  assert.deepEqual(await chips.allInnerTexts(),["Updated title","Review release",authored,"Unique title"]);
+  await p.waitForFunction(()=>document.querySelector('[data-work-trigger="9:peer:79"] .linked-task-title')?.textContent==="Updated title");
+  assert.deepEqual(await chips.locator(".linked-task-title").allInnerTexts(),["Updated title","Review release",authored,"Unique title"]);
+  assert.deepEqual(await chips.locator(".linked-task-key").allInnerTexts(),[key,"peer:80","peer:81","peer:82"]);
   assert.ok(await chips.nth(1).evaluate(e=>e===document.activeElement));
   assert.deepEqual(requests("message"),[]);
+});
+
+
+for(const width of [320,1180])test("Chat linked tasks · distinguish physically clipped titles at "+width,async t=>{
+ const {p,items,row,link,requests}=await editDesk(t,width);
+ const prefix="Review detailed release readiness and verify all checks before publishing the next version. ".repeat(4);
+ const refs=[{key:"peer:79",title:prefix+"alpha"},{key:"peer:80",title:prefix+"omega"}];items[0].tasks=refs;
+ link.changed();const chips=row.locator(".linked-task");await chips.nth(1).waitFor();
+ const labels=[];
+ for(let i=0;i<2;i++){
+   const chip=chips.nth(i);await chip.scrollIntoViewIfNeeded();
+   const sample=await chip.evaluate(e=>{
+     const title=e.querySelector(".linked-task-title"),mark=e.querySelector(".linked-task-key");
+     if(!title||!mark)return {mark:null};
+     const text=title.firstChild,r=document.createRange(),n=title.getBoundingClientRect();
+     r.setStart(text,text.length-5);r.setEnd(text,text.length);
+     const tail=r.getBoundingClientRect(),box=mark.getBoundingClientRect(),card=e.getBoundingClientRect();
+     r.selectNodeContents(mark);
+     const glyphs=[...r.getClientRects()].filter(v=>v.width>0&&v.height>0);
+     const full=glyphs.length>0&&glyphs.every(v=>v.left>=Math.max(box.left,card.left,0)-.5&&v.right<=Math.min(box.right,card.right,innerWidth)+.5&&v.top>=Math.max(box.top,card.top,0)-.5&&v.bottom<=Math.min(box.bottom,card.bottom,innerHeight)+.5&&e.contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2)));
+     return {key:e.dataset.workTrigger,mark:mark.textContent,title:title.textContent,tailClipped:tail.left<n.left||tail.right>n.right,full};
+   });
+   labels.push(sample);
+   assert.equal(await chip.getAttribute("title"),"Open task · "+refs[i].title+" · "+refs[i].key);
+   assert.ok((await chip.ariaSnapshot()).includes(refs[i].title+" · "+refs[i].key));
+ }
+ console.log("LINKED_LONG_MARKS",JSON.stringify({width,labels}));
+ assert.deepEqual(labels.map(v=>v.key),["9:peer:79","9:peer:80"]);
+ assert.deepEqual(labels.map(v=>v.mark),["peer:79","peer:80"]);
+ assert.ok(labels.every(s=>s.tailClipped&&s.full),JSON.stringify(labels));
+ await chips.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await chips.nth(1).evaluate(e=>e===document.activeElement));
+ const current=await chips.nth(1).elementHandle();items[0].tasks.shift();link.changed();
+ await chips.nth(1).waitFor({state:"detached"});
+ assert.ok(await current.evaluate(e=>e===document.activeElement&&!e.classList.contains("linked-task-identity")&&!e.firstElementChild&&e.textContent.endsWith("omega")));
+ assert.equal(await chips.first().getAttribute("title"),"Open task · "+refs[0].title);
+ assert.deepEqual(requests("message"),[]);
 });

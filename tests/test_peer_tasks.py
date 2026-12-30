@@ -11,6 +11,7 @@ from studio.agent_peers import Client
 from studio.agent_store import encode
 from tests import peer_reviews
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests.native_pg_metrics import measure_reads, trace_statements, index_exists, advance_fixture_identity
 from tests import test_peer_placement as placement
 from tests.test_agent_tools import copy_tool
@@ -493,7 +494,7 @@ class Tasks(TestCase):
             return result
         def wake(transport=None):
             return agent_initiative.idle(Agent(self.p.agent.path),transport or self.p.exchange)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertRaises(TimeoutError,wake,lost)
             self.assertEqual(wake(),"ready")
             self.assertEqual(model.call_count,1)
@@ -549,7 +550,7 @@ class Tasks(TestCase):
             members=card["task"]["offers"]["approve"]
             choices.append(len(members))
             return json.dumps(dict(action=f"approve_{self.key}",title=members[0],text="Verified.")),(22,31)
-        with patch.object(agent_models,"complete",side_effect=choose):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose):
             for _ in range(5):
                 self.assertEqual(agent_initiative.idle(self.p.agent,self.p.exchange),"ready")
             self.assertEqual(agent_initiative.idle(self.p.agent,self.p.exchange),"waiting")
@@ -585,7 +586,7 @@ class Tasks(TestCase):
             return response
         def wake(transport=None):
             return agent_initiative.idle(Agent(self.p.agent.path),transport or self.p.exchange)
-        with patch.object(agent_models,"complete",side_effect=model) as mocked:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=model) as mocked:
             self.assertEqual(wake(),"ready")
             self.assertEqual(len(choices[0]),4)
             hidden,=set(peers)-choices[0]

@@ -79,6 +79,55 @@ class TeamBoardScale(TestCase):
         for size, rows in reads:
             self.assertLessEqual(rows, 3 * size)
 
+    def test_dense_submissions_skip_unrelated_transfer_scans(self):
+        import sys
+        from studio import org_peer_access, org_peer_tasks
+        team = setup_fixture(self, bench.Placement())
+        day = (team.now // bench.DAY + 2) * bench.DAY
+        members = bench.roster(team, 100, departments=True)
+        with team.db() as db:
+            scope = org_peer_access.Scope(db, day, "coordinator")
+            key = org_peers.Board(scope).add(dict(kind="opportunity", title="Check every submission",
+                body="Reproduce the build.", expected="Build logs."))["id"]
+            seats = [scope.eligible_seat(member) for member in members]
+            for step, at in (("volunteer", day), ("submit", day+1)):
+                db.executemany(bench._INSERT, ((key, member, seat.key, seat.name, at, step, "Checked.", None)
+                    for member, seat in zip(members, seats)))
+
+        with org_store.database(team.path) as db:
+            scope = org_peer_access.Scope(db, day+1, "owner", owner=True, read_only=True)
+            board = org_peers.Board(scope, opportunities=[key], task_order=True)
+            entry = board.records[key]
+            expected, receipts, steps = entry["task"], dict(board.task_receipts), dict(board.task_steps)
+            calls = visits = 0
+            source = org_peer_tasks._project.__code__.co_filename
+
+            def trace(frame, event, arg):
+                nonlocal calls, visits
+                if event == "call":
+                    if frame.f_code.co_name != "cancel_transfer" or frame.f_code.co_filename != source:
+                        return None
+                    calls += 1
+                    return trace
+                if event == "line" and "item" in frame.f_locals and "member" in frame.f_locals:
+                    # Observe actual loop-local reads, not wall time or line numbers.
+                    visits += 1
+                return trace
+
+            prior = sys.gettrace()
+            try:
+                sys.settrace(trace)
+                actual = org_peer_tasks._project(board, entry)
+            finally:
+                sys.settrace(prior)
+            self.assertEqual(calls, len(members))
+            self.assertEqual(visits, 0)
+            self.assertEqual(actual, expected)
+            self.assertEqual(board.task_receipts, receipts)
+            self.assertEqual(board.task_steps, steps)
+            self.assertEqual(len(actual["commitments"]), len(members))
+            self.assertTrue(all(item["state"] == "submitted" for item in actual["commitments"]))
+
     def test_projection_matches_full_receipts_across_progress_and_seat_changes(self):
         team = setup_fixture(self, bench.Placement())
         day = (team.now // bench.DAY + 2) * bench.DAY

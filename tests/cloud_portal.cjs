@@ -15293,7 +15293,16 @@ for(const width of [320,1180])for(const mode of ["wheel","wheel return","raw","r
  const goal=p.locator("#shared-goal"),save=p.locator("#shared-save"),reset=p.locator("#shared-reset"),newer=p.locator("#hosting > summary");
  await goal.fill("Unsaved improvement");
  const explicit=mode.startsWith("explicit"),action=explicit?reset:save;
- if(mode==="native Tab stationary")await p.keyboard.press("Tab");
+ if(mode==="native Tab stationary"){
+  await p.keyboard.press("Tab");
+  assert.ok(await action.evaluate(el=>el===document.activeElement),"Tab reaches Save");
+  // WebKit can commit the native scroll after keyup. Wait for placement
+  // before starting the poll, without focusing or scrolling the button.
+  await p.waitForFunction(()=>{
+   const {top,bottom}=document.activeElement.getBoundingClientRect();
+   return top>=-.5&&bottom<=innerHeight+.5;
+  },null,{timeout:500});
+ }
  else await action.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
  const geom=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,top:r.top,bottom:r.bottom,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=-.5&&r.bottom<=innerHeight+.5,max:document.documentElement.scrollHeight-innerHeight};});
  const initial=await geom();assert.ok(initial.hit&&initial.full&&await action.evaluate(el=>el===document.activeElement),JSON.stringify(initial));

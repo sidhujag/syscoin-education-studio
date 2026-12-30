@@ -688,8 +688,37 @@ class Boundaries(TestCase):
             self.assertTrue(agent_recall.iteration_current(db,goal))
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
         self.assertEqual(f.agent.run()["state"],"idle")  # no ordinary polling of reserved work
-        for _ in range(6):
+        from studio import agent_context
+        before=f.history()
+        observed={}
+        for step in range(6):
             self.assertEqual(f.wake(),"ready")
+            if step not in (2,4):
+                continue
+            # The first wake reconsidered local history. Each later settled
+            # pure tool has its own exact work checkpoint, not a task update.
+            ident=f"work:{goal}:{step}"
+            expected=("prefix","1") if step==2 else ("double","2")
+            cold=f.w.reopen(0)
+            self.assertEqual(f.history(),before)
+            with cold.store() as db:
+                record=agent_recall.exact_record(db,ident,cold)
+                self.assertIsNotNone(record)
+                self.assertEqual((record["source_kind"],record["who"],record["audience"]),
+                                 ("tool_result",expected[0],"agent_private"))
+                self.assertIn("Observed result\n"+expected[1],record["text"])
+                observed[ident]=(expected,agent_recall.record_pin(db,ident,cold))
+                self.assertTrue(observed[ident][1])
+                rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+                actual=[r for r in rows if r["id"].startswith(f"work:{goal}:")]
+                self.assertCountEqual([r["id"] for r in actual],list(observed))
+                for item in actual:
+                    kind,value=observed[item["id"]][0]
+                    body=agent_context.payload(item)
+                    self.assertEqual((body["who"],body["text"]),(kind,value))
+                    reopened,=agent_context.open_ids(db,cold,agent_context.PRIVATE,[item["id"]])
+                    self.assertEqual(reopened["body_stamp"],item["body_stamp"])
+                self.assertEqual(agent_memory.progress(db,agent_memory.owner(db)),{})
         self.assertEqual(len(seen),4)
         self.assertEqual(f.model.call_count,6)
         history=f.history()
@@ -708,6 +737,14 @@ class Boundaries(TestCase):
         cold=f.w.reopen(0)
         self.assertIn("Verified the local result",str(cold.history("Verified the local result")))
         self.assert_recent_assignment(cold,goal,"Verified the local result: 2.")
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+            self.assertFalse(any(r["id"] in observed for r in rows))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_tool_runs WHERE phase='run'").fetchone()[0],2)
+            for ident,((tool,value),pin) in observed.items():
+                self.assertEqual(agent_recall.record_pin(db,ident,cold),pin)
+                self.assertIn("Observed result\n"+value,agent_recall.exact_record(db,ident,cold)["text"])
+                self.assertIn(ident,[r["id"] for r in cold.history(tool)["personal"]["items"]])
         # Reopen the actor's ordinary independent cognition after the signed
         # task is settled, not as a new task action or remote lookup.
         with cold.store(write=True) as db:

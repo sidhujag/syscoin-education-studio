@@ -788,6 +788,23 @@ class Reflections(TestCase):
             self.assertEqual(Agent(self.worker.path).reflections(limit=3), [])
             self.assertEqual(self.worker.forget_reflection(keys[0]), 0)
 
+    def test_evicted_reflection_retains_genesis_by_existing_request_link(self):
+        first=self.turn("Juniper",lesson("Juniper","Original plan."))
+        parent,=self.worker.reflections()
+        second=self.turn("Juniper",lesson("Juniper revision","Review the plan."))
+        child,=[r for r in self.worker.reflections() if r["id"]!=parent["id"]]
+        with self.worker.store(write=True) as db:
+            raw=db.execute("SELECT origins,parents FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
+            self.assertEqual(json.loads(raw["origins"])["work"],[second])
+            self.assertIn(parent["id"],json.loads(raw["parents"]))
+            agent_memory._evict(db,list(db.execute("SELECT * FROM agent_insights WHERE id=?",(parent["id"],))))
+        retained,=self.worker.reflections()
+        self.assertEqual(set(retained["work"]),{first,second})  # Explicit review follows the existing request.
+        self.assertIn(parent["id"],retained["parents"])
+        self.assertEqual(self.worker.forget_reflection(parent["id"]),1)
+        self.assertFalse(self.worker.reflections())
+        self.assertEqual(Agent(self.worker.path).run(goal=first)["text"],ANSWER)
+
     def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
         self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))
         for i in range(128):

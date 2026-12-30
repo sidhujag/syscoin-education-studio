@@ -202,7 +202,7 @@ def _work_reflection_links(db,key,expected):
     return {}
 
 
-def _reflection_dependencies(db,row,memo,*,lineage=None):
+def _reflection_dependencies(db,row,memo,*,lineage=None,response_edges=False):
     """Existing parent and exact source ancestry, never text matches."""
     from . import agent_observation_turn as attention,agent_messages
     parents=list(json.loads(row["parents"]))
@@ -221,6 +221,8 @@ def _reflection_dependencies(db,row,memo,*,lineage=None):
         parents.extend(_recent_parents(lineage.get("recent", {})))
         observations(lineage["observations"])
         records.extend(lineage["local_records"].items())
+        if response_edges:
+            records.extend(_response_refs(lineage.get("recent",{})).items())
     seen=set()
     for key,stamp in records:
         if not isinstance(key,str) or not isinstance(stamp,str) or not stamp:
@@ -240,6 +242,10 @@ def _reflection_dependencies(db,row,memo,*,lineage=None):
             parents.extend(_recent_parents(links.get("recent", {})))
             observations(links.get("observations",{}))
             records.extend(links.get("local_records",{}).items())
+            if response_edges:
+                if agent_recall._work_observation_key(key):
+                    parents.append(key)
+                records.extend(_response_refs(links.get("recent",{})).items())
     return list(dict.fromkeys(parents))
 
 
@@ -249,7 +255,7 @@ def _retire(db, keys):
     # A dependent memory may have more than one parent. No alternative path
     # makes a removed premise valid again.
     memo={}
-    links=[(r["id"],_reflection_dependencies(db,r,memo))
+    links=[(r["id"],_reflection_dependencies(db,r,memo,response_edges=True))
            for r in db.execute("SELECT id,scope,parents,origins FROM agent_insights")]
     while True:
         children = {key for key, parents in links if keys.intersection(parents)} - keys
@@ -257,7 +263,7 @@ def _retire(db, keys):
             break
         keys.update(children)
     count=db.executemany("DELETE FROM agent_insights WHERE id=?", ((k,) for k in keys)).rowcount
-    _scrub_pending(db,keys,memo)
+    _scrub_pending(db,keys,memo,response_edges=True)
     return count
 
 
@@ -288,7 +294,7 @@ def _recent_parents(pins):
     return {key.removeprefix("reflection:") for key in pins if key.startswith("reflection:")}
 
 
-def _scrub_pending(db,keys,memo):
+def _scrub_pending(db,keys,memo,*,response_edges=False):
     # A completed inference can precede its outcome checkpoint. A forgotten
     # or evicted exact source cannot authorize the old draft anymore. Remove
     # only learned prose; retain the original receipt/exposure proof so it
@@ -299,9 +305,11 @@ def _scrub_pending(db,keys,memo):
         draft=data["draft"]
         scope,origins=data.get("scope"),draft.get("origins",{})
         parents = [*draft.get("parents", []), *_recent_parents(data.get("local_records", {}))]
+        if response_edges:
+            origins=dict(origins,local_records={**origins.get("local_records",{}),**_response_refs(data.get("local_records",{}))})
         if not keys.isdisjoint(_reflection_dependencies(db,dict(
                 scope=scope,parents=encode(parents),origins=encode(origins)),memo,
-                lineage=_pending_iteration_links(db,request,scope,origins))):
+                lineage=_pending_iteration_links(db,request,scope,origins),response_edges=response_edges)):
             data["draft"]=_draft_proof(draft)
             db.execute("UPDATE agent_pending_insights SET data=? WHERE request=?",(encode(data),request))
 
@@ -327,10 +335,69 @@ def _exposed_lessons(db, keys):
     """Find only the turn that supplied a recent thought to each saved lesson."""
     lessons = {key:goal for key,goal in db.execute("""SELECT id,json_extract(origins,'$.work[0]')
         FROM agent_insights WHERE scope='personal'""") if goal}
-    exposed = {goal for goal,source in _paid_sources(db, list(lessons.values()))
-               if not keys.isdisjoint(source["parents"])
-               or not keys.isdisjoint(_recent_parents(source.get("recent", {})))}
+    exposed=set();memo={}
+    for goal,source in _paid_sources(db,list(lessons.values())):
+        if not keys.isdisjoint(source["parents"]) or not keys.isdisjoint(_recent_parents(source.get("recent",{}))):
+            exposed.add(goal)
+            continue
+        records={**_response_refs(source.get("local_records",{})),**_response_refs(source.get("recent",{}))}
+        if records and not keys.isdisjoint(_reflection_dependencies(db,dict(scope="personal",parents="[]",
+                origins=encode(dict(local_records=records))),memo,response_edges=True)):
+            exposed.add(goal)
     return {key for key,goal in lessons.items() if goal in exposed}
+
+
+def _response_refs(pins):
+    return {key:stamp for key,stamp in pins.items() if agent_recall._work_observation_key(key)}
+
+
+def _receipt_dependencies(source,*,completed=False):
+    """Direct recorded context edges, not an inferred meaning or a new index."""
+    refs=set(source.get("parents",{}))
+    refs.update(i["id"] for page in source.get("observations",{}).values() for i in page["items"])
+    for key in (*source.get("recent",{}),*source.get("local_records",{})):
+        if key.startswith("reflection:"):
+            refs.add(key.removeprefix("reflection:"))
+        elif not completed or agent_recall._work_observation_key(key):
+            refs.add(key)
+    return refs
+
+
+def _retire_responses(db,keys):
+    """Explicit withdrawal walks direct receipts once; normal recall stays bounded."""
+    if not keys:
+        return
+    from collections import defaultdict
+    reverse=defaultdict(set); invalid={}; links={}
+    for ident,_,_,_,_,_ in agent_recall._work_observations(db,_receipt_links=links):
+        if not (source:=links.pop(ident,None)):
+            continue
+        goal,step=agent_recall._work_observation_key(ident)
+        # A later loop response may depend on an earlier sealed decision.
+        pins=source.get("pins",{})
+        invalid[ident]=(goal,max(map(int,pins)) if pins else step)
+        for ref in _receipt_dependencies(source):
+            reverse[ref].add(ident)
+    if not invalid:
+        return
+    # A completed answer can be an immediate bridge from a forgotten
+    # reflection or a typed response, not a chain of unrelated completions.
+    # Do not change completed answer receipts or their existing semantics.
+    completed={ref for ref in reverse if re.fullmatch(r"[0-9a-f]{32}",ref)}
+    for goal,source in _paid_sources(db,list(completed)):
+        for ref in _receipt_dependencies(source,completed=True):
+            reverse[ref].add(goal)
+    frontier=list(keys);seen=set(keys);rows=set()
+    for ref in frontier:
+        for child in reverse.get(ref,()):
+            if child in seen:
+                continue
+            seen.add(child);frontier.append(child)
+            if child in invalid:
+                rows.add(invalid[child])
+    # The checkpoint and its named audit replay remain immutable. The
+    # explicitly discarded private context is no longer eligible to reopen.
+    db.executemany("DELETE FROM agent_iteration_context WHERE goal=? AND step=?",rows)
 
 
 def forget(db, key):
@@ -341,13 +408,19 @@ def forget(db, key):
     count = _retire(db, keys)
     # Check direct exposure once, after expanding explicit dependencies.
     # An unrelated sequence of recent turns is not a chain of citations.
-    return count + _retire(db, _exposed_lessons(db, keys))
+    exposed=_exposed_lessons(db,keys)
+    count+=_retire(db,exposed)
+    _retire_responses(db,keys|exposed)
+    return count
 
 
 def forget_observations(db,ids):
     """Retire only learned material linked to an explicitly discarded local source."""
     if ids and _present(db):
-        return _retire(db,set(ids))
+        keys=set(ids)
+        count=_retire(db,keys)
+        _retire_responses(db,keys)
+        return count
     return 0
 
 
@@ -497,8 +570,21 @@ def _related(requested, saved, frequency):
     return matched > max(priority(t) for k in saved.keys() - common for t in saved[k])
 
 
-def _valid(db, origins, memo=None):
+def _valid(db, origins, memo=None, *, historical_work=False):
     memo={} if memo is None else memo
+    if isinstance(db,agent_recall._RecallRead) and not isinstance(memo,agent_recall._ContextMemo):
+        key=("historical-origin",digest(origins),historical_work)
+        if key not in db.proofs:
+            db.proofs[key]=None
+            proof={}
+            if _validate_origins(db,origins,proof,historical_work=historical_work):
+                db.proofs[key]=proof
+        proof=db.proofs[key]
+        return proof is not None and agent_recall._merge_receipt_goals(memo,proof)
+    return _validate_origins(db,origins,memo,historical_work=historical_work)
+
+
+def _validate_origins(db,origins,memo,*,historical_work=False):
     if isinstance(memo, agent_recall._ContextMemo):
         # A retained lesson can inform a private answer. Bare event and
         # app labels cannot establish an independently qualified live pin.
@@ -560,7 +646,7 @@ def _valid(db, origins, memo=None):
             return False
     # Learned history keeps its paid receipt. A qualified context pin must
     # also collect the exact current inputs of each underlying decision.
-    qualified = isinstance(memo, agent_recall._ContextMemo) and memo.unqualified is None
+    qualified = isinstance(memo, agent_recall._ContextMemo) and memo.unqualified is None and not historical_work
     return all(isinstance(pin,str) and bool(pin) and agent_recall.iteration_receipt(db,goal,memo,learned=not qualified,experience=True)==pin
                for goal,pin in iterations.items())
 
@@ -709,6 +795,39 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
             yield row
 
 
+def _work_ancestry(db, origins, parents, memo=None):
+    """Reopen original work only when reviewing lineage or testing independent evidence."""
+    memo={} if memo is None else memo
+    work=dict.fromkeys(origins.get("work",()))
+    seen=set();frontier=list(parents)
+    for key in frontier:
+        if key in seen:
+            continue
+        seen.add(key)
+        if key not in memo:
+            row=db.execute("SELECT origins,parents FROM agent_insights WHERE id=? AND scope='personal'",(key,)).fetchone()
+            if row:
+                memo[key]=(json.loads(row[0]),json.loads(row[1]))
+            else:
+                # Ordinary eviction keeps opaque parent IDs. The original
+                # learned ID is derived from its settled request, so expose
+                # its actual work pointer on demand without another archive.
+                index=("evicted-reflection-work",)
+                if index not in memo:
+                    memo[index]={digest(["reflection",request]):goal for request,goal in db.execute("""
+                        SELECT r.request_id,s.goal FROM agent_model_runs r
+                        JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref
+                        JOIN person p ON r.actor=p.actor WHERE r.state='completed' AND r.scope='private'
+                        AND s.task IN ('answer','decision','iteration')""")} if db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name='agent_model_steps'").fetchone() else {}
+                goal=memo[index].get(key)
+                memo[key]=(dict(work=[goal]),[]) if goal else None
+        if prior:=memo[key]:
+            work.update(dict.fromkeys(prior[0].get("work",())))
+            frontier.extend(prior[1])
+    return list(work)
+
+
 def review(db, query="", *, limit=10):
     """Local operator review of working hypotheses, never a substitute for opening a live source."""
     text(query, 2000, empty=True)
@@ -721,12 +840,13 @@ def review(db, query="", *, limit=10):
     result = []
     views = _perspectives(db, "personal")
     literal_query = client_terms._literal_query(query)
+    ancestry={}
     for row in sorted(rows, key=lambda r: (client_terms._match_score(_reflection_text(r),*literal_query),r["last_used"]),reverse=True)[:limit]:
         origins = json.loads(row["origins"])
         result.append(dict(id=row["id"], topic=row["topic"], insight=row["insight"],
                            importance=LEVELS[row["importance"]], uses=row["uses"],
                            created=row["created"], last_used=row["last_used"], stage=row["stage"],
-                           parents=json.loads(row["parents"]), work=origins.get("work", []),
+                           parents=json.loads(row["parents"]), work=_work_ancestry(db,origins,json.loads(row["parents"]),ancestry),
                            events=sorted({item["source_id"] for page in origins.get("observations",{}).values()
                                           for item in page["items"] if item["source"]=="studio_chat"})))
         if observed:=origins.get("observations"):
@@ -918,6 +1038,31 @@ def identity_evidence(db, parents, prior=None, memo=None):
     """
     if len(parents)<2 or any(not c.get("key") or c["view"].get("aspect")=="identity" for c in parents):
         return False
+    memo={} if memo is None else memo
+    def inherited(card):
+        key=card["key"]
+        cached=("identity-work",key)
+        if cached not in memo:
+            row=db.execute("SELECT parents FROM agent_insights WHERE id=? AND scope='personal'",(key,)).fetchone()
+            work=_work_ancestry(db,card["origins"],json.loads(row[0]) if row else [])
+            if work:
+                rows=db.execute("SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",(encode(work),))
+                reports={goal:digest([_prose(subject),_prose(brief)]) for goal,subject,brief in rows}
+                contents={goal:_work_substance(subject,brief) for goal,subject,brief in db.execute(
+                    "SELECT id,objective,brief FROM goals WHERE id IN (SELECT value FROM json_each(?))",(encode(work),))}
+                if set(work)<=reports.keys():
+                    direct=_origin(card)
+                    card=dict(card,origins=dict(card["origins"],work=work),direct_origin=direct)
+                    if direct and direct[0]=="work":
+                        card=_observed(card,reports,contents,"work")
+                    else:
+                        card.update(observations=frozenset(reports.values()),identity_contents=frozenset(contents.values()))
+            memo[cached]=card
+        return memo[cached]
+    if prior and prior.get("key"):
+        prior=inherited(prior)
+    if any(c["origins"].get("observations") for c in parents):
+        parents=[inherited(c) for c in parents]
     previous=prior["origins"] if prior else {}
     work_cards=[]
     observed=[]
@@ -993,6 +1138,8 @@ def _add_origins(origins, cards):
         for category, values in card["origins"].items():
             if category=="direct_observations":
                 continue  # ancestry never becomes another direct experience
+            if card.get("key") and category in ("work","iterations"):
+                continue  # Direct reflection parent already links to its original work.
             if category == "work":
                 origins[category] = list(dict.fromkeys([*origins.get(category, ()), *values]))
             elif category=="observations":
@@ -1032,6 +1179,7 @@ class Context:
         return [c["key"] for c in self.cards if c.get("key") and c["view"].get("aspect") in ASPECTS]
 
     def current(self, db):
+        db=agent_recall._recall_read(db)
         cfg = settings(db)
         if not cfg or cfg["revision"] != self.revision:
             return False
@@ -1146,6 +1294,12 @@ class Context:
         if direct:={item["id"]:True for page in origins.get("observations",{}).values() for item in page["items"]}:
             origins["direct_observations"]=direct
         _add_origins(origins,self.cards)
+        for card in self.cards:
+            if card.get("key"):
+                leaves=_parent_leaf_sources(db,card["origins"])
+                if leaves is None:
+                    return draft
+                _add_origins(origins,[dict(origins=leaves)])
         if self.recent_pins:
             # Carry the original sources into the next reflection. Keeping
             # every intervening draft would turn the window into a chain.
@@ -1632,6 +1786,7 @@ def _exposure(frame):
 
 def context_current(db,data):
     """Recheck exact source links of a private draft without reopening a different audience."""
+    db=agent_recall._recall_read(db)
     cfg=settings(db)
     scope=data["scope"]
     if (not cfg or cfg["revision"]!=data["revision"]
@@ -1745,14 +1900,37 @@ def work_context_links(db, row):
             return _work_sources(row,saved[0])
 
 
-def work_context_current(db, row, memo=None, *, _response_sources=False):
+def work_context_current(db, row, memo=None):
     """Reopen only the original paid turn's private inputs, never the current window."""
     if not (source := work_context_links(db,row)):
         return False
     if source["notes"] and not source["notes"].keys() <= set(json.loads(settings(db)["core"])):
         return False
     memo = agent_recall._ContextMemo() if memo is None else memo
-    return _context_cards(db, memo, **source, _response_sources=_response_sources) is not None
+    return _context_cards(db, memo, **source) is not None
+
+
+def _parent_leaf_sources(db, origins):
+    """Original live inputs of a direct learned source, never its ancestor work graph."""
+    fields=("notes","observations","local_records","studio_reads")
+    leaves={key:dict(origins[key]) for key in fields if origins.get(key)}
+    for goal in origins.get("iterations",{}):
+        row=db.execute("SELECT step FROM goals WHERE id=?",(goal,)).fetchone()
+        if not row or (links:=iteration_context(db,goal,row[0],_receipt_links=True)) is None:
+            return None
+        _add_origins(leaves,[dict(origins={key:links[key] for key in fields if links.get(key)})])
+    return leaves
+
+
+def _current_parent(db, origins, memo):
+    # The original work receipt proves what was recorded, not that every
+    # historic interpretation still occupies the live window. Validate the
+    # original current observations/notes independently. Explicit forgetting
+    # and source withdrawal retire their linked learned descendants.
+    if not _valid(db,origins,memo,historical_work=True):
+        return False
+    leaves=_parent_leaf_sources(db,origins)
+    return leaves is not None and _valid(db,leaves,memo)
 
 
 def _context_sources(db, cards, recent):
@@ -1760,11 +1938,10 @@ def _context_sources(db, cards, recent):
     recent = recent or {}
     if len(cards) + len(recent) > ITERATION_CONTEXT_INPUTS:
         return None
-    reflection_sources={}
-    leaves = agent_recall.context_origins(db, recent, reflection_sources=reflection_sources)
+    leaves = agent_recall.context_origins(db, recent)
     if leaves is None:
         return None
-    parents, observations = reflection_sources["parents"], {}
+    parents, observations = {}, {}
     notes = leaves.get("notes", {})
     local_records = leaves.get("local_records", {})
     studio_reads = leaves.get("studio_reads", {})
@@ -1772,13 +1949,16 @@ def _context_sources(db, cards, recent):
         studio_reads.update(card["origins"].get("studio_reads",{}))
         if key:=card.get("key"):
             parents[key] = digest(card["origins"])
+            source=_parent_leaf_sources(db,card["origins"])
+            if source is None:
+                return None
         else:
-            notes.update(card["origins"].get("notes",{}))
-            observations.update(card["origins"].get("observations",{}))
-            local_records.update(card["origins"].get("local_records",{}))
+            source=card["origins"]
+        notes.update(source.get("notes",{}))
+        observations.update(source.get("observations",{}))
+        local_records.update(source.get("local_records",{}))
+        studio_reads.update(source.get("studio_reads",{}))
     source=dict(parents=parents,notes=notes)
-    if reflection_sources["recent"]:
-        source["recent"]=reflection_sources["recent"]
     for ident, pin in recent.items():
         if ident.startswith("reflection:"):
             # The projection can age. Its origins are stable, but seeing a
@@ -1818,34 +1998,23 @@ def _iteration_context_stage(db, goal, request, frame):
     return pin
 
 
-def _recent_current(db, recent, memo, *, _response_sources=False):
+def _recent_current(db, recent, memo):
     """Reopen this turn's direct inputs once. The original leaves are checked separately."""
-    direct_only=isinstance(memo,agent_recall._ContextMemo) and memo.direct
-    if not recent or direct_only and not _response_sources:
+    if not recent or (isinstance(memo, agent_recall._ContextMemo) and memo.direct):
         return True
-    direct=memo if direct_only else agent_recall._ContextMemo(direct=True)
+    direct = agent_recall._ContextMemo(direct=True)
     for key, expected in recent.items():
         if key.startswith("reflection:"):
             row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",
                              (key.removeprefix("reflection:"),)).fetchone()
             if not row or digest(json.loads(row[0])) != expected:
                 return False
-            if _response_sources:
-                direct.recent_reflections[key]=expected
-        elif not direct_only and agent_recall.record_pin(db, key, memo=direct) != expected:
-            return False
-    # Direct response links are one turn deep; original reflection sources
-    # remain independently withdrawable through every retelling.
-    if isinstance(memo,agent_recall._ContextMemo):
-        memo.reflection_parents.update(direct.reflection_parents)
-        memo.recent_reflections.update(direct.recent_reflections)
-        if memo.over_limit():
+        elif agent_recall.record_pin(db, key, memo=direct) != expected:
             return False
     return True
 
-
-def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None, studio_reads=None, *, _response_sources=False):
-    if not _recent_current(db, recent, memo, _response_sources=_response_sources):
+def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None, studio_reads=None):
+    if not _recent_current(db, recent, memo):
         return None
     cards = []
     for key,expected in parents.items():
@@ -1853,12 +2022,8 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
         if not row:
             return None
         origins=json.loads(row[0])
-        if digest(origins)!=expected or not _valid(db,origins,memo):
+        if digest(origins)!=expected or not _current_parent(db,origins,memo):
             return None
-        if _response_sources and isinstance(memo,agent_recall._ContextMemo):
-            memo.reflection_parents[key]=expected
-            if memo.over_limit():
-                return None
         cards.append(dict(key=key,origins=origins))
     source={k:v for k,v in (("notes", notes), ("observations", observations),
                              ("local_records", local_records), ("studio_reads", studio_reads)) if v}
@@ -1869,7 +2034,7 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
     return cards
 
 
-def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False, _response_sources=False):
+def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False):
     """Read the bounded, receipt-bound private lineage, never a saved prompt.
 
     Prior checkpoints bind their exact context. A just-paid decision's pin
@@ -1924,8 +2089,8 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
             # Preserve receipt-authenticated links for retirement and the
             # original paid context pins for historical learned provenance.
             return dict(pins={str(k):v for k,v in pins.items()},
-                        **{k:sources[k] for k in ("parents","local_records","observations","recent")})
-        cards = _context_cards(db, memo, **sources, _response_sources=_response_sources)
+                        **{k:sources[k] for k in ("parents","local_records","observations","recent","notes","studio_reads")})
+        cards = _context_cards(db, memo, **sources)
         if cards is None:
             return None
         return dict(pins={str(k):v for k,v in pins.items()},cards=cards)
@@ -2047,7 +2212,7 @@ def _learned_lineage(db,draft,memo):
             if not row:
                 return
             parents.append(key)
-            _add_origins(origins,[dict(origins=json.loads(row[0]))])
+            _add_origins(origins,[dict(key=key,origins=json.loads(row[0]))])
         elif (":" not in unseen and agent_recall.record_source(db,unseen,records[unseen],memo)=="work"
                 and (pin:=agent_recall.iteration_receipt(db,unseen,memo,experience=True))):
             # The same completed-work receipt is stable. Keep its original

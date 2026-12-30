@@ -109,6 +109,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         return prompt, instructions, schema, None
     if not preview:
         memory.compact(db, now)
+    from . import agent_recall
+    db=agent_recall._recall_read(db)
     original=prompt
     def recent_context(frame, reminders=None):
         if not route or getattr(decision,"local_ids",()):

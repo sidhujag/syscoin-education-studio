@@ -103,6 +103,18 @@ def iteration_current(db, goal):
     return bool(item and item[0]["phase"] == "iterate")
 
 
+def _merge_receipt_goals(memo,proof):
+    """Reuse exact receipts without widening this caller's independent goal budget."""
+    from . import agent_history
+    def goal_key(key):
+        return isinstance(key,str) or isinstance(key,tuple) and key[0] in ("learned-iteration","experience-iteration")
+    for key,result in proof.items():
+        if result is not None and goal_key(key):
+            memo.setdefault(key,result)
+    goals={key if isinstance(key,str) else key[1] for key in memo if goal_key(key)}
+    return len(goals)<=agent_history.MAX_REFERENCES
+
+
 def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
     """Pin the recorded private answer; ordinary outcome eligibility is separate."""
     from . import agent_history
@@ -118,7 +130,26 @@ def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
             if goal not in goals and len(goals) >= agent_history.MAX_REFERENCES:
                 return None
         memo[key] = None  # Reject cycles and share validation of repeated sources.
-        memo[key] = _iteration_receipt(db,goal,memo,learned=learned,experience=experience)
+        if isinstance(db,_RecallRead):
+            qualified=isinstance(memo,_ContextMemo)
+            mode=(memo.direct,memo.unqualified is not None) if qualified else ()
+            cache_key=(key,mode)
+            if cache_key not in db.proofs:
+                db.proofs[cache_key]=None
+                proof=_ContextMemo(direct=memo.direct,reminders=memo.unqualified is not None) if qualified else {}
+                pin=_iteration_receipt(db,goal,proof,learned=learned,experience=experience)
+                if pin and (not qualified or not proof.over_limit()):
+                    db.proofs[cache_key]=(pin,proof)
+            if cached:=db.proofs[cache_key]:
+                pin,proof=cached
+                if qualified:
+                    memo.absorb(proof)
+                # Retain the existing per-record goal/reference budget even
+                # though immutable receipts are verified once per read.
+                if _merge_receipt_goals(memo,proof) and (not qualified or not memo.over_limit()):
+                    memo[key]=pin
+        else:
+            memo[key] = _iteration_receipt(db,goal,memo,learned=learned,experience=experience)
     return memo[key]
 
 
@@ -315,7 +346,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     # answer, including earlier decisions in the same iterative goal.
     links={}
     if phase=="iterate":
-        lineage=agent_memory.iteration_context(db,goal,step+1,memo=memo,_receipt_links=_receipt_links,_response_sources=True)
+        lineage=agent_memory.iteration_context(db,goal,step+1,memo=memo,_receipt_links=_receipt_links)
         if lineage is None:
             return
         if _receipt_links:
@@ -326,7 +357,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
         if _receipt_links:
             if (links:=agent_memory.work_context_links(db,source)) is None:
                 return
-        elif not agent_memory.work_context_current(db,source,memo,_response_sources=True):
+        elif not agent_memory.work_context_current(db,source,memo):
             return
     elif db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() and db.execute(
             "SELECT 1 FROM agent_iteration_context WHERE goal=? AND step=?",(goal,step)).fetchone():
@@ -353,6 +384,8 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         args.append(agent_store.encode(keys))
     actions=",".join("?" for _ in _WORK_RESPONSE_TYPES)
     args.extend(_WORK_RESPONSE_TYPES)
+    if _receipt_links is not None:
+        where.append("c.phase!='iterate_tool'")
     if recent is not None:
         if not agent_memory.settings(db):
             return
@@ -787,6 +820,52 @@ def record_evidence(db,ident,agent=None,memo=None):
     return None,None
 
 
+class _ReadRows:
+    """A separate cursor over rows already read in this exact snapshot."""
+    def __init__(self, rows):
+        self.rows=iter(rows)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.rows)
+
+    def fetchone(self):
+        return next(self.rows,None)
+
+    def fetchall(self):
+        return list(self.rows)
+
+
+class _RecallRead:
+    """Read-local SQL memo; no validated authority or reference budget is shared."""
+    def __init__(self, db):
+        self.db=db
+        self.rows={}
+        self.proofs={}
+
+    def __getattr__(self, name):
+        return getattr(self.db,name)
+
+    def execute(self, sql, args=()):
+        # Only a transaction gives us a stable snapshot. Memoize read calls
+        # and the existing bounded SELECT CTE, not arbitrary statements.
+        prefix=sql.lstrip().upper()
+        if self.db.in_transaction is not True or isinstance(args,dict) or not prefix.startswith(("SELECT","WITH WANTED AS (SELECT")):
+            self.rows.clear()
+            self.proofs.clear()
+            return self.db.execute(sql,args)
+        key=(sql,tuple(args))
+        if key not in self.rows:
+            self.rows[key]=tuple(self.db.execute(sql,args))
+        return _ReadRows(self.rows[key])
+
+
+def _recall_read(db):
+    return db if isinstance(db,_RecallRead) or db.in_transaction is not True else _RecallRead(db)
+
+
 class _ContextMemo(dict):
     """Collect distinct local dependencies and shared observations during exact validation."""
     def __init__(self, *, direct=False, reminders=False):
@@ -795,16 +874,22 @@ class _ContextMemo(dict):
         self.observations = set()
         self.notes = {}
         self.records = {}
-        self.reflection_parents = {}
-        self.recent_reflections = {}
         self.studio_reads = {}
         self.unqualified = set() if reminders else None
         self.checked_work = set()
 
+    def absorb(self, other):
+        self.observations.update(other.observations)
+        self.notes.update(other.notes)
+        self.records.update(other.records)
+        self.studio_reads.update(other.studio_reads)
+        self.checked_work.update(other.checked_work)
+        if self.unqualified is not None:
+            self.unqualified.update(other.unqualified or ())
+
     def references(self, *extra):
         reads = (("studio_reads", goal) for goal in self.studio_reads)
-        parents = ("reflection:"+key for key in self.reflection_parents)
-        return self.observations.union(self.notes, self.records, parents, self.recent_reflections, reads, self.unqualified or (), *extra)
+        return self.observations.union(self.notes, self.records, reads, self.unqualified or (), *extra)
 
     def over_limit(self, *extra):
         from . import agent_history
@@ -922,6 +1007,7 @@ def _work_candidates(db, agent, *, limit=None, ident=None, authored=False, memo=
 def recent_work(db, agent=None, *, limit=4, authored=False):
     """Newest private recorded answers and ongoing pure work observations."""
     from . import agent_history
+    db=_recall_read(db)
     if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
         raise ValueError("Choose a bounded recent work count.")
     keys = _work_candidates(db, agent, limit=min(agent_history.MAX_REFERENCES, 2*limit), authored=authored)
@@ -964,6 +1050,7 @@ def work_pin(db, ident, agent=None, memo=None, *, authored=False):
 
 def context_evidence(db, ident, agent, *, authored=False, origins=None, studio_reads=None):
     """One exact local pin and all qualified observations the caller must reauthorize."""
+    db=_recall_read(db)
     current = _actor(db)
     if not isinstance(ident, str) or (agent.identity, agent.actor) != (current.identity, current.actor):
         return None, ()
@@ -980,9 +1067,10 @@ def context_evidence(db, ident, agent, *, authored=False, origins=None, studio_r
     return pin, tuple(sorted(memo.observations))
 
 
-def context_origins(db, pins, *, reflection_sources=None):
+def context_origins(db, pins):
     """Keep original, withdrawable inputs without making a chain of recent answers."""
     from . import agent_history
+    db=_recall_read(db)
     if len(pins) > agent_history.MAX_REFERENCES:
         return None
     memo = _ContextMemo()
@@ -996,8 +1084,6 @@ def context_origins(db, pins, *, reflection_sources=None):
         if not stamp:
             return None
         memo.records[key] = stamp
-    if reflection_sources is not None:
-        reflection_sources.update(parents=memo.reflection_parents,recent=memo.recent_reflections)
     return {k:v for k,v in (("notes", memo.notes), ("local_records", memo.records),
                              ("studio_reads", memo.studio_reads)) if v}
 

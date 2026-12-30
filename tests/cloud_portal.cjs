@@ -18784,7 +18784,7 @@ test("Shared work · reopening in another client retires an earlier pause receip
   assert.equal(posts.length,1);
 });
 
-async function taskChat(t,width=1180,long=false){
+async function taskChat(t,width=1180,long=false,duplicate=false){
   const shell=await portal(t,{width});
   const {p,open,handlers}=shell;
   const names={owner:"Owner",eng:"Sam","dev-1":"Alex Reed",coordinator:"Aster"};
@@ -18830,6 +18830,12 @@ async function taskChat(t,width=1180,long=false){
     assert.equal(q.get("item"),"update:81");
     return {message_id:81,work:{...set,body:"Enable USB debugging on the test device."}};
   };
+  if(duplicate){
+    const people=handlers.snapshot().members,eng=people.find(m=>m.id==="eng"),dev=people.find(m=>m.id==="dev-1");
+    Object.assign(eng,{name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});
+    Object.assign(dev,{name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
+    names.eng=names["dev-1"]=link.title=eng.name;
+  }
   await open();await p.click("#branches button");await p.waitForSelector("#messages .linked-task");
   await chooseMessageAction(p,83,"Quote in chat");
   await p.fill("#draft","Keep this draft until the review.");
@@ -54436,4 +54442,115 @@ for(const width of [320,1180])for(const via of ["discussion","chat"])test("Team 
  assert.deepEqual(reads.filter(op=>["worklog","messages","conversation"].includes(op)),via==="chat"?["worklog","conversation","conversation","worklog"]:["worklog","conversation","worklog"]);
  assert.deepEqual(posts.filter(({op})=>op==="seen").map(({body})=>body),via==="chat"?[{thread:"group:7",through:44}]:[]);
  assert.ok(observed.focused);assert.equal(observed.label,"‹ Back to Knowledge");
+});
+
+for(const width of [568,1180])for(const height of [180,240])for(const scale of [1,3])test("Chat task reader · short enlarged line aperture "+[width,height,scale].join(" "),async t=>{
+ const {p,kept,posts,card}=await taskChat(t,1180);card.title="Fictional task";
+ await p.click(".linked-task");const title=p.locator("#side-work .task-title");await title.waitFor();
+ await p.setViewportSize({width,height});
+ await p.evaluate(scale=>{
+  const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const measured=await title.evaluate(el=>{
+  const d=document.getElementById("detail"),pane=document.getElementById("side-work"),head=d.querySelector(".chat-head"),close=document.getElementById("side-close");
+  const r=e=>e.getBoundingClientRect().toJSON(),b=pane.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=Math.min(innerHeight,top+pane.clientHeight);
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const chars=[...el.textContent.matchAll(/\S/gu)].map(m=>m.index),n=el.firstChild,positions=[];
+  for(const i of chars){const range=new Range();range.setStart(n,i);range.setEnd(n,i+1);let g=range.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(top+bottom)/2;g=range.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2))});}
+  return {classes:d.className,rail:document.getElementById("rail-toggle").hidden,dialog:r(d),heading:r(head),side:r(pane),aperture:bottom-top,scroll:pane.scrollHeight,close:r(close),count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("CHAT_TASK_READER_APERTURE",JSON.stringify({width,height,scale,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-work",{state:"hidden"});await kept();assert.deepEqual(posts,[]);
+});
+for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[1180,240,3,"rtl"],[1180,180,1,"ltr"],[1180,760,1,"ltr"]])test("Chat Shared reader · short enlarged line aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,1180);
+ const source=handlers.briefing;handlers.briefing=(...args)=>{const v=source(...args);return {...v,work:{...v.work,body:"Fictional reading"}};};
+ await p.click("#open-shared");await p.getByRole("tab",{name:"Files",exact:true}).click();
+ await p.locator(".shelf-work summary").press("Enter");const text=p.locator(".shelf-document>span");await text.waitFor();
+ assert.equal(await text.textContent(),"Fictional reading");await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const measured=await text.evaluate(el=>{
+  const pane=document.getElementById("side-shared"),inner=el.parentElement,d=document.getElementById("detail"),head=d.querySelector(".chat-head");
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const r=document.createRange(),n=el.firstChild,positions=[];
+  for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);let g=r.getBoundingClientRect(),box=inner.getBoundingClientRect();inner.scrollTop+=g.top+g.height/2-(box.top+inner.clientTop+inner.clientHeight/2);g=r.getBoundingClientRect();box=pane.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(box.top+pane.clientTop+pane.clientHeight/2);g=r.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2)),clip:c});}
+  return {head:head.getBoundingClientRect().height,pane:pane.clientHeight,inner:inner.clientHeight,count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("CHAT_SHARED_READER_APERTURE",JSON.stringify({width,height,scale,dir,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing").length,1);await kept();assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,180,3],[568,180,2],[568,180,3],[568,240,3],[1180,180,1],[1180,180,3],[1180,240,3]])test("Chat duplicate name · short task reader aperture "+[width,height,scale].join(" "),async t=>{
+ const {p,kept,posts,card}=await taskChat(t,1180,false,true);card.title="Fictional task";assert.equal(await p.locator("#chat-member-key").innerText(),"eng");assert.ok(await p.isVisible("#chat-member-key"));
+ await p.click(".linked-task");const title=p.locator("#side-work .task-title");await title.waitFor();
+ await p.setViewportSize({width,height});
+ await p.evaluate(scale=>{
+  const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },scale);
+ const keyState=await p.evaluate(()=>{const d=document.getElementById("detail"),head=d.querySelector(".chat-head"),key=document.getElementById("chat-member-key"),name=document.getElementById("person"),profile=document.getElementById("profile-toggle"),r=document.createRange(),n=key.firstChild,boxes=[];for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const g=r.getBoundingClientRect();boxes.push({full:g.width>0&&g.height>0&&g.left>=0&&g.right<=innerWidth&&g.top>=0&&g.bottom<=innerHeight,hit:key.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2))});}return {key:key.textContent,boxes,head:head.getBoundingClientRect().toJSON(),name:name.getBoundingClientRect().toJSON(),nameScroll:name.scrollWidth,profile:profile.getBoundingClientRect().toJSON(),description:profile.getAttribute("aria-describedby"),controls:[...head.querySelectorAll("button")].filter(e=>e.getClientRects().length).map(e=>{const z=e.getBoundingClientRect();return{id:e.id,w:z.width,h:z.height,hit:e.contains(document.elementFromPoint(z.left+z.width/2,z.top+z.height/2))}})};});
+ console.log("DUPLICATE_KEY",JSON.stringify({width,height,keyState}));
+ assert.equal(keyState.key,"eng");assert.equal(keyState.description,"chat-member-key");assert.ok(keyState.boxes.length===3&&keyState.boxes.every(b=>b.full&&b.hit)&&keyState.controls.every(c=>c.hit),JSON.stringify(keyState));
+ const measured=await title.evaluate(el=>{
+  const d=document.getElementById("detail"),pane=document.getElementById("side-work"),head=d.querySelector(".chat-head"),close=document.getElementById("side-close");
+  const r=e=>e.getBoundingClientRect().toJSON(),b=pane.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=Math.min(innerHeight,top+pane.clientHeight);
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const chars=[...el.textContent.matchAll(/\S/gu)].map(m=>m.index),n=el.firstChild,positions=[];
+  for(const i of chars){const range=new Range();range.setStart(n,i);range.setEnd(n,i+1);let g=range.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(top+bottom)/2;g=range.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2))});}
+  return {classes:d.className,rail:document.getElementById("rail-toggle").hidden,dialog:r(d),heading:r(head),side:r(pane),aperture:bottom-top,scroll:pane.scrollHeight,close:r(close),count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("DUPLICATE_TASK_APERTURE",JSON.stringify({width,height,scale,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-work",{state:"hidden"});await kept();assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[568,180],[1180,180],[1180,240]])test("Chat duplicate name · long key reader aperture "+width+" "+height,async t=>{
+ const {p,start,rail,handlers,posts}=await chatDesk(t,1180);
+ const people=handlers.snapshot().members,eng=people.find(m=>m.id==="eng"),dev=people.find(m=>m.id==="dev-1");
+ const first="operations-review-member-001",second="operations-review-member-002";
+ Object.assign(eng,{id:first,name:"Alex Reed",role:"Reviewer",sector:"engineering",independent:true,portrait:null});
+ Object.assign(dev,{id:second,name:eng.name,role:eng.role,sector:eng.sector,independent:true,portrait:null});
+ const card={key:"peer:31",title:"Fictional task",updated:now-123,state:"working",closed:false,creator:second,supervisor:"coordinator",assignees:[first,second],stamp:"stable",audience:"studio"},names={[first]:"Alex Reed",[second]:"Alex Reed",coordinator:"Aster"};
+ handlers.worklog=(member,cursor,job,q)=>q.get("item")?{card,now,names,summary:"Synthetic",expected:"Synthetic result",commitments:[],before:0,links:{items:[],before:0},events:[]}:{member:member||"",items:[card],before:"",names,now};
+ await start();await p.click('#rail-dms [data-thread="dm:'+first+'"]');await p.waitForSelector("#messages:has-text('Hello from "+first+"')");
+ if(await p.isVisible("#rail-search"))await p.click("#rail-toggle");
+ await p.click("#open-work");await p.locator("#side-work .task-card[data-key='peer:31']").click();const title=p.locator("#side-work .task-title");await title.waitFor();
+ assert.equal(await p.locator("#chat-member-key").textContent(),first);
+ await p.setViewportSize({width,height});await p.evaluate(()=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));});
+ await title.focus();await title.evaluate(el=>el.scrollIntoView({block:"nearest",behavior:"instant"}));
+ const m=await title.evaluate(el=>{const pane=document.getElementById("side-work"),head=document.querySelector(".chat-head"),key=document.getElementById("chat-member-key"),r=document.createRange(),n=el.firstChild,b=pane.getBoundingClientRect(),top=b.top+pane.clientTop,bottom=Math.min(innerHeight,top+pane.clientHeight);r.setStart(n,0);r.setEnd(n,1);let g=r.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(top+bottom)/2;g=r.getBoundingClientRect();const k=key.getBoundingClientRect();return {key:key.textContent,keyBox:k.toJSON(),keyWidth:key.scrollWidth,head:head.getBoundingClientRect().height,aperture:bottom-top,glyph:g.height,glyphFull:g.top>=top-.5&&g.bottom<=bottom+.5,glyphHit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2))};});
+ console.log("DUPLICATE_LONG",JSON.stringify({width,height,m}));assert.equal(m.key,first);assert.ok(m.glyphFull&&m.glyphHit,JSON.stringify(m));
+ const outer=p.locator("#detail"),before=await outer.evaluate(e=>e.scrollTop);
+ if(before>1){
+  const keyBox=await p.locator("#chat-member-key").boundingBox();await p.mouse.move(keyBox.x+keyBox.width/2,keyBox.y+keyBox.height/2);await p.mouse.wheel(0,-600);
+  await p.waitForFunction(()=>document.getElementById("detail").scrollTop<1);
+ }
+ const key=p.locator("#chat-member-key");const exact=await key.evaluate(el=>{const n=el.firstChild,r=new Range();return [...n.data.matchAll(/\S/gu)].every(m=>{r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const b=r.getBoundingClientRect();return b.width>0&&b.height>0&&b.top>=0&&b.bottom<=innerHeight&&b.left>=0&&b.right<=innerWidth&&el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2));});});
+ assert.ok(exact);assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-work",{state:"hidden"});assert.equal(await p.locator("#chat-member-key").textContent(),first);
+ const returned=await p.evaluate(()=>{const d=document.getElementById("detail"),k=document.getElementById("chat-member-key"),r=k.getBoundingClientRect();return {scroll:d.scrollTop,key:r.toJSON(),focus:document.activeElement.id,visible:r.top>=0&&r.bottom<=innerHeight&&k.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
+ console.log("DUPLICATE_RETURN",JSON.stringify({width,height,returned}));assert.ok(returned.visible&&returned.scroll===0&&["chat-tools","open-work"].includes(returned.focus),JSON.stringify(returned));assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,dir] of [[568,180,3,"ltr"],[1180,180,3,"ltr"],[1180,240,3,"rtl"]])test("Chat duplicate name · Shared reader aperture "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,kept,posts,handlers,reads}=await taskChat(t,1180,false,true);
+ const source=handlers.briefing;handlers.briefing=(...args)=>{const v=source(...args);return {...v,work:{...v.work,body:"Fictional reading"}};};
+ await p.click("#open-shared");await p.getByRole("tab",{name:"Files",exact:true}).click();
+ await p.locator(".shelf-work summary").press("Enter");const text=p.locator(".shelf-document>span");await text.waitFor();
+ assert.equal(await text.textContent(),"Fictional reading");await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ assert.equal(await p.locator("#chat-member-key").textContent(),"eng");assert.equal(await p.getAttribute("#profile-toggle","aria-describedby"),"chat-member-key");
+ const measured=await text.evaluate(el=>{
+  const pane=document.getElementById("side-shared"),inner=el.parentElement,d=document.getElementById("detail"),head=d.querySelector(".chat-head");
+  function clip(el){let t=0,b=innerHeight,l=0,r=innerWidth;for(let a=el.parentElement;a;a=a.parentElement){const z=a.getBoundingClientRect(),s=getComputedStyle(a);if(s.overflowY!=="visible"){t=Math.max(t,z.top+a.clientTop);b=Math.min(b,z.top+a.clientTop+a.clientHeight)}if(s.overflowX!=="visible"){l=Math.max(l,z.left+a.clientLeft);r=Math.min(r,z.left+a.clientLeft+a.clientWidth)}}return {t,b,l,r};}
+  const r=document.createRange(),n=el.firstChild,positions=[];
+  for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);let g=r.getBoundingClientRect(),box=inner.getBoundingClientRect();inner.scrollTop+=g.top+g.height/2-(box.top+inner.clientTop+inner.clientHeight/2);g=r.getBoundingClientRect();box=pane.getBoundingClientRect();pane.scrollTop+=g.top+g.height/2-(box.top+pane.clientTop+pane.clientHeight/2);g=r.getBoundingClientRect();const c=clip(el);positions.push({h:g.height,full:g.width>0&&g.height>0&&g.top>=c.t-.5&&g.bottom<=c.b+.5&&g.left>=c.l-.5&&g.right<=c.r+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2)),clip:c});}
+  return {head:head.getBoundingClientRect().height,pane:pane.clientHeight,inner:inner.clientHeight,count:positions.length,full:positions.filter(g=>g.full).length,hit:positions.filter(g=>g.hit).length,glyph:positions[0]};
+ });
+ console.log("CHAT_SHARED_READER_APERTURE",JSON.stringify({width,height,scale,dir,measured}));
+ assert.ok(measured.count>0&&measured.full===measured.count&&measured.hit===measured.count,JSON.stringify(measured));
+ const close=p.locator("#side-close");await close.focus();await composerTarget(p,"#side-close");await close.press("Enter");await p.waitForSelector("#side-shared",{state:"hidden"});assert.equal(reads.filter(op=>op==="briefing").length,1);await kept();assert.deepEqual(posts,[]);
 });

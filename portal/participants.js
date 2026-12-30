@@ -551,7 +551,11 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
   function back(){
     if(apps()?.leave(side)===false)return;
     const leaving=detail;
-    detail=stack.pop()||null;layout();
+    detail=stack.pop()||null;
+    // A pending or refused membership check has no confirmed People
+    // view. Use the channel heading and its existing progress or retry.
+    if(detail?.type==="people"&&!main.room){detail=null;stack=[];}
+    layout();
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
     const pane=detail||main;
@@ -1255,7 +1259,10 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       apps()?.composer(write.box,appTarget);
       if((loading&&loading.revision!==current.revision)||
          (entry.room&&(entry.room.revision!==current.revision||entry.room.members.some(m=>!member(m)))))reset(true);
-      if(!el.getClientRects().length)return;
+      // People depends on the main room even while a nested member
+      // hides it. Recheck only a missing roster, never hidden history.
+      const needsRoster=entry===main&&!entry.room&&stack.some(p=>p.type==="people");
+      if(!el.getClientRects().length&&!needsRoster)return;
       if(entry.room?.title===current.title)identifyHeading(el.firstChild);
       const stamp=JSON.stringify([current.title,current.latest,current.updated_at,current.revision,current.app_revision,
         current.portrait_revision,overview.portrait,overview.owner_portrait,overview.members.map(m=>[m.id,m.name,m.portrait])]);

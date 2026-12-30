@@ -56898,6 +56898,70 @@ test("Member standing · passive report retirement "+mode+" at "+width,async t=>
  assert.deepEqual(posts,[]);
 });
 
+
+// Dismiss suggestion is a native keyboard stop, alongside the proposal
+// picker. A passive invitation read must not abandon or retarget it.
+for(const [width,mode] of [...[320,1180].flatMap(width=>["same","changed","removed","newer","wheel changed","wheel removed","wheel rebound"].map(mode=>[width,mode])),[320,"parked"],[320,"wheel refocus"]])
+test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
+ const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[{...suggestion}]};
+ const access={...accessView,goal:"Current direction",enabled:true,explicit:true};
+ const {p,team,handlers,posts,reads}=await assemblyPage(t,{width,wheel:mode==="parked"||mode.startsWith("wheel "),status:{...activeAssembly,
+  independent:true,founder_pending:false,founder_revision:3,access,email},configuration:{independent:true,shared_work:access}});
+ await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ const proposal=p.locator("#invite-proposal"),dismiss=p.locator("#dismiss-proposal"),heading=p.locator("#assembly-heading"),draft=p.locator("#invite-message");
+ await proposal.selectOption(String(suggestion.id));await proposal.focus();await p.keyboard.press("Tab");
+ assert.ok(await dismiss.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+ const measure=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,
+   full:r.width>0&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,
+   hit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ let before=await measure();assert.ok(before.full&&before.hit,JSON.stringify(before));
+ if(mode==="parked"){
+   await p.mouse.move(5,160);await p.mouse.wheel(0,-500);
+   await p.waitForFunction(()=>document.querySelector("#dismiss-proposal").getBoundingClientRect().top>=innerHeight);
+   await p.waitForTimeout(180);before=await measure();assert.equal(before.active,"dismiss-proposal");assert.ok(!before.full&&!before.hit);
+ }
+ if(mode.startsWith("wheel ")){
+   const start=before,move=async delta=>{
+     await p.evaluate(delta=>{window.dismissWheel=[];window.dismissScroll=[];
+      window.addEventListener("wheel",e=>dismissWheel.push([e.isTrusted,e.deltaY]),{capture:true,once:true});
+      window.addEventListener("scrollend",e=>dismissScroll.push([e.isTrusted,scrollY]),{once:true});
+     },delta);
+     const y=(await measure()).y+delta;
+     await p.mouse.move(5,160);await p.mouse.wheel(0,delta);
+     await p.waitForFunction(y=>Math.abs(scrollY-y)<=1&&dismissScroll.some(([trusted,at])=>trusted&&Math.abs(at-y)<=1),y);
+     assert.deepEqual(await p.evaluate(()=>dismissWheel),[[true,delta]]);
+   };
+   await move(20);
+   if(mode==="wheel rebound")await move(-20);
+   if(mode==="wheel refocus"){
+     await p.keyboard.press("Shift+Tab");assert.ok(await proposal.evaluate(el=>el===document.activeElement));
+     await p.keyboard.press("Tab");assert.ok(await dismiss.evaluate(el=>el===document.activeElement));
+   }
+   before=await measure();assert.equal(before.active,"dismiss-proposal");assert.ok(before.full&&before.hit,JSON.stringify(before));
+   if(mode==="wheel rebound")assert.equal(before.y,start.y);
+   else if(mode!=="wheel refocus")assert.equal(before.y,start.y+20);
+ }
+ const pending=Promise.withResolvers(),started=Promise.withResolvers(),base=handlers.assembly,n=reads.filter(op=>op==="assembly").length;
+ t.after(()=>pending.resolve(team));handlers.assembly=body=>{if(body)return base(body);started.resolve();return pending.promise;};
+ const tick=p.clock.fastForward(16000);await started.promise;await p.waitForFunction(()=>document.querySelector("#dismiss-proposal").disabled);
+ if(mode==="newer"){await draft.focus();await draft.fill("Keep this fictional note");await draft.evaluate(el=>el.setSelectionRange(3,8));}
+ if(mode==="changed"||mode==="newer"||["wheel changed","wheel rebound","wheel refocus"].includes(mode))email.proposals=[{...suggestion,reason:"Current revised suggestion."}];
+ else if(mode==="removed"||mode==="wheel removed")email.proposals=[];
+ email.invites[0].delivery="sent";
+ pending.resolve(team);await tick;await p.locator("#email-invitations").filter({hasText:"Invitation sent"}).waitFor();
+ await p.waitForFunction(()=>!document.querySelector("#email-send").disabled);
+ if(mode==="changed"||mode==="newer"||["wheel changed","wheel rebound","wheel refocus"].includes(mode))assert.equal(await p.locator("#invite-reason").textContent(),"Current revised suggestion.");
+ if(mode==="removed"||mode==="wheel removed")await dismiss.waitFor({state:"hidden"});
+ const after=await measure();console.log("DISMISS_SUGGESTION_PULSE",JSON.stringify({width,mode,before,after}));
+ const landing=mode==="same"||mode==="parked"?dismiss:mode==="newer"?draft:heading;
+ assert.ok(await landing.evaluate(el=>el===document.activeElement));
+ if(mode==="parked"){assert.equal(after.y,before.y);assert.ok(!after.full&&!after.hit);}
+ else if(mode.startsWith("wheel ")&&mode!=="wheel refocus")assert.equal(after.y,before.y);
+ else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
+ assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scale,mode] of [[320,180,2,"stationary"],[320,240,3,"stationary"],[1180,180,3,"stationary"],[1180,240,3,"stationary"],...[[320,180,2],[1180,240,3]].flatMap(([w,h,s])=>["wheel","wheel return","raw","raw return","newer","unchanged"].map(m=>[w,h,s,m]))])test("Learning · native partial Study summary retirement "+width+"x"+height+" "+scale+" "+mode,async t=>{
  const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:i===10?"Long archived experiment with independently recorded transfer outcomes and detailed comparison": "Archived study "+i,subject:i===10?"Detailed comparison of confirmed first transfer outcomes in a local educational cohort":"Study cohort"}));},{wheel:mode.startsWith("wheel")});
  const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary'),target=summary(110),outer=section.locator(":scope > summary");

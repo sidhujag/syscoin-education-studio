@@ -1664,6 +1664,20 @@ async function inboxFixture(t,width,{rasterScreenshot=false}={}){
   return page;
 }
 
+for(const width of [320,1180])test("Inbox distinguishes exact same-title channels and removes obsolete markers at "+width,async t=>{
+ const {p,open,handlers,posts}=await inboxFixture(t,width);
+ const latest=[{thread:"group:7",id:100,title:"Review",sender:"eng",count:1,kind:"mention"},{thread:"group:25",id:99,title:"Review",sender:"eng",count:1,kind:"mention"}];
+ handlers.inbox=()=>({unread:2,latest});await open("/#activity");await p.click("#open-inbox");
+ const rows=p.locator("#inbox-items button[data-thread]");await rows.nth(1).waitFor();assert.equal(await rows.count(),2);
+ const target=p.locator('#inbox-items button[data-thread="group:25"]');await target.focus();await target.scrollIntoViewIfNeeded();
+ const observe=()=>rows.evaluateAll(es=>es.map(e=>({thread:e.dataset.thread,text:e.innerText,focus:e===document.activeElement,hit:e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))})));
+ const before=await observe(),names=await Promise.all((await rows.all()).map(e=>e.ariaSnapshot()));
+ console.log("INBOX_CHANNEL_IDENTITY",JSON.stringify({width,before,names}));assert.deepEqual(before.map(e=>e.thread),["group:7","group:25"]);assert.ok(before[1].focus&&before[1].hit);
+ assert.match(before[0].text,/Review.*Channel #7/);assert.match(before[1].text,/Review.*Channel #25/);assert.match(names[0],/Channel #7/);assert.match(names[1],/Channel #25/);
+ latest[0].title="Release";await p.clock.fastForward(16000);await p.getByText("Mentioned you in Release",{exact:true}).waitFor();
+ const after=await observe();assert.ok(after[1].focus&&after[1].hit);assert.ok(after.every(e=>!e.text.includes("Channel #")),JSON.stringify(after));assert.match(after[1].text,/Mentioned you in Review/);assert.deepEqual(posts,[]);
+});
+
 async function decisionFixture(t,width){
   const page=await inboxFixture(t,width),{p,handlers}=page;
   const item={category:"Decision",id:13,revision:18,lead_id:"eng",status:"needs_decision",

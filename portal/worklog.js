@@ -104,7 +104,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   if(taskList)taskList.onclick=()=>{
     if(!taskList.hidden&&current()&&page?.item&&page.parent&&!linking)load(page.parent,false,page.anchor);
   };
-  let suspended,pendingReturn;
+  // A replacement read can keep the same loading control on screen.
+  // Its focus belongs to the mounted control, not the request it outlives.
+  let suspended,pendingReturn,parkedStatus;
   const display=(names,key)=>memberDisplayName(names?.[key]||name(key)||key);
   const embedded=root.id==="directory-work";
   const scroller=embedded?document.scrollingElement:root;
@@ -332,7 +334,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   function reset(){
     if(team&&page?.message)text("team-task-close",backLabel());
     if(team)showTaskList(false);
-    request?.abort();suspended=request=page=pendingReturn=null;
+    request?.abort();suspended=request=page=pendingReturn=parkedStatus=null;
     signature="";busy=linking=false;lastRead=0;selection=null;member="";
     taskQuery.value="";clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
   }
@@ -866,7 +868,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     request?.abort();
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
-    let origin=document.activeElement,parkDeparted=false,parkedStatus;
+    let origin=document.activeElement,parkDeparted=false;
     const releasePark=()=>{parkDeparted=true;};
     let resultNotice;
     // Direct opens and explicit task retries replace their opener. A tap
@@ -891,6 +893,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
       // Otherwise a held Space can start scrolling the document mid-read.
       const park=root.contains(origin)&&!searchBar.contains(origin)&&origin.matches("button:focus-visible");
       const progress=showProgress(node("p","task-caption"),"Loading…","Still loading…");
+      parkedStatus=null;
       render(progress);
       if(park&&document.activeElement===document.body){
         progress.tabIndex=-1;
@@ -915,7 +918,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     // message can itself fire blur and cancel the pending return.
     const ownsFocus=focus=>returning?pendingReturn===returning&&focus===returning.target&&document.hasFocus():
       !parkDeparted&&(focus===origin||focus===document.body);
-    const refocusedStatus=focus=>parkDeparted&&focus===parkedStatus;
+    const refocusedStatus=focus=>focus===parkedStatus&&(parkDeparted||quiet);
     function retireRefocusedStatus(target){
       // A later focus on Loading is a new reader choice, not permission
       // to reveal the old destination. Retire only that exact detached node.
@@ -1012,7 +1015,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     }finally{
       parkedStatus?.removeEventListener("blur",releasePark);
       if(valid()){
-        pendingReturn=null;busy=false;root.removeAttribute("aria-busy");
+        pendingReturn=parkedStatus=null;busy=false;root.removeAttribute("aria-busy");
         // The stable live region reports only this explicit, still-owned
         // search after the current result is no longer busy.
         if(resultNotice!==undefined)searchStatus.textContent=announceSearch!==null&&announceSearch===searchVersion&&

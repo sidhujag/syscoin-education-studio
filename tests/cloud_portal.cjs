@@ -55581,3 +55581,46 @@ test("Work task pending status refocus · "+width+" "+outcome+" "+mode,async t=>
  assert.deepEqual(await p.evaluate(()=>refocusedWorkReveals),[]);
  assert.equal(requested,1);assert.equal(reads.filter(op=>op==="worklog").length,count+1);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["ordinary refocus","hint outside","hint refocus","hint stationary"])
+test("Team task loading status · "+width+" "+mode,async t=>{
+ const {p,handlers,user,open,ready,until,posts,requests}=await streamPortal(t,{width});
+ user.conversations=true;
+ const card={key:"peer:31",title:"Review the inventory",updated:now-44,state:"working",
+   closed:false,creator:"coordinator",assignees:["eng"],stamp:"current",audience:"studio"};
+ handlers.snapshot().members.find(m=>m.id==="eng").assignment={key:card.key,title:card.title,at:card.updated,active:true};
+ const names={coordinator:"Aster",eng:"Sam"},detail={card,names,now,links:{items:[]},events:[],commitments:[]};
+ handlers.worklog=(member,b,j,q)=>q.has("item")?detail:{items:[card],member:member||"",names,now};
+ await open();const socket=await ready();
+ const root=p.locator("#team-task-work"),outside=p.locator("#team-task-close");
+ await p.locator("#branches .task-jump").press("Enter");
+ await root.locator(".task-title").waitFor();
+ await p.locator("#team-task-list").press("Enter");
+ const row=root.locator(".task-card");await row.waitFor();assert.equal(await row.getAttribute("data-key"),card.key);
+ const held=Promise.withResolvers(),fresh=Promise.withResolvers(),reads=[];
+ t.after(()=>{held.resolve(detail);fresh.resolve(detail)});
+ handlers.worklog=(m,b,j,q)=>{reads.push(q.get("item"));return reads.length===1?held.promise:fresh.promise};
+ await row.press("Enter");await until(()=>reads.length===1);
+ const pending=root.locator("p.task-caption"),old=await pending.elementHandle();
+ assert.ok(await pending.evaluate(el=>el===document.activeElement&&/Loading/.test(el.textContent)));
+ if(mode!=="hint stationary"){
+   await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));
+   if(mode!=="hint outside")await pending.click();
+ }
+ const hint=mode.startsWith("hint"),recipient=mode==="hint outside"?outside:pending;
+ assert.ok(await recipient.evaluate(el=>el===document.activeElement));
+ const initial=requests("snapshot").length;
+ if(hint){socket.changed("work");await until(()=>reads.length===2);assert.ok(requests("snapshot").length>initial);}
+ assert.ok(await recipient.evaluate(el=>el===document.activeElement));
+ const response={...detail,card:{...card,title:"Current inventory"}};
+ (hint?fresh:held).resolve(response);
+ await root.locator(".task-title").filter({hasText:"Current inventory"}).waitFor();
+ await p.waitForSelector("#team-task-work:not([aria-busy])");
+ held.resolve(detail);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ assert.ok(!await old.evaluate(el=>el.isConnected));
+ assert.equal(await root.locator(".task-title").innerText(),"Current inventory");
+ assert.deepEqual(reads,hint?[card.key,card.key]:[card.key]);assert.deepEqual(posts,[]);
+ // A later choice outside the task always wins.
+ const target=mode==="hint outside"?outside:root.locator(".task-title");
+ assert.ok(await target.evaluate(el=>el===document.activeElement));
+});

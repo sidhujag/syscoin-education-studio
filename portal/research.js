@@ -565,6 +565,12 @@ export function researchPanel({api,refresh,ready,version,memberName}){
     const action=identity===undefined||matches.length===1?matches[0]:null;
     (action||panel.querySelector("summary"))?.focus({preventScroll:true});
   }
+  function revealBoardReader(target){
+    target.scrollIntoView({block:"nearest",behavior:"instant"});
+    const r=target.getBoundingClientRect();
+    const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
+    if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+  }
   function draw(items,names=benchmarks,measurements=registry){
     if(!items?.length){
       // The last historical review may disappear on refresh before its exact
@@ -582,12 +588,8 @@ export function researchPanel({api,refresh,ready,version,memberName}){
         if(owned){
           const heading=$("initiatives-title");
           heading.tabIndex=-1;heading.focus({preventScroll:true});
-          if(reveal){
-            heading.scrollIntoView({block:"nearest",behavior:"instant"});
-            const r=heading.getBoundingClientRect();
-            const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
-            if(delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
-          }else if(legacy&&scrollY!==y)scrollTo({top:y,behavior:"instant"});
+          if(reveal)revealBoardReader(heading);
+          else if(legacy&&scrollY!==y)scrollTo({top:y,behavior:"instant"});
         }
         return;
       }
@@ -703,7 +705,13 @@ export function researchPanel({api,refresh,ready,version,memberName}){
       }
     }
     const retired=focused&&!active.isConnected&&document.activeElement===document.body;
-    if(retired)restore(focused,previous?owner??null:undefined);
+    if(retired){
+      restore(focused,previous?owner??null:undefined);
+      // A removed action's fallback is the still-current board summary.
+      // Reveal it only for the visible, unmoved keyboard reader we own.
+      if(focusAt?.full&&document.hasFocus()&&document.activeElement===heading&&
+         !elementPlacement(heading)?.full)revealBoardReader(heading);
+    }
     const current=focusedBoardAction();
     if(owner&&(retired||current===active)&&boardIdentity(current)===owner){
       // Only our own restoration inherits motion. Layout may already

@@ -753,6 +753,9 @@ export function createApps(host){
   frame.addEventListener("focusin",e=>{
     if(directoryView(current())&&e.target.matches(".ap-search input:focus-visible")&&e.target!==restoredOffscreen&&e.target!==movingFocus){
       const input=e.target;
+      // Keyboard focus can arrive before ResizeObserver sees larger text.
+      // Place the tabs in the right pane before exposing the editor.
+      followDirectoryReader();
       if(!elementPlacement(input)?.full)revealInPane(input,body);
       trackDirectorySearch(input);
     }

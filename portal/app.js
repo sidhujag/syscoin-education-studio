@@ -369,9 +369,10 @@ function hasRail(){
 // for the assignee's private history, even on desktops with space for both.
 let teamTask=null;
 const taskDialog=$("team-task");
+const teamTaskBackLabel=()=>teamTask?.back?"‹ Back to Knowledge":"‹ Back to Team";
 const teamTaskAllowed=()=>teamTask&&view==="team"&&hasRail()&&(!teamTask.board||session.team_board===true);
 const teamReader=taskBrowser({root:$("team-task-work"),api,name:memberName,openChat:openTaskChat,
-  contact:memberContact,changed:refresh,current:()=>taskDialog.open&&!document.hidden&&teamTaskAllowed()});
+  contact:memberContact,changed:refresh,backLabel:teamTaskBackLabel,current:()=>taskDialog.open&&!document.hidden&&teamTaskAllowed()});
 function openTeamTask(key,opener,{restore,back}={}){
   const placement=elementPlacement(opener),board=!!opener?.closest("#team-board");
   const reference=typeof back==="function"&&$("knowledge").open;
@@ -379,7 +380,7 @@ function openTeamTask(key,opener,{restore,back}={}){
      board&&session.team_board!==true||!reference&&(!placement||!$("team").contains(opener)||opener.dataset.taskKey!==key))return false;
   const source=board||reference?null:memberFocus(opener);
   teamTask={key,board,source,restore,top:placement?.rect.top,visible:placement?.visible,back:reference?back:null};
-  text("team-task-close",reference?"‹ Back to Knowledge":"‹ Back to Team");
+  text("team-task-close",teamTaskBackLabel());
   taskDialog.showModal();
   teamReader.show(source?.id||"",key);
   return true;

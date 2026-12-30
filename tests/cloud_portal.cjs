@@ -56736,9 +56736,11 @@ for(const width of [320,1180])for(const role of ["owner","viewer"])test("Communi
  };
  await actual(boundary);await validity("");
  await field.fill("");await field.focus();
- const cdp=await p.context().newCDPSession(p);t.after(()=>cdp.detach().catch(()=>{}));
- await cdp.send("Input.imeSetComposition",{text:over,selectionStart:over.length,selectionEnd:over.length});
- await cdp.send("Input.insertText",{text:over});
+ if(browser.browserType().name()==="chromium"){
+  const cdp=await p.context().newCDPSession(p);t.after(()=>cdp.detach().catch(()=>{}));
+  await cdp.send("Input.imeSetComposition",{text:over,selectionStart:over.length,selectionEnd:over.length});
+  await cdp.send("Input.insertText",{text:over});
+ }else await p.keyboard.insertText(over);
  assert.equal(await field.inputValue(),over);
  await validity("Use up to "+limit+" characters.");await reject();
  const old=await field.elementHandle();

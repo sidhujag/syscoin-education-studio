@@ -75,6 +75,9 @@ export function resourcePanel({api,visible,expires,members}){
       $("ssh-unit").value=server?.unit||"";
       $("ssh-jobs").checked=server?.jobs??true;
     }
+    $("server-mode-row").hidden=$("server").value!=="new";
+    $("server-mode").value="ssh";
+    $("ssh-options").hidden=false;
     const login=replace||server?.mode!=="ssh";
     $("ssh-login").hidden=!login;
     $("ssh-replace").hidden=login;
@@ -99,18 +102,27 @@ export function resourcePanel({api,visible,expires,members}){
   $("ssh").addEventListener("focusin",({target})=>{
     if(saveOrigin(target)&&!elementPlacement(target)?.full)revealResourceControl(target);
   });
+  $("server-mode").onchange=()=>{
+    const reporter=$("server").value==="new"&&$("server-mode").value==="reporter";
+    $("ssh-login").hidden=$("ssh-options").hidden=reporter;
+    for(const id of ["ssh-host","ssh-key","ssh-user"])$(id).required=!reporter;
+    $("ssh-key").value=$("ssh-phrase").value="";
+    text("ssh-save",reporter?"Create pairing code":"Verify and connect");
+  };
   async function connectServer(event){
     event.preventDefault();
     if(requesting||!fresh()||!resourceVisible()||!inventory||$("ssh").hidden)return;
     const slot=$("server").value;
     const server=inventory.servers[slot];
     const revision=server?.revision||0, login=!$("ssh-login").hidden;
+    const reporter=slot==="new"&&$("server-mode").value==="reporter";
     if(revision!==loginRevision){
       text("resource-status","This server changed while you were editing. Cancel and reopen the editor to review it.");
       return;
     }
     const epoch=++resourceEpoch;
-    const payload={slot,revision,action:login?"connect":"update",unit:$("ssh-unit").value.trim(),
+    const payload=reporter?{slot,revision,action:"pair",label:$("ssh-label").value.trim()}:
+      {slot,revision,action:login?"connect":"update",unit:$("ssh-unit").value.trim(),
       label:$("ssh-label").value.trim(),jobs:$("ssh-jobs").checked};
     const current=()=>epoch===resourceEpoch&&resourceVisible()&&fresh()&&slot===$("server").value;
     const save=$("ssh-save"), origin=document.activeElement;
@@ -118,10 +130,10 @@ export function resourcePanel({api,visible,expires,members}){
       ownedReader(origin,{current:()=>epoch===resourceEpoch&&resourceVisible()}):null;
     const busy=()=>{requesting=true;clearTimeout(resourceTimer);resourceControls();};
     placeStatus(save.parentElement);
-    text("resource-status",login?"Checking the server identity…":"Testing the server…");
+    text("resource-status",reporter?"Creating pairing code…":login?"Checking the server identity…":"Testing the server…");
     if(reader){readingRefresh=reader;reader.park(status,busy);}
     else busy();
-    let clear=false, close=false, selected, outcome;
+    let clear=false, close=false, selected, outcome, pairing;
     try{
       if(login){
         const file=$("ssh-key").files[0];
@@ -150,8 +162,14 @@ export function resourcePanel({api,visible,expires,members}){
       const result=await api("resource",payload);
       if(!current())return;
       if(result.servers?.[result.selected]?.revision!==revision+1)throw Error();
-      inventory=result;close=true;selected=result.selected;
-      outcome="SSH login verified. Server saved.";
+      if(reporter&&(!/^server-[0-9a-f]{16}$/.test(result.selected)||
+          result.servers[result.selected].mode!=="reporter"||
+          result.servers[result.selected].label!==payload.label||
+          !/^sr_[A-Za-z0-9_-]{43}$/.test(result.token)))throw Error();
+      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
+      close=true;selected=result.selected;
+      if(reporter)pairing=result.token;
+      outcome=reporter?"Paired. Waiting for a report.":"SSH login verified. Server saved.";
     }catch(e){
       if(!current())return;
       outcome=e.status?e.message:"No confirmation. Refresh before trying again.";
@@ -171,6 +189,11 @@ export function resourcePanel({api,visible,expires,members}){
           }
           if(outcome!==undefined)text("resource-status",outcome);
           drawResources();
+          if(pairing&&fresh()&&resourceVisible()&&selected===$("server").value){
+            text("enrollment",pairing);
+            $("pairing").hidden=false;
+            concealTimer=setTimeout(hideResources,Math.min(60000,expires()-Date.now()));
+          }
         };
         if(reader){reader.relocate(finish);reader.beforeApply();}
         else finish();

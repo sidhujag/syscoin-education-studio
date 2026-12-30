@@ -163,7 +163,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     counts.hidden=!total&&kind!=="contested";
     text("knowledge-summary",total+(total===1?" result":" results")+" · Studio");
     issues.hidden=!disputes&&kind!=="contested";
-    issues.setAttribute("aria-pressed",String(kind==="contested"));
+    // The changing command name identifies the available action.
     issues.replaceChildren(icon("question"),kind==="contested"?"Show all":disputes+" disputed");
   }
   function present(b,item){
@@ -479,7 +479,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     if(canCite(item))action(session?"Cite":"Copy","cite",session?"cite":"copy");
     return entry;
   }
-  async function load(append=false,saved=null,retryFrom=null){
+  async function load(append=false,saved=null,retryFrom=null,returnIssues=retryFrom===issues){
     if(!valid())return;
     // A pointer activation in WebKit can leave focus on the dialog.
     // More and Retry still own the handoff until the reader moves away.
@@ -656,7 +656,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         (rows.length?"More results loaded.":"No additional results on this page."):"Results loaded."):""):
         data.total>0&&(initial||before)?"No results on this page.":term?"No matches. Try a shorter search.":empty;
       if(handoff){
-        const next=cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search;
+        const next=returnIssues&&!issues.hidden?issues:cards[0]||(!more.hidden?more:list.querySelector(".kb-entry:last-child .kb-card"))||search;
         if(retained){
           // Clearing a focused status can clamp the old scroll range before
           // WebKit lays out the new rows. Keep the reader's chosen offsets.
@@ -686,7 +686,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         reset();status.textContent="The library changed. Refresh to see current results.";
         if(handoff||losesFocus)$("knowledge-refresh").focus({preventScroll:preservePosition});
       }else{
-        const retry=button("Try again",()=>load(append,saved,retry));
+        const retry=button("Try again",()=>load(append,saved,retry,returnIssues));
         status.textContent="Couldn’t load results. ";status.append(retry);
         if(handoff)retry.focus({preventScroll:preservePosition});
       }
@@ -752,7 +752,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   $("knowledge-close").onclick=()=>close();
   back.onclick=toResults;
   top.onclick=launch.onclick=open.onclick=()=>box.open?close():show();
-  issues.onclick=()=>{filter(kind==="contested"?"":"contested");load();};
+  issues.onclick=()=>{filter(kind==="contested"?"":"contested");load(false,null,document.activeElement===issues?issues:null);};
   box.oncancel=e=>{e.preventDefault();if(key)toResults();else close();};
   box.onkeydown=e=>{
     if(e.key!=="Escape")return;

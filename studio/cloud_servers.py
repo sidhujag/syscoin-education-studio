@@ -12,7 +12,18 @@ from .cloud_vault import Conflict, VaultError
 
 
 def server(slot):
-    return isinstance(slot,str) and (slot in vault.SERVERS or bool(re.fullmatch(r"server-[0-9a-f]{16}",slot)))
+    return isinstance(slot,str) and bool(re.fullmatch(r"server-[0-9a-f]{16}",slot))
+
+
+def new_slot(pg,path):
+    # The resource lock also serializes new SSH/reporter enrollment. A
+    # revoked server's fleet observation retains its exact lifetime identity.
+    with org_store.database(path) as db:
+        while True:
+            slot="server-"+secrets.token_hex(8)
+            if (not pg.execute("SELECT 1 FROM studio_resources WHERE slot=%s",(slot,)).fetchone()
+                and not db.execute("SELECT 1 FROM org_server_observations WHERE slot=%s",(slot,)).fetchone()):
+                return slot
 
 
 def profile(slot,value):
@@ -133,7 +144,7 @@ def edit(service, data, *, authorize=None):
     with vault._database(service) as (pg,cipher):
         vault._authorize(authorize)
         if new:
-            slot="server-"+secrets.token_hex(8)
+            slot=new_slot(pg,service.swarm.db_path)
         else:
             _select(pg,cipher,slot,rev)
         _check_unique(pg,cipher,slot,info)
@@ -411,8 +422,8 @@ def _configs(service):
     try:
         with vault._database(service,reporter=True) as (pg,cipher):
             rows=pg.execute("""SELECT slot,revision,updated_at,nonce,sealed FROM studio_resources
-                   WHERE slot=ANY(%s) OR slot LIKE 'server-%%'
-                   ORDER BY last_seen ASC NULLS FIRST,slot""",(list(vault.SERVERS),)).fetchall()
+                   WHERE slot LIKE 'server-%'
+                   ORDER BY last_seen ASC NULLS FIRST,slot""").fetchall()
             configs=[]
             for row in rows:
                 info=profile(row[0],vault._open(cipher,row))

@@ -5786,3 +5786,19 @@ for(const width of [320,1180])for(const [surface,mode] of [["task","same"],["tas
  else{assert.equal(active.anchor,"member:member-18");await p.keyboard.press("Tab");const next=mode==="same"?"19":"21";assert.ok(await side.locator('[data-anchor="member:member-'+next+'"]:focus').count());}
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),mode==="same"?[]:[["channel-list",null]]);
 });
+
+for(const width of [320,1180])test("Participant People exact roster projection lookup bound "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480});
+ await p.evaluate(async()=>{const members=Array.from({length:1000},(_,i)=>({id:"scale-member-"+i,name:"Reader "+i,role:"Educational reviewer"}));fixture.info.members=members;fixture.groupMembers=members.slice(-64).map(m=>m.id);await home.refresh();});
+ await menu(p,width);await p.locator('[data-anchor="channel:1"]').press("Enter");const people=p.locator(".ph-main .ph-people");await people.waitFor();
+ // Count roster comparisons, not timing noise; require all supported room rows.
+ await p.evaluate(()=>{window.memberChecks=0;window.originalFind=Array.prototype.find;Array.prototype.find=function(fn,thisArg){if(this.length!==1000||!this[0]?.id?.startsWith("scale-member-"))return originalFind.call(this,fn,thisArg);return originalFind.call(this,(...args)=>{memberChecks++;return fn.apply(thisArg,args);});};});
+ await people.press("Enter");const side=p.locator(".ph-side"),rows=side.locator('button.ph-member[data-anchor]');await rows.last().waitFor();
+ const expected=Array.from({length:64},(_,i)=>"member:scale-member-"+(936+i));
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.anchor)),expected);const checked=await p.evaluate(()=>memberChecks);console.log("MEMBER_LOOKUPS",JSON.stringify({width,checked}));
+ assert.ok(checked<=1000,JSON.stringify({width,checked}));
+ await p.evaluate(async()=>{fixture.info.members.at(-1).role="Changed reviewer role";await home.refresh();});
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.anchor)),expected);assert.equal(await rows.last().locator("small").textContent(),"Changed reviewer role");
+ assert.ok(await p.evaluate(()=>memberChecks)<=1000);
+ await p.evaluate(()=>Array.prototype.find=originalFind);assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});

@@ -1193,7 +1193,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const strip=$("quote");
     strip.replaceChildren();strip.hidden=!item;
     if(item){
-      const clear=node("button","icon","×");
+      const clear=node("button","icon");
+      clear.append(pathIcon("M5 5l14 14M19 5 5 19"));
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
       strip.append(quote(item),clear);

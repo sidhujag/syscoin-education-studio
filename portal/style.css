@@ -1088,6 +1088,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  background:#0c171754;text-align:start;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
 #quote{border-radius:10px;margin:0 0 4px}
 #quote .icon{flex:none}
+#detail #quote .icon{grid-template:minmax(0,1fr)/minmax(0,1fr)}
+/* Keep the cancel mark centered in its existing hit target as the quote grows. */
+#detail #quote .icon svg{display:block;width:min(1em,calc(100% - 8px));height:auto;aspect-ratio:1;
+ fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round}
 .quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

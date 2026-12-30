@@ -6415,3 +6415,33 @@ for(const width of [320,1280])for(const refocus of [false,true])test("Preview re
  assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
  assert.equal(await toggle.count(),0);assert.equal(await urls(p),0);assert.equal((await previewCalls(p)).length,1);
 });
+
+
+// A terminal directory read retires the current workspace, not a newer
+// header focus. Its noninteractive status is the safe keyboard landing.
+for(const width of [320,1180])for(const status of [401,403])for(const mode of ["owned","newer"])
+test("Participant terminal workspace · passive focus "+mode+" "+status+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:340,passiveDirectory:true});
+ await menu(p,width);
+ const search=p.getByRole("searchbox"),outside=button(p,"Sign out"),notice=p.locator("#participant-home > .ph-notice");
+ // Start at the real drawer/search keyboard stop without activating a row.
+ await search.focus();
+ await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {
+   focus:el===document.activeElement,visible:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await measure(search);assert.ok(before.focus&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ await p.evaluate(status=>{fixture.calls.length=0;fixture.directoryError=status;fixture.holdDirectory=true;fixture.pendingTerminal=home.refresh();},status);
+ await p.waitForFunction(()=>typeof fixture.releaseDirectory==="function");
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingTerminal;});
+ await notice.waitFor();assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.equal(await notice.getAttribute("role"),"status");
+ const after=await measure(mode==="newer"?outside:notice);
+ console.log("TERMINAL_WORKSPACE_FOCUS",JSON.stringify({width,status,mode,before,after,active:await p.evaluate(()=>document.activeElement.className||document.activeElement.tagName)}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await notice.getAttribute("tabindex"),mode==="owned"?"-1":null);
+ assert.equal(await p.locator("#participant-home > *").count(),1);
+ assert.equal(await p.locator("#participant-home button").count(),0);
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+});

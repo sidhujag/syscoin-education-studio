@@ -26,3 +26,20 @@ for(const locale of ["en-US","ar-EG","ja-JP","de-DE","hi-IN","fa-IR"])for(const 
   assert.deepEqual([actual.emptyCount,actual.invalidCount,actual.firstCount,actual.secondBefore,actual.secondCount],[0,0,1,1,2]);
   assert.deepEqual(requests,[]);
 });
+// Preserve the exposed reader renderer's original four-argument contract.
+// Extract only its real signature and neutral timestamp expression.
+test("Short-time renderer still accepts four arguments and shared draw formatter",()=>{
+  const chat=fs.readFileSync(path.join(__dirname,"../portal/chat.js"),"utf8");
+  const reader=fs.readFileSync(path.join(__dirname,"../portal/worklog.js"),"utf8");
+  const signature=chat.match(/function renderPost\([^\n]+\)\{/)[0];
+  const stamp=chat.match(/    const time=new Date\(item.created_at\*1000\);\n    const stamp=node\([^\n]+\);/)[0];
+  const maker=Function(source+";return shortTimeFormatter")();
+  const render=Function("shortTimeFormatter","node","deliveryLabel","box","viewer",
+    signature+"\nconst direction=item.direction;\n"+stamp+"\nreturn {stamp,allowReply,container,files};\n}\nreturn renderPost;")(
+    maker,(_tag,cls,text)=>({cls,text}),()=>"","box","viewer");
+  const item={created_at:1_800_000_000},container={},files={},expected=new Date(item.created_at*1000).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"});
+  assert.deepEqual(render(item,{},container,files),{stamp:{cls:"",text:expected},allowReply:false,container,files});
+  assert.deepEqual(render(item,{},container,files,false,maker()),{stamp:{cls:"",text:expected},allowReply:false,container,files});
+  assert.match(reader,/const shortTime=shortTimeFormatter\(\);\s*const rows=displayPosts/);
+  assert.match(reader,/renderPost\(item,next,log,files,false,shortTime\)/);
+});

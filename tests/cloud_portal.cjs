@@ -37889,7 +37889,7 @@ for(const width of [320,1180])for(const mode of [
   "stationary","wheel return","raw return","small wheel return","wheel away","key away","touch away",
   "clipped origin","stationary rotate","wheel return rotate","newer focus","refocus status","refocus status failure","refocus status rotate","refocus status wheel away","stationary failure","wheel return failure","wheel away failure","wheel return then retry"
 ])test("Work opening Retry · reader context "+width+" "+mode,async t=>{
-  const {p,open,handlers,posts,reads}=await chatDesk(t,width),base=handlers.briefing,worklog=handlers.worklog;
+  const {p,open,handlers,posts,reads}=await chatDesk(t,width,{wheel:mode.includes("wheel")}),base=handlers.briefing,worklog=handlers.worklog;
   handlers.worklog=(...args)=>{const page=worklog(...args);return page.items?{...page,items:Array.from({length:16},(_,i)=>({...page.items[0],key:"peer:"+(i+1),title:"Ordinary reading task "+(i+1)}))}:page;};
   handlers.briefing=()=>({status:503,error:"Unavailable"});await p.setViewportSize({width,height:340});await open();await p.click("#workspace-work");
   const retry=p.locator("#workspace-notice button"),status=p.locator("#workspace-notice");await retry.waitFor();await p.locator("#directory-work .task-card").first().waitFor();

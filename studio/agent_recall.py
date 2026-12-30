@@ -88,30 +88,34 @@ def iteration_current(db, goal):
     return bool(item and item[0]["phase"] == "iterate")
 
 
-def iteration_receipt(db, goal, memo=None, *, learned=False):
-    """Pin only the exact own completed terminal answer, never an intermediate."""
+def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
+    """Pin the recorded private answer; ordinary outcome eligibility is separate."""
     from . import agent_history
     memo = {} if memo is None else memo
-    key = ("learned-iteration", goal) if learned else goal
+    key = (("experience-iteration",goal,learned) if experience else
+           ("learned-iteration",goal) if learned else goal)
     if key not in memo:
         # Current and historical checks can share an underlying goal. Other
         # cache entries describe its records, not additional paid decisions.
         if len(memo) >= agent_history.MAX_REFERENCES:
             goals = {k if isinstance(k, str) else k[1] for k in memo
-                     if isinstance(k, str) or isinstance(k, tuple) and k[0] == "learned-iteration"}
+                     if isinstance(k, str) or isinstance(k, tuple) and k[0] in ("learned-iteration","experience-iteration")}
             if goal not in goals and len(goals) >= agent_history.MAX_REFERENCES:
                 return None
         memo[key] = None  # Reject cycles and share validation of repeated sources.
-        memo[key] = _iteration_receipt(db,goal,memo,learned=learned)
+        memo[key] = _iteration_receipt(db,goal,memo,learned=learned,experience=experience)
     return memo[key]
 
 
-def _iteration_receipt(db, goal, memo, *, learned=False):
+def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
     from . import agent_local, agent_memory, agent_outcomes, client_expenses
     try:
         if not agent_outcomes.installed(db):
             return
-        item = _iteration(db, goal, evidence=True)
+        # An external operation's effect receipt is not a condition on what
+        # the agent has already observed or written in its private work.
+        # The same recorded private inference supports its internal learning.
+        item = _iteration(db, goal, evidence=not experience)
         if not item:
             return
         row, saved, config = item
@@ -344,7 +348,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             AND c.phase IN ('answer','decision','summarize','iterate')""",
             () if native is None else (agent_store.encode(native),)):
         if (phase == "summarize" and not practices(plans=True)[1].get(key)
-                or phase == "iterate" and not iteration_receipt(db,key,memo)):
+                or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue

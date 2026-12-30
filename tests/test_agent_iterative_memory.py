@@ -520,10 +520,30 @@ class Boundaries(TestCase):
         f.provider.assert_called_once()
         self.assertEqual(f.provider.call_args.args[1],"Change jacket, preserve face.")
         self.assertNotIn(private,str(f.provider.call_args))
-        self.assertFalse(f.staff.reflections())
-        with f.staff.store() as db:
+        fresh=Agent(f.staff.path)
+        lesson,=fresh.reflections("Outfit")
+        self.assertEqual(lesson["insight"],"Do not export private history.")
+        with fresh.store() as db:
             self.assertIsNone(agent_recall.iteration_receipt(db,goal))
-        self.assertNotIn("A private draft is ready.",str(f.staff.history("private draft")))
+            origin=agent_memory.open_reflection(db,"reflection:"+lesson["id"])
+            self.assertIn(dict(id=goal,relation="source"),origin["links"])
+            self.assertEqual(origin["audience"],"agent_private")
+            own=agent_recall.exact_record(db,goal)
+            self.assertEqual((own["source"],own["audience"]),("work","agent_private"))
+            self.assertIn("A private draft is ready.",own["text"])
+        self.assertIn("A private draft is ready.",str(fresh.history("private draft")))
+        # Retiring future effect allowance does not erase what was learned.
+        fresh.continuation(False)
+        self.assertEqual([item["id"] for item in fresh.reflections("Outfit")],[lesson["id"]])
+        from studio import agent_context
+        with fresh.store() as db:
+            rows,_=agent_context.recent(db,fresh,["work","reflection"])
+            shared={agent_context.payload(row)["id"]:agent_context.payload(row) for row in rows}
+            self.assertEqual(shared[goal]["source"],"work")
+            self.assertEqual(shared[goal]["text"],"A private draft is ready.")
+            self.assertEqual(shared["reflection:"+lesson["id"]]["source"],"reflection")
+            self.assertIn(lesson["insight"],shared["reflection:"+lesson["id"]]["text"])
+        f.provider.assert_called_once()
 
     def test_owned_capability_later_available_keeps_prior_private_reminder_in_reasoning(self):
         from studio import agent_owned_actions

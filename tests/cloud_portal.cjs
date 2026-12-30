@@ -55532,3 +55532,52 @@ for(const [width,scale,dir] of [[320,1,"ltr"],[1180,1,"ltr"],[320,3,"ltr"],[320,
  assert.deepEqual(lookups,[],"No release detail or other operation was activated");
  assert.ok(posts.every(({op,body})=>op==="apps"&&body.action==="catalog"));
 });
+
+for(const width of [320,1180])for(const outcome of ["success","failure","back list"])for(const mode of ["refocused status","newer outside"])
+test("Work task pending status refocus · "+width+" "+outcome+" "+mode,async t=>{
+ const {p,root,card,handlers,fresh,posts,reads}=await passiveCurrentWorklog(t,width,{height:480});
+ const backList=outcome==="back list",key=await card.getAttribute("data-key");
+ if(backList){
+   await card.focus();await p.keyboard.press("Enter");
+   await root.locator(".task-title").waitFor();
+ }
+ const entered=Promise.withResolvers(),held=Promise.withResolvers();
+ t.after(()=>held.resolve());let requested=0;
+ handlers.worklog=async(...args)=>{
+   if(args[3].has("item")===backList)return fresh(...args);
+   requested++;entered.resolve();await held.promise;
+   return outcome==="failure"?{status:503,error:"Synthetic task reader unavailable."}:fresh(...args);
+ };
+ const count=reads.filter(op=>op==="worklog").length;
+ await (backList?root.locator(".task-back"):card).focus();await p.keyboard.press("Enter");await entered.promise;
+ const pending=root.locator("p.task-caption:focus");
+ assert.ok(await pending.evaluate(e=>e===document.activeElement&&/Loading/.test(e.textContent)));
+ const old=await pending.elementHandle(),status=root.locator("p.task-caption"),outside=p.locator("#work-back");
+ await outside.focus();assert.ok(await outside.evaluate(e=>e===document.activeElement));
+ if(mode==="refocused status"){
+   await status.scrollIntoViewIfNeeded();
+   await status.click();
+   const before=await status.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:r.height>0&&r.top>=0&&r.bottom<=innerHeight,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+   assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ }
+ const prior=await p.evaluate(()=>{
+   window.refocusedWorkReveals=[];
+   const original=Element.prototype.scrollIntoView;
+   Element.prototype.scrollIntoView=function(...args){
+     if(this.closest("#directory-work"))refocusedWorkReveals.push(this.className);
+     return original.apply(this,args);
+   };
+   return {tag:document.activeElement.tagName,y:scrollY};
+ });
+ held.resolve();
+ const result=outcome==="failure"?root.getByRole("button",{name:"Retry",exact:true}):root.locator(backList?".task-refresh":".task-title");
+ await result.waitFor();await p.waitForSelector("#directory-work:not([aria-busy])");
+ if(backList)assert.equal(await root.locator(".task-card").getAttribute("data-key"),key);
+ const after=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,cls:document.activeElement.className,y:scrollY}));
+ console.log("WORK_REFOCUSED_PENDING",JSON.stringify({width,outcome,mode,prior,after}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));
+ assert.ok(await (mode==="newer outside"?outside:result).evaluate(e=>e===document.activeElement),JSON.stringify(after));
+ assert.equal(after.y,Math.min(prior.y,await p.evaluate(()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight))));
+ assert.deepEqual(await p.evaluate(()=>refocusedWorkReveals),[]);
+ assert.equal(requested,1);assert.equal(reads.filter(op=>op==="worklog").length,count+1);assert.deepEqual(posts,[]);
+});

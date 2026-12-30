@@ -30358,6 +30358,31 @@ for(const width of [320,1180])for(const mode of ["unrelated Work","changed threa
 });
 
 
+for(const width of [320,1180])for(const newer of [false,true])
+test("History passive recovery · "+(newer?"newer focus":"retired focus")+" at "+width,async t=>{
+  const {p,items,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+  let collapse=false,fail=false;
+  data.more_projects=true;
+  handlers.briefing=(_,before,job,q)=>Number(q.get("project_page")||1)===2?
+    {...data,items:collapse?[]:[{...items[0],id:99,title:"Older project"}],more_projects:false}:
+    fail?{status:503,error:"Unavailable"}:data;
+  await passiveBriefingTick(p);await p.locator("#show-more").press("Enter");
+  await p.locator('#initiatives [data-key="Project-99"]').waitFor();
+  await p.setViewportSize({width,height:420});await enterHistory(p);
+  const row=p.locator('#conversations [data-thread="dm:eng"]'),retry=p.locator("#history-retry");
+  await row.waitFor();await row.focus();
+  collapse=true;fail=true;await passiveBriefingTick(p);await retry.waitFor();
+  const focused=b=>b.evaluate(e=>e===document.activeElement);
+  assert.ok(await focused(retry));
+  const target=newer?p.locator("#history-close"):p.locator('#chat-filter [aria-pressed="true"]');
+  if(newer)await target.focus();
+  fail=false;await passiveBriefingTick(p);await row.waitFor();
+  assert.equal(await retry.count(),0);assert.ok(await focused(target));
+  assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();
+    return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("History passive recovery after failed Work page fallback at "+width,async t=>{
  const {p,threads,items,project,data,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
  let collapse=false,fail=false;

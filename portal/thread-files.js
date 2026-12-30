@@ -174,17 +174,27 @@ export function threadFiles({root,api,name,jump}){
   // subsequently chose a different scroll position.
   let entryVisit,entryTab;
   document.addEventListener("keydown",event=>{
-    entryTab=shell.isConnected&&event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?event:null;
+    entryTab=shell.isConnected&&event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
+      {event,scroll:root.scrollTop,moved:false}:null;
   },true);
   function clearEntryVisit(){entryVisit?.reader.close();entryVisit=null;}
   root.addEventListener("focusout",clearEntryVisit);
-  root.addEventListener("scroll",()=>{if(entryVisit&&!entryVisit.reader.reveal())clearEntryVisit();},{passive:true});
+  root.addEventListener("scroll",()=>{
+    if(entryTab&&root.scrollTop!==entryTab.scroll)entryTab.moved=true;
+    if(entryVisit&&!entryVisit.reader.reveal())clearEntryVisit();
+  },{passive:true});
   root.addEventListener("keyup",event=>{
     const control=document.activeElement,start=entryTab;entryTab=null;
-    if(!event.isTrusted||event.key!=="Tab"||!start||start.defaultPrevented||start.target===control||
+    if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===control||
        !entryControl(control)||!control.matches(":focus-visible"))return;
     clearEntryVisit();
     if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
+    // Native Tab can focus a partial entry before its default scroll.
+    // Finish only that unchanged keyboard placement before watching it.
+    if(!start.moved&&root.scrollTop===start.scroll){
+      control.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+      if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
+    }
     entryVisit={control,reader:watchFocusedReader(control,{port:root,current:()=>entryVisit?.control===control})};
   });
   const currentEntryVisit=control=>entryVisit?.control===control&&entryVisit.reader.reveal()&&elementPlacement(control)?.visible;

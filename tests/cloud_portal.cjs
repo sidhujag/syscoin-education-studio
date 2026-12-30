@@ -57324,3 +57324,55 @@ for(const width of [320,1180])for(const mode of ["legal","overlimit","control","
  assert.deepEqual(posts[0],{op:"decision",body:{request_id:posts[0].body.request_id,version:7,event_id:13,revision:18,member_id:"eng",work_id:22,work_version:3,body:expected}});
  await send.click();await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[posts[0],posts[0]]);
 });
+
+for(const [width,height,scale] of [[320,240,3],[1180,240,3]])test("Shared Links · modeled delayed native Tab placement "+width,async t=>{
+  const {p,state,posts,kept}=await passiveLinkIndex(t,width,"ready",{height,long:true});
+  const pane=p.locator("#side-shared"),target=p.locator('.shelf-entry[data-event="75"] .shelf-link'),prior=p.locator('.shelf-entry[data-event="76"] .shelf-jump');
+  await pane.evaluate((el,scale)=>{
+    const es=[el,...el.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));
+    es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },scale);
+  await prior.focus();
+  const start=await target.evaluate(async a=>{
+    const pane=a.closest("#side-shared"),{elementPlacement}=await import("/ui.js");
+    a.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    const center=pane.scrollTop;pane.scrollTop=center-40;
+    const before=pane.scrollTop,place=elementPlacement(a);
+    window.delayedShelfTab={before,center,trace:[]};
+    document.addEventListener("keydown",e=>{
+      if(e.isTrusted&&e.key==="Tab")delayedShelfTab.trace.push(["down",pane.scrollTop,e.target.className]);
+    },{capture:true,once:true});
+    document.addEventListener("keyup",e=>{
+      if(!e.isTrusted||e.key!=="Tab"||document.activeElement!==a)return;
+      // Chromium settles native Tab before keyup here. Model the delayed
+      // browser default ordering by restoring the exact pre-Tab offset
+      // in capture, then applying that same target's center after keyup.
+      delayedShelfTab.trace.push(["native",pane.scrollTop]);
+      pane.scrollTop=before;delayedShelfTab.trace.push(["pre-keyup",pane.scrollTop]);
+    },{capture:true,once:true});
+    return {before,center,partial:place.visible&&!place.full};
+  });
+  assert.ok(start.partial&&start.center-start.before===40,JSON.stringify(start));
+  await p.keyboard.press("Tab");assert.ok(await target.evaluate(a=>a===document.activeElement&&a.matches(":focus-visible")));
+  const position=await target.evaluate(async a=>{
+    const pane=a.closest("#side-shared"),{elementPlacement}=await import("/ui.js");
+    delayedShelfTab.trace.push(["post-keyup",pane.scrollTop]);
+    a.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    const place=elementPlacement(a),r=a.getBoundingClientRect(),clip=place.clip;
+    delayedShelfTab.trace.push(["delayed-center",pane.scrollTop]);
+    return {scroll:pane.scrollTop,partial:place.visible&&!place.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,(Math.max(r.top,clip.top)+Math.min(r.bottom,clip.bottom))/2)),trace:delayedShelfTab.trace};
+  });
+  assert.deepEqual(position.trace[0],["down",start.before,"shelf-jump"]);assert.deepEqual(position.trace[2],["pre-keyup",start.before]);
+  assert.equal(position.scroll,start.center);assert.ok(position.partial&&position.hit,JSON.stringify(position));
+  const old=await target.elementHandle(),count=state.first;
+  state.rows=state.rows.filter(row=>row.id!==75);
+  const read=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="thread_files");
+  await p.clock.fastForward(16000);await read;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+  await p.waitForFunction(el=>!el.isConnected,old);
+  const landing=p.locator('.shelf-tab[data-category="links"]'),after=await landing.evaluate(async a=>{
+    const {elementPlacement}=await import("/ui.js"),r=a.getBoundingClientRect(),g=elementPlacement(a);
+    return {focus:a===document.activeElement&&a.matches(":focus-visible"),full:g.full,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:a.closest("#side-shared").scrollTop};
+  });
+  console.log("SHARED_DELAYED_TAB_ORDER",JSON.stringify({width,start,position,after}));
+  assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.equal(state.first,count+1);assert.deepEqual(posts,[]);await kept();
+});

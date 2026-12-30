@@ -1760,10 +1760,11 @@ def _context_sources(db, cards, recent):
     recent = recent or {}
     if len(cards) + len(recent) > ITERATION_CONTEXT_INPUTS:
         return None
-    leaves = agent_recall.context_origins(db, recent)
+    reflection_sources={}
+    leaves = agent_recall.context_origins(db, recent, reflection_sources=reflection_sources)
     if leaves is None:
         return None
-    parents, observations = {}, {}
+    parents, observations = reflection_sources["parents"], {}
     notes = leaves.get("notes", {})
     local_records = leaves.get("local_records", {})
     studio_reads = leaves.get("studio_reads", {})
@@ -1776,6 +1777,8 @@ def _context_sources(db, cards, recent):
             observations.update(card["origins"].get("observations",{}))
             local_records.update(card["origins"].get("local_records",{}))
     source=dict(parents=parents,notes=notes)
+    if reflection_sources["recent"]:
+        source["recent"]=reflection_sources["recent"]
     for ident, pin in recent.items():
         if ident.startswith("reflection:"):
             # The projection can age. Its origins are stable, but seeing a
@@ -1817,16 +1820,25 @@ def _iteration_context_stage(db, goal, request, frame):
 
 def _recent_current(db, recent, memo):
     """Reopen this turn's direct inputs once. The original leaves are checked separately."""
-    if not recent or (isinstance(memo, agent_recall._ContextMemo) and memo.direct):
+    if not recent:
         return True
-    direct = agent_recall._ContextMemo(direct=True)
+    direct_only=isinstance(memo,agent_recall._ContextMemo) and memo.direct
+    direct=memo if direct_only else agent_recall._ContextMemo(direct=True)
     for key, expected in recent.items():
         if key.startswith("reflection:"):
             row = db.execute("SELECT origins FROM agent_insights WHERE id=? AND scope='personal'",
                              (key.removeprefix("reflection:"),)).fetchone()
             if not row or digest(json.loads(row[0])) != expected:
                 return False
-        elif agent_recall.record_pin(db, key, memo=direct) != expected:
+            direct.recent_reflections[key]=expected
+        elif not direct_only and agent_recall.record_pin(db, key, memo=direct) != expected:
+            return False
+    # Direct response links are one turn deep; original reflection sources
+    # remain independently withdrawable through every retelling.
+    if isinstance(memo,agent_recall._ContextMemo):
+        memo.reflection_parents.update(direct.reflection_parents)
+        memo.recent_reflections.update(direct.recent_reflections)
+        if memo.over_limit():
             return False
     return True
 
@@ -1842,6 +1854,10 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
         origins=json.loads(row[0])
         if digest(origins)!=expected or not _valid(db,origins,memo):
             return None
+        if isinstance(memo,agent_recall._ContextMemo):
+            memo.reflection_parents[key]=expected
+            if memo.over_limit():
+                return None
         cards.append(dict(key=key,origins=origins))
     source={k:v for k,v in (("notes", notes), ("observations", observations),
                              ("local_records", local_records), ("studio_reads", studio_reads)) if v}

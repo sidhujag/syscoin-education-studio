@@ -411,6 +411,114 @@ class IterativeMemory(TestCase):
             self.assertIn(key,[r["id"] for r,_ in agent_recall.recent_work(db,self.a,authored=True)])
         self.assertIn(observed,str(self.a.history("Cedar-385117")))
 
+    def test_many_returned_responses_keep_only_immediate_memory_window(self):
+        self.f.grant(loops.A,calls=200)
+        lost,stored=[],[]
+        for i in range(1,145):
+            iterative,action=((False,"clarify"),(True,"decline"),(False,"propose"),(True,"clarify"))[(i-1)%4]
+            goal=self.a.goal(f"Workshop worksheet {i:03d}",text="Review the independent worksheet.",
+                **(dict(loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0)) if iterative else {}))
+            marker=f"Workshop calibrator Pigeon{i:03d} at the dock."
+            def model(route,prompt,**kw):
+                if i>1 and f"Pigeon{i-1:03d}" not in prompt:
+                    lost.append(i)
+                return self.choice(action,marker)
+            self.provider.side_effect=model
+            cold=Agent(self.f.path)
+            reply=cold.run(goal=goal,steps=1,**({} if iterative else dict(route=loops.A,decide=True)))
+            self.assertEqual((reply["state"],reply.get("text",reply.get("reason"))),("help",marker))
+            if i in (16,32,64,96,129,133,144):
+                with cold.store() as db:
+                    raw=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=0",(goal,)).fetchone()
+                    source=json.loads(raw[0]) if raw else {}
+                    stored.append((len(source.get("local_records",{})),len(source.get("recent",{}))))
+                    self.assertEqual(len(agent_recall.recent_work(db,cold,authored=True)),4)
+        self.assertEqual(self.provider.call_count,144)
+        self.assertEqual(lost,[])
+        self.assertEqual(stored,[(0,4)]*7)
+
+    def test_original_selected_and_passive_reflections_survive_response_window_hops(self):
+        from dataclasses import replace
+        from studio import agent_reflection
+        self.f.grant(loops.A,calls=80)
+        for passive in (False,True):
+            with self.subTest(passive=passive):
+                topic=f"Rare Juniper original {'passive' if passive else 'selected'} source"
+                marker=f"{topic}: fictional Quartz note 771025."
+                seed=self.a.goal(topic,loop=dict(route=loops.A,effort="low",steps=1,budget_micros=0))
+                self.provider.side_effect=None
+                self.provider.return_value=self.choice("answer","Independent earlier answer.",memories.lesson(topic,marker))
+                self.assertEqual(self.a.run(goal=seed)["state"],"completed")
+                parent,=[r for r in self.a.reflections() if r["insight"]==marker]
+                parent_id="reflection:"+parent["id"]
+                ids=[];previous=parent_id if passive else None
+                real_recent,real_personal=agent_reflection._recent,agent_memory.personal
+                def no_cards(db,key,now):
+                    frame=real_personal(db,key,now)
+                    return replace(frame,cards=()) if frame else frame
+                def only_previous(*a,**kw):
+                    result=real_recent(*a,**kw)
+                    if not result:
+                        return None
+                    rows,pins,omitted=result
+                    return (tuple(r for r in rows if r["id"]==previous),
+                            {k:v for k,v in pins.items() if k==previous},omitted)
+                for i in range(12):
+                    iterative,action=((True,"clarify"),(False,"propose"),(True,"decline"),(False,"clarify"))[i%4]
+                    goal=self.a.goal(topic if i==0 else f"Independent worksheet {i}",
+                        **(dict(loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0)) if iterative else {}))
+                    key=f"work:{goal}:0"
+                    def model(route,prompt,**kw):
+                        body=json.loads(prompt)["your_memory"]
+                        self.assertIn(marker,prompt)
+                        if passive or i:
+                            self.assertEqual([r["id"] for r in body["recent_observations"]],[previous])
+                            self.assertFalse(body["reminders"])
+                        else:
+                            self.assertIn(parent_id,[r["source_id"] for r in body["reminders"]])
+                        return self.choice(action,marker)
+                    self.provider.side_effect=model
+                    opts=dict(steps=1,**({} if iterative else dict(route=loops.A,decide=True)))
+                    if passive or i:
+                        with patch.object(agent_memory,"personal",side_effect=no_cards),patch.object(agent_reflection,"_recent",side_effect=only_previous):
+                            result=self.a.run(goal=goal,**opts)
+                    else:
+                        result=self.a.run(goal=goal,**opts)
+                    self.assertEqual(result["state"],"help")
+                    with self.a.store() as db:
+                        source=json.loads(db.execute("SELECT sources FROM agent_iteration_context WHERE goal=? AND step=0",(goal,)).fetchone()[0])
+                        self.assertFalse(source.get("local_records"))
+                        self.assertEqual(set(source["parents"]),set() if passive else {parent["id"]})
+                        if passive or i:
+                            self.assertEqual(set(source["recent"]), ({parent_id,previous} if passive else {previous}))
+                    ids.append(key);previous=key
+                with self.a.store() as db:
+                    self.assertTrue(all(agent_recall.work_pin(db,k,self.a,authored=True) for k in ids))
+                # The next learned lesson selects only the last response,
+                # not the original reflection or any earlier drafts.
+                later=self.a.goal("Independent review",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+                seen=[]
+                def learn(route,prompt,**kw):
+                    seen.append(prompt)
+                    if len(seen)==1:
+                        self.assertNotIn(marker,prompt)
+                        return self.choice("reconsider",dict(query="",cursor="",open=[previous]))
+                    body=json.loads(prompt)["your_memory"]
+                    self.assertEqual([r["source_id"] for r in body["reminders"]],[previous])
+                    self.assertIn(marker,prompt)
+                    return self.choice("answer","Derived answer.",memories.lesson(topic,"Derived lesson.",used=[1]))
+                self.provider.side_effect=learn
+                with patch.object(agent_memory,"personal",side_effect=no_cards),patch.object(agent_reflection,"_recent",return_value=None):
+                    self.assertEqual(self.a.run(goal=later,steps=1)["state"],"ready")
+                    self.assertEqual(self.a.run(goal=later,steps=1)["state"],"completed")
+                derived,=[r for r in self.a.reflections() if r["insight"]=="Derived lesson."]
+                self.assertEqual(self.a.forget_reflection(parent["id"]),2)
+                with self.a.store() as db:
+                    self.assertTrue(all(agent_recall.work_pin(db,k,self.a,authored=True) is None for k in ids))
+                    self.assertFalse(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone())
+                self.assertNotIn(marker,str(self.a.history(topic)))
+                self.assertEqual(Agent(self.f.path).run(goal=later)["text"],"Derived answer.")
+
     def test_settled_tool_observation_enters_same_memory_before_terminal_answer(self):
         from studio import agent_context, agent_tools
         from tests.test_agent_tools import module

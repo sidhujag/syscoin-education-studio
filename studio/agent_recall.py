@@ -795,13 +795,16 @@ class _ContextMemo(dict):
         self.observations = set()
         self.notes = {}
         self.records = {}
+        self.reflection_parents = {}
+        self.recent_reflections = {}
         self.studio_reads = {}
         self.unqualified = set() if reminders else None
         self.checked_work = set()
 
     def references(self, *extra):
         reads = (("studio_reads", goal) for goal in self.studio_reads)
-        return self.observations.union(self.notes, self.records, reads, self.unqualified or (), *extra)
+        parents = ("reflection:"+key for key in self.reflection_parents)
+        return self.observations.union(self.notes, self.records, parents, self.recent_reflections, reads, self.unqualified or (), *extra)
 
     def over_limit(self, *extra):
         from . import agent_history
@@ -820,7 +823,7 @@ def record_pin(db,ident,agent=None,memo=None):
             from . import agent_observation_turn as attention
             if record["source"] in attention.SOURCES:
                 memo.observations.add(ident)
-            elif record["source"] in ("note", "transferred note", "practice") or record["source"]=="work" and _work_observation_key(ident):
+            elif record["source"] in ("note", "transferred note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
             elif record["source"] == "work" and ident not in memo.checked_work:
                 # Explicit opens can reach the same private result via a
@@ -977,7 +980,7 @@ def context_evidence(db, ident, agent, *, authored=False, origins=None, studio_r
     return pin, tuple(sorted(memo.observations))
 
 
-def context_origins(db, pins):
+def context_origins(db, pins, *, reflection_sources=None):
     """Keep original, withdrawable inputs without making a chain of recent answers."""
     from . import agent_history
     if len(pins) > agent_history.MAX_REFERENCES:
@@ -993,6 +996,8 @@ def context_origins(db, pins):
         if not stamp:
             return None
         memo.records[key] = stamp
+    if reflection_sources is not None:
+        reflection_sources.update(parents=memo.reflection_parents,recent=memo.recent_reflections)
     return {k:v for k,v in (("notes", memo.notes), ("local_records", memo.records),
                              ("studio_reads", memo.studio_reads)) if v}
 

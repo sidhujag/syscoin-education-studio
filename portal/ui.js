@@ -638,7 +638,9 @@ export function memberIdentity(person,detail){
 }
 // Compare what the reader can actually distinguish, rather than the raw
 // authored string. Keep the raw title as the navigation identity.
-export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+// Braille blank occupies a cell but paints no dots. Count it as spacing
+// for comparison only, preserving literal titles and nonblank cells.
+export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/[\s\u2800]+/g," ")
   .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
 // Reserve complete rendered labels, not only the authored title. A caller
 // may supply its initial exact markers and the actual display projections.
@@ -712,10 +714,15 @@ export const channelPrefix=(title,prefix="#")=>{
   return name&&!name.startsWith("#")?prefix:"";
 };
 export const channelLabel=(title,prefix)=>title&&channelPrefix(title,prefix)+title;
+const channelKey=id=>"Channel #"+id;
+// A task or open conversation can identify a channel outside the directory
+// page. Render its own ID when there is no readable authored title.
+export const channelTitle=(title,id,prefix="",identity)=>title&&visibleName(title)?
+  line(channelLabel(title,prefix),identity):identity||channelKey(id);
 // Only the currently authorized title list is available, not its hidden or
 // off-page channels. A visible collision gets the exact existing room ID.
 // Reserve the rail title and both compact and spaced # presentations.
-export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>"Channel #"+c.id,{
+export const channelDisambiguators=channels=>identitySuffixes(channels,c=>c.title,c=>channelKey(c.id),{
   labels:({title},mark)=>{
     const name=visibleName(title);
     return [line(name,mark),line(channelLabel(name),mark),line(channelLabel(name,"# "),mark)];

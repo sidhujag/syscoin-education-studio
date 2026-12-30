@@ -732,7 +732,7 @@ export function createApps(host){
     const pane=box?.open||footerClips||Array.from(controls).some(el=>Math.ceil(el.getBoundingClientRect().height)>=room)?body:frame;
     if(bar.parentElement!==pane){
       pane.append(bar);
-      settingsReader?.resize();
+      controlReader?.resize();
     }
   }
   function scheduleFormLayout(){
@@ -835,10 +835,10 @@ export function createApps(host){
   const formOpen=new MutationObserver(placeFormActions);
   // Reparenting a button during a key press would discard its focus.
   bar.addEventListener("focusout",scheduleFormLayout);
-  let settingsReader,movingFocus=null,restoredOffscreen=null;
-  // A focused save notice can grow without resizing the panel. Reuse the
-  // same reader so a deliberate scroll away still takes precedence.
-  const noticeSize=new ResizeObserver(()=>settingsReader?.resize());
+  let controlReader,movingFocus=null,restoredOffscreen=null;
+  // Enlarging text can grow a notice or wrap a row inside a fixed-height
+  // footer. Keep following the same control until the reader scrolls away.
+  const controlSize=new ResizeObserver(()=>controlReader?.resize());
   // Chromium implicitly tabs to a plain scrolling reader; WebKit does not.
   // Offer that stop only while an exact reference has scrollable text.
   const referenceSize=new ResizeObserver(fitReferenceReader);
@@ -850,16 +850,23 @@ export function createApps(host){
     else body.removeAttribute("tabindex");
   }
 
-  function stopSettingsReader(){
-    noticeSize.disconnect();
-    settingsReader?.close();settingsReader=null;
+  function stopControlReader(){
+    controlSize.disconnect();
+    controlReader?.close();controlReader=null;
+  }
+  function followControl(target,port,revealOrigin){
+    stopControlReader();
+    controlReader=ownedReader(target,{port,revealOrigin,current:()=>port.contains(target)});
+    controlReader?.follow();
+    if(port===bar)controlSize.observe(target.parentElement);
+    else if(target.matches(".ap-setting-status"))controlSize.observe(target);
   }
   // A failed access check can replace an open form without navigating.
   // End its observers and pending frame whenever its content is retired.
   function replaceContent(...children){
     directorySearchReader?.reader.close();directorySearchReader=null;
     directoryPendingReader?.close();directoryPendingReader=null;
-    stopSettingsReader();
+    stopControlReader();
     referenceSize.disconnect();
     body.removeAttribute("tabindex");body.removeAttribute("role");body.removeAttribute("aria-label");
     formSizes.disconnect();
@@ -868,9 +875,15 @@ export function createApps(host){
     footerFrame=undefined;
     main.replaceChildren(...children);
   }
-  body.addEventListener("focusout",({target})=>{
+  frame.addEventListener("focusout",({target})=>{
     if(target===body&&movingFocus!==body&&body.getAttribute("tabindex")==="-1")body.removeAttribute("tabindex");
-    if(!movingFocus)stopSettingsReader();
+    if(!movingFocus)stopControlReader();
+  });
+  bar.addEventListener("focusin",({target})=>{
+    // Inline form actions already move with the body.
+    if(movingFocus||bar.parentElement!==frame||target===bar)return;
+    const parked=target===restoredOffscreen;
+    if(parked||target.matches(":focus-visible"))followControl(target,bar,!parked);
   });
   body.addEventListener("focusin",({target,relatedTarget})=>{
     // A form footer can shorten the entire pane, including controls
@@ -885,9 +898,7 @@ export function createApps(host){
     const returning=relatedTarget instanceof Node&&target.contains(relatedTarget);
     const revealOrigin=parked?false:reading?
       (bar.contains(relatedTarget)?true:undefined):returning?undefined:true;
-    settingsReader=ownedReader(target,{port:body,revealOrigin,current:()=>body.contains(target)});
-    settingsReader?.follow();
-    if(target.matches(".ap-setting-status"))noticeSize.observe(target);
+    followControl(target,body,revealOrigin);
   });
   const stack=[],drafts=new Map(),calls=new Map(),sends=new Map(),votes=new Map();
   const cards=new Map(),contactChecks=new WeakMap(),questions=new Map();
@@ -2739,7 +2750,7 @@ export function createApps(host){
     // for a frame while the operation description arrives.
     placeFormActions();
     // An already docked bar also takes space when it gains its actions.
-    settingsReader?.resize();
+    controlReader?.resize();
     const returned=current().returned;
     delete current().returned;
     const previous=calls.get(key)??(returned?.key===key&&returned);
@@ -3843,19 +3854,19 @@ export function createApps(host){
     }
   }
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
-    tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
+    tracksSettings:field=>!!controlReader&&body.contains(field)&&field===document.activeElement,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current
       // reader only for the synchronous transfer of this same control.
       movingFocus=focus;
       try{
         if(receiptReader&&receiptReader.notice===focus)return receiptReader.reader.relocate(setup);
-        if(settingsReader&&body.contains(focus))return settingsReader.relocate(setup);
+        if(controlReader&&(body.contains(focus)||bar.contains(focus)))return controlReader.relocate(setup);
         return setup();
       }finally{
         movingFocus=null;
         if(focus===body&&body.getAttribute("role")==="region")fitReferenceReader();
-        if(document.activeElement!==focus)stopSettingsReader();
+        if(document.activeElement!==focus)stopControlReader();
       }
     },
     watchContacts(){

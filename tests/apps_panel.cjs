@@ -640,8 +640,7 @@ test("Inline vote preserves keyboard focus and a delayed reply respects a newer 
   assert.equal((await calls(p,"vote")).length,2);
 });
 
-for(const [width,height,dir] of [[320,180,"ltr"],[568,240,"rtl"]])
-test("Reviewed audience and Share stay reachable at double text size "+dir,async t=>{
+async function reviewedShare(t,width,height,dir,focusBeforeResize=false){
   const p=await mount(t,width,640);
   await p.evaluate(()=>fx.open());await fill(p);await click(p,"Run privately");
   const audience="Team archive "+"S".repeat(44)+" · Thread #93 · 6 members";
@@ -650,7 +649,11 @@ test("Reviewed audience and Share stay reachable at double text size "+dir,async
   },audience);
   await click(p,"Share…");
   const share=byName(p,"Share snapshot");
-  await share.waitFor();await p.setViewportSize({width,height});
+  await share.waitFor();
+  if(focusBeforeResize){
+    await share.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+  }
+  await p.setViewportSize({width,height});
   await p.evaluate(dir=>{
     document.documentElement.dir=dir;
     const nodes=[...document.querySelectorAll(".ap-panel,.ap-panel *")];
@@ -659,6 +662,12 @@ test("Reviewed audience and Share stay reachable at double text size "+dir,async
   },dir);
   const reader=p.locator(".ap-destination");
   assert.equal(await reader.textContent(),"To "+audience);
+  return {p,share,reader};
+}
+
+for(const [width,height,dir] of [[320,180,"ltr"],[568,240,"rtl"]])
+test("Reviewed audience and Share stay reachable at double text size "+dir,async t=>{
+  const {p,share,reader}=await reviewedShare(t,width,height,dir);
   await share.focus();await p.keyboard.press("Shift+Tab");
   for(const key of ["Home","End"]){
     await p.keyboard.press(key);
@@ -678,6 +687,27 @@ test("Reviewed audience and Share stay reachable at double text size "+dir,async
   }));
   await p.keyboard.press("Shift+Tab");
   assert.ok(await reader.evaluate(el=>document.activeElement===el));
+  assert.equal((await calls(p,"share")).length,0);
+});
+
+for(const [width,height,dir] of [[320,180,"ltr"],[1180,260,"rtl"]])
+test("Focused Share follows text reflow until the reader scrolls away "+dir,async t=>{
+  const {p,share}=await reviewedShare(t,width,height,dir,true);
+  const paint=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done()))));
+  await paint();
+  assert.ok(await share.evaluate(el=>{
+    const r=el.getBoundingClientRect(),bar=el.closest(".ap-bar").getBoundingClientRect();
+    return document.activeElement===el&&r.top>=bar.top-1&&r.bottom<=bar.bottom+1&&
+      el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+  }));
+  const footer=p.locator(".ap-bar");
+  assert.ok(await footer.evaluate(el=>el.scrollTop>0));
+  await footer.evaluate(el=>el.scrollTop=0);
+  await paint();
+  await p.setViewportSize({width,height:height+2});
+  await paint();
+  assert.equal(await footer.evaluate(el=>el.scrollTop),0);
+  assert.ok(await share.evaluate(el=>document.activeElement===el));
   assert.equal((await calls(p,"share")).length,0);
 });
 

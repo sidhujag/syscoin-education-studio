@@ -2,6 +2,7 @@
 // No application, delivery, requests, data, or control activation.
 const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
 const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
+const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
 const portal=path.resolve(__dirname,"../portal");
 const css=fs.readFileSync(path.join(portal,"style.css"),"utf8");
 const html=fs.readFileSync(path.join(portal,"index.html"),"utf8");
@@ -83,6 +84,33 @@ test("Delivery warning · "+width+"x"+height+" text="+scale+" "+dir+" "+forcedCo
   assert.deepEqual(avoidable,[],JSON.stringify(geometry));
   if(scale===1)assert.deepEqual(geometry.after,geometry.normalReference,"Ordinary warning dimensions must stay unchanged");
   if(width===320&&scale>1)assert.ok(geometry.after.text[2]>=geometry.after.row[2]-.5&&geometry.after.button[1]>=geometry.after.text[3],JSON.stringify(geometry));
+  // A transparent warning can retain every Range and hit rectangle. Check
+  // its actual foreground at the start and later visible part of the sticky
+  // reader, without counting a differently painted background or Dismiss.
+  // Keep the existing forced-color geometry assertions unchanged.
+  if(forcedColors==="none"&&(width===320&&height===180&&scale===3||width===568&&scale===1)){
+    const saved=await panel.evaluate(el=>el.scrollTop),original=await text.evaluate(el=>el.style.cssText);
+    const shot=()=>page.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+    try{
+      for(const top of new Set([0,saved])){
+        await panel.evaluate((el,y)=>el.scrollTop=y,top);
+        const region=await text.evaluate(el=>{
+          const t=el.getBoundingClientRect(),p=el.closest("#alert"),r=p.getBoundingClientRect();
+          return {left:Math.max(0,t.left,r.left+p.clientLeft),right:Math.min(innerWidth,t.right,r.left+p.clientLeft+p.clientWidth),
+            top:Math.max(0,t.top,r.top+p.clientTop),bottom:Math.min(innerHeight,t.bottom,r.top+p.clientTop+p.clientHeight)};
+        });
+        const painted=await shot();let blank;
+        try{
+          await text.evaluate(el=>el.style.setProperty("-webkit-text-fill-color","transparent","important"));
+          blank=await shot();
+        }finally{await text.evaluate((el,style)=>el.style.cssText=style,original);}
+        const ink=await rasterChange(page,painted,blank,region);
+        assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.insideChanged>20&&ink.insideMaxRGB>32&&ink.outsideMaxRGB<=2,
+          "Visible delivery warning foreground: "+JSON.stringify({top,region,ink}));
+        restoredRaster(await rasterChange(page,painted,await shot()));
+      }
+    }finally{await panel.evaluate((el,y)=>el.scrollTop=y,saved);}
+  }
   await page.keyboard.press("Tab");
   const target=await button.evaluate(el=>{
     const panel=el.closest("#alert"),r=el.getBoundingClientRect(),p=panel.getBoundingClientRect();

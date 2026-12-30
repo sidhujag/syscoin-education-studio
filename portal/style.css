@@ -2398,8 +2398,9 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #side-close:dir(rtl) .thread-back{transform:scaleX(-1);transform-origin:center;transform-box:view-box}
 .chat-options,#chat-actions{display:contents}
 #detail .chat-head #chat-tools{display:none}
-/* Keep a full editing line in a very short direct chat without a rail. */
-@container chat (width > 500px) and (height <= 4em){
+/* Reserve room for the name, subtitle, a full editing line and controls.
+   Compact the header when this vertical text budget would be too tight. */
+@container chat (width > 500px) and (height < 5em){
  #detail[open]:not(.view-only,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]) .chat-head:not(:has(#rail-toggle:not([hidden]))){
   padding-block:0;
   & .identity{display:flex;align-items:center;gap:2px;min-width:0}

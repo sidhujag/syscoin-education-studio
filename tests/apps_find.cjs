@@ -2309,3 +2309,46 @@ for(const width of [320,1180])for(const mode of ["direct","source"])test("Indepe
  await p.waitForFunction(()=>document.querySelector("#draft").value==="Keep my private draft.");
  assert.ok(calls.every(c=>["catalog","discover","knowledge"].includes(c.action)));
 });
+
+for(const width of [320,1180])for(const mode of ["evidence","published","newer focus","changed version","removed"])
+test("Find contributor · Back restores exact launcher "+mode+" at "+width,async t=>{
+ const {p,panel,directory,find,pick,button,rows,calls,state}=await mount(t,width,760,false,false,15000);
+ const person=rows.find(r=>r.id==="sam");
+ person.evidence=[...person.evidence,{reference:"method:2",title:"Verify release files",status:"checked",checks:1,uses:0,version:1}];
+ await directory();await find();await pick("Sam Ray").press("Enter");
+ await panel.getByText("Verified shared work",{exact:true}).waitFor();
+ const published=mode==="published",launcher=published?button("Published references"):pick("Verify release files");
+ await launcher.press("Enter");
+ if(published)await pick("Release helper").waitFor();
+ else await panel.getByText("Current text for method:2",{exact:true}).waitFor();
+ const held=Promise.withResolvers(),started=Promise.withResolvers(),duplicate=Promise.withResolvers();
+ t.after(()=>{held.resolve();duplicate.resolve();});
+ let returned=0;
+ state.hook=async data=>{
+   if(data.action==="discover"&&data.query==="sam"&&data.kinds?.includes("person")){
+     returned++;
+     if(returned===1){started.resolve();await held.promise;}
+     else await duplicate.promise;
+   }
+ };
+ const close=button("Close Apps"),heading=panel.locator(".ap-heading");
+ try{
+   await button("Back").press("Enter");await started.promise;
+   if(mode==="newer focus"){await close.focus();assert.ok(await close.evaluate(e=>e===document.activeElement));}
+   if(mode==="changed version")person.evidence[1]={...person.evidence[1],version:2};
+   if(mode==="removed")person.evidence.pop();
+   held.resolve();
+   await panel.getByText("Verified shared work",{exact:true}).waitFor();
+   await button("Published references").waitFor();
+   if(mode!=="removed")await pick("Verify release files").waitFor();
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const expected=mode==="newer focus"?close:mode==="changed version"||mode==="removed"?heading:launcher;
+   const actual=await p.evaluate(()=>({text:document.activeElement.textContent,key:document.activeElement.dataset.returnKey??null,
+     cls:document.activeElement.className}));
+   console.log("FIND_CONTRIBUTOR_RETURN",JSON.stringify({width,mode,actual,returned}));
+   assert.ok(await expected.evaluate(e=>e===document.activeElement),JSON.stringify({width,mode,actual}));
+   if(mode==="removed")assert.equal(await pick("Verify release files").count(),0);
+   assert.equal(returned,1);
+   assert.ok(calls.every(d=>["catalog","discover","knowledge"].includes(d.action)));
+ }finally{held.resolve();duplicate.resolve();}
+});

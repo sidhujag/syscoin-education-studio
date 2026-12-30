@@ -849,7 +849,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     request?.abort();
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
-    let origin=document.activeElement;
+    let origin=document.activeElement,parkDeparted=false,parkedStatus;
+    const releasePark=()=>{parkDeparted=true;};
     let resultNotice;
     // Direct opens and explicit task retries replace their opener. A tap
     // may leave focus on the dialog. A later focus move still wins.
@@ -878,6 +879,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         progress.tabIndex=-1;
         progress.onkeydown=e=>{if(e.repeat&&e.key===" "&&!e.isComposing&&e.keyCode!==229)e.preventDefault();};
         focusControl(progress,true);origin=progress;
+        if(document.activeElement===progress){
+          parkedStatus=progress;
+          progress.addEventListener("blur",releasePark,{once:true,signal:cycle.signal});
+        }
       }
       signature="";
       pendingReturn=team&&next.item&&at?{page:next,at,target:document.activeElement}:null;
@@ -892,7 +897,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     // Check before rendering either outcome. Removing a focused loading
     // message can itself fire blur and cancel the pending return.
     const ownsFocus=focus=>returning?pendingReturn===returning&&focus===returning.target&&document.hasFocus():
-      focus===origin||focus===document.body;
+      !parkDeparted&&(focus===origin||focus===document.body);
     root.setAttribute("aria-busy","true");
     try{
       // The Knowledge dialog closes on a successful handoff. Capture its
@@ -977,6 +982,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
           position(actions,null,focusPage||!!returning);
       }
     }finally{
+      parkedStatus?.removeEventListener("blur",releasePark);
       if(valid()){
         pendingReturn=null;busy=false;root.removeAttribute("aria-busy");
         // The stable live region reports only this explicit, still-owned

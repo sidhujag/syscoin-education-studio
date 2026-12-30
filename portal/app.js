@@ -2716,7 +2716,9 @@ function openHistory(key=null){
   $("new-group").hidden=hasRail();
   text("history-close",conversation()?"Back to chat":$("detail").open?"Back to Chats":view==="activity"?"Back to Work":"Back to Team");
   $("chat-history").showModal();$("chat-history").scrollTop=0;
-  $("history-close").focus({preventScroll:true});
+  const close=$("history-close");
+  close.focus({preventScroll:true});
+  if(!elementPlacement(close)?.full)close.scrollIntoView({block:"nearest",behavior:"instant"});
   focusHistory=typeof key==="string"?key:null;
   version++;refresh(undefined,false,undefined,true);
 }

@@ -202,12 +202,9 @@ restore, and the actual authenticated owner route and browser controls.
 The native prelaunch workspace no longer opens central project-account
 publication, manual support, or measurement actions. Fresh `org_store.install`
 does not install the old central account, post, sample, or linked support
-tables, and no current SDK or worker creates them. The authenticated owner
-route still checks freshness and rejects every former publication action
-before opening a workspace or credential store. Resource reads retain the
-empty `accounts/posts/questions` shell and current `org_distribution` rows;
-the rendering contract and current distribution identity are unchanged.
-No stored records or database schemas are removed. The current generic
+tables, and no current SDK or worker creates them. The former publication route is no longer registered. Fresh Resources
+reports omit the central publication shell, and the obsolete distribution
+receipt projector is removed. No database rows are migrated or deleted. The current generic
 Community manual case and source guards, personal account metadata, explicit
 scope checks, storyboard review, agent-owned social tools, and existing
 unknown receipt accounting remain separate and are not changed.
@@ -357,11 +354,12 @@ withdrawal/source check are retained.
 
 ## Retired central publication portal browser inventory
 
-Source base: public/index/resource/test blobs exactly from f8a5e; backend
-`studio.org_public.view` always emits empty accounts/posts/questions plus
-current read-only `org_distribution.view`, and `cloud_public.edit`
-rejects old central actions. No provider credentials, actual publication,
-or archive ledger deletion is part of this patch.
+At this earlier source base (public/index/resource/test blobs from f8a5e),
+`studio.org_public.view` emitted empty accounts/posts/questions plus a
+read-only `org_distribution.view`, and `cloud_public.edit` rejected old
+central actions. Those projections and the route are now removed; this
+historical inventory records the earlier retirement step. No provider
+credentials, actual publication or archive ledger deletion occurred.
 
 Native browser registration inventory, with hooks and bodies inert:
 4,668 before, 4,581 after; 121 old title strings disappear and 34 renamed

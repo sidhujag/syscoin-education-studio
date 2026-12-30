@@ -44,9 +44,25 @@ class Decisions(TestCase):
         def response():
             if during:
                 during()
-            return http.reply(dict(model="local-test", choices=[dict(finish_reason="stop",
-                message=dict(role="assistant", content=json.dumps(payload)))],
-                usage=dict(prompt_tokens=27, completion_tokens=12)))
+            if not json.loads(self.llama.request.call_args.kwargs["body"]).get("tools"):
+                message=dict(role="assistant",content=json.dumps(payload));finish="stop"
+            else:
+                message=dict(role="assistant",content=""); finish="tool_calls"
+                if action in ("answer","propose"):
+                    message["content"]=body
+                    if payload.get("next","keep")!="keep":
+                        name,args="prefer_next_model",dict(route_effort=payload["next"])
+                    else:
+                        name,args=None,None;finish="stop"
+                elif action in ("clarify","decline"):
+                    name,key=("request_input","question") if action=="clarify" else ("stop_goal","reason")
+                    args={key:body}
+                else:
+                    name,args="work_tool",dict(choice=action,**{k:v for k,v in payload.items() if k!="action"})
+                if name:
+                    message["tool_calls"]=[dict(id="fixture-call",type="function",function=dict(name=name,arguments=json.dumps(args)))]
+            return http.reply(dict(model="local-test",choices=[dict(finish_reason=finish,message=message)],
+                usage=dict(prompt_tokens=27,completion_tokens=12)))
         self.llama.getresponse.side_effect = response
 
     def decide(self, goal, **kw):
@@ -348,6 +364,15 @@ class Decisions(TestCase):
             self.assertEqual(self.a.run(goal=goal, steps=3, decide=True), prior)
             with self.a.store() as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)).fetchone())
+                from studio import agent_recall
+                record=agent_recall.exact_record(db,f"work:{goal}:0")
+                if choice=="clarify":
+                    self.assertEqual(record["source_kind"],"clarification")
+                    self.assertIn(text,record["text"])
+                else:
+                    # The runtime rejected the method input and substituted a
+                    # help message. It is not the model's authored clarification.
+                    self.assertIsNone(record)
         self.assertEqual(self.llama.request.call_count, 2)
 
     @ENGINE
@@ -568,15 +593,15 @@ class Decisions(TestCase):
         self.grant(route="llama:public", payer="separate-pool", private=False)
         self.a.remember("Personal notebook only.")
         goal = self.a.goal(OBJECTIVE, text=LOG)
-        self.remote.getresponse.return_value = http.reply(http.response(
-            dict(action="answer", text="stdio", next="keep")))
+        self.remote.getresponse.return_value = http.reply(http.response(output=[dict(type="message",role="assistant",status="completed",phase="final_answer",content=[dict(type="output_text",text="stdio")])]))
         result = decisions.decide(self.a, goal, route=OPENAI)
         self.assertEqual(result["state"], "completed", result)
         self.assertEqual(result["receipt"]["tokens"], http.USAGE)
         self.assertIsNone(result["receipt"]["cost_micros"])
         packet = json.loads(self.remote.request.call_args.kwargs["body"])
-        choices = packet["text"]["format"]["schema"]["properties"]
-        self.assertEqual(choices["next"]["enum"], ["keep", OPENAI + "/low"])
+        preference=next(t for t in packet["tools"] if t["name"]=="prefer_next_model")
+        self.assertIn(OPENAI+"/low",preference["description"])
+        self.assertNotIn("text",packet)
         for hidden in ("synthetic-private", "DECISION_MODEL", "separate-pool", "Personal notebook", "llama:public"):
             self.assertNotIn(hidden, str(packet))
         self.assertEqual(Agent(self.a.path).run(goal=goal)["text"], "stdio")
@@ -584,7 +609,7 @@ class Decisions(TestCase):
         self.remote.request.assert_called_once()
 
     def test_proposals_declines_and_requests_are_not_finished_answers(self):
-        for action in ("clarify", "decline", "propose"):
+        for action in ("clarify", "decline"):
             self.reply(action, "I need a test log.")
             goal = self.a.goal(OBJECTIVE)
             result = self.decide(goal)
@@ -951,9 +976,8 @@ class Decisions(TestCase):
             self.assertFalse(db.execute("SELECT * FROM agent_model_preferences").fetchall())
 
     def test_no_preference_minimal_action(self):
-        payload = dict(action="answer", text="stdio")
         self.llama.getresponse.return_value = http.reply(dict(model="local-test",
-            choices=[dict(finish_reason="stop", message=dict(role="assistant", content=json.dumps(payload)))],
+            choices=[dict(finish_reason="stop", message=dict(role="assistant", content="stdio"))],
             usage=dict(prompt_tokens=21, completion_tokens=11)))
         result = self.decide(self.a.goal(OBJECTIVE, text=LOG), allow_preference=False)
         self.assertEqual(result["state"], "completed")
@@ -1307,7 +1331,7 @@ class AutomaticHandoffs(TestCase):
             selected.set(); self.assertTrue(release.wait(15))
             return ordinary(*args,**kwargs)
         def answer(route,prompt,**kwargs):
-            return complete(route,prompt,**kwargs) if kwargs.get("schema") else ("home",(10,4))
+            return complete(route,prompt,**kwargs) if kwargs.get("schema") or kwargs.get("functions") else ("home",(10,4))
         with patch.object(decisions.agent_local,"run",side_effect=overlap), \
                 patch.object(agent_models,"complete",side_effect=answer) as model,ThreadPoolExecutor(1) as pool:
             stale=pool.submit(self.cold(agent).run,decide=True,steps=3,
@@ -1351,7 +1375,7 @@ class AutomaticHandoffs(TestCase):
         f.reply("select:1",body="crate[home]")
         complete=agent_models.complete
         def answer(route,prompt,**kwargs):
-            return complete(route,prompt,**kwargs) if kwargs.get("schema") else ("home",(10,4))
+            return complete(route,prompt,**kwargs) if kwargs.get("schema") or kwargs.get("functions") else ("home",(10,4))
         with patch.object(agent_models,"complete",side_effect=answer) as model:
             done=self.cold(agent).run(goal=goal,decide=True,steps=3)
             self.assertEqual((done["state"],done["text"],model.call_count),("completed","home",2))

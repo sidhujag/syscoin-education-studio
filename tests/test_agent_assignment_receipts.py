@@ -84,7 +84,7 @@ class ReceiptCases:
                 raise TimeoutError("Original provider receipt remains unconfirmed.")
             if failed:
                 return "invalid structured response",(93,17)
-            return json.dumps(dict(action="answer",text=response,next="keep",delivery="retain")),(93,17)
+            return assignment.agent_models.NativeTurn(response),(93,17)
         f.model.side_effect=provider
         original=agent_local.run
         def lost(*args,**kwargs):

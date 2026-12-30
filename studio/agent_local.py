@@ -73,6 +73,12 @@ def decision_usage(receipt):
             "estimate_micros", "elapsed_ms", "factors") if k in receipt}
 
 
+def require_completion(answer, reflected, *, effect=False):
+    """A settled model receipt is not itself evidence of completed work."""
+    if not (answer.strip() or reflected or effect):
+        raise _Wait("help", "No usable work result. Review the original response before continuing.")
+
+
 def _completed(db, row):
     """Build the same result from the committed plan on first delivery and replay."""
     result = dict(state="completed", goal=row["id"], text=row["result"])
@@ -364,7 +370,7 @@ class Personal:
             raise _Wait(receipt["state"], receipt["reason"] or "Check the original inference receipt before retrying.")
         if pin and receipt.get("plan_digest") != pin:
             raise _Wait("help", "The saved plan uses another tool version. Check the current version and replan.")
-        result = text(receipt["text"], 64000)
+        result = text(receipt["text"], 64000,empty=bool(receipt.get("proposal",{} ) and receipt["proposal"].get("reflected") is True))
         if select_line:
             source = prompt.partition("\n")[2].splitlines()
             if result not in source:
@@ -421,9 +427,9 @@ class Personal:
                 if binding is None:
                     raise _Wait("help", agent_discovery.RECORD_HELP)
                 value.update(binding)
-            if following == "done" and row["phase"] == "answer":
+            if following == "done" and row["phase"] in ("answer","summarize"):
                 from . import agent_memory
-                receipt = agent_memory.work_receipt(db, self.goal, row["step"], "answer", step.key, receipt)
+                receipt = agent_memory.work_receipt(db, self.goal, row["step"], row["phase"], step.key, receipt)
             db.execute("INSERT INTO checkpoints VALUES(?,?,?,?,?,?)",
                        (self.goal, row["step"], row["phase"], encode(value), encode(receipt), now()))
             db.execute("""UPDATE goals SET step=step+1, phase=?, state=?, reason='', result=?
@@ -431,7 +437,8 @@ class Personal:
                                 value if following == "done" else "", self.goal))
             if following == "done":
                 from . import agent_memory
-                agent_memory.commit(db, step.key, now())
+                reflected = agent_memory.commit(db, step.key, now())
+                require_completion(value, reflected)
             # Checkpoint the still-unused selection with the tool result.
             # A preceding model step already cleared its own override.
             if following == "summarize" and (self.route or self.effort) and not agent_discovery.exact(db, self.goal):

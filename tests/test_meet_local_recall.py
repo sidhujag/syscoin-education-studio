@@ -70,7 +70,7 @@ class Recall(TestCase):
         self.enterContext(patch.object(agent_live.Grant,"source_snapshot",side_effect=proof))
         self.enterContext(patch.object(agent_live.Grant,"native_reader",return_value=None))
         self.enterContext(patch.object(agent_live.Grant,"confirm",return_value=True))
-        self.enterContext(patch.object(agent_live.Grant,"dispatch",return_value=None))
+        self.enterContext(patch.object(agent_live.Grant,"dispatch",return_value=("",None)))
         self.enterContext(patch.object(agent_live.Grant,"settle"))
         self.enterContext(patch.object(agent_live.Grant,"begin_observer"))
         self.enterContext(patch.object(agent_live.Grant,"end_observer"))

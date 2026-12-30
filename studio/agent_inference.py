@@ -816,6 +816,18 @@ def _guidance(db, actor, now, instructions, decision):
             " progress and cost. Keep these figures out of messages and tool arguments."), private_totals
 
 
+def _response_contract(schema, functions, frame, *, ordinary):
+    """Use the same reply contract when estimating a reservation and dispatching it."""
+    reflection = (schema or {}).get("properties", {}).get("reflection")
+    if not functions and not (ordinary and frame and frame.source and reflection):
+        return schema, functions
+    if reflection:
+        functions = (*functions, dict(type="function", name="remember_reflection", strict=True,
+            description="Optionally retain your own useful private reflection, grounded in current source-labelled context.",
+            parameters=reflection))
+    return None, functions
+
+
 def _bound(prompt, instructions, schema, *, preview_count=0):
     # Each low-detail preview has its own reserve, independent of JPEG byte size.
     return len(_json([prompt, instructions, schema]).encode()) + 512 + 4096 * preview_count
@@ -952,6 +964,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         request.append(["public-visuals",models.visual_signature(public_visuals)])
     if plan_digest:
         request.extend([plan_digest, select_line])
+    functions=()
     instructions, schema = _contract(tools, delegate)
     if personal is not None:
         from .agent_decisions import Choices
@@ -959,7 +972,18 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 or delegate != bool(personal.peers) or context != "private"):
             raise ValueError("Choose one authorized personal decision.")
         instructions, schema = personal.contract()
+        if personal.native_enabled():
+            functions=personal.native_contract()
+            instructions=("Work on your objective using your own judgment and current evidence. "
+                          "Respond in ordinary text when the turn is finished. Use an offered function only for its actual effect. "
+                          "Do not disclose private material; respect current permissions and remaining allowance.")
+            if getattr(personal,"task_actions",()):
+                instructions+=(" Your ordinary text stays local and does not update the assignment. "
+                               "Update or submit the assignment using task_update when appropriate; no task action occurs without that call.")
+            schema=None
         request.extend([instructions, schema, personal.pin])
+        if functions:
+            request.append(functions)
     digest = _digest(request)
     if select_line:
         instructions = ("Select a single source line for the tool input. Return the most relevant "
@@ -1022,6 +1046,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 prompt, instructions, schema, frame = agent_reflection.augment(
                     db, now, prompt, instructions, schema, goal=goal, frame=memory,
                     decision=personal,route=preview["route"])
+        schema, functions = _response_contract(schema, functions, frame, ordinary=personal is None and goal)
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
@@ -1034,7 +1059,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     remaining = agent_iterative.remaining(db, actor, goal)
                     if remaining is not None:
                         goal_allowance = route, remaining
-            prompt, instructions = _forecast(db, actor, prompt, instructions, schema, personal,
+            prompt, instructions = _forecast(db, actor, prompt, instructions, functions or schema, personal,
                                                objective, now, output_limit, goal_allowance=goal_allowance)
             if len(prompt.encode()) > PROMPT_BYTES:
                 return _hold(route, "Shorten the decision brief or run this goal directly.")
@@ -1048,7 +1073,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             current_grant=db.execute("SELECT * FROM agent_model_grants WHERE actor=? AND route=? AND private=1",(actor,route)).fetchone()
             if not current_grant or "public_visuals" not in json.loads(current_grant["tools"]) or not _ready(db,current_grant):
                 return _hold(route,"Check the current public visual grant.")
-        size = _bound(prompt, instructions, schema, preview_count=len(previews) + len(public_visuals))
+        size = _bound(prompt, instructions, functions or schema, preview_count=len(previews) + len(public_visuals))
         decision = choose(db, actor, **selection, allow_external=allow_external, now=now, task=task,
                           peer_reply=peer_reply,
                           input_bound=size, output_limit=output_limit, steering=owner_control)
@@ -1066,6 +1091,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # Keep its original answer surface and never expose a reminder.
             prompt, instructions, schema = plain
             frame = None
+            functions=()
         if personal is not None and target != route:
             # Decision recovery names the route actually charged. The offer
             # and consent pin must also match on this route before sending.
@@ -1083,7 +1109,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 (actor, objective, target, decision["effort"], kind, check_id)).fetchone():
             return _hold(target, "This model has already attempted that check. Use its original receipt.")
         keys, pin = _credentials(db, row["key_env"], target)
-        contract = _json(schema) if schema and keys else ""
+        contract = _json(functions or schema) if (functions or schema) and keys else ""
         if (not hmac.compare_digest(pin, row["pin"])
                 or any(k in prompt or k in instructions or k in contract for k in keys)):
             return _hold(target, "Check the approved provider settings.")
@@ -1156,6 +1182,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
     unspent = False
     counts = None
     text, proposal, reflection = "", None, None
+    native_effect = False
     delay = 0
     try:
         def throttle(seconds):
@@ -1199,6 +1226,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                 return models.complete(target, prompt, effort=decision["effort"], key=credential, port=row["port"],
                                        limit=output_limit, instructions=instructions, schema=schema,
                                        **({"defer_next": True} if optional_next else {}),
+                                       **({"functions": functions} if functions else {}),
                                        **({"grammar": grammar} if grammar else {}),
                                        **({"previews": previews} if previews else {}),
                                        **({"public_visuals": public_visuals} if public_visuals else {}),
@@ -1225,17 +1253,39 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             if not alternate:
                 raise
             answer, counts = complete(alternate)
-        if frame and frame.source:
+        if functions:
+            if not isinstance(answer,models.NativeTurn):
+                raise ValueError("Expected a completed native tool or text turn.")
+            answer=models.native_turn(answer.text,answer.call,functions)
+            calls=answer.call if isinstance(answer.call,tuple) else (answer.call,) if answer.call else ()
+            normalized=_json([answer.text,[{k:v for k,v in call.items() if k!="id"} for call in calls]])
+            if any(k in normalized for k in keys) or any(line in normalized for line in private_totals) or _unsafe(normalized):
+                raise ValueError("Unsafe model response.")
+            from .agent_decisions import native_calls
+            actual,_ = native_calls(answer)
+            native_effect = bool(actual and actual["name"] != "prefer_next_model")
+            if personal is not None:
+                answer,selection,reflection=personal.native_unpack(answer)
+                proposal=_json(selection)
+            else:
+                call,reflection=native_calls(answer)
+                if call is not None:
+                    raise ValueError("Only an optional private reflection was offered.")
+                answer=answer.text
+                if reflection is not None:
+                    selection=dict(reflected=True)
+                    proposal=_json(selection)
+        elif frame and frame.source:
             answer, reflection = agent_reflection.unpack(answer, keys)
             if action_schema is None:
                 plain = json.loads(answer)
                 if set(plain) != {"text"}:
                     raise ValueError
                 answer = plain["text"]
-        if (not isinstance(answer, str) or not answer.strip() or _unsafe(answer) or any(k in answer for k in keys)
+        if (not isinstance(answer, str) or (not answer.strip() and not functions) or _unsafe(answer) or any(k in answer for k in keys)
                 or len(answer.encode()) > 64000 or counts[1] > output_limit):
             raise ValueError
-        if action_schema:
+        if action_schema and not functions:
             from .client_provider import _unique
             value = json.loads(answer, object_pairs_hook=_unique)
             normalized = _json(value)
@@ -1294,6 +1344,14 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             state, reason, text, proposal = "failed", agent_outcomes.GRANT_CHANGED, "", None
         if state == "completed" and frame and not frame.current(db):
             state, reason, text, proposal = "failed", agent_outcomes.CONTEXT_WITHDRAWN, "", None
+        # A completed provider turn is not necessarily a usable goal result.
+        # A valid offered operation can continue without prose; changing a
+        # preference alone cannot. An optional lesson must pass the current
+        # source validator before it can supply the otherwise absent result.
+        # Settle this known failure before making the cost receipt immutable.
+        if (state == "completed" and goal and functions and not text and not native_effect
+                and not (frame and frame.candidate(db, reflection).get("topic"))):
+            state, reason, text, proposal = "failed", agent_outcomes.NO_ANSWER, "", None
         # A typed local private effect may retain its arguments only in the
         # original local slot. The portable model receipt keeps an opaque pin.
         if state=="completed" and personal is not None and hasattr(personal,"seal_result"):
@@ -1318,7 +1376,7 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         # An operator can stop and explicitly recover a lease while this
         # original provider call is in flight. Settle its retired assignment
         # atomically with the first terminal receipt, not a later checkpoint.
-        if goal and getattr(personal,"task_delivery",()) and updated.rowcount and state in ("completed","failed"):
+        if goal and getattr(personal,"task_actions",()) and updated.rowcount and state in ("completed","failed"):
             _retire_settled_assignment(db,actor,ref)
         return receipt
 

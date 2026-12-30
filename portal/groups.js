@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberRole, memberDisambiguators, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, memberDisambiguators, identitySuffixes, authoredDisplayName, line, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -22,13 +22,17 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     humans.setAttribute("aria-pressed",String(show));
     for(const v of ["add","remove"])$("group-"+v).setAttribute("aria-pressed",String(!show&&mode===v));
   }
-  function showPeople(message="",renew=expired()){
-    const members=group.people||[],archived=!!group.status?.archived;
+  function namedPeople(){
+    const members=group.people||[],marks=identitySuffixes(members,p=>p.name,p=>p.id);
+    return members.map(p=>({id:p.id,label:line(authoredDisplayName(p.name),marks.get(p.id))}));
+  }
+  function showPeople(message="",renew=expired(),members=namedPeople()){
+    const archived=!!group.status?.archived;
     const rows=members.map(p=>{
       const row=node("div","contact"),remove=node("button","sub","Remove");
-      remove.type="button";remove.ariaLabel="Remove "+p.name;
+      remove.type="button";remove.ariaLabel="Remove "+p.label;
       remove.onclick=()=>{if(remove.isConnected)savePerson(p);};
-      row.append(setMemberName(node("strong","copy"),p.name),remove);
+      row.append(setMemberName(node("strong","copy"),p.label),remove);
       return row;
     });
     roster.replaceChildren(...(rows.length?rows:[node("small","","No people added yet.")]));
@@ -132,13 +136,14 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     group=latest;pending=null;search.value="";selected.clear();expanded.clear();
     unlock();list();
     const confirmed=verified&&group.revision===receipt.revision;
-    const saved=confirmed&&(group.people||[]).find(p=>p.id===receipt.id);
+    // Removals refer to the selected row. Additions use the confirmed new list.
+    const members=namedPeople(),saved=confirmed&&members.find(p=>p.id===receipt.id);
     let note="No confirmation. Check the current list before trying again.";
     if(status===409)note="Membership changed or that name is taken. Check the current list.";
     if(verified&&!confirmed)note="Membership changed again. Check the current list.";
-    if(confirmed&&remove&&!saved)note=remove.name+" no longer has access to this channel.";
-    if(saved&&!remove)note=saved.name+" added. Share the Studio link so they can sign in.";
-    showPeople(note);
+    if(confirmed&&remove&&!saved)note=remove.label+" no longer has access to this channel.";
+    if(saved&&!remove)note=saved.label+" added. Share the Studio link so they can sign in.";
+    showPeople(note,expired(),members);
     handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:person);
     updated();
   }

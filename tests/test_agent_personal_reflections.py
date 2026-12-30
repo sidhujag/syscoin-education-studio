@@ -9,6 +9,7 @@ from unittest.mock import patch
 from studio import agent_decisions, agent_inference, agent_local, agent_memory, agent_models, client_provider
 from studio.agent import Agent
 from tests import provider_fixtures as http
+from tests.native_work_fixture import NativeMemoryFixture
 from tests.reflection_fixture import assert_siblings_current, newer_reflections
 
 
@@ -20,7 +21,7 @@ ANSWER = "The release archive failed."
 
 
 def lesson(topic, insight, **changes):
-    return dict(topic=topic, insight=insight, summary="", importance="normal", used=[], parents=[]) | changes
+    return dict(topic=topic, insight=insight, summary="", importance="normal", used=[]) | changes
 
 
 class Reflections(TestCase):
@@ -52,16 +53,30 @@ class Reflections(TestCase):
         """Reopen for every call. Exercise both the decision and ordinary answer paths."""
         fresh = Agent((person or self.worker).path)
         goal = fresh.goal(subject, text=brief, context="minimal" if minimal else "private")
-        reply = dict(text=ANSWER, reflection=draft or lesson("", ""))
-        if decision:
-            model, route = self.remote, OPENAI
-            model.getresponse.return_value = http.reply(http.response(dict(reply, action="answer", next="keep")))
-        else:
-            model, route = self.local, LLAMA
-            content = ANSWER if minimal else json.dumps(reply)
-            model.getresponse.return_value = http.reply(dict(model="local-test", choices=[
-                dict(finish_reason="stop", message=dict(role="assistant", content=content))],
-                usage=dict(prompt_tokens=19, completion_tokens=9)))
+        model,route=(self.remote,OPENAI) if decision else (self.local,LLAMA)
+        def response():
+            packet=json.loads(model.request.call_args.kwargs["body"])
+            functions={t["name"]:t["parameters"] for t in packet.get("tools",())} if decision else {
+                t["function"]["name"]:t["function"]["parameters"] for t in packet.get("tools",())}
+            args=None
+            if draft is not None and "remember_reflection" in functions:
+                defaults=dict(topic="",insight="",summary="",importance="normal",feeling="",performance=None,used=[],replaces=0)
+                props=functions["remember_reflection"]["properties"]
+                args={k:draft.get(k,defaults[k]) for k in props}
+                # Deliberate unoffered malformed references must remain
+                # malformed in the wire test, rather than silently omitted.
+                args.update({k:draft[k] for k in ("used","replaces") if k not in props and draft.get(k)})
+            if decision:
+                output=[dict(type="message",role="assistant",status="completed",phase="final_answer",content=[dict(type="output_text",text=ANSWER)])]
+                if args is not None:
+                    output.append(dict(type="function_call",status="completed",call_id="fixture-reflection",name="remember_reflection",arguments=json.dumps(args)))
+                return http.reply(http.response(output=output))
+            message=dict(role="assistant",content=ANSWER)
+            if args is not None:
+                message["tool_calls"]=[dict(id="fixture-reflection",type="function",function=dict(name="remember_reflection",arguments=json.dumps(args)))]
+            return http.reply(dict(model="local-test",choices=[dict(finish_reason="tool_calls" if args is not None else "stop",message=message)],
+                usage=dict(prompt_tokens=19,completion_tokens=9)))
+        model.getresponse.side_effect=response
         before = model.request.call_count
         response = fresh.run(goal=goal, route=route, decide=decision)
         self.assertEqual((response["state"], response.get("text")), ("completed", ANSWER))
@@ -76,98 +91,69 @@ class Reflections(TestCase):
             self.projection = json.loads(prompt)["your_memory"]
         return goal
 
-    def test_identity_consolidates_across_topics_and_requires_new_support_for_a_revision(self):
+    def test_single_experience_can_change_own_outlook_without_a_category(self):
         self.worker.memory(profile=PROFILE)
-        def reflect(*parents, replaces=0, thought="I like testing assumptions together."):
-            return lesson("Style", thought, importance="high", aspect="identity",
-                          parents=list(parents), replaces=replaces)
-        self.turn("Survey", reflect())
-        self.assertEqual(self.worker.reflections(), [])
-        for topic in ("Orchard", "Harbour"):
-            self.turn(topic, lesson(topic, "Run the experiment with a partner.", importance="high"))
-        self.turn("Orchard Harbour", reflect(1, 2))
-        first, = [r for r in self.worker.reflections() if r.get("aspect")=="identity"]
-        self.turn("Unrelated", decision=True)
-        identity, = self.projection["reminders"]
-        self.assertEqual((identity["aspect"],identity["thought"]), ("identity",first["insight"]))
-        self.turn("Orchard Harbour", reflect(2, 3, replaces=1, thought="Reuse the same basis."))
-        self.turn("Other", lesson("Rush", "Change once.", aspect="habit", replaces=1))
-        self.assertEqual([a["insight"] for a in self.worker.reflections() if a.get("aspect")], [first["insight"]])
-        for topic in ("Carving", "Porcelain"):
-            self.turn(topic, lesson(topic, "Try independently and compare.", importance="high"))
-        revised = "I like to sketch a solution before we compare."
-        self.turn("Carving Porcelain", reflect(2, 3, replaces=1, thought=revised))
-        history = {e["insight"]:e for e in self.worker.reflections() if e.get("aspect")=="identity"}
-        self.assertTrue(history[first["insight"]]["revised"])
-        self.assertEqual(history[revised]["replaces"], first["id"])
-        self.turn("Travel")
-        self.assertEqual([c["thought"] for c in self.projection["reminders"]], [revised])
-        self.assertEqual(self.worker.memory()["profile"], PROFILE)
-        self.turn("Travel", person=self.slot("Lee"))
-        self.assertEqual(self.projection["reminders"], [])
-        self.worker.forget_reflection(history[revised]["id"])
-        self.turn("Travel")
-        self.assertEqual(self.projection["reminders"], [])
+        thought="I have learned to ask for a second opinion before changing a shared system."
+        original=self.turn("Working preference after one consequential field experiment",
+                           lesson("Working preference",thought,importance="high"))
+        first,=self.worker.reflections()
+        self.assertEqual((first["insight"],first["work"]),(thought,[original]))
+        fields=next(t["function"]["parameters"]["properties"] for t in json.loads(self.local.request.call_args.kwargs["body"])["tools"] if t["function"]["name"]=="remember_reflection")
+        self.assertNotIn("aspect",fields); self.assertNotIn("parents",fields)
+        self.assertNotIn("replaces",fields)
+        changed="I now prefer to seek feedback early."
+        second=self.turn("Working preference reconsideration",lesson("Working preference",changed,importance="high",replaces=1,used=[1]),decision=True)
+        rows={r["insight"]:r for r in self.worker.reflections()}
+        self.assertEqual(rows[changed]["replaces"],first["id"])
+        self.assertEqual(rows[changed]["parents"],[first["id"]])
+        self.assertEqual(set(rows[changed]["work"]),{original,second})
+        self.assertTrue(rows[thought]["revised"])
+        self.assertFalse(rows[changed]["revised"])
+        self.turn("Working preference")
+        self.assertEqual([c["thought"] for c in self.projection["reminders"]],[changed])
+        self.turn("Working preference",person=self.slot("Lee"))
+        self.assertEqual(self.projection["reminders"],[])
+        self.assertEqual(self.worker.memory()["profile"],PROFILE)
+        self.assertEqual(self.worker.forget_reflection(first["id"]),2)
+        self.assertEqual(self.worker.reflections(),[])
 
-    def test_replaying_prior_experience_cannot_change_identity(self):
-        self._assert_replayed_experience_ignored("Inspect the logs.")
+    def test_reconsideration_of_the_same_evidence_can_change_a_private_view(self):
+        for index,(original,brief) in enumerate((
+                ("Inspect the logs.","Inspect the logs."),
+                ("Inspect the logs.","  Inspect the logs.\r\n"),
+                ("Check.\nReport.","Check.\r\nReport."),
+                ("Inspect the logs.","Inspect  the logs."),
+                ("Inspect the logs.","Inspect the\u00a0logs."))):
+            person=self.slot("Reconsider"+str(index))
+            first_goal=self.turn("Reed",lesson("Reed","I like seeing a sample first."),person=person,brief=original)
+            first,=person.reflections()
+            second_goal=self.turn("Reed",lesson("Reed","I now read the notes first.",replaces=1),person=person,brief=brief)
+            revised,=[r for r in person.reflections() if not r["revised"]]
+            self.assertEqual(revised["replaces"],first["id"])
+            self.assertEqual(set(revised["work"]),{first_goal,second_goal})
+            self.assertEqual(person.forget_reflection(first["id"]),2)
 
-    def test_padding_cannot_make_a_previous_report_new_to_an_identity(self):
-        self._assert_replayed_experience_ignored("  Inspect the logs.\r\n")
-
-    def test_reflowing_an_old_task_is_not_a_new_experience(self):
-        self._assert_replayed_experience_ignored("Inspect the logs.", title="Long\n   Reed")
-
-    def test_line_endings_do_not_make_a_report_new_evidence(self):
-        self._assert_replayed_experience_ignored("Check.\r\nReport.", original="Check.\nReport.")
-
-    def test_internal_prose_spacing_does_not_make_a_report_new_evidence(self):
-        self._assert_replayed_experience_ignored("Inspect  the logs.")
-
-    def test_unicode_prose_spacing_does_not_make_a_report_new_evidence(self):
-        self._assert_replayed_experience_ignored("Inspect the\u00a0logs.")
-
-    def _assert_replayed_experience_ignored(self, brief, title="Reed", original="Inspect the logs."):
-        self.worker.memory(profile=PROFILE)
-        for topic in (" ".join(title.split()), "Rush"):
-            self.turn(topic, lesson(topic, "I checked the samples.", importance="high"), brief=original)
-        first = "I like to look at a sample first."
-        self.turn("Reed Rush", lesson("Style", first, importance="high", aspect="identity", parents=[1,2]))
-        self.turn("Bark", lesson("Bark", "I checked the records.", importance="high"))
-        self.turn(title, lesson("Reed", "I prefer a summary.", importance="high"), brief=brief)
-        self.turn("Reed Bark", lesson("Style", "I like to read the notes first.",
-                                      importance="high", aspect="identity", replaces=1, parents=[2,3]))
-        views = [r["insight"] for r in self.worker.reflections() if r.get("aspect") == "identity"]
-        self.assertEqual(views, [first])
-
-    def test_identity_keeps_learning_with_a_revocable_history(self):
-        topics = iter("fir maple ash elder birch cedar hazel larch cherry neem alder juniper "
-                      "pine hazelnut bamboo tulip willow olive oak acacia".split())
-        previous = None
+    def test_generic_revision_keeps_a_revocable_history(self):
+        previous=None;goals=[]
         for step in range(10):
-            a, b = next(topics), next(topics)
-            for subject in (a, b):
-                self.turn(subject, lesson(subject, f"I learnt from {subject}.", importance="high"))
-            thought = f"My approach has changed after {a} and {b}."
-            self.turn(a+" "+b, lesson("Outlook", thought, importance="high", aspect="identity",
-                                     parents=[2,3] if previous else [1,2], replaces=int(bool(previous))))
-            rows = self.worker.reflections(limit=128)
-            active, = [v for v in rows if v.get("aspect") == "identity" and not v["revised"]]
-            self.assertEqual((active["insight"], active["replaces"]), (thought, previous), step)
-            self.assertEqual(len(active["work"]), 3*(step+1))
-            previous = active["id"]
-        ancestor, = [v["id"] for v in rows if v["topic"] == "hazel"]
-        self.assertGreater(self.worker.forget_reflection(ancestor), 1)
-        self.turn("Unrelated")
-        self.assertEqual(self.projection["reminders"], [])
+            thought=f"My approach after the current Outlook review is {step}."
+            draft=lesson("Outlook",thought,importance="high",replaces=1 if previous else 0)
+            goals.append(self.turn("Outlook",draft))
+            rows=self.worker.reflections(limit=128)
+            active,=[v for v in rows if not v["revised"]]
+            self.assertEqual((active["insight"],active["replaces"]),(thought,previous),step)
+            self.assertEqual(set(active["work"]),set(goals))
+            previous=active["id"]
+        first,=[v for v in rows if v["replaces"] is None]
+        self.assertEqual(self.worker.forget_reflection(first["id"]),10)
+        self.assertEqual(self.worker.reflections(),[])
 
     def test_a_change_of_view_survives_a_restart_and_keeps_the_source(self):
-        self.turn("Juniper", lesson("Juniper", "I would ship today.", aspect="view"))
+        self.turn("Juniper", lesson("Juniper", "I would ship today."))
         first, = self.worker.reflections()
         self.turn("Juniper capacity", lesson("Juniper", "Wait until storage recovers.",
-                                            aspect="view", replaces=1, used=[1]), decision=True)
+                                            replaces=1, used=[1]), decision=True)
         old, = self.projection["reminders"]
-        self.assertEqual(old["aspect"], "view")
         self.assertEqual(old["thought"], first["insight"])
         self.turn("Juniper release")
         fresh, = self.projection["reminders"]
@@ -185,29 +171,29 @@ class Reflections(TestCase):
         self.assertEqual(self.projection["reminders"], [])
         self.assertTrue(self.worker.reflections()[0]["revised"])
 
-    def test_an_open_question_can_turn_into_a_habit_without_rewriting_a_pinned_note(self):
+    def test_generic_revision_cannot_rewrite_a_pinned_note(self):
         pinned = self.worker.remember("For Cedars compare the two checks.")
         self.worker.memory(core=[pinned])
-        self.turn("Cedars", lesson("Cedars", "Why are the clocks drifting?", aspect="question"))
+        self.turn("Cedars", lesson("Cedars", "Why are the clocks drifting?"))
         for invalid in (1, True, -1, 3, "2"):
-            self.turn("Cedars", lesson("Cedars", "Discarded.", aspect="habit", replaces=invalid))
+            self.turn("Cedars", lesson("Cedars", "Discarded.", replaces=invalid))
             self.assertEqual(len(self.worker.reflections()), 1)
-        self.turn("Cedars", lesson("Cedars", "I check time sources first.", aspect="habit", replaces=2))
-        fields = json.loads(self.local.request.call_args.kwargs["body"])["response_format"]["schema"]
-        self.assertEqual(fields["properties"]["reflection"]["properties"]["replaces"]["enum"], [0,2])
+        self.turn("Cedars", lesson("Cedars", "I check time sources first.", replaces=2))
+        fields = next(t["function"]["parameters"]["properties"] for t in json.loads(self.local.request.call_args.kwargs["body"])["tools"] if t["function"]["name"]=="remember_reflection")
+        self.assertEqual(fields["replaces"]["enum"], [0,2])
         self.turn("Cedars")
-        self.assertEqual([v.get("aspect") for v in self.projection["reminders"]], [None,"habit"])
+        self.assertEqual([v["source_kind"] for v in self.projection["reminders"]],["note","reflection"])
         prior=self.worker.reflections()
         self.worker.memory(core=[])
         self.assertEqual({row["id"] for row in self.worker.reflections()},
                          {row["id"] for row in prior})
         self.assertEqual(self.worker.memory()["core"],[])
         self.turn("Cedars")
-        self.assertEqual([v.get("aspect") for v in self.projection["reminders"]],["habit"])
+        self.assertEqual([v["thought"] for v in self.projection["reminders"]],["I check time sources first."])
         self.assertTrue(all(v["source_kind"]!="note" for v in self.projection["reminders"]))
         self.assertEqual(self.worker.memory()["core"],[])
         # Forget is a separate deliberate choice, and still cascades.
-        ancestor=next(row["id"] for row in prior if row["aspect"]=="question")
+        ancestor=next(row["id"] for row in prior if row["insight"]=="Why are the clocks drifting?")
         self.assertEqual(self.worker.forget_reflection(ancestor),2)
         self.assertEqual(self.worker.reflections(),[])
         self.assertIn(pinned,[item["id"] for item in self.worker.inspect()["memories"]])
@@ -218,16 +204,15 @@ class Reflections(TestCase):
             with self.worker.store() as db:
                 return agent_memory.profile(db, NOW, opportunity)
 
-        self.turn("Documentation", lesson("Documentation", "I liked discussing Indigo.",
-                                          aspect="interest"))
+        self.turn("Documentation", lesson("Documentation", "I liked discussing Indigo."))
         before = hints()
         self.assertEqual([c["view"] for c in before.cards],
-                         [dict(aspect="interest", related=["documentation"])])
+                         [dict(related=["documentation"])])
         self.turn("Documentation", lesson("Documentation", "I need time for Indigo.",
-                                          aspect="reservation", replaces=1))
+                                          replaces=1))
         after = hints()
         self.assertEqual([c["view"] for c in after.cards],
-                         [dict(aspect="reservation", related=["documentation"])])
+                         [dict(related=["documentation"])])
         with self.worker.store() as db:
             self.assertFalse(before.current(db))
             self.assertTrue(after.current(db))
@@ -238,14 +223,14 @@ class Reflections(TestCase):
             self.assertFalse(after.current(db))
 
     def test_a_changed_view_cannot_overwrite_another_view_from_a_stale_frame(self):
-        self.turn("Juniper", lesson("Juniper", "I would wait.", aspect="view"))
+        self.turn("Juniper", lesson("Juniper", "I would wait."))
         key = self.worker.reflections()[0]["id"]
         goal = self.worker.goal("Juniper", text="Next move?", context="private")
         with self.worker.store(write=True) as db:
             frame = agent_memory.personal(db, goal, NOW)
             self.assertTrue(frame.current(db))
             for n in ("second", "third"):
-                agent_memory.stage(db, n, frame, lesson("Juniper", n, aspect="view", replaces=1))
+                agent_memory.stage(db, n, frame, lesson("Juniper", n, replaces=1))
             agent_memory.commit(db, "third", NOW)
             self.assertFalse(frame.current(db))
             agent_memory.commit(db, "second", NOW)
@@ -464,7 +449,7 @@ class Reflections(TestCase):
                 self.assertIn("Friday.",item["text"])
                 action,body="answer","Registration is Friday."
             return json.dumps(dict(action=action,text=body,next="keep",reflection=lesson("",""))),(20,10)
-        with patch.object(agent_models,"complete",side_effect=choose) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=choose) as model:
             self.assertEqual(fresh.run(goal=goal,steps=1)["state"],"ready")
             self.assertEqual(Agent(fresh.path).run(goal=goal,steps=1)["state"],"ready")
             self.assertEqual(Agent(fresh.path).run(goal=goal)["text"],"Registration is Friday.")
@@ -527,22 +512,22 @@ class Reflections(TestCase):
     def test_first_turn_cannot_invent_a_reference_in_the_decoding_schema(self):
         self.turn("First note",lesson("Dawn","Use daylight for the photograph."))
         packet = json.loads(self.local.request.call_args.kwargs["body"])
-        schema = packet["response_format"]["schema"]["properties"]["reflection"]
+        schema = next(t["function"]["parameters"] for t in packet["tools"] if t["function"]["name"]=="remember_reflection")
         self.assertNotIn("used",schema["properties"])
         self.assertNotIn("parents",schema["properties"])
         self.turn("Dawn")
         packet = json.loads(self.local.request.call_args.kwargs["body"])
-        fields = packet["response_format"]["schema"]["properties"]["reflection"]["properties"]
+        fields = next(t["function"]["parameters"]["properties"] for t in packet["tools"] if t["function"]["name"]=="remember_reflection")
         self.assertEqual(fields["used"]["items"]["enum"],[1])
         self.assertNotIn("parents",fields)
 
-    def test_two_distinct_cores_are_required_unpin_keeps_learning_and_correction_invalidates(self):
+    def test_exact_card_references_unpin_keeps_learning_and_correction_invalidates(self):
         notes = [self.worker.remember(t) for t in ("Inspect the retail build.", "Check the nightly build.")]
         self.worker.memory(core=notes)
-        for parents in ([1], [1, 1], [1, 3], [1, True]):
-            self.turn("Compare", lesson("Compare", "Invalid link.", parents=parents))
+        for used in ([1, 1], [1, 3], [1, True]):
+            self.turn("Compare", lesson("Compare", "Invalid link.",used=used))
             self.assertEqual(self.worker.reflections(), [])
-        goal = self.turn("Compare", lesson("Compare", "Inspect both branches.", parents=[1, 2]))
+        goal = self.turn("Compare", lesson("Compare", "Inspect both branches.",used=[1]))
         self.assertEqual([(r["number"], r["kind"]) for r in self.projection["reminders"]],
                          [(1, "core"), (2, "core")])
         row, = self.worker.reflections()
@@ -595,8 +580,13 @@ class Reflections(TestCase):
     def test_paid_draft_only_becomes_a_lesson_after_the_recovered_action(self):
         goal = self.worker.goal("Willow", text="Inspect the logs.")
         insight = "Inspect the package checksum first."
-        self.remote.getresponse.return_value = http.reply(http.response(dict(
-            action="answer", text=ANSWER, next="keep", reflection=lesson("Willow", insight))))
+        def remembered():
+            packet=json.loads(self.remote.request.call_args.kwargs["body"])
+            fields=next(t["parameters"]["properties"] for t in packet["tools"] if t["name"]=="remember_reflection")
+            draft=lesson("Willow",insight,feeling="",performance=None,replaces=0)
+            return http.reply(http.response(output=[dict(type="message",role="assistant",status="completed",phase="final_answer",content=[dict(type="output_text",text=ANSWER)]),
+                dict(type="function_call",status="completed",call_id="fixture-reflection",name="remember_reflection",arguments=json.dumps({k:draft[k] for k in fields}))]))
+        self.remote.getresponse.side_effect=remembered
         with patch.object(agent_decisions, "_save", side_effect=OSError("Interrupted before commit")):
             with self.assertRaises(OSError):
                 self.worker.run(goal=goal, route=OPENAI, decide=True)
@@ -618,10 +608,10 @@ class Reflections(TestCase):
         self.remote.request.assert_called_once()
 
     def _scoped_forget_reply(self,kw,topic,insight,used=()):
-        props=kw["schema"]["properties"]["reflection"]["properties"]
-        draft=lesson(topic,insight,importance="high",aspect="lesson",feeling="",
+        props=next(t["parameters"]["properties"] for t in kw["functions"] if t["name"]=="remember_reflection")
+        draft=lesson(topic,insight,importance="high",feeling="",
                      performance=None,replaces=0,used=list(used))
-        return json.dumps(dict(text=ANSWER,reflection={k:draft[k] for k in props})),(30,10)
+        return agent_models.NativeTurn(ANSWER,dict(id="fixture-reflection",name="remember_reflection",arguments={k:draft[k] for k in props})),(30,10)
 
     def test_forgetting_unrelated_reflection_does_not_cancel_current_private_result(self):
         from studio import agent_recall
@@ -776,7 +766,7 @@ class Reflections(TestCase):
             keys = []
             for step in range(6):
                 self.at(60 * step)
-                self.turn("Juniper", lesson("Juniper", f"Plan {step}", aspect="view",
+                self.turn("Juniper", lesson("Juniper", f"Plan {step}",
                                             replaces=1 if step else 0))
                 rows = Agent(self.worker.path).reflections(limit=3)
                 self.assertEqual(len(rows), min(3, step + 1))
@@ -788,10 +778,77 @@ class Reflections(TestCase):
             self.assertEqual(Agent(self.worker.path).reflections(limit=3), [])
             self.assertEqual(self.worker.forget_reflection(keys[0]), 0)
 
+    def test_evicted_reflection_retains_genesis_by_existing_request_link(self):
+        first=self.turn("Juniper",lesson("Juniper","Original plan."))
+        parent,=self.worker.reflections()
+        second=self.turn("Juniper",lesson("Juniper revision","Review the plan."))
+        child,=[r for r in self.worker.reflections() if r["id"]!=parent["id"]]
+        with self.worker.store(write=True) as db:
+            raw=db.execute("SELECT origins,parents FROM agent_insights WHERE id=?",(child["id"],)).fetchone()
+            self.assertEqual(json.loads(raw["origins"])["work"],[second])
+            self.assertIn(parent["id"],json.loads(raw["parents"]))
+            agent_memory._evict(db,list(db.execute("SELECT * FROM agent_insights WHERE id=?",(parent["id"],))))
+        retained,=self.worker.reflections()
+        self.assertEqual(set(retained["work"]),{first,second})  # Explicit review follows the existing request.
+        self.assertIn(parent["id"],retained["parents"])
+        self.assertEqual(self.worker.forget_reflection(parent["id"]),1)
+        self.assertFalse(self.worker.reflections())
+        self.assertEqual(Agent(self.worker.path).run(goal=first)["text"],ANSWER)
+
+    def test_withdrawn_result_hides_direct_and_evicted_learned_descendants(self):
+        from studio.agent_connector import Binding
+        for evicted in (False, True):
+            with self.subTest(evicted=evicted):
+                self.at(0)
+                worker=self.slot(f"Withdrawal {evicted}")
+                independent=self.turn("Oriole maintenance",lesson("Oriole maintenance","Refresh the independent plan.",importance="high"),person=worker)
+                topic="Rare Juniper calibration provenance"
+                marker="Fictional Cedar-771081"
+                seed=self.turn(topic,lesson(topic,"Original "+marker,importance="low"),person=worker)
+                parent=next(r for r in worker.reflections() if seed in r["work"] and r["insight"].startswith("Original"))
+                child=self.turn(topic,lesson(topic,"Derived "+marker,importance="high"),person=worker)
+                derived=next(r for r in worker.reflections() if r["insight"].startswith("Derived"))
+                if evicted:
+                    self.at(30*agent_memory.DAY)
+                    with worker.store(write=True) as db:
+                        agent_memory.compact(db,NOW+30*agent_memory.DAY)
+                        self.assertIsNone(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(parent["id"],)).fetchone())
+                with worker.store() as db:
+                    self.assertTrue(agent_memory.open_reflection(db,"reflection:"+derived["id"]))
+                self.assertIn(derived["id"],{r["id"] for r in worker.reflections()})
+                worker._binding=Binding("fictional-offline-workspace",worker.actor,worker.identity,1)
+                operation=worker.share("result",seed)
+                cold=Agent(worker.path)
+                with cold.store() as db:
+                    self.assertEqual(db.execute("SELECT state FROM selected WHERE operation=?",(operation,)).fetchone()[0],"queued")
+                self.assertFalse(cold.withdraw(operation))  # Explicit durable cancellation, no transport.
+                with cold.store() as db:
+                    self.assertEqual(db.execute("SELECT state FROM selected WHERE operation=?",(operation,)).fetchone()[0],"withdrawing")
+                    self.assertIsNone(agent_memory.open_reflection(db,"reflection:"+derived["id"]))
+                    self.assertIsNotNone(db.execute("SELECT 1 FROM agent_insights WHERE id=?",(derived["id"],)).fetchone())
+                rows=cold.reflections()
+                self.assertNotIn(derived["id"],{r["id"] for r in rows})
+                self.assertTrue(any(independent in r["work"] for r in rows))
+                self.assertEqual(cold.run(goal=child)["text"],ANSWER)  # Named local audit stays immutable.
+                self.turn(topic,person=worker)
+                self.assertNotIn(marker,json.dumps(self.projection))
+
     def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
         self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))
         for i in range(128):
-            self.turn("Check", lesson(f"Routine {i}", "Revisit the package.", importance="low"))
+            goal=self.turn("Check", lesson(f"Routine {i}", "Revisit the package.", importance="low"))
+            if i in (15,31,63,127):
+                # Ordinary completed work keeps its unchanged immediate
+                # reflection context, not every earlier learned iteration.
+                selected={r["source_id"].removeprefix("reflection:") for r in self.projection["reminders"]
+                          if r.get("source_kind")=="reflection"}
+                passive={r["id"] for r in self.projection.get("recent_observations",())
+                         if r["id"].startswith("reflection:")}
+                with self.worker.store() as db:
+                    raw=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?",(goal,)).fetchone()
+                    source=json.loads(raw[0])
+                    self.assertEqual(set(source["parents"]),selected)
+                    self.assertEqual({k for k in source.get("recent",{}) if k.startswith("reflection:")},passive)
         rows = Agent(self.worker.path).reflections(limit=128)
         self.assertEqual(len(rows), 128)
         self.assertIn("Iris", {r["topic"] for r in rows})
@@ -854,8 +911,8 @@ class Reflections(TestCase):
     def test_omitting_a_long_summary_cannot_bypass_other_checks(self):
         for entry in (lesson("Plan","Private draft",summary="Later. "*30+"join1_example"),
                       lesson("Plan","Long observation. "*65,summary="Later. "*30),
-                      lesson("Plan","Private draft",summary="Later. "*30,parents=[1]),
-                      lesson("Plan","Private draft",summary="Later. "*30,aspect="identity")):
+                      lesson("Plan","Private draft",summary="Later. "*30,replaces=1),
+                      lesson("Plan","Private draft",summary="Later. "*30,used=[1])):
             self.turn("Plan", entry)
             self.assertEqual(self.worker.reflections(), [])
 
@@ -888,7 +945,7 @@ class Reflections(TestCase):
                     db.execute("UPDATE memories SET text=? WHERE id=?",("Corrected decision anchor.",note))
                 self.assertEqual(person.reflections(),[])
 
-    def test_long_current_identity_does_not_become_an_empty_pointer(self):
+    def test_long_current_private_view_does_not_become_an_empty_pointer(self):
         self.at(0)
         for topic in ("Orchard","Harbour"):
             self.turn(topic,lesson(topic,"Run the experiment with a partner.",importance="high"))
@@ -896,15 +953,15 @@ class Reflections(TestCase):
                 "preserve uncertainty, and revise my judgement when I learn something different. ")*2
         detail=detail.strip()
         self.assertGreater(len(detail.encode()),agent_memory.SUMMARY_BYTES)
-        self.turn("Orchard Harbour",lesson("Style",detail,importance="high",aspect="identity",parents=[1,2]))
-        original,=[row for row in self.worker.reflections() if row.get("aspect")=="identity"]
+        self.turn("Orchard Harbour",lesson("Style",detail,importance="high",))
+        original,=[row for row in self.worker.reflections() if row["topic"]=="Style"]
         for stage in (1,2):
             self.at(stage*agent_memory.INTERVALS[2]*DAY)
-            self.turn("Unrelated topic")
-            current,=[row for row in self.worker.reflections() if row.get("aspect")=="identity"]
+            self.turn("Style approach")
+            current,=[row for row in self.worker.reflections() if row["topic"]=="Style"]
             self.assertEqual((current["id"],current["stage"],current["insight"]),(original["id"],stage,detail))
-            identity,=self.projection["reminders"]
-            self.assertEqual((identity["aspect"],identity["thought"]),("identity",detail))
+            view,=[c for c in self.projection["reminders"] if c["topic"]=="Style"]
+            self.assertEqual(view["thought"],detail)
         ancestor,=[row["id"] for row in self.worker.reflections() if row["topic"]=="Orchard"]
         self.assertGreater(self.worker.forget_reflection(ancestor),1)
         self.turn("Unrelated topic")

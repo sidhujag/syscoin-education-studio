@@ -610,9 +610,12 @@ class Recall(TestCase):
         self.assertEqual({i["source"] for i in entries}, {"practice", "work"})
         self.assertNotIn("crate[zip]", str(entries))
         tool, = self.agent.inspect()["tools"]
+        observed,=[r for r in entries if r.get("source_kind")=="tool_result"]
         with self.agent.store(write=True) as db:
             agent_tools.withdraw(db, self.agent.actor, tool["id"], tool["version"], now=NOW+1, reason="Retired")
-        self.assertFalse(self.lookup("package")["items"])
+        # Practice and old raw work visibility remain tied to execution
+        # authority. An already observed, exact tool result is a separate fact.
+        self.assertEqual(self.lookup("package")["items"],[observed])
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     def test_exact_practice_result_seeks_only_selected_plan_checkpoints(self):
@@ -631,16 +634,21 @@ class Recall(TestCase):
         dependent=complete("dependent",memories=[lesson])
         reserved=complete("reserved",operation="coordinator-task",require_route=True)
         tool,=a.inspect()["tools"]
-        selector=dict(query="",cursor="",open=[goal])
         query=dict(query="current",cursor="",open=[])
         with a.store() as db:
+            raw=agent_recall.exact_record(db,goal,a)
+            step=db.execute("SELECT step FROM checkpoints WHERE goal=? AND phase='tool'",(goal,)).fetchone()[0]
+            observed=agent_recall.work_observation_id(goal,step)
+            selector=dict(query="",cursor="",open=[observed])
+            self.assertEqual(agent_recall.model_page(db,a,dict(query="",cursor="",open=[goal]))["items"],[])
             page,pin=agent_recall.capture_page(db,a,selector)
             ranked,ranked_pin=agent_recall.capture_page(db,a,query)
             malformed=dict(ranked_pin)
             malformed.pop("view")
             with self.assertRaises(ValueError):
                 agent_recall.restore_page(db,a,query,malformed)
-            self.assertEqual([item["id"] for item in ranked["items"]],[goal])
+            self.assertEqual([item["id"] for item in ranked["items"]],[observed])
+            self.assertEqual(page["items"][0]["source_kind"],"tool_result")
             self.assertIsNone(agent_recall.exact_record(db,reserved,a))
             source=agent_recall.exact_record(db,lesson,a)
             related=agent_recall.exact_record(db,dependent,a)
@@ -682,13 +690,15 @@ class Recall(TestCase):
             db.execute("SAVEPOINT missing_lesson")
             db.execute("DELETE FROM memories WHERE id=?",(lesson,))
             self.assertIsNone(agent_recall.exact_record(db,dependent,a))
-            self.assertEqual(agent_recall.exact_record(db,goal,a),page["items"][0])
+            self.assertEqual(agent_recall.exact_record(db,goal,a),raw)
+            self.assertEqual(agent_recall.exact_record(db,observed,a),page["items"][0])
             db.execute("ROLLBACK TO missing_lesson")
             db.execute("RELEASE missing_lesson")
             agent_tools.withdraw(db,a.actor,tool["id"],tool["version"],now=NOW+1,reason="Retired")
         with a.store() as db:
             for key in (goal,reused,lesson,dependent):
                 self.assertIsNone(agent_recall.exact_record(db,key,a))
+            self.assertEqual(agent_recall.exact_record(db,observed,a),page["items"][0])
 
     @skipUnless(find_spec("wasmtime"), "Install the standalone tools extra")
     def test_reserved_practice_cannot_copy_an_assigned_objective(self):

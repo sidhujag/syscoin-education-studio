@@ -25,6 +25,32 @@ class ContextEvidence(TestCase):
             importance=1, summary="", parents=[], origins=origins), 1_800_000_000)
         return "reflection:" + key
 
+    def test_read_memo_rechecks_withdrawn_origin_after_unmemoized_schema_read(self):
+        note=self.agent.remember("Review after lunch.")
+        with self.agent.store(write=True) as db:
+            self.assertIsNotNone(agent_messages._scope(db))
+            # The current observation reader inspects the signed reply schema.
+            # Exercise it through actual recorded offline message material.
+            agent_messages._reply_receipt(db,agent_messages._scope(db),11)
+            origins=dict(local_records={self.sent:agent_recall.record_pin(db,self.sent)},
+                         notes={note:agent_store.digest(agent_memory._seed(db,note))})
+            self.assertTrue(agent_memory._valid(agent_recall._recall_read(db),origins))
+            db.execute("INSERT INTO selected VALUES('op','memory',?,'d','w',1,'withdrawing','',1)",(note,))
+            trace=[]
+            db.set_trace_callback(trace.append)
+            try:
+                self.assertFalse(agent_memory._valid(agent_recall._recall_read(db),origins))
+            finally:
+                db.set_trace_callback(None)
+            self.assertTrue(any("PRAGMA table_info(arrival_observation_receipts)" in sql for sql in trace))
+
+    def test_read_memo_keeps_distinct_sqlite_parameter_types(self):
+        with self.agent.store() as db:
+            memo=agent_recall._recall_read(db)
+            self.assertEqual(memo.execute("SELECT typeof(?)",(1,)).fetchone()[0],"integer")
+            self.assertEqual(memo.execute("SELECT typeof(?)",(1.0,)).fetchone()[0],"real")
+            self.assertEqual(memo.execute("SELECT typeof(?)",(1,)).fetchone()[0],"integer")
+
     def test_nested_retained_page_and_local_records_are_qualified_once(self):
         self.agent.consume_observations([self.received])
         with self.agent.store(write=True) as db:

@@ -81,8 +81,8 @@ class Formation(TestCase):
         self.assertEqual(packet["objective"], "Help readers finish a tutorial.")
         self.assertEqual([l["manager"] for l in packet["leads"]], ["founder"])
         people = {r["name"]:r for r in packet["applications"]}
-        self.assertEqual(people["Bina Voss"]["role"], "Product")
-        self.assertEqual(people["Mika Soren"]["role"], "General contributor")
+        self.assertEqual(people["Bina Voss"]["role"], "Product manager")
+        self.assertEqual(people["Mika Soren"]["role"], "Manager")
         for row in people.values():
             self.assertEqual(set(row), {"name","role","region","qualifications","introduction","application","current"})
         spec = formation.schema(self.db, "launch", NOW)
@@ -110,6 +110,7 @@ class Formation(TestCase):
         self.assertEqual((member["role"], member["sector"], member["parent_id"]),
                          ("Demo writer", "developers", "auxpow"))
         self.assertEqual(store.member(self.db, "auxpow")["rank"], "manager")
+        self.assertEqual(member["rank"], "staff")  # The applicant's title grants no role or reports.
         self.assertEqual(self.db.execute("SELECT count(*) FROM org_arrivals WHERE placed=%s", (NOW,)).fetchone()[0], 4)
         self.assertFalse(self.rows("org_milestones"))
         for hidden in ("Private old focus", *[c.identity for c in self.clients],
@@ -236,7 +237,7 @@ class Formation(TestCase):
         packet = formation.packet(self.db,"launch",NOW)
         managers = {r["name"]:r["manager"] for r in packet["leads"]}
         key, = self.applications().values()
-        self.assertEqual(packet["rules"]["text_only"],[key])
+        self.assertNotIn("text_only", packet["rules"])
         with self.assertRaises(ValueError):
             formation.apply(self.db,"launch",NOW,dict(placements=[place(key,managers["Mika Soren"],"engineering")]))
         placed = formation.apply(self.db,"launch",NOW,dict(placements=[
@@ -251,7 +252,7 @@ class Formation(TestCase):
         packet = formation.packet(self.db,"launch",NOW,reorganize=True)
         old = current(packet)
         new, = [a["application"] for a in packet["applications"] if not a["current"]]
-        self.assertEqual(packet["rules"]["text_only"],[new])
+        self.assertNotIn("text_only", packet["rules"])
         with self.assertRaises(ValueError):
             formation.validate(self.db,"launch",NOW,dict(placements=[
                 defer(item["application"]) for item in packet["applications"]]),reorganize=True)
@@ -274,8 +275,9 @@ class Formation(TestCase):
         self.assertNotIn("Private history", store.compact([packet, receipt]))
         self.assertEqual(store.member(self.db, "protocol")["parent_id"], "marketing")
         next_offer=formation.packet(self.db,"launch",NOW,reorganize=True)
-        external,=[a["application"] for a in next_offer["applications"] if a["name"]=="Quin"]
-        self.assertEqual(next_offer["rules"]["text_only"],[external])
+        external,=[a for a in next_offer["applications"] if a["name"]=="Quin"]
+        self.assertTrue(external["current"])
+        self.assertNotIn("text_only", next_offer["rules"])
 
     def test_reorg_cannot_restore_a_stale_grant_without_owner_review(self):
         grants.issue(self.db)

@@ -590,19 +590,27 @@ export function graphemePrefix(text,count){
   }
   return result;
 }
-export function displayMark(name){
-  const first=graphemePrefix(name,1);
-  if(visibleName(first))return first.toUpperCase();
-  for(const part of displaySegmenter?displaySegmenter.segment(name):name){
+function visibleGraphemePrefix(text,count){
+  const prefix=graphemePrefix(text,count);
+  if(count===1?visibleName(prefix):/^[!-~]*$/.test(prefix))return prefix;
+  const preserveSelector=!displaySegmenter&&count>1;
+  let result="",adjacent=false;
+  for(const part of displaySegmenter?displaySegmenter.segment(text):text){
     const segment=typeof part==="string"?part:part.segment;
-    if(visibleName(segment))return segment.toUpperCase();
+    const visible=!!visibleName(segment);
+    if(!visible&&!(preserveSelector&&adjacent&&/\p{Variation_Selector}/u.test(segment))){adjacent=false;continue;}
+    adjacent=visible;
+    result+=segment;
+    if(--count===0)break;
   }
-  return first.toUpperCase();
+  return result||prefix;
 }
-export function avatarInitials(name){
-  const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
-  const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
-  return graphemePrefix(letters.toUpperCase(),2);
+export function displayMark(name){return visibleGraphemePrefix(name,1).toUpperCase();}
+export function avatarInitials(name,{compact=false}={}){
+  const words=memberDisplayName(name).trim().split(/\s+/u);
+  const visible=words.filter(visibleName),[first,second]=visible.length?visible:words;
+  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,compact?1:2);
+  return compact?letters:graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
   if(id==="coordinator")return 0;
@@ -1148,6 +1156,17 @@ export function matchesMember(p,term){
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }
 
+// Keep the first eight display matches without sorting or materializing the
+// roster. Exact IDs retain priority, even if they appear late in the list.
+function memberOptions(people,term){
+  const exact=[],ordinary=[],lower=term.toLowerCase();
+  for(const person of people){
+    if(person.id===term){exact.push(person);if(exact.length===8)break;}
+    else if(ordinary.length<8&&(person.id.toLowerCase().includes(lower)||matchesMember(person,term)))ordinary.push(person);
+  }
+  return [...exact,...ordinary].slice(0,8);
+}
+
 // Shared current Studio member selector. Callers supply only the locally
 // authorized roster; picking changes the exact input, never grants access.
 const memberFields=new WeakMap();
@@ -1198,9 +1217,7 @@ export function memberLookup(input,members){
     if(input.matches(":disabled")){close();return;}
     const previous=keep&&options[index]?.dataset.member;
     const roster=people(),term=input.value.trim();
-    const matches=[...(roster?.values()||[])].filter(person=>
-      person.id.toLowerCase().includes(term.toLowerCase())||matchesMember(person,term))
-      .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
+    const matches=memberOptions(roster?.values()||[],term);
     const signature=JSON.stringify([!!roster,matches.map(person=>[person.id,person.name,memberRole(person)])]);
     if(keep&&shown===signature)return;
     shown=signature;
@@ -1276,6 +1293,12 @@ export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
 export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
+// Share lazy native short-time formatting for one synchronous reader draw.
+export function shortTimeFormatter(){
+  const options={hour:"numeric",minute:"2-digit"};
+  let format;
+  return date=>Number.isFinite(date.getTime())?(format??=new Intl.DateTimeFormat([],options).format)(date):date.toLocaleTimeString([],options);
+}
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
   month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];
@@ -1331,7 +1354,7 @@ function linkEnd(raw){
   for(const c of raw)balance[c]=(balance[c]||0)+1;
   while(raw){
     const c=raw.at(-1),open=pairs[c];
-    if(!/[.,!?:;’”»'。，、！？]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
+    if(!/[.,!?:;’”»'。，、！？،؛؟۔]/u.test(c)&&!(open&&balance[c]>(balance[open]||0)))break;
     balance[c]--;raw=raw.slice(0,-1);
   }
   return raw;
@@ -1343,7 +1366,9 @@ export function answerWithSources(answer){
   // Same ASCII scheme-prefix boundary as the Shared Links reader. A URL
   // may directly follow a word in multilingual prose, but not another scheme.
   for(const match of answer.matchAll(/(^|[^A-Za-z0-9_+.-])(https?:\/\/[^\s<>"\x60]+)/gi)){
-    const raw=linkEnd(match[2]);
+    // A matched <…> marks the exact destination. Only infer where bare prose ends.
+    const explicit=match[1]==="<"&&answer[match.index+match[0].length]===">";
+    const raw=explicit?match[2]:linkEnd(match[2]);
     const a=citation(raw);
     if(a){
       const start=match.index+match[1].length;

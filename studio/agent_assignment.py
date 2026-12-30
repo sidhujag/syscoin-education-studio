@@ -259,6 +259,20 @@ def _retire_rows(db,actor,rows,cutoff,*,settled=False):
               reason,expired=cutoff,settled=settled)
 
 
+def selected_update(value, allowed):
+    """Validate one explicitly requested work operation, not conversational text."""
+    if (not isinstance(value,dict) or set(value)-{"step","body","continue_work","progress"}
+            or not {"step","body","continue_work"}<=value.keys()
+            or value["step"] not in allowed or value["step"]=="update_continue"
+            or not isinstance(value["body"],str) or not value["body"].strip() or len(value["body"])>300
+            or type(value["continue_work"]) is not bool
+            or value["continue_work"] and value["step"]!="update"):
+        raise ValueError("Choose an offered task update.")
+    if "progress" in value and (value["step"]!="update" or tasks.progress(value["progress"])!=value["progress"]):
+        raise ValueError("Review the current commitment status.")
+    return value
+
+
 def _terminal(db,agent,offer,goal):
     """Only a committed, terminal model choice can authorize its exact text."""
     if not _bound(db,offer,goal):
@@ -274,7 +288,7 @@ def _terminal(db,agent,offer,goal):
     if agent_memory.iteration_context(db,goal,row["step"]) is None:
         return None
     value,usage=json.loads(last["value"]),json.loads(last["receipt"])
-    if value.get("action") not in ("answer","clarify","decline") or not usage.get("usage_ref"):
+    if value.get("action") != "answer" or not usage.get("usage_ref"):
         return None
     receipt=ai.receipt(db,agent.actor,agent_local.decision_key(agent.identity,goal,row["step"]-1))
     if (not receipt or receipt["state"]!="completed" or receipt["usage_ref"]!=usage["usage_ref"]
@@ -301,7 +315,7 @@ def advance(agent,client,cfg,run,*,current,ready,source_state,initiative):
     delivery_key=proposed["operation"]+"-output"
     def done(decision, result=None, terminal=None):
         outcome=dict(state="done",decision=decision)
-        if result and terminal and terminal.get("delivery")=="update_continue":
+        if result and terminal and terminal.get("task_update",{}).get("continue_work"):
             outcome["undertaking"]=undertaking(proposed["target"],result,"update")
         return outcome
     def check_source():
@@ -367,16 +381,15 @@ def advance(agent,client,cfg,run,*,current,ready,source_state,initiative):
             terminal=_terminal(db,agent,proposed,goal)
         if terminal is None:
             return done("work-held")
-    action=terminal.get("delivery")
-    if action=="retain":
+    update=terminal.get("task_update")
+    if update is None:
         return done("work-retained")
-    if action=="update_continue":
-        action="update"
+    action=update["step"]
     if action not in proposed["config"]["assignment"]["deliveries"]:
         return done("work-held")
     card=json.loads(proposed["brief"])
     try:
-        item=tasks.select(card,action,"",terminal["text"],proposed["stamp"],status=terminal.get("progress"))
+        item=tasks.select(card,action,"",update["body"],proposed["stamp"],status=update.get("progress"))
     except (ValueError,KeyError):
         return done("work-held")
     if blocked:=check_source():

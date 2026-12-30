@@ -6427,3 +6427,44 @@ test("Agent2 Apps pin · Team nested "+dir+" "+mode+" owns nested scrollport",as
     await button(p,"Close Apps").click();assert.ok(await pin.evaluate(el=>document.activeElement===el));
   }
 });
+
+for(const width of [320,1180])test("App pins exact identity survives authored suffix collision and rename at "+width,async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ const items=[{...app,id:"pin-a",name:"Review",pinned:true},{...app,id:"pin-b",name:"Review",pinned:true},{...app,id:"pin-c",name:"Review · pin-a",pinned:true}];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ await button(p,"Find & apps").click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const pins=p.locator("#nav .apps-pin");await pins.nth(2).waitFor();assert.equal(await pins.count(),3);
+ const target=p.locator('#nav .apps-pin[data-app="pin-c"]');await target.focus();const original=await target.elementHandle();
+ const observed=await pins.evaluateAll(es=>es.map(e=>({id:e.dataset.app,text:e.innerText,title:e.title}))),names=await Promise.all((await pins.all()).map(e=>e.ariaSnapshot()));
+ console.log("PINS_AUTHORED_COLLISION",JSON.stringify({width,observed,names}));
+ assert.deepEqual(observed.map(x=>x.id),["pin-a","pin-b","pin-c"]);assert.deepEqual(observed.map(x=>x.text),["Review · pin-a","Review · pin-b","Review · pin-a · pin-c"]);assert.equal(new Set(names).size,3);
+ items[1].name="Build";const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;await p.clock.fastForward(6500);await response;
+ await pins.nth(0).getByText("Review",{exact:true}).waitFor();assert.equal(await target.textContent(),"Review · pin-a");
+ assert.ok(await original.evaluate(async e=>e.isConnected&&e===document.activeElement&&(await import("/ui.js")).elementPlacement(e)?.full));
+ assert.ok(!requests.some(r=>["call","vote","respond","tools"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,1180])test("App pins distinct from directory launcher and its authored suffix at "+width,async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ const directory=p.locator("#nav .apps-directory"),label=await directory.textContent(),launcher=await directory.elementHandle();
+ const items=[{...app,id:"pin-a",name:label,pinned:true},{...app,id:"pin-b",name:label+" · pin-a",pinned:true}];
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ await directory.press("Enter");await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const pin=p.locator('#nav .apps-pin[data-app="pin-a"]'),other=p.locator('#nav .apps-pin[data-app="pin-b"]');await other.waitFor();
+ const original=await pin.elementHandle(),second=await other.elementHandle();await directory.focus();await nextAction(p);
+ assert.ok(await pin.evaluate(async e=>e===document.activeElement&&e.matches(":focus-visible")&&(await import("/ui.js")).elementPlacement(e)?.full));
+ const labels=()=>p.locator("#nav .apps-directory,#nav .apps-pin").evaluateAll(es=>es.map(e=>({id:e.dataset.app||null,text:e.textContent})));
+ const collision=[{id:null,text:label},{id:"pin-a",text:label+" · pin-a"},{id:"pin-b",text:label+" · pin-a · pin-b"}];
+ assert.deepEqual(await labels(),collision);
+ const names=await Promise.all((await p.locator("#nav .apps-directory,#nav .apps-pin").all()).map(e=>e.ariaSnapshot()));assert.equal(new Set(names).size,3);
+ const poll=async name=>{items[0].name=name;const response=p.waitForResponse(r=>r.url().includes("op=snapshot"));channel.app_revision++;await p.clock.fastForward(6500);await response;};
+ const same=async()=>{assert.ok(await original.evaluate(async e=>e.isConnected&&e===document.activeElement&&(await import("/ui.js")).elementPlacement(e)?.full));assert.ok(await second.evaluate(e=>e.isConnected));assert.ok(await launcher.evaluate(e=>e.isConnected));};
+ await poll("Fresh app");await pin.getByText("Fresh app",{exact:true}).waitFor();assert.deepEqual(await labels(),[{id:null,text:label},{id:"pin-a",text:"Fresh app"},{id:"pin-b",text:label+" · pin-a"}]);await same();
+ await poll(label);await other.getByText(label+" · pin-a · pin-b",{exact:true}).waitFor();assert.deepEqual(await labels(),collision);await same();
+ let count=requests.length;await pin.press("Enter");await p.locator(".apps-host[open] .ap-form").waitFor();
+ assert.deepEqual(requests.slice(count).filter(r=>r.action==="tools").map(r=>[r.app,r.revision]),[["pin-a",app.revision]]);
+ await button(p,"Close Apps").click();await same();count=requests.length;
+ await directory.press("Enter");await p.locator(".apps-host[open] .ap-row").first().waitFor();
+ assert.ok(!requests.slice(count).some(r=>r.action==="tools"));await button(p,"Close Apps").click();assert.ok(await launcher.evaluate(e=>e===document.activeElement));
+ assert.ok(!requests.some(r=>["call","vote","respond","preferences"].includes(r.action)));assert.deepEqual(writes,[]);
+});

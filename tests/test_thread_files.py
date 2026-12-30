@@ -55,6 +55,17 @@ class ThreadFiles(TestCase):
                 "https://a.test/wiki/Title_(part)", "HTTPS://b.test:8080/c?a=x&b=y#part",
                 "http://[::1]/ok", "https://例子.test/紹介", "https://d.test/query?q=[test]"])]))
 
+    def test_prose_links_match_chat_and_respect_explicit_destinations(self):
+        root = "https://example.invalid/lesson"
+        links = [root + "/" + str(i) for i in range(4)]
+        exact = [root + "?q=ماذا" + mark for mark in "،؛؟۔.)"]
+        body = "راجع " + " ثم ".join(url + mark for url, mark in zip(links, "،؛؟۔"))
+        body += " " + " ".join("<" + url + ">،" for url in exact)
+        body += " " + root + "/أ،ب " + root + "/%D8%9F <" + root + "؟"
+        self.f.ask("engineering", body)
+        self.assertEqual(self.page()["items"][0]["links"],
+                         links + exact + [root + "/أ،ب", root + "/%D8%9F", root])
+
     def test_reject_non_web_malformed_overlong_and_account_urls(self):
         self.messages(["javascript:bad mailto:a@b.test ftp://x.test http:///bad http://[oops "
                        "https://a:b@x.test/ https://x.test:70000 https://x.test:abc "

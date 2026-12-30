@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -113,10 +113,6 @@ export function roleGuidance(api,member){
     }
   };
   return {draw,reset,editing};
-}
-
-function initials(name){
-  return memberDisplayName(name).trim().split(/\s+/u).slice(0,2).map(word=>graphemePrefix(word,1)).join("");
 }
 
 function sender(article,id,name){
@@ -1400,7 +1396,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     offered=0;showQuestion();
     viewer.reset();signature="";
   }
-  function renderPost(item,list,container=box,files=viewer,allowReply=false){
+  function renderPost(item,list,container=box,files=viewer,allowReply=false,shortTime=shortTimeFormatter()){
     const display=id=>Object.hasOwn(list.names||{},id)?list.names[id]:author(id);
     const direction=item.direction||list.directions?.[item.id];
     const mine=item.member_id==="owner",article=node("article",mine?"mine":"");
@@ -1413,7 +1409,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     const head=node("div","message-head");
     const time=new Date(item.created_at*1000);
-    const stamp=node("time",direction?"routed":"",time.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+deliveryLabel(direction));
+    const stamp=node("time",direction?"routed":"",shortTime(time)+deliveryLabel(direction));
     stamp.title=time.toLocaleString();
     if(Number.isFinite(time.getTime()))stamp.dateTime=time.toISOString();
     stamp.ariaLabel=stamp.title+deliveryLabel(direction);
@@ -1495,7 +1491,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       article.append(node("small","meet-delivery",delivery));
     return article;
   }
-  function threadLink(article,id,info){
+  function threadLink(article,id,info,shortTime){
     const link=article.querySelector(".thread-open, .thread-summary")||node("button");
     link.type="button";link.setAttribute("aria-controls","side-discussion");link.dataset.root=id;
     link.onclick=()=>openDiscussion(id);
@@ -1514,11 +1510,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const faces=node("span","thread-faces"),date=new Date(info.updated_at*1000);
       faces.ariaHidden="true";
       for(const who of info.participants){
-        const face=node("span","thread-face",initials(author(who)));
+        const face=node("span","thread-face",avatarInitials(author(who),{compact:true}));
         face.dataset.author=who;face.title=author(who);faces.append(face);
       }
       const when=date.toDateString()===new Date().toDateString()?
-        date.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):date.toLocaleDateString([],{month:"short",day:"numeric"});
+        shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
       const stamp=node("time","",(info.edited?"· Updated ":"· Last reply ")+when);
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
       link.className="thread-summary";
@@ -1574,6 +1570,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }):posts;
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
+    const shortTime=shortTimeFormatter();
     const lines=rows.map((item,i)=>{
       const {discussion,app_card,tasks,...content}=item;
       const original=revision(item)?.original||item.id;
@@ -1589,16 +1586,16 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           head.append(setMemberName(node("strong"),name));
           excerpt.append(head,node("p","thread-excerpt",discussion.body));
         }
-        threadLink(excerpt,discussion.root,discussion);
+        threadLink(excerpt,discussion.root,discussion,shortTime);
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
         item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision]);
-      const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
+      const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply,shortTime);
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
       if(group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
-        threadLink(article,original,discussion);
+        threadLink(article,original,discussion,shortTime);
       return article;
     });
     // A marker is ordered after the last post visible when membership changed.

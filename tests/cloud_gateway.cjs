@@ -9,7 +9,7 @@ const config=require("../vercel.json");
 const stageHelper="scripts/stage_call_assets.py";
 const mediaCatalog="studio/call_assets.py";
 const noMedia={STUDIO_PRESENTATION_CLIPS:""};
-const assets=["app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","message-edits.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","public.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team-board.css","team-board.js","team.png","thread-files.js","turn.js","ui.js","voice.js","work.js","worklog.js"];
+const assets=["app-sandbox.html","app-view.js","app.js","apps-shell.css","apps-shell.js","apps.css","apps.js","call-media.css","call-media.js","chat-nav.js","chat-size.js","chat.js","community.js","groups.js","hosting.js","inbox.js","index.html","knowledge.css","knowledge.js","learning.js","media.js","message-edits.js","oversight.js","p01.png","participants.css","participants.js","peer-compute.js","peers.js","portrait-image.js","portraits.css","portraits.js","presence.js","resources.js","signin.html","signin.js","stage.css","stage.js","storyboard.js","style.css","syscoin.svg","team-board.css","team-board.js","team.png","thread-files.js","turn.js","ui.js","voice.js","work.js","worklog.js"];
 const publicAssets=["LICENSE.txt",...assets];
 const license=readFileSync(path.join(__dirname,"../LICENSE"));
 
@@ -50,7 +50,7 @@ test("The root Vercel build publishes only approved static assets and excludes p
   for(const file of assets){
     writeFileSync(path.join(cwd,"portal",file),readFileSync(path.join(__dirname,"../portal",file)));
   }
-  for(const file of [".env","api/studio.py","portal/.env","portal/unused.js","portal/app.js.map","vercel.json"]){
+  for(const file of [".env","api/studio.py","portal/.env","portal/unused.js","portal/public.js","portal/app.js.map","vercel.json"]){
     writeFileSync(path.join(cwd,file),"fixture");
   }
   execFileSync("/bin/sh",["-c",config.buildCommand],{cwd,env:{PATH:"/usr/bin:/bin",...noMedia}});

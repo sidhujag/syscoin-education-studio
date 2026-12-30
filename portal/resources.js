@@ -1,7 +1,6 @@
 import { $, text, node, elementPlacement, watchReaderScroll, ownedReader } from "./ui.js";
-import { projectAccounts } from "./public.js";
 
-export function resourcePanel({api,visible,expires,members}){
+export function resourcePanel({api,visible,expires}){
   const fresh=()=>expires()>Date.now();
   // Each resource has an independent revision. Never retry a pairing or reveal in the background.
   let inventory=null, resourceEpoch=0, requesting=false, concealTimer, resourceTimer, readingSelector, readingRefresh;
@@ -9,7 +8,6 @@ export function resourcePanel({api,visible,expires,members}){
   const tokenFile=()=>$("inbox-token").files[0];
   const keyEditing=()=>!!$("compute-key").value||!!tokenFile();
   const resourceVisible=()=>visible() && !document.hidden && $("resources").open;
-  const projects=projectAccounts({members,visible:resourceVisible});
   const serviceSlot=()=>$("provider").value;
   function placeStatus(before=refresh,keepFocus=false){
     const focused=keepFocus&&document.activeElement===status;
@@ -21,7 +19,6 @@ export function resourcePanel({api,visible,expires,members}){
   const retiredList=$("retired-mail-items"),removeKey=$("compute-remove"),summary=$("resources").querySelector(":scope > summary");
   const removal=control=>control===removeKey||control.matches("#retired-mail-items button");
   function update(){
-    projects.update(inventory?.public);
     // A Settings refresh can retire editing rights without a new report.
     const active=document.activeElement;
     if(!fresh()&&resourceVisible()&&removal(active)){
@@ -166,7 +163,7 @@ export function resourcePanel({api,visible,expires,members}){
           result.servers[result.selected].mode!=="reporter"||
           result.servers[result.selected].label!==payload.label||
           !/^sr_[A-Za-z0-9_-]{43}$/.test(result.token)))throw Error();
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
+      inventory={servers:result.servers,providers:result.providers,compute:result.compute};
       close=true;selected=result.selected;
       if(reporter)pairing=result.token;
       outcome=reporter?"Paired. Waiting for a report.":"SSH login verified. Server saved.";
@@ -371,7 +368,7 @@ export function resourcePanel({api,visible,expires,members}){
     // Reconfirmation can close an owned request while Settings stays open.
     const pending=readingRefresh||readingSelector?.reader;
     pending?.beforeApply();pending?.handoff(summary);
-    projects.reset();clearSelectorFocus();clearRefreshFocus();helpScroll.reset();
+    clearSelectorFocus();clearRefreshFocus();helpScroll.reset();
     resourceEpoch++;requesting=false;inventory=null;
     placeStatus();
     clearTimeout(resourceTimer);hideResources();closeLogin();
@@ -433,8 +430,7 @@ export function resourcePanel({api,visible,expires,members}){
     $("revoke").hidden=!s.configured;
     text("reporter","python3 scripts/studio_reporter.py --slot "+target+" --origin "+location.origin);
   }
-  function drawResources(projectMotion){
-    projects.draw(inventory?.public,projectMotion);
+  function drawResources(){
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
     drawServer();
@@ -475,11 +471,6 @@ export function resourcePanel({api,visible,expires,members}){
         !confirm(({pair:"Replace the pairing code for ",revoke:prev.mode==="ssh"?"Disconnect and delete the saved login for ":"Revoke reporting for ",
           save:"Replace the saved key for "})[action]+name+"?"))return;
     const epoch=++resourceEpoch;
-    let projectReader=projects.watchReader(),projectMotion;
-    const captureProjectMotion=()=>{
-      if(!projectReader)return;
-      projectMotion=projectReader.focused();projectReader.close();projectReader=null;
-    };
     const readFocus=origin?ownedReader(origin,{current:()=>resourceVisible()&&epoch===resourceEpoch}):null;
     clearTimeout(resourceTimer);hideResources();
     const parked=captureSelectorFocus(poll,epoch);
@@ -493,7 +484,6 @@ export function resourcePanel({api,visible,expires,members}){
     // Sample the reader's actual viewport before the response changes the
     // status or collapses/restores the resource body.
     const captureViewport=()=>{
-      captureProjectMotion();
       if(!reportRefused&&readFocus?.beforeApply()&&action==="check")revealCheck=true;
       parked?.reader.beforeApply();
       selectorFocused??=parked&&document.activeElement===parked.label;
@@ -528,7 +518,7 @@ export function resourcePanel({api,visible,expires,members}){
       captureViewport();
       if(retired){if(!result.providers||Object.hasOwn(result.providers,slot))throw Error();}
       else if(action&&!(action==="revoke"&&!result[area][slot])&&result[area][slot].revision!==prev.revision+(["check","reveal"].includes(action)?0:1))throw Error();
-      inventory={servers:result.servers,providers:result.providers,compute:result.compute,public:result.public};
+      inventory={servers:result.servers,providers:result.providers,compute:result.compute};
       if(poll&&prev?.revision!==selectedProvider().revision)text("resource-status","");
       syncServers();
       let message=({pair:"Paired. Waiting for a report.",revoke:prev?.mode==="ssh"?"Server disconnected.":"Pairing revoked.",save:"Key saved.",
@@ -569,16 +559,15 @@ export function resourcePanel({api,visible,expires,members}){
       if(reportRefused)reportMessage=message;
       else text("resource-status",message);
     }finally{
-      captureProjectMotion();
       if(epoch===resourceEpoch){
         requesting=false;
         if(reportRefused){
           // Keep the exact surviving receipt through the whole refusal,
           // including the native clamp when the previous body is hidden.
-          const apply=()=>{placeStatus(refresh,true);text("resource-status",reportMessage);drawResources(projectMotion);};
+          const apply=()=>{placeStatus(refresh,true);text("resource-status",reportMessage);drawResources();};
           if(readFocus){readFocus.relocate(apply);readFocus.beforeApply();}
           else apply();
-        }else drawResources(projectMotion);
+        }else drawResources();
         if(parked&&readingSelector===parked){
           const same=parked.control.isConnected&&!parked.control.disabled&&parked.same()&&parked.control.getClientRects().length;
           // A removed server or failed read must never move focus to an
@@ -599,6 +588,12 @@ export function resourcePanel({api,visible,expires,members}){
           // alone. Only its refusal relocates the same current receipt.
           const next=reportStatus?(reportRefused&&!elementPlacement(status)?.full?status:null):same?origin:refresh;
           readFocus?.handoff(next);
+          // A later focus on the temporary Refresh status is a new reader
+          // choice. If success empties that exact label, keep keyboard
+          // context on the current Refresh without reviving its old reveal.
+          if(!action&&!poll&&readFocus&&resourceVisible()&&document.activeElement===status&&
+             !status.textContent&&!refresh.disabled&&refresh.getClientRects().length)
+            refresh.focus({preventScroll:true});
           // When the reader still owns a Check, keep its result and the
           // current action together whenever both fit in this viewport.
           const place=revealCheck&&document.activeElement===next&&elementPlacement(next);
@@ -623,7 +618,7 @@ export function resourcePanel({api,visible,expires,members}){
     if(e.repeat&&(e.key==="Enter"||e.key===" "))e.preventDefault();
   });
   summary.addEventListener("click",()=>{
-    if($("resources").open){projects.reset();closeLogin();hideResources();$("inbox-token").value="";}
+    if($("resources").open){closeLogin();hideResources();$("inbox-token").value="";}
   });
   $("resources").ontoggle=()=>{
     if(resourceVisible())resourcesRequest();

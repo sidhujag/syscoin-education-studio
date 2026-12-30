@@ -55,10 +55,12 @@ export function parseDeck(raw){
 const ink="#f4f5eb",mint="#a5edc7",amber="#ffce8e",muted="#bed2ca";
 const sans='"Helvetica Neue", system-ui, sans-serif',mono='ui-monospace, Menlo, monospace';
 
+const paragraphSegmenter=typeof Intl.Segmenter==="function"?new Intl.Segmenter(undefined,{granularity:"grapheme"}):null;
+
 // Fit the complete copy, including long tokens and scripts without spaces.
 function measureParagraph(ctx,text,width,height,start,weight){
   const words=text.trim().split(/\s+/u);
-  for(let size=start;size>=12;size-=2){
+  sizes:for(let size=start;size>=12;size-=2){
     ctx.font=weight+" "+size+"px "+sans;
     const lines=[];
     let line="";
@@ -67,8 +69,15 @@ function measureParagraph(ctx,text,width,height,start,weight){
       if(ctx.measureText(joined).width<=width){line=joined;continue;}
       if(line)lines.push(line);
       line="";
-      for(const char of word){
-        if(ctx.measureText(line+char).width>width){lines.push(line);line="";}
+      for(const part of paragraphSegmenter&&/[^\x00-\x7f]/u.test(word)?paragraphSegmenter.segment(word):word){
+        const char=typeof part==="string"?part:part.segment;
+        if(ctx.measureText(line+char).width>width){
+          if(line)lines.push(line);
+          line="";
+          // A single grapheme may be wider than the column. Try smaller
+          // type first; at the final size retain it for fillText's width limit.
+          if(size-2>=12&&ctx.measureText(char).width>width)continue sizes;
+        }
         line+=char;
       }
     }

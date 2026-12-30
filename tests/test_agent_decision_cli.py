@@ -90,8 +90,8 @@ class Headless(TestCase):
 
     def test_selected_hosted_route_uses_the_ordinary_budget(self):
         self.paid()
-        self.h.remote.getresponse.return_value = http.reply(http.response(
-            dict(action="answer", text="stdio", next="bm25:passages/low")))
+        self.h.remote.getresponse.return_value = http.reply(http.response(output=[dict(type="message",role="assistant",status="completed",phase="final_answer",content=[dict(type="output_text",text="stdio")]),
+                dict(type="function_call",status="completed",call_id="fixture-preference",name="prefer_next_model",arguments=json.dumps(dict(route_effort="bm25:passages/low")))]))
         goal = self.a.goal(Q, text=LOG)
         result = self.run_cli("--route", PAID)
         self.assertEqual(result["receipt"]["tokens"], http.USAGE)
@@ -271,8 +271,7 @@ class Headless(TestCase):
 
     def test_completed_price_pending_is_visible_but_not_a_blocked_goal(self):
         self.paid()
-        self.h.remote.getresponse.return_value = http.reply(http.response(
-            dict(action="answer", text="This reply stays out of billing.", next="keep")))
+        self.h.remote.getresponse.return_value = http.reply(http.response(output=[dict(type="message",role="assistant",status="completed",phase="final_answer",content=[dict(type="output_text",text="This reply stays out of billing.")])]))
         self.a.goal(Q, text=LOG)
         result = self.run_cli("--route", PAID)
         self.assertEqual(result["state"], "completed")

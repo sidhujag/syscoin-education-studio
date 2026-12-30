@@ -466,9 +466,9 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     }
     return true;
   },
-  open(row){
+  open(row,railDecision=false){
     if(row.kind==="decision")return openDecision({id:Number(row.thread.slice(9)),revision:row.id,
-      lead_id:row.sender,title:row.title});
+      lead_id:row.sender,title:row.title},false,railDecision);
     if(conversation()===row.thread){
       if($("detail").dataset.side)tools.collapse();
       rail.showChat();
@@ -502,7 +502,7 @@ function hasWorkspaceDraft({changingSection=false}={}){
     community.hasDraft()||participant?.hasDraft()||hosting.hasDraft()||
     (!changingSection||channelsOnly())&&apps?.hasDraft();
 }
-const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
+const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
 function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
@@ -1191,6 +1191,22 @@ function departmentControls(){
     host.replaceChildren(...controls);
   if(menu&&(host.value!==filter||host.dataset.group!==filter))host.dataset.group=host.value=filter;
 }
+// A native Tab may stop on a sliver of a filter in the compact strip.
+// Reveal only fresh keyboard navigation, not a passive focus restoration.
+document.addEventListener("keydown",event=>{
+  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+  const filters=$("filters");
+  if(filters.scrollWidth<=filters.clientWidth)return;
+  const reveal=({target})=>{
+    if(event.defaultPrevented||target.parentElement!==filters||!target.matches("button:focus-visible"))return;
+    const bounds=filters.getBoundingClientRect(),r=target.getBoundingClientRect();
+    if(!r.width||r.width>bounds.width)return;
+    const delta=r.left<bounds.left?Math.floor(r.left-bounds.left):r.right>bounds.right?Math.ceil(r.right-bounds.right):0;
+    if(delta)filters.scrollBy({left:delta,behavior:"instant"});
+  };
+  filters.addEventListener("focusin",reveal,{once:true});
+  setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
+});
 narrowRoster.addEventListener("change",()=>{
   if(!teamEnabled||!state)return;
   const anchor=teamDirectoryFocus();
@@ -1256,9 +1272,13 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const signature=JSON.stringify(rows.map(([key,person,title,when])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title,elapsed(when)]));
-  if(sharedRowsRendered.get(id)===signature&&target.childElementCount)return false;
+  const signature="owner:"+JSON.stringify(rows.map(([key,person,title])=>[
+    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
+    let changed=false;
+    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});
+    return changed;
+  }
   sharedRowsRendered.set(id,signature);
   target.replaceChildren(...(rows.length?rows.map(row=>listRow(...row)):[node("p","empty",empty)]));
   return true;
@@ -2127,6 +2147,12 @@ function fitProfileControl(resized=false){
   profileOffset=follow?channelReader.scrollTop:null;
 }
 channelReader.addEventListener("focusin",()=>fitProfileControl());
+// Tab can finish before the browser scrolls to a newly focused control.
+// Place that control for the next key, respecting a newer reader gesture.
+channelReader.addEventListener("keyup",event=>{
+  if(event.key==="Tab"&&event.target===profileButton()&&!channelMotion.focused())
+    revealChannelAction(event.target);
+});
 // Closing a disclosure hides its actions. Don't treat that alone as
 // a reason to reveal a deliberately offscreen summary.
 const profileControlSize=new ResizeObserver(()=>{
@@ -2412,10 +2438,18 @@ function drawAudience(list){
     else chat.revealComposer();
   };
 }
-function openDecision(source,fromWork=false){
-  const origin=currentUser;
-  const restore=fromWork?()=>{
-    if(currentUser===origin&&session?.email===origin&&owner()&&!retired&&Date.now()<session.expires_at*1000&&view==="activity"&&!document.querySelector("dialog[open]"))returnDecisionFocus(source);
+function openDecision(source,fromWork=false,fromRail=false){
+  const origin=currentUser,originView=view,originChat=conversation();
+  const restore=fromWork||fromRail?()=>{
+    if(currentUser!==origin||session?.email!==origin||!owner()||retired||Date.now()>=session.expires_at*1000)return;
+    if(fromWork&&view==="activity"&&!document.querySelector("dialog[open]"))returnDecisionFocus(source);
+    else if(fromRail&&view===originView&&conversation()===originChat&&$("detail").open&&!document.querySelector("dialog[open]:not(#detail)")){
+      const fallback=$("rail-inbox");
+      if(!fallback.disabled&&fallback.getClientRects().length){
+        fallback.focus({preventScroll:true});
+        if(document.activeElement===fallback&&!elementPlacement(fallback)?.full)fallback.scrollIntoView({block:"nearest",inline:"nearest"});
+      }
+    }
   }:undefined;
   return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null,restore);
 }
@@ -2497,6 +2531,7 @@ function historyNotice(reason){
   text("history-notice",reason||"");$("history-notice").hidden=!reason;
 }
 function historyLoading(){
+  historyProjection=undefined;
   const focused=document.activeElement;
   if($("conversations").contains(focused)||focused===$("chat-back")||focused===$("chat-more")){
     $("work-history-title").focus({preventScroll:true});
@@ -2505,18 +2540,30 @@ function historyLoading(){
   $("conversations").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading conversations…"));
   $("chat-back").hidden=$("chat-more").hidden=true;
 }
+function captureHistoryFocus(){
+  const dialog=$("chat-history"),focused=document.activeElement;
+  const rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect(),scroll=dialog.scrollTop;
+  const visible=rect.top>=bounds.top&&rect.bottom<=bounds.bottom;
+  const restoreHistoryFocus=fallback=>{
+    if(document.activeElement!==focused&&document.activeElement!==document.body)return;
+    fallback?.focus({preventScroll:true});
+    if(visible)fallback?.scrollIntoView({block:"nearest"});
+    else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.
+  };
+  return {dialog,focused,rect,bounds,visible,restoreHistoryFocus};
+}
 function historyFailed(){
   if(!historyOpen()||briefing)return;
-  const focused=document.activeElement,retry=node("button","quiet","Retry history");
+  const {focused,restoreHistoryFocus}=captureHistoryFocus();
+  const replaceFocus=focused===$("work-history-title")||$("conversations").contains(focused);
+  const retry=node("button","quiet","Retry history");
   retry.id="history-retry";
   retry.onclick=()=>{historyLoading();refresh(undefined,false,undefined,true);};
   const failed=node("p","empty","Conversation history couldn’t be loaded.");
   failed.setAttribute("role","status");
+  historyProjection=undefined;
   $("conversations").replaceChildren(failed,retry);
-  if(focused===$("work-history-title")||focused.id==="history-retry"){
-    retry.focus({preventScroll:true});
-    retry.scrollIntoView({block:"nearest"});
-  }
+  if(replaceFocus)restoreHistoryFocus(retry);
 }
 function openHistory(key=null){
   if(!historyAllowed()||historyOpen())return;
@@ -2589,7 +2636,7 @@ function prepareWork(){
   $("briefing").inert=true;
   showProgress($("sync"),"Loading work…","Still loading…");
 }
-let briefingCoordinator,workProjection;
+let workProjection,historyProjection;
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -2601,9 +2648,7 @@ function drawBriefing(next){
     return;
   }
   const head=coordinatorId(),coordinator=roster.get(head)?.name;
-  const same=historyOpen()&&briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   const prior=briefing;
-  briefingCoordinator=coordinator;
   briefing=next;
   if(view==="activity"){
     const pagerHandoff=prior?captureWorkPager():null;
@@ -2646,16 +2691,30 @@ function drawBriefing(next){
     }
   }
   if(!historyOpen())return;
-  if(same&&!revealChats&&$("conversations").childElementCount){
+  const channels=new Map();
+  for(const row of next.threads)if(row.thread.startsWith("group:"))
+    channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
+  const labels=channelDisambiguators(channels.values());
+  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
+    ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
+  const presented=filtered.slice(0,maxChats).map(row=>{
+    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
+    return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row)};
+  });
+  // Only the current History projection can invalidate its selectable rows.
+  // An unrelated Work update must not detach a reader's native selection.
+  const historyKey=JSON.stringify([chatPage,chatKind,maxChats,filterRemote,next.stale_groups||0,
+    next.archived_groups||0,!!next.more_threads,filtered.length,presented]);
+  if(historyProjection===historyKey&&!revealChats&&$("conversations").childElementCount){
     for(const stamp of $("conversations").querySelectorAll("[data-work-conversation-at]")){
       const age=elapsed(Number(stamp.dataset.workConversationAt));
       if(stamp.textContent!==age)stamp.textContent=age;
     }
     return;
   }
-  const dialog=$("chat-history"),focused=document.activeElement,keep=dialog.contains(focused)&&!revealChats;
-  const rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect(),scroll=dialog.scrollTop;
-  const top=keep&&rect.top,visible=rect.top>=bounds.top&&rect.bottom<=bounds.bottom;
+  historyProjection=historyKey;
+  const {dialog,focused,rect,bounds,visible,restoreHistoryFocus}=captureHistoryFocus();
+  const keep=dialog.contains(focused)&&!revealChats,top=keep&&rect.top;
   let hiddenFocus=false;
   for(const kind of ["stale","archived"]){
     const count=next[kind+"_groups"]||0,filter=$(kind+"-filter");
@@ -2665,17 +2724,9 @@ function drawBriefing(next){
   }
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
-  const channels=new Map();
-  for(const row of next.threads)if(row.thread.startsWith("group:"))
-    channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
-  const labels=channelDisambiguators(channels.values());
-  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
-    ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
-  const rows=filtered.slice(0,maxChats).map(row=>{
+  const rows=presented.map(({row,identity,title})=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     btn.dataset.thread=row.thread;
-    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
-    const title=channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row);
     copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
     if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){
@@ -2706,12 +2757,7 @@ function drawBriefing(next){
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
   text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
   const retiredPager=prior&&keep&&focused===$("chat-more")&&focused.hidden;
-  const restoreHistoryFocus=fallback=>{
-    fallback?.focus({preventScroll:true});
-    if(visible)fallback?.scrollIntoView({block:"nearest"});
-    else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.
-  };
-  if((hiddenFocus||retiredPager)&&(document.activeElement===focused||document.activeElement===document.body))
+  if(hiddenFocus||retiredPager)
     restoreHistoryFocus(retiredPager&&rows.at(-1)||$("chat-filter").querySelector('[aria-pressed="true"]'));
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
@@ -2727,7 +2773,7 @@ function drawBriefing(next){
         if(delta)dialog.scrollTop+=delta;
       }
     }
-    if(!current&&focused.dataset.thread)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
+    if(!current)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
   }
   if(revealChats){
     revealChats=false;

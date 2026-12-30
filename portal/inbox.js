@@ -77,9 +77,12 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       text("inbox-hint","Finish the current conversation before opening this message.");
       return;
     }
+    const active=document.activeElement;
+    const railDecision=row.kind==="decision"&&!dialog.open&&active.dataset.inbox===row.thread&&
+      ($("rail-priority").contains(active)||$("rail-summary").contains(active));
     railReturn=null;
     if(dialog.open)dialog.close();
-    open(row);
+    open(row,railDecision);
   }
   // A hidden tab may poll first. Publish the open conversation only while
   // it is focused at the latest message. The shared lock dies with the tab.

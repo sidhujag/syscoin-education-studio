@@ -33,7 +33,7 @@ READS = {"meet-host","session", "snapshot", "settings", "messages", "resources",
          "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
-          "resource", "heartbeat", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
+          "resource", "heartbeat", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action",
            "role-brief", "assembly","task-link","apps","portrait"}
 
 
@@ -213,9 +213,6 @@ class Service:
                 page=org_peers.owner(db,now,before=before,attention=data.get("resource")=="attention",
                                      omit=partial(org_team_board.listed_peer_tool,reviewers={}))
                 return response(dict(available=True,**page) if page else dict(available=False,records=[]))
-        if op=="public":
-            from . import cloud_public
-            return response(cloud_public.edit(self,data))
         if op=="decision":
             if set(data)!={"request_id","version","event_id","revision","member_id","work_id","work_version","body"}:
                 raise ValueError("Choose a current decision and supply your answer.")
@@ -596,8 +593,7 @@ class Service:
                 return self.owner_action(op,data,member,authorize=authorize)
             except PermissionError:
                 return error(428, "You’re signed in. Confirm with Google for this change.")
-        if (op=="public"
-                or (op=="storyboard" and data.get("action") in ("approve","release"))):
+        if op=="storyboard" and data.get("action") in ("approve","release"):
             if not auth.validate(session, fresh=True):
                 return error(428, "You’re signed in. Confirm with Google for this change.")
         result = self.owner_action(op, data, member)

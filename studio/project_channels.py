@@ -1,7 +1,7 @@
 """Reusable feed drivers. The caller owns scope, permission and receipts.
 
 Construct a driver in trusted deployment code. Prompts cannot select a host,
-directory, credential or request path. Project grants live in org_distribution.
+directory, credential or request path.
 An independent account uses only its own operator and agent_social.
 """
 from contextlib import closing

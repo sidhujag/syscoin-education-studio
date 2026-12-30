@@ -164,6 +164,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       }else if(end<=top||start>=bottom)detail.scrollTop+=Math.floor(start-top);
     }
     rememberSourceFocus();
+    followFilterResize();
   });
   function summary(size,flagged){
     total=Math.max(0,size);
@@ -850,16 +851,42 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   // A new keyboard focus should show its complete filter label. Correct
   // only the horizontal strip; subsequent deliberate scroll is the reader's.
-  filters.addEventListener("focusin",event=>{
-    const control=event.target;
-    if(!event.isTrusted||!valid()||control!==document.activeElement||control.parentElement!==filters||
-       !control.matches("button:focus-visible"))return;
+  let filterFocus;
+  function filterPosition(){
+    const control=document.activeElement;
+    if(!valid()||control?.parentElement!==filters||!control.matches("button:focus-visible"))return null;
     const r=control.getBoundingClientRect(),b=filters.getBoundingClientRect(),left=b.left+filters.clientLeft,
       right=left+filters.clientWidth;
-    if(!r.width||!r.height||r.width>filters.clientWidth)return;
+    if(!r.width||!r.height||!filters.clientWidth)return null;
+    return {control,r,left,right,layout:[innerWidth,innerHeight,filters.clientWidth].join("/"),
+      full:r.left>=left-.5&&r.right<=right+.5};
+  }
+  function revealFilter(position){
+    if(!position)return;
+    const {r,left,right}=position;
+    if(r.width>right-left)return;
     const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
     if(delta)filters.scrollBy({left:delta,behavior:"instant"});
+  }
+  function followFilterResize(){
+    const previous=filterFocus,current=filterPosition();
+    // Resizing need not dispatch a new focus event. Preserve the formerly
+    // wholly visible current label, never a deliberately clipped label.
+    if(previous&&current&&previous.control===current.control&&previous.layout!==current.layout&&previous.full)
+      revealFilter(current);
+    filterFocus=filterPosition();
+  }
+  filters.addEventListener("focusin",event=>{
+    if(!event.isTrusted||event.target!==document.activeElement)return;
+    revealFilter(filterPosition());filterFocus=filterPosition();
   });
+  filters.addEventListener("focusout",()=>{filterFocus=null;});
+  filters.addEventListener("scroll",()=>{
+    const current=filterPosition();
+    // Native anchoring may report scroll before resize. Keep the old
+    // viewport's visibility until that layout change is reconciled.
+    if(!filterFocus||current?.layout===filterFocus.layout)filterFocus=current;
+  },{passive:true});
   function editSearch(event){
     reset();
     if(composing||event?.isComposing)return;

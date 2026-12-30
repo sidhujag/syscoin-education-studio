@@ -126,13 +126,13 @@ function fieldFeedback(area,input){
 }
 // These owner instructions use the backend's clean() codepoint limit.
 // Do not let native UTF-16 maxlength silently drop an authored condition.
-function plainField(area,name,title,limit){
+function plainField(area,name,title,limit,{required=true,validate=()=>""}={}){
   const input=field(area,name,title),explain=fieldFeedback(area,input);
-  input.removeAttribute("maxlength");
+  input.required=required;input.removeAttribute("maxlength");
   return ()=>{
     const raw=input.value,value=trimUnicodeWhitespace(raw);
     const error=invalidPlainText.test(raw)?"Use plain text.":
-      [...value].length>limit?"Use up to "+limit+" characters.":"";
+      [...value].length>limit?"Use up to "+limit+" characters.":validate(value);
     explain(error);
     return error?null:value;
   };
@@ -379,14 +379,15 @@ function objectiveView(data,people,commit){
     const usage=field(area,"usage_ref","Usage reference","select");
     for(const row of data.unpriced)
       usage.add(new Option(row.usage_ref+" · "+receiptMember(people,row)+" · "+label(row.kind),row.usage_ref));
-    const earlier=data.unpriced.length===50?field(area,"earlier_usage","Other usage reference (optional)"):null;
-    if(earlier){earlier.required=false;usage.required=false;}
+    const earlier=data.unpriced.length===50?plainField(area,"earlier_usage","Other usage reference (optional)",180,{
+      required:false,validate:value=>value&&!/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(value)?"Enter the exact usage reference.":""}):null;
+    if(earlier)usage.required=false;
     const cost=field(area,"receipt_cost","Confirmed cost in USD","usd");
     area.append(note("Showing up to 50 recent unpriced uses. Enter only the final price for this usage. "+
       "Use zero for confirmed free work. Recording a receipt cannot authorize spending or rerun work."));
     return ()=>{
-      const usage_ref=earlier?.value.trim()||usage.value,cost_micros=micros(cost);
-      if(!usage_ref||!Number.isSafeInteger(cost_micros))return;
+      const entered=earlier?earlier():"",usage_ref=entered||usage.value,cost_micros=micros(cost);
+      if(entered===null||!usage_ref||!Number.isSafeInteger(cost_micros))return;
       return [{action:"cost_receipt",usage_ref,cost_micros},
         "Record "+dollars(cost_micros)+" for "+usage_ref+"? This receipt is final."];
     };

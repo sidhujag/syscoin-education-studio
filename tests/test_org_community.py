@@ -115,9 +115,21 @@ class Community(TestCase):
             assert_read_only(statements)
             posts=[q for q in statements if "FROM org_community_posts WHERE author" in q]
             self.assertEqual(len(posts),count)
+            member_reads=[q for q in statements if "FROM org_community_members WHERE project=" in q]
+            self.assertEqual(len(member_reads),2,"Each project member list is read once")
+            self.assertTrue(all("AND (%s OR identity=%s)" in q for q in member_reads))
             return result
         report={p["id"]:p for p in read(self.a,2)}
         self.assertEqual(set(report),{project,other})
+        # The standalone evidence path still reads its own complete member lists.
+        with trace_statements() as statements, store.database(self.path) as db:
+            evidence=human.evidence(db,self.now)
+        assert_read_only(statements)
+        direct=[q for q in statements if "FROM org_community_members WHERE project=" in q]
+        self.assertEqual(len(direct),2)
+        self.assertTrue(all("AND (%s OR identity=%s)" not in q for q in direct))
+        for key,p in report.items():
+            self.assertEqual(p["evidence"],[row for row in evidence if row["subject"]==key])
         members=report[project]["members"]
         self.assertEqual(len(members),6)
         self.assertEqual([len(m["posts"]) for m in members],[2,2,2,2,0,0])

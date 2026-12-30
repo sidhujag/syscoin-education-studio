@@ -191,22 +191,43 @@ function measureDraft(value,style,visit){
   }finally{lines.remove();}
 }
 
-export function draftReader(input){
-  let layout,reading,top,tabEntry;
+export function draftReader(input,{reveal,port=input}={}){
+  let layout,reading,top,tabEntry,editScroll=false;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
-  let pageKey,following;
+  let pageKey,following,navigation;
   function stopFollowing(){
-    pageKey=null;following?.close();following=null;
+    navigation=pageKey=null;following?.close();following=null;
+  }
+  function followCaret(move){
+    if(navigation!==move||move.defaultPrevented||document.activeElement!==input)return;
+    reading=null;
+    if(input.scrollHeight>input.clientHeight)fit();
+    reveal?.();
   }
   input.addEventListener("keydown",e=>{
-    if(e.isTrusted&&["PageUp","PageDown","Home","End"].includes(e.key)){
+    if(!e.isTrusted||e.isComposing)return;
+    if(["PageUp","PageDown","Home","End"].includes(e.key)){
       stopFollowing();
       if(input.scrollHeight>input.clientHeight)pageKey=e;
     }
+    // A native caret can be visible while its line is clipped. Fit that
+    // line after the move. A newer scroll takes precedence, even if the
+    // reader is still holding the key.
+    if(!["Home","End","ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key))return;
+    navigation=e;
+    requestAnimationFrame(()=>followCaret(e));
   });
+  // WebKit can finish scrolling the native caret after the first paint.
+  // Only finish the same move. A wheel, pointer or edit ends its ownership.
+  input.addEventListener("keyup",e=>{
+    if(!e.isTrusted||e.isComposing||navigation?.key!==e.key)return;
+    followCaret(navigation);
+    navigation=null;
+  });
+  port.addEventListener("wheel",stopFollowing,{passive:true});
   input.addEventListener("blur",stopFollowing);
-  input.addEventListener("pointerdown",stopFollowing);
+  port.addEventListener("pointerdown",stopFollowing);
   input.addEventListener("scrollend",()=>{
     if(!following)return;
     if(following.focused()||document.activeElement!==input)return stopFollowing();
@@ -229,6 +250,7 @@ export function draftReader(input){
   }
   // Ignore native clamping during reflow and our own scroll restoration.
   function scrolled(){
+    editScroll=false;
     if(top===input.scrollTop||!input.value||changed())return;
     top=input.scrollTop;
     reading={end:activeEnd(),length:input.value.length,top};
@@ -274,23 +296,32 @@ export function draftReader(input){
     else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
     top=input.scrollTop;
   }
-  function reset(){stopFollowing();reading=layout=tabEntry=null;}
+  function reset(){stopFollowing();reading=layout=tabEntry=null;editScroll=false;}
   // Rapid reflow can restore the dimensions between observer samples
   // but leave a different scroll offset. An intentional scroll updates top.
   function resize(){
-    if(!layout||!changed()&&top===input.scrollTop)return;
+    // A delayed viewport notification can precede the edit's scroll
+    // event. Don't undo a newer reading position in the same layout.
+    if(!layout||!changed()&&(top===input.scrollTop||editScroll))return;
+    editScroll=false;
     const clamped=input.scrollTop<Math.min(top,input.scrollHeight-input.clientHeight);
     fit();
     return clamped;
   }
   function edit(){
+    navigation=null;
     if(pageKey&&!pageKey.defaultPrevented&&document.activeElement===input){
       following=watchComposer(input,()=>document.activeElement===input?input:null);
       pageKey=null;
     }
-    const follow=reading||changed();
+    // Native scrolling can precede the scroll event during an edit.
+    const follow=reading||changed()||top!==input.scrollTop;
     reading=null;
-    if(follow&&document.activeElement===input)fit();
+    if(follow&&document.activeElement===input){
+      const before=input.scrollTop;
+      fit();
+      if(before!==input.scrollTop)editScroll=true;
+    }
   }
   // The caller restores only the same authorized draft. Keep the old
   // wrapping too, in case the window changes while access is checked.
@@ -1193,7 +1224,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const strip=$("quote");
     strip.replaceChildren();strip.hidden=!item;
     if(item){
-      const clear=node("button","icon","×");
+      const clear=node("button","icon");
+      clear.append(pathIcon("M5 5l14 14M19 5 5 19"));
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
       strip.append(quote(item),clear);
@@ -1681,7 +1713,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const held=item=>item&&list.items.some(i=>i.id===item.id&&i.held);
     for(const draft of [sending,...unsent.values()])if(held(draft?.quote))draft.quote=null;
     if(held(target)){
-      reply(null);hint("The quoted message is on hold. Your draft is still here.");
+      // A passive hold retires the quote, not the owner's newer reading
+      // or editing focus. Only a focused control in that quote needs a return.
+      reply(null,$("quote").contains(document.activeElement));
+      hint("The quoted message is on hold. Your draft is still here.");
     }else if(target&&list.items.some(i=>i.id===target.id&&(i.superseded||i.superseded_by))){
       // A quote pins its exact event, including across a lost send receipt.
       // Rebinding it to a newer edit would silently create a second delivery.

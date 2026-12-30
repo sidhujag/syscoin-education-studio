@@ -78,7 +78,7 @@ async function positivePortrait(p){
   }finally{await hide.evaluate(e=>e.remove());}
 }
 
-for(const [width,height,scale,dir,lane] of [[320,760,3,"ltr","ready"],[320,760,3,"rtl","attention"],[1180,760,1,"rtl","attention"],[568,300,3,"ltr","attention"]])
+for(const [width,height,scale,dir,lane] of [[320,760,3,"ltr","ready"],[320,760,3,"rtl","attention"],[1180,760,1,"rtl","attention"],[568,300,3,"ltr","attention"],...["ready","working","review","done"].flatMap(lane=>["ltr","rtl"].map(dir=>[320,760,1,dir,lane]))])
 test("Board ordinary marks and stock portrait preserve actual paint "+[width,scale,dir,lane].join(" "),async t=>{
   const p=await setup(t,width,height,scale,dir,lane);
   // Check the independently painted stock layer first on a fresh card. A
@@ -96,7 +96,7 @@ test("Board ordinary marks and stock portrait preserve actual paint "+[width,sca
     await owner.scrollIntoViewIfNeeded();
     let before=await geometry(p),image=await shot(p);
     assert.deepEqual(relativeGeometry(before),relativeGeometry(measured),"Independent reference has identical ordinary geometry and labels");
-    if(lane==="attention"&&await compareR1Ordinary(p,before,image)){
+    if(await compareR1Ordinary(p,before,image,lane)){
       // Removing the shorter reference may have moved the native outer
       // scroll. Compare the current complete candidate to the old mark
       // cap in the same position, not to an obsolete viewport coordinate.
@@ -176,8 +176,9 @@ async function authoredRects(p,marker=""){
  }),marker);
 }
 const tailRects=p=>authoredRects(p," Longer");
-async function compareR1Ordinary(p,before,image){
-  const r1=await p.addStyleTag({content:"[data-lane=attention] .team-owner bdi:not(:only-child){-webkit-line-clamp:3}"});
+async function compareR1Ordinary(p,before,image,lane="attention"){
+  const selector=lane==="attention"?"[data-lane=attention] .team-owner bdi:not(:only-child)":".team-owner bdi";
+  const r1=await p.addStyleTag({content:selector+"{-webkit-line-clamp:3}"});
   let clipped;
   try{
     const reference=await geometry(p),oldLetters=await authoredRects(p);
@@ -190,9 +191,9 @@ async function compareR1Ordinary(p,before,image){
       t.letters.slice(0,-1).some(l=>!lost(l))&&lost(t.letters.at(-1));
     clipped=oldLetters.some(genuinelyClipped);
     if(!clipped){
-      assert.deepEqual(reference,before,"Ordinary R1 Attention name and avatar geometry unchanged");
+      assert.deepEqual(reference,before,"Ordinary previous name and avatar geometry unchanged");
       const delta=await rasterChange(p,image,await shot(p));
-      assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,"Ordinary R1 Attention ink unchanged: "+JSON.stringify(delta));
+      assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,"Ordinary previous name ink unchanged: "+JSON.stringify(delta));
     }else{
       // R1 can really truncate an otherwise ordinary name on a narrower
       // font/viewport. Restore all of it without changing the independent
@@ -243,9 +244,9 @@ async function tailInk(p,tails,includeColor=false){
  },["data:image/png;base64,"+before.toString("base64"),"data:image/png;base64,"+hidden.toString("base64"),rects]);
  assert.equal(counts.length,rects.length);assert.ok(counts.every(n=>n>0),JSON.stringify({tails,counts}));
 }
-for(const dir of ["ltr","rtl"])for(const withQuestion of [false,true])
-test("Attention dual wide complete tail ink "+dir+" "+(withQuestion?"question":"alone"),{timeout:240000},async t=>{
- const p=await setup(t,320,760,3,dir,"attention",true,withQuestion);
+for(const lane of ["ready","working","attention","review","done"])for(const dir of ["ltr","rtl"])for(const withQuestion of lane==="attention"?[false,true]:[false])
+test("Board dual wide complete tail ink "+[lane,dir,withQuestion?"question":"alone"].join(" "),{timeout:240000},async t=>{
+ const p=await setup(t,320,760,3,dir,lane,true,withQuestion);
  assert.equal(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches),true);
  await p.evaluate(people=>make(people),longNames.map(n=>member(n)));
  await p.locator(".team-owner").scrollIntoViewIfNeeded();
@@ -255,6 +256,18 @@ test("Attention dual wide complete tail ink "+dir+" "+(withQuestion?"question":"
  assert.deepEqual(tails.map(t=>t.tail),["Longer Name","Longer Other"]);
  assert.ok(tails.every(t=>t.letters.length&&t.letters.every(l=>l.full&&l.hit)),JSON.stringify({g,tails}));
  await tailInk(p,tails);await positiveMark(p);
+ // Negative control: the previous Ready/Working/Review/Done rule capped
+ // identities at three lines, dropping a genuinely painted/hittable tail.
+ // The same rule must remain red for every lane if reintroduced.
+ const prior=await p.addStyleTag({content:".team-owner bdi{-webkit-line-clamp:3}"});
+ try{
+   await p.locator(".team-owner").scrollIntoViewIfNeeded();
+   const clipped=await tailRects(p);
+   assert.ok(clipped.some(t=>t.scroll>t.height+1&&t.letters.some(l=>!l.full||!l.hit)),JSON.stringify(clipped));
+ }finally{await prior.evaluate(e=>e.remove());}
+ await p.locator(".team-owner").scrollIntoViewIfNeeded();
+ const recovered=await tailRects(p);
+ assert.ok(recovered.every(t=>t.letters.length&&t.letters.every(l=>l.full&&l.hit)),JSON.stringify(recovered));
 });
 
 for(const dir of ["ltr","rtl"])

@@ -3,7 +3,6 @@ from contextlib import closing, nullcontext
 from heapq import heappush, heappushpop
 from itertools import islice, zip_longest
 import re
-import unicodedata
 
 from . import client_terms, org_agent_history, org_arrivals, org_delivery, org_guides
 from . import org_knowledge as knowledge, org_meet_history, org_meet_memory
@@ -11,6 +10,7 @@ from . import org_peer_access, org_peer_dialogue, org_peer_resources as resource
 from .agent_history import PURPOSE
 from .agent_release import release_key, release_parts
 from .agent_store import digest, encode
+from .text_rules import canonical_casefold
 
 
 _LIMIT = 13_000
@@ -46,7 +46,7 @@ def title_key(text):
     text = text.strip()
     if len(text) >= 2 and _QUOTES.get(text[0]) == text[-1]:
         text = text[1:-1]
-    return unicodedata.normalize("NFC", " ".join(text.casefold().split()))
+    return canonical_casefold(" ".join(text.split()))
 
 
 def citation(query):

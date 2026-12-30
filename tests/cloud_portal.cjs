@@ -53084,7 +53084,17 @@ for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"
  const initial=await measure();assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=340&&initial.age==="Just now",JSON.stringify(initial));
  const old=await row.elementHandle(),originals=await section.locator(".lineitem").elementHandles(),count=reads.filter(op=>op==="snapshot").length;
  if(mode==="clock offscreen"){
-   await p.evaluate(()=>{window.ownerClockWheel=false;window.ownerClockEnd=false;window.addEventListener("wheel",e=>window.ownerClockWheel=e.isTrusted,{once:true,capture:true,passive:true});window.addEventListener("scrollend",()=>window.ownerClockEnd=true,{once:true});});
+   // The initial centering scroll can still deliver its own scrollend.
+   // Only measure after the trusted wheel has actually moved this page.
+   await p.evaluate(y=>{
+     window.ownerClockWheel=false;window.ownerClockEnd=false;
+     window.addEventListener("wheel",e=>{window.ownerClockWheel=e.isTrusted;},{once:true,capture:true,passive:true});
+     function settled(e){
+       if(!e.isTrusted||!window.ownerClockWheel||scrollY<=y+100)return;
+       window.ownerClockEnd=true;window.removeEventListener("scrollend",settled);
+     }
+     window.addEventListener("scrollend",settled);
+   },initial.y);
    const b=await row.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,650);
    await p.waitForFunction(y=>scrollY>y+100&&window.ownerClockEnd,initial.y,{polling:20});
    assert.ok(await p.evaluate(()=>ownerClockWheel));const parked=await measure();assert.ok(parked.focused&&!parked.hit&&parked.bottom<0,JSON.stringify(parked));

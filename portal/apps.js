@@ -692,7 +692,7 @@ export function createApps(host){
   const tabs=div("tabs"),bar=div("bar");
   const focusedContact=()=>{
     const row=document.activeElement;
-    return frame.contains(row)&&row.matches("button[data-contact]")?row:null;
+    return frame.contains(row)&&row.matches(".ap-person-result>.ap-row,button[data-contact]")?row:null;
   };
   const contactPane=()=>focusedContact()?.closest(".ap-scroll,.ap-bar");
   const contactScroll=watchReaderScroll({events:frame,focused:focusedContact,
@@ -1519,7 +1519,7 @@ export function createApps(host){
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
-        const navigation=directoryView(v)&&tabs.querySelector(".ap-segments");
+        const navigation=directoryView(v)?tabs.querySelector(".ap-segments"):null;
         // A saved top position includes the tabs, even if they changed parent.
         body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll>0?directoryTabHeight()-(v.directoryTabHeight||0):0));
         if(followRefusal&&!elementPlacement(refusal)?.full)
@@ -3816,14 +3816,16 @@ export function createApps(host){
       }
     },
     watchContacts(){
-      const focused=document.activeElement;
-      if(!frame.contains(focused)||!focused.matches(".ap-person-result>.ap-row,button[data-contact]")||!elementPlacement(focused)?.full)return;
-      const port=focused.closest(".ap-scroll,.ap-bar");
+      const focused=focusedContact();
+      if(!focused||!elementPlacement(focused)?.full)return;
+      const port=contactPane();
       if(port)return watchFocusedReader(focused,{port,current:()=>focused.isConnected&&!!current()});
     },
     refreshMembers(reader){
-      const focused=document.activeElement,contact=frame.contains(focused)&&focused.matches(".ap-person-result>.ap-row,button[data-contact]");
-      const placement=contact&&elementPlacement(focused),reveal=reader?.reveal()&&placement?.full;
+      const focused=focusedContact(),placement=focused&&elementPlacement(focused);
+      // A deliberate scroll survives subsequent polls until focus changes.
+      const parked=contactScroll.snapshot();
+      const reveal=!parked&&reader?.reveal()&&placement?.full;
       // The reader may have deliberately scrolled past a focused contact.
       // A newly disambiguated name can add lines above their current result.
       // Anchor a retained non-person result, rather than reveal the old action.

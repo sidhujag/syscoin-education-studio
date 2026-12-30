@@ -24,9 +24,10 @@ function field(form,title,name,limit=0,choices=null,required=true){
   label.append(input);form.append(label);
   return input;
 }
-function section(title){
-  const box=node("details","trace");
-  box.append(node("summary","",title));
+function section(title,authored=false){
+  const box=node("details","trace"),summary=node("summary","",authored?undefined:title);
+  if(authored)summary.append(node("bdi","",title));
+  box.append(summary);
   return box;
 }
 function form(title,save){
@@ -338,7 +339,7 @@ export function communityPanel(api){
     if(readInfo.textContent)children.unshift(readInfo);
     if(can_invite)children.push(invitation(null,projects,now));
     for(const p of projects){
-      const box=section(p.label);
+      const box=section(p.label,true);
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);

@@ -729,16 +729,27 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(data.expected)box.append(node("strong","task-kicker","Expected result"),node("p","task-copy",data.expected));
     sectionHeading(box,"links",team?"Linked discussions":"Discussions");
     if(!links.items.length)box.append(node("p","task-caption",card.historical?"No visible messages linked.":"No linked messages to show. In a chat, open ••• on a message and choose Link to task."));
-    for(const m of links.items){
+    // Age can converge and the three-line preview also clips the author.
+    // Only the conversation title and amendment are always readable.
+    const discussions=links.items.map(m=>({m,id:m.thread+":"+m.id,title:discussionTitle(m),
+      author:team&&m.member_id==="owner"?"You":display(names,m.member_id),
+      amended:m.superseded_by||m.superseded?"Amended · historical discussion":""}));
+    const marks=identitySuffixes(discussions,row=>line(row.title,row.amended),row=>"Message #"+row.m.id,{
+      labels:(row,mark)=>[line(row.title,row.amended,mark)]
+    });
+    for(const {m,id,title,author,amended} of discussions){
       const row=node("div","task-source"),go=button(null,()=>{
         if(root.contains(go)&&page?.item===card.key)load({message:m,parent:page,anchor:anchor(go)});
       },"task-conversation");
-      go.dataset.source=m.thread+":"+m.id;
+      go.dataset.source=id;
       const by=node("div","task-byline");
-      by.append(node("strong","",discussionTitle(m)),time(m.created_at,now));
-      if(m.superseded_by||m.superseded)by.append(node("small","","Amended · historical discussion"));
-      const author=team&&m.member_id==="owner"?"You":display(names,m.member_id);
-      go.append(by,node("span","task-sample",author+" · "+m.body));
+      by.append(node("strong","",title),time(m.created_at,now));
+      if(amended)by.append(node("small","",amended));
+      const mark=marks.get(id);
+      if(mark)by.append(node("small","task-source-id",mark));
+      const sample=node("span","task-sample");
+      sample.append(author+" · ",node("bdi","",String(m.body)));
+      go.append(by,sample);
       row.append(go);
       if(m.explicit){
         const remove=action("Unlink",()=>link(card,m,false,null,remove),"unlink:"+m.thread+":"+m.id,"task-unlink");
@@ -855,7 +866,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     request?.abort();
     const cycle=request=new AbortController();
     const valid=()=>cycle===request&&current();
-    let origin=document.activeElement;
+    let origin=document.activeElement,parkDeparted=false,parkedStatus;
+    const releasePark=()=>{parkDeparted=true;};
     let resultNotice;
     // Direct opens and explicit task retries replace their opener. A tap
     // may leave focus on the dialog. A later focus move still wins.
@@ -884,6 +896,10 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         progress.tabIndex=-1;
         progress.onkeydown=e=>{if(e.repeat&&e.key===" "&&!e.isComposing&&e.keyCode!==229)e.preventDefault();};
         focusControl(progress,true);origin=progress;
+        if(document.activeElement===progress){
+          parkedStatus=progress;
+          progress.addEventListener("blur",releasePark,{once:true,signal:cycle.signal});
+        }
       }
       signature="";
       pendingReturn=team&&next.item&&at?{page:next,at,target:document.activeElement}:null;
@@ -898,7 +914,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     // Check before rendering either outcome. Removing a focused loading
     // message can itself fire blur and cancel the pending return.
     const ownsFocus=focus=>returning?pendingReturn===returning&&focus===returning.target&&document.hasFocus():
-      focus===origin||focus===document.body;
+      !parkDeparted&&(focus===origin||focus===document.body);
     root.setAttribute("aria-busy","true");
     try{
       // The Knowledge dialog closes on a successful handoff. Capture its
@@ -983,6 +999,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
           position(actions,null,focusPage||!!returning);
       }
     }finally{
+      parkedStatus?.removeEventListener("blur",releasePark);
       if(valid()){
         pendingReturn=null;busy=false;root.removeAttribute("aria-busy");
         // The stable live region reports only this explicit, still-owned

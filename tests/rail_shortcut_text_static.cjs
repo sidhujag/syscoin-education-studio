@@ -1,6 +1,7 @@
 // Passive native shortcut layout: exact authored markup and styles, no app or data.
 const {before,after,test}=require("node:test"),assert=require("node:assert/strict");
 const fs=require("node:fs"),path=require("node:path"),{chromium}=require("playwright-core");
+const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
 const css=fs.readFileSync(path.resolve(__dirname,"../portal/style.css"),"utf8");
 const markup=fs.readFileSync(path.resolve(__dirname,"../portal/index.html"),"utf8");
 const begin=markup.indexOf('<div id="rail-shortcuts">'),end=markup.indexOf("</aside>",begin);
@@ -42,6 +43,25 @@ for(const [width,height] of [[320,760],[568,760],[860,760],[960,760],[1180,760],
       assert.ok(g.whole&&g.focused&&g.outline!=="none",JSON.stringify({id,g}));
       assert.equal(g.hidden,height<=500);
       if(!g.hidden)assert.ok(g.label.length&&g.label.every(r=>r.full&&r.hit),JSON.stringify({id,g}));
+      else{
+        // In a short viewport the clipped label is only an accessible name.
+        // The painted icon must identify the shortcut, even in system colors.
+        const svg=b.locator("svg"),iconGeometry=()=>svg.evaluate(el=>{
+          const r=el.getBoundingClientRect(),box=el.closest("button").getBoundingClientRect();
+          return {rect:[r.x,r.y,r.width,r.height],full:r.width>0&&r.height>0&&r.left>=box.left-.5&&r.right<=box.right+.5&&r.top>=box.top-.5&&r.bottom<=box.bottom+.5,
+            hit:el.closest("button").contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+        });
+        const original=await iconGeometry();assert.ok(original.full&&original.hit,JSON.stringify({id,original}));
+        const image=()=>svg.screenshot({animations:"disabled",caret:"hide",scale:"css"});
+        const visible=await image(),style=await svg.getAttribute("style");
+        await svg.evaluate(el=>el.style.setProperty("opacity","0","important"));
+        const blank=await image();assert.deepEqual(await iconGeometry(),original);
+        await svg.evaluate((el,style)=>{if(style===null)el.removeAttribute("style");else el.setAttribute("style",style);},style);
+        const restored=await image(),ink=await rasterChange(p,visible,blank);
+        assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.changed>=8&&ink.maxRGB>=32,JSON.stringify({id,ink}));
+        restoredRaster(await rasterChange(p,visible,restored));
+        assert.deepEqual(await iconGeometry(),original);assert.deepEqual(await b.evaluate(geometry),g);
+      }
       if(id==="rail-inbox")assert.ok(g.badge.length&&g.badge.every(r=>r.full&&r.hit),JSON.stringify({id,g}));
     }
     await nextAction(p,true);assert.ok(await p.locator("#rail-knowledge").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));

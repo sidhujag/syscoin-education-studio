@@ -44,7 +44,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
   const history=$("message-history"),versions=$("edit-versions"),more=$("versions-more");
   const restoreDraft=$("edit-restore");
   let active,returning,interrupted,changeLabel;
-  const draft=draftReader(field,revealEditor);
+  const draft=draftReader(field,{port:dialog,reveal:revealEditor});
   function revealEditor(){
     const place=elementPlacement(field);
     if(place&&!place.full&&place.rect.height<=place.clip.bottom-place.clip.top)

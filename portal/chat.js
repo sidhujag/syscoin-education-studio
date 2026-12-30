@@ -191,7 +191,7 @@ function measureDraft(value,style,visit){
   }finally{lines.remove();}
 }
 
-export function draftReader(input,reveal){
+export function draftReader(input,{reveal,port=input}={}){
   let layout,reading,top,tabEntry,editScroll=false;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
@@ -225,9 +225,9 @@ export function draftReader(input,reveal){
     followCaret(navigation);
     navigation=null;
   });
-  input.addEventListener("wheel",stopFollowing,{passive:true});
+  port.addEventListener("wheel",stopFollowing,{passive:true});
   input.addEventListener("blur",stopFollowing);
-  input.addEventListener("pointerdown",stopFollowing);
+  port.addEventListener("pointerdown",stopFollowing);
   input.addEventListener("scrollend",()=>{
     if(!following)return;
     if(following.focused()||document.activeElement!==input)return stopFollowing();

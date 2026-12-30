@@ -27780,10 +27780,10 @@ test("Edit message · an older edit preserves the newer wait, draft and file fee
   assert.equal(await receipt(),"");assert.equal(posts.length,3);
 });
 
-async function editDesk(t,width,{wheel=false}={}){
+async function editDesk(t,width,{wheel=false,body="Review the Friday schedule."}={}){
   const setup=await streamPortal(t,{width,wheel});
   const {p,handlers,open,ready}=setup;
-  const items=[{id:9,member_id:"owner",body:"Review the Friday schedule.",created_at:now},
+  const items=[{id:9,member_id:"owner",body,created_at:now},
     {id:10,member_id:"eng",body:"I have the draft.",created_at:now+1}];
   handlers.messages=(member,before)=>({member,items:items.filter(r=>!before||r.id<Number(before))});
   handlers.message=body=>amendOwnerPost(items,items.at(-1).id+1,body);
@@ -27842,6 +27842,92 @@ for(const [width,height] of [[568,118],[568,180],[1180,118],[1180,180]])test("Ed
   await first();assert.equal(await field.inputValue(),value);
   await p.keyboard.press("Escape");await p.locator("#message-edit").waitFor({state:"hidden"});
   assert.equal(await p.inputValue("#draft"),"Separate channel draft");assert.equal(requests("message").length,0);
+});
+
+for(const width of [568,1180])for(const height of [118,180])
+test("Edit message · both ends of an existing enlarged message stay readable "+width+"×"+height,async t=>{
+  const body=Array(8).fill("أَجْرِي").join("\n");
+  const {p,row,requests}=await editDesk(t,width,{body});
+  await p.fill("#draft","Keep this draft.");
+  await p.evaluate(()=>{document.documentElement.dir="rtl";});
+  await row.locator(".message-more").press("Enter");
+  await focusedMessageAction(row,"Quote in chat");await p.keyboard.press("ArrowDown");
+  await focusedMessageAction(row,"Edit message");await p.keyboard.press("Enter");
+  const field=p.locator("#edit-body");await field.waitFor();
+  assert.equal(await field.inputValue(),body);
+  await field.evaluate(e=>e.style.fontSize=3*parseFloat(getComputedStyle(e).fontSize)+"px");
+  await p.setViewportSize({width,height});
+  for(const key of ["End","Home"]){
+    await p.keyboard.press("Control+"+key);
+    const readings=await field.evaluate(async(e,key)=>{
+      const {elementPlacement}=await import("/ui.js"),results=[];
+      for(let i=0;i<3;i++){
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        const remaining=e.scrollHeight-e.clientHeight;
+        results.push(document.activeElement===e&&remaining>0&&elementPlacement(e)?.full&&
+          e.selectionStart===e.selectionEnd&&(key==="End"?
+            e.selectionEnd===e.value.length&&Math.abs(remaining-e.scrollTop)<=1:
+            e.selectionStart===0&&e.scrollTop===0));
+      }
+      return results;
+    },key);
+    assert.deepEqual(readings,[true,true,true],key);
+  }
+  await p.keyboard.press("Escape");await field.waitFor({state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.equal(requests("message").length,0);
+});
+
+test("Edit message · reading the dialog after Home wins until the next edit",async t=>{
+  const body=Array(9).fill("Nine lines").join("\n");
+  const {p,requests}=await editDesk(t,568,{body,wheel:true});
+  await chooseMessageAction(p,9,"Edit message");
+  const field=p.locator("#edit-body"),dialog=p.locator("#message-edit");
+  await p.setViewportSize({width:568,height:118});
+  await p.keyboard.press("Control+End");
+  await p.keyboard.down("Control");await p.keyboard.down("Home");await p.keyboard.up("Control");
+  await p.waitForFunction(async()=>{
+    const e=document.querySelector("#edit-body"),{elementPlacement}=await import("/ui.js");
+    return !e.selectionEnd&&!e.scrollTop&&elementPlacement(e)?.full;
+  });
+  const point=await dialog.evaluate(d=>{
+    const r=d.getBoundingClientRect(),x=r.left+d.clientLeft+3,y=r.top+r.height/2;
+    return {x,y,hit:document.elementFromPoint(x,y)===d,top:d.scrollTop};
+  });
+  assert.ok(point.hit);
+  await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,180);
+  await p.waitForFunction(top=>document.querySelector("#message-edit").scrollTop>top+4,point.top);
+  const chosen=await dialog.evaluate(e=>e.scrollTop);
+  await p.keyboard.up("Home");
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+  assert.ok(await dialog.evaluate((e,y)=>e.scrollTop>=y-1,chosen));
+  await p.keyboard.press("x");
+  await p.waitForFunction(async()=>{
+    const {elementPlacement}=await import("/ui.js");
+    return elementPlacement(document.querySelector("#edit-body"))?.full;
+  });
+  assert.equal(await field.inputValue(),"x"+body);
+  assert.equal(requests("message").length,0);
+});
+
+test("Plain draft sizing · a pending viewport event respects a newer read after typing",async t=>{
+  const {p,requests}=await editDesk(t,568);
+  const field=p.locator("#draft");await field.focus();
+  const result=await field.evaluate(async e=>{
+    // A long edit moves the caret to the end. A scroll starts before
+    // the viewport notification and the first scroll event are delivered.
+    e.value="Read this line.\n".repeat(32);
+    e.dispatchEvent(new InputEvent("input",{bubbles:true,inputType:"insertText"}));
+    const end=e.scrollTop;
+    e.scrollTop=Math.round(end/3);
+    const chosen=e.scrollTop;
+    visualViewport.dispatchEvent(new Event("resize"));
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    return {end,chosen,after:e.scrollTop};
+  });
+  assert.ok(result.end>result.chosen&&result.chosen>0,JSON.stringify(result));
+  assert.equal(result.after,result.chosen);
+  assert.equal(requests("message").length,0);
 });
 
 test("Edit message · the focused line follows whole-dialog enlargement and keyboard resize",async t=>{

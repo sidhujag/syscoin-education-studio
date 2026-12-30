@@ -246,7 +246,10 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
  main.shell:has(>#alert>#logout){min-height:100dvh;align-content:safe center;padding-block:5px}
 }
 #alert:has(.delivery-notice){position:sticky;top:8px;z-index:4;max-height:45dvh;overflow:auto;box-shadow:0 4px 16px #08131066}
-.delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.delivery-notice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+/* Keep the warning beside Dismiss at ordinary sizes, but give enlarged
+   text a full reading line instead of fragmenting short words. */
+.delivery-notice>span{flex:1 1 min(8em,100%)}
 #alert :not(:empty)+.delivery-notice{margin-top:10px;padding-top:10px;border-top:1px solid var(--hair)}
 .dismiss-notice{flex:none;min-height:44px}
 .field button{white-space:nowrap;flex:none}

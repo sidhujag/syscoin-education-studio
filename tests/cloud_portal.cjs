@@ -1191,6 +1191,33 @@ async function passiveCommunityRead(t,width,{single=false,wheel=false}={}){
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
   return {...f,projects,project,panel,summary};
 }
+for(const [initial,width,height,scale,coarse,dir] of [[320,320,340,1,true,"ltr"],[320,568,300,1,true,"rtl"],[320,1180,480,1,true,"ltr"],[320,320,340,2,true,"ltr"],[1180,1180,420,1,false,"ltr"]])
+test("Community · direct public project summary touch footprint "+[width,height,scale,coarse,dir].join(" "),async t=>{
+  const {p,panel,summary,posts,reads}=await passiveCommunityRead(t,initial);
+  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const row=summary(5),outer=p.locator("#community > summary");
+  if(scale>1)await row.evaluate((el,scale)=>el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*scale+"px",scale);
+  await summary(4).focus();await p.keyboard.press("Tab");assert.ok(await row.evaluate(el=>el===document.activeElement&&el.matches(":focus-visible")));
+  await row.evaluate(el=>el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+  const observed=await row.evaluate(el=>{
+    const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=(x,y)=>el.contains(document.elementFromPoint(x,y));
+    // Inert nested trace proves selector scope, not an additional project action.
+    const nested=document.createElement("details"),caption=document.createElement("summary");nested.className="trace";caption.textContent="Nested reading";nested.append(caption);el.parentElement.append(nested);
+    const nestedMin=getComputedStyle(caption).minHeight;nested.remove();
+    return {label:el.textContent,coarse:matchMedia("(any-pointer:coarse)").matches,focus:el===document.activeElement,focusVisible:el.matches(":focus-visible"),width:r.width,height:r.height,
+      full:r.left>=0&&r.right<=innerWidth&&r.top>=-.5&&r.bottom<=innerHeight+.5,outerHeight:document.querySelector("#community > summary").getBoundingClientRect().height,nestedMin,
+      edges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y],[x,y]].map(([x,y])=>hit(x,y)),
+      footprint:[[x,y-21],[x,y+21],[x-21,y],[x+21,y]].map(([x,y])=>hit(x,y)),open:el.parentElement.open};
+  });
+  console.log("COMMUNITY_PROJECT_FOOTPRINT",JSON.stringify({width,height,scale,coarse,dir,observed}));
+  assert.ok(observed.coarse===coarse&&observed.focus&&observed.focusVisible&&observed.full&&observed.edges.every(Boolean)&&!observed.open,JSON.stringify(observed));
+  assert.equal(observed.label,"Educational project 5");assert.ok(await outer.isVisible());
+  if(coarse)assert.ok(observed.width>=44&&observed.height>=44&&observed.outerHeight>=44&&observed.footprint.every(Boolean)&&observed.nestedMin==="24px",JSON.stringify(observed));
+  else assert.ok(observed.height<44&&observed.nestedMin!=="44px",JSON.stringify(observed));
+  assert.equal(await panel.locator(":scope > [data-project][open]").count(),0);
+  assert.equal(reads.filter(op=>op==="community").length,1);assert.deepEqual(posts,[]);
+});
+
 for(const [width,height] of [[320,340],[568,320],[1180,340]])for(const spanish of [false,true])test("Content52 passive closed project multilingual authored reading at "+width+"x"+height+" spanish="+spanish,async t=>{
  const f=await portal(t,{role:"viewer",width}),{p,user,handlers,open,posts,reads}=f;user.community=true;
  const project={id:"reading-fixture",label:spanish?"Lectura pública":"Public reading",kind:"general",brief:spanish?"Material de lectura histórica: unidades m² y observaciones.":"Historical reading material: units m² and observations.",start:now-1209600,initial_end:now-604800,end:now-10,members:[],evidence:[]};
@@ -1315,7 +1342,9 @@ for(const width of [320,1180])for(const mode of ["touch","key","wheel","no motio
       for(const y of [115,135,155,175]){await send("touchMove",y);await p.waitForTimeout(40);}
       await send("touchEnd");
     }
-    await cdp.detach();
+    // Keep touch emulation through the response: detaching here switches
+    // pointer media and changes every touch-sized row before the read ends.
+    assert.ok(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches));
   }else if(mode==="key")await p.keyboard.press("ArrowUp");
   else if(mode==="wheel"){await p.mouse.move(145,100);await p.mouse.wheel(0,-40);}
   else if(mode==="untrusted")await p.evaluate(()=>{
@@ -1343,6 +1372,7 @@ for(const width of [320,1180])for(const mode of ["touch","key","wheel","no motio
     assert.ok(after.top>=340&&Math.abs(neighborAfter.top-neighbor.top)<=1,JSON.stringify({prior,neighbor,after,neighborAfter}));
   else assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify({prior,after}));
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+  if(cdp){assert.ok(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches));await cdp.detach();}
 });
 for(const width of [320,1180])for(const mode of ["wheel","key"])test("Community passive viewport · "+mode+" without actual motion retains legitimate reveal at "+width,async t=>{
   const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,{wheel:mode==="wheel"});
@@ -34541,6 +34571,52 @@ for(const width of [320,1180])test("Chats rail · local filters reuse the curren
  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen","newer focus"])
+test("Chats rail · passive local result removal respects "+mode+" reader at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});
+ const roster=handlers.snapshot().members,samples=Array.from({length:28},(_,i)=>({id:"reading-sample-"+i,name:"Reading Sample "+i,role:"Researcher",sector:"education"}));roster.push(...samples);
+ await p.setViewportSize({width,height:460});await start();await pauseAfterSetup(p);
+ const query=p.locator("#rail-search"),heading=p.locator('[aria-controls="rail-person-list"]'),row=i=>p.locator('#rail-dms [data-thread="dm:reading-sample-'+i+'"]'),first=row(0);
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversations"&&new URL(r.url()).searchParams.get("search")==="Reading Sample");
+ await query.fill("Reading Sample");await p.clock.fastForward(200);await (await response).finished();await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ await query.press("ArrowDown");await first.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+ const geometry=target=>target.evaluate(el=>{
+  const s=document.querySelector("#rail-scroll"),r=el.getBoundingClientRect(),b=s.getBoundingClientRect();
+  const anchor=[...s.querySelectorAll("[data-thread]")].find(n=>n.getClientRects().length&&n.getBoundingClientRect().bottom>b.top);
+  return {focus:el===document.activeElement,active:document.activeElement.dataset.thread||document.activeElement.getAttribute("aria-controls")||document.activeElement.tagName,
+   scroll:s.scrollTop,max:s.scrollHeight-s.clientHeight,top:r.top,bottom:r.bottom,height:r.height,clipTop:b.top,clipBottom:b.bottom,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),anchor:anchor?.dataset.thread,anchorTop:anchor?.getBoundingClientRect().top};
+ });
+ const initial=await geometry(first),oldHeading=await geometry(heading);
+ assert.ok(initial.focus&&initial.hit&&initial.top>=initial.clipTop-1&&initial.bottom<=initial.clipBottom+1&&oldHeading.bottom<=initial.clipTop+1,JSON.stringify({initial,oldHeading}));
+ if(mode==="clipped"||mode==="offscreen"){
+  await p.evaluate(()=>{window.railRemovalWheel=false;document.addEventListener("wheel",e=>window.railRemovalWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+  const box=await first.boundingBox(),delta=Math.ceil(initial.top-initial.clipTop+(mode==="clipped"?8:initial.height+100));
+  await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,delta);
+  await p.waitForFunction(y=>Math.abs(document.querySelector("#rail-scroll").scrollTop-y)<=1,initial.scroll+delta,{polling:20});assert.ok(await p.evaluate(()=>railRemovalWheel));
+ }
+ if(mode==="newer focus")await row(4).evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const before=await geometry(mode==="newer focus"?row(4):first),headingBefore=await geometry(heading),count=reads.filter(op=>op==="conversations").length;
+ assert.ok(before.focus,JSON.stringify(before));
+ if(mode==="clipped"||mode==="offscreen")assert.ok(before.top<before.clipTop-1&&(mode==="clipped"?before.bottom>before.clipTop:before.bottom<before.clipTop),JSON.stringify(before));
+ await p.evaluate(()=>{window.railRemovalReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+  if(this.closest("#rail-scroll"))railRemovalReveals.push(this.dataset.thread||this.getAttribute("aria-controls")||this.id);return original.apply(this,args);
+ };});
+ samples[0].name="Another fictional label";await p.clock.fastForward(5200);await first.waitFor({state:"detached"});
+ const target=mode==="newer focus"?row(4):heading,after=await geometry(target),reveals=await p.evaluate(()=>railRemovalReveals);
+ console.log("RAIL_LOCAL_READER_REMOVAL",JSON.stringify({width,mode,before,headingBefore,after,reveals}));
+ assert.ok(after.focus,JSON.stringify({before,after}));assert.equal(await query.inputValue(),"Reading Sample");assert.equal(await p.locator("#rail-dms [data-thread]").count(),27);
+ assert.equal(reads.filter(op=>op==="conversations").length,count);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ if(mode==="visible")assert.ok(after.hit&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1&&reveals.includes("rail-person-list"),JSON.stringify({before,after,reveals}));
+ else{
+  assert.deepEqual(reveals,[]);
+  if(before.anchor==="dm:reading-sample-0")assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));
+  else assert.ok(after.anchor===before.anchor&&Math.abs(after.anchorTop-before.anchorTop)<=1,JSON.stringify({before,after}));
+  if(mode!=="newer focus")assert.ok(after.bottom<after.clipTop,JSON.stringify(after));
+  else assert.ok(after.hit&&after.top>=after.clipTop-1&&after.bottom<=after.clipBottom+1,JSON.stringify(after));
+ }
+});
+
 for(const width of [320,1180])test("Chats rail · same-role collision follows current roster and preserves exact focused unread identity at "+width,async t=>{
  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
  const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
@@ -53788,4 +53864,63 @@ for(const [width,height,coarse] of [[320,340,true],[568,300,true],[1180,480,true
  else{assert.ok(geometry.height<44,JSON.stringify(geometry));await p.keyboard.press("Enter");}
  await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();assert.deepEqual(requested.filter(Boolean),[item.key]);
  await p.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568])test(`Chats rail · enlarged outer-clipped result removal retains reader at ${width}`,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});
+ const roster=handlers.snapshot().members,samples=Array.from({length:28},(_,i)=>({id:"reading-sample-"+i,name:"Reading Sample "+i,role:"Researcher",sector:"education"}));roster.push(...samples);
+ await p.setViewportSize({width,height:180});await start();await pauseAfterSetup(p);
+ const query=p.locator("#rail-search"),heading=p.locator('[aria-controls="rail-person-list"]'),first=p.locator('#rail-dms [data-thread="dm:reading-sample-0"]');
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="conversations"&&new URL(r.url()).searchParams.get("search")==="Reading Sample");
+ await query.fill("Reading Sample");await p.clock.fastForward(200);await (await response).finished();await p.waitForFunction(()=>!document.querySelector("#rail-channels").hasAttribute("aria-busy"));
+ await p.locator("#chat-rail").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ await query.press("ArrowDown");await first.evaluate(el=>el.scrollIntoView({block:"start",behavior:"instant"}));
+ const geometry=target=>target.evaluate(async el=>{
+  const {elementPlacement}=await import("/ui.js"),s=document.querySelector("#rail-scroll"),o=document.querySelector("#chat-rail"),r=el.getBoundingClientRect(),b=s.getBoundingClientRect(),placement=elementPlacement(el);
+  const anchor=[...s.querySelectorAll("[data-thread]")].find(n=>n.getClientRects().length&&n.getBoundingClientRect().bottom>b.top);
+  return {focus:el===document.activeElement,active:document.activeElement.dataset.thread||document.activeElement.getAttribute("aria-controls")||document.activeElement.tagName,
+    scroll:s.scrollTop,max:s.scrollHeight-s.clientHeight,outer:o.scrollTop,outerMax:o.scrollHeight-o.clientHeight,top:r.top,bottom:r.bottom,height:r.height,clipTop:b.top,clipBottom:b.bottom,full:placement?.full,outerClip:placement?.clip,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),anchor:anchor?.dataset.thread,anchorTop:anchor?.getBoundingClientRect().top};
+ });
+ const setup=await geometry(first);console.log("RAIL_OUTER_SETUP",JSON.stringify({width,setup}));
+ // Leave the inner rail taller than its visible slice. The focused row
+ // starts fully visible, and a genuine small wheel brings its lower edge
+ // beyond the *outer* clipping boundary without leaving the inner rail.
+ await first.evaluate(el=>{const s=document.querySelector("#rail-scroll"),o=document.querySelector("#chat-rail");
+   const bottom=innerHeight+10;o.scrollTop+=s.getBoundingClientRect().bottom-bottom;
+   s.scrollTop+=el.getBoundingClientRect().bottom-(s.getBoundingClientRect().bottom-24);
+ });
+ const initial=await geometry(first);console.log("RAIL_OUTER_INITIAL",JSON.stringify({width,initial}));
+ assert.ok(initial.focus&&initial.full&&initial.hit&&initial.scroll>=21,JSON.stringify(initial));
+ await p.evaluate(()=>{window.railOuterWheel=[];document.addEventListener("wheel",e=>railOuterWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+ const box=await first.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-21);
+ await p.waitForFunction(y=>Math.abs(document.querySelector("#rail-scroll").scrollTop-y)<=1,initial.scroll-21,{polling:20});await p.waitForTimeout(250);
+ assert.deepEqual(await p.evaluate(()=>railOuterWheel),[[true,-21]]);
+ const before=await geometry(first),headingBefore=await geometry(heading),count=reads.filter(op=>op==="conversations").length;
+ console.log("RAIL_OUTER_BEFORE",JSON.stringify({width,before,headingBefore}));
+ assert.ok(before.focus&&before.top>=before.clipTop&&before.bottom<=before.clipBottom&&!before.full&&before.bottom>180,JSON.stringify(before));
+ await p.evaluate(()=>{window.railOuterReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.closest("#rail-scroll"))railOuterReveals.push(this.dataset.thread||this.getAttribute("aria-controls")||this.id);return native.apply(this,args);};});
+ samples[0].name="Another fictional label";await p.clock.fastForward(5200);await first.waitFor({state:"detached"});
+ const after=await geometry(heading),reveals=await p.evaluate(()=>railOuterReveals);
+ console.log("RAIL_OUTER_REMOVAL",JSON.stringify({width,before,headingBefore,after,reveals}));
+ assert.ok(after.focus);assert.equal(await query.inputValue(),"Reading Sample");assert.equal(await p.locator("#rail-dms [data-thread]").count(),27);
+ assert.equal(reads.filter(op=>op==="conversations").length,count);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+ assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1&&Math.abs(after.outer-Math.min(before.outer,after.outerMax))<=1,JSON.stringify({before,after}));
+});
+
+for(const [initial,width,height,scale,coarse,dir] of [[320,320,340,1,true,"ltr"],[320,568,340,1,true,"rtl"],[320,1180,480,1,true,"ltr"],[320,320,480,2,true,"ltr"],[1180,1180,480,1,false,"ltr"]])
+test("Knowledge · native Show more target footprint "+[width,height,scale,coarse,dir].join(" "),async t=>{
+ const {p,item,handlers,posts}=await libraryDesk(t,initial);
+ const pages=[];handlers.knowledge=(_member,before)=>{pages.push(before||"first");return before?{items:[{...item,key:"tool:2",title:"Second result"}],before:"",total:2,disputed:0}:{items:[{...item,key:"tool:1",title:"First result"}],before:"next:tool:1",total:2,disputed:0};};
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.fill("#draft","Retain my exact draft.");await p.click("#top-knowledge");
+ const more=p.locator("#knowledge-more");await more.waitFor();
+ if(scale===2)await more.evaluate(el=>el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*2+"px");
+ await more.focus();await more.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const observed=await more.evaluate(el=>{const r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,hit=(x,y)=>el.contains(document.elementFromPoint(x,y));return {coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,focus:el===document.activeElement,full:r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth,edges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y],[x,y]].map(([x,y])=>hit(x,y)),footprint:[[x,y-21],[x,y+21],[x-21,y],[x+21,y]].map(([x,y])=>hit(x,y))};});
+ console.log("KNOWLEDGE_MORE_FOOTPRINT",JSON.stringify({width,height,scale,coarse,dir,observed}));
+ assert.ok(observed.coarse===coarse&&observed.focus&&observed.full&&observed.edges.every(Boolean),JSON.stringify(observed));
+ if(coarse)assert.ok(observed.width>=44&&observed.height>=44&&observed.footprint.every(Boolean),JSON.stringify(observed));
+ else assert.ok(observed.height<44,JSON.stringify(observed));
+ assert.deepEqual(pages,["first"]);await p.keyboard.press("Enter");await p.locator('[data-item="tool:2"]').waitFor();
+ assert.deepEqual(pages,["first","next:tool:1"]);assert.equal(await p.inputValue("#draft"),"Retain my exact draft.");assert.deepEqual(posts,[]);
 });

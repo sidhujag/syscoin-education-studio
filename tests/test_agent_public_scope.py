@@ -26,7 +26,9 @@ class PublicScope(TestCase):
         self.private="PRIVATE EARLIER BRIEF NEVER PUBLIC"
         self.note="PRIVATE PRIVATE DECISION NEVER PUBLIC"
         self.profile="PRIVATE PROFILE NEVER PUBLIC"
-        self.staff.memory(enabled=True,profile=self.profile)
+        self.memory_note="PRIVATE CORE NOTE NEVER PUBLIC"
+        key=self.staff.remember(self.memory_note)
+        self.staff.memory(enabled=True,profile=self.profile,core=[key])
         self.goal=self.new_goal()
         self.seen=[]
         self.model.side_effect=self.choose
@@ -45,14 +47,16 @@ class PublicScope(TestCase):
         self.seen.append(body)
         if len(self.seen)==1:
             self.assertIn(self.private,prompt)
-            self.assertIn(self.profile,kw["instructions"])
-            self.assertNotIn("reflection",kw["schema"]["properties"])
+            self.assertIn(self.profile,body["your_memory"]["profile"])
+            self.assertIn(self.memory_note,str(body["your_memory"]))
+            self.assertIn("reflection",kw["schema"]["properties"])
             action=next(k for k,v in body["methods"].items() if v.get("name")=="public_appearance")
             return self.response(action,self.note)
         if len(self.seen)==4:
             self.assertIn(self.private,prompt)
-            self.assertIn(self.profile,kw["instructions"])
-            self.assertNotIn("reflection",kw["schema"]["properties"])
+            self.assertIn(self.profile,body["your_memory"]["profile"])
+            self.assertIn(self.memory_note,str(body["your_memory"]))
+            self.assertIn("reflection",kw["schema"]["properties"])
             self.assertNotIn("Public creative intent: new jacket",prompt)
             self.assertNotIn("Submit the exact reviewed draft",prompt)
             self.assertEqual(body["observations"][-1]["state"],"submitted")
@@ -65,6 +69,7 @@ class PublicScope(TestCase):
         self.assertNotIn(self.private,material)
         self.assertNotIn(self.note,material)
         self.assertNotIn(self.profile,material)
+        self.assertNotIn(self.memory_note,material)
         self.assertNotIn("Private guidance",material)
         self.assertNotIn("your_memory",material)
         self.assertNotIn("reflection",kw["schema"]["properties"])
@@ -95,6 +100,11 @@ class PublicScope(TestCase):
         from studio import agent_recall
         with self.staff.store() as db:
             self.assertIsNone(agent_recall.iteration_receipt(db,self.goal))
+            private=agent_recall.exact_record(db,self.goal)
+            self.assertEqual((private["source"],private["audience"]),("work","agent_private"))
+            self.assertIn(result["text"],private["text"])
+            self.assertNotIn("Public creative intent: new jacket",private["text"])
+            self.assertNotIn("Submit the exact reviewed draft",private["text"])
         self.provider.assert_called_once()
         self.assertEqual(self.provider.call_args.kwargs["source"],self.first)
         self.assertEqual(self.provider.call_args.args[1],"Public creative intent: new jacket, preserve face.")
@@ -219,7 +229,10 @@ class PublicScope(TestCase):
         self.provider.assert_not_called()
 
     def test_scope_submission_does_not_complete_unfunded_private_return(self):
-        goal=self.new_goal(budget=77000)
+        # Include the private reminder/lesson contract's model reservation.
+        # Still enough for the exact public submission, not the private return.
+        budget=82000
+        goal=self.new_goal(budget=budget)
         result=self.staff.run(goal=goal)
         self.assertEqual(result["state"],"held",result)
         self.assertEqual(self.model.call_count,3)  # No paid private final answer.
@@ -228,7 +241,7 @@ class PublicScope(TestCase):
         with self.staff.store() as db:
             row=db.execute("SELECT state,result FROM goals WHERE id=?",(goal,)).fetchone()
             self.assertEqual(tuple(row),("held",""))
-            self.assertLessEqual(agent_iterative._spent(db,self.staff.actor,goal),77000)
+            self.assertLessEqual(agent_iterative._spent(db,self.staff.actor,goal),budget)
             self.assertEqual(agent_public_scope.history(db,goal)["result"]["state"],"submitted")
 
     def test_public_route_choice_does_not_retarget_the_original_private_provider(self):

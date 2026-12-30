@@ -55,7 +55,7 @@ test("Disclosure touch · "+surface+" "+width+"x"+height+" text="+scale+" "+dir+
     return {targets,chars,positive,full,overlap,coarse:matchMedia("(any-pointer:coarse)").matches,doc:document.documentElement.scrollWidth};
   });
   assert.equal(result.coarse,hasTouch);
-  assert.deepEqual(result.targets.map(x=>x.text),surface==="work"?["Tasks","Experiments & results","Shared methods & receipts"]:surface==="resources"?["Distribution receipts","Recent compute results"]:["Community projects"]);
+  assert.deepEqual(result.targets.map(x=>x.text),surface==="work"?["Tasks","Experiments & results","Peer work & receipts"]:surface==="resources"?["Distribution receipts","Recent compute results"]:["Community projects"]);
   assert.ok(!result.overlap&&result.doc<=width&&result.chars>0&&result.chars===result.positive&&result.chars===result.full,JSON.stringify(result));
   for(const x of result.targets){
     assert.ok(x.display==="list-item"&&x.axis&&x.inside,JSON.stringify(result));

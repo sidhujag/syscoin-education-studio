@@ -83,10 +83,49 @@ def source_filter(db):
     return extra
 
 
+def _forward_pairs(db, params, names, count):
+    """A sparse committed replay can find pair candidates by its own event range."""
+    if "after" not in params or count <= 2:
+        return None  # Two endpoint seeks cannot improve on at most two peer seeks.
+    # Bound the discovery work by the smaller of the existing page window
+    # and the covering peer-seek count. One extra raw event detects an
+    # incomplete interval, which uses the unchanged full pair seek below.
+    # This is not a history budget: every visible thread remains eligible.
+    # Bind both the composite actor edge and scalar ID. The former avoids
+    # a broad primary-key scan under skewed recipient/sender statistics;
+    # the latter bounds the existing mixed-direction endpoint index.
+    size = min(count,params.get("batch",20))+1
+    rows = db.execute("""WITH sent AS MATERIALIZED (
+        SELECT id,peer_id AS other,kind FROM org_events
+        WHERE member_id=%(actor)s AND id>%(after)s AND id<%(before)s
+          AND (member_id,id)>(%(actor)s,%(after)s) AND (member_id,id)<(%(actor)s,%(before)s)
+        ORDER BY id LIMIT %(size)s
+    ), received AS MATERIALIZED (
+        SELECT id,member_id AS other,kind FROM org_events
+        WHERE peer_id=%(actor)s AND id>%(after)s AND id<%(before)s
+          AND (peer_id,id)>(%(actor)s,%(after)s) AND (peer_id,id)<(%(actor)s,%(before)s)
+        ORDER BY id LIMIT %(size)s
+    ), coverage AS (
+        SELECT (SELECT count(*) FROM sent)<%(size)s AND (SELECT count(*) FROM received)<%(size)s AS complete
+    ) SELECT c.complete,p.other,p.thread FROM coverage c LEFT JOIN LATERAL (
+        SELECT DISTINCT e.other,l.thread FROM (SELECT * FROM sent UNION ALL SELECT * FROM received) e
+        CROSS JOIN LATERAL (SELECT thread FROM org_chat_log WHERE event_id=e.id
+            AND starts_with(thread,'pair:') LIMIT 1) l
+        WHERE c.complete AND e.kind IN ('handoff','coach','recognize')
+    ) p ON TRUE""",dict(params,size=size)).fetchall()
+    if not rows[0][0]:
+        return None
+    actor=params["actor"]
+    return {thread for _,other,thread in rows if other in names and other!=actor
+            and thread==org_chat.pair(actor,other)}
+
+
 def _pair_threads(db, params, names, indexed):
     pairs = [org_chat.pair(params["actor"], other) for other in names if other != params["actor"]]
     if not indexed or not pairs:
         return pairs
+    if (found := _forward_pairs(db,params,names,len(pairs))) is not None:
+        return [thread for thread in pairs if thread in found]
     # One covering seek discards empty pair intervals before preparing their
     # full history cursors. Only the existing stream decides event visibility.
     # Keep the exclusive edge on the same composite key as the exact

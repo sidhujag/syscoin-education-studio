@@ -54539,3 +54539,81 @@ for(const width of [320,1180])test("Work exact decision identities · same sende
  assert.deepEqual(targets,[12,12]);await dialog.getByRole("button",{name:"Later",exact:true}).press("Enter");await dialog.waitFor({state:"detached"});
  assert.ok(await current.evaluate(e=>e===document.activeElement));assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,180],[320,240],[1180,240]])for(const mode of ["grow","shrink","rename","newer focus"])test("Retained profile manager focus · "+mode+" "+width+"x"+height,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ p.setDefaultTimeout(10000);const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Fictional note",created_at:now}]});
+ const subject=snapshot.members.find(m=>m.id==="dev-1"),manager=snapshot.members.find(m=>m.id==="eng");
+ const longRole="Review and coordination specialist for fictional long-running cross-team planning and documented follow-up";
+ manager.name="Sam";subject.independent=true;subject.role=mode==="shrink"?longRole:"Reviewer";
+ await open();await p.click("#team-people");await p.locator('#people [data-member="dev-1"]').press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Fictional unsent note");await p.locator("#profile-toggle").press("Enter");
+ const description=p.locator("#description"),contact=description.locator('[data-manager="eng"]'),close=p.locator("#side-close");
+ await contact.waitFor();await p.locator("#person-more,#person-more *").evaluateAll(nodes=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>{if(n instanceof HTMLElement)n.style.setProperty("font-size",sizes[i]*2+"px","important")});});await p.setViewportSize({width,height});
+ await close.focus();for(let i=0;i<8&&!await contact.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect,c=at.clip,top=Math.max(r.top,c.top),bottom=Math.min(r.bottom,c.bottom),left=Math.max(r.left,c.left),right=Math.min(r.right,c.right);return {active:e===document.activeElement,visible:e.matches(":focus-visible"),full:at.full,rect:{top:r.top,bottom:r.bottom,height:r.height},clip:{top:c.top,bottom:c.bottom},hit:top<bottom&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:document.querySelector("#person-more").scrollTop};});
+ const before=await geo(contact);assert.ok(before.active&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ const oldNode=await contact.elementHandle();
+ if(mode==="newer focus")await close.focus();
+ const prior=mode==="newer focus"?await close.evaluate(e=>e===document.activeElement):true;assert.ok(prior);
+ if(mode==="rename")manager.name="Fictional current manager with several words";
+ else subject.role=mode==="shrink"?"Reviewer":longRole;
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(({role,name})=>document.querySelector("#description").textContent.includes(role)&&document.querySelector("#description [data-manager]").textContent.includes(name),{role:subject.role,name:manager.name});
+ const after=await geo(contact);console.log("RETAINED_MANAGER",JSON.stringify({width,height,mode,before,after}));
+ assert.ok(await oldNode.evaluate(e=>e.isConnected&&e===document.querySelector('#description [data-manager="eng"]')));
+ if(mode==="newer focus")assert.ok(await close.evaluate(e=>e===document.activeElement));
+ else{
+  assert.ok(after.active&&after.visible&&after.hit,JSON.stringify(after));
+  if(after.rect.height<=after.clip.bottom-after.clip.top)assert.ok(after.full,JSON.stringify(after));
+ }
+ assert.equal(await p.locator("#person").innerText(),subject.name);assert.equal(await p.inputValue("#draft"),"Fictional unsent note");assert.deepEqual(posts,[]);
+});
+
+for(const [width,height] of [[320,180],[320,240],[1180,240]])test("Retained profile manager focus · parked reader "+width+"x"+height,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width,wheel:true});
+ p.setDefaultTimeout(10000);const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
+ handlers.messages=member=>({member,items:[{id:4,member_id:member,body:"Fictional note",created_at:now}]});
+ const subject=snapshot.members.find(m=>m.id==="dev-1"),manager=snapshot.members.find(m=>m.id==="eng");
+ manager.name="Sam";subject.independent=true;subject.role="Review and coordination specialist for fictional long-running cross-team planning and documented follow-up";
+ await open();await p.click("#team-people");await p.locator('#people [data-member="dev-1"]').press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Fictional unsent note");await p.locator("#profile-toggle").press("Enter");
+ const description=p.locator("#description"),contact=description.locator('[data-manager="eng"]'),close=p.locator("#side-close"),pane=p.locator("#person-more");
+ await contact.waitFor();await p.locator("#person-more,#person-more *").evaluateAll(nodes=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>{if(n instanceof HTMLElement)n.style.setProperty("font-size",sizes[i]*2+"px","important")});});await p.setViewportSize({width,height});
+ await close.focus();for(let i=0;i<8&&!await contact.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
+ const geo=()=>contact.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at.rect,c=at.clip,top=Math.max(r.top,c.top),bottom=Math.min(r.bottom,c.bottom),left=Math.max(r.left,c.left),right=Math.min(r.right,c.right),pane=e.closest("#person-more");return {active:e===document.activeElement,visible:e.matches(":focus-visible"),full:at.full,hit:top<bottom&&left<right&&e.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)),scroll:pane.scrollTop,max:pane.scrollHeight-pane.clientHeight};});
+ const before=await geo();assert.ok(before.active&&before.visible&&before.full&&before.hit,JSON.stringify(before));
+ const oldNode=await contact.elementHandle();
+ await pane.evaluate(e=>{
+  const y=e.scrollTop;window.retainedWheel={trusted:false,settled:false,supported:"onscrollend" in e,edge:null};
+  e.addEventListener("wheel",ev=>{if(ev.isTrusted){retainedWheel.trusted=true;retainedWheel.settled=false;retainedWheel.edge=null;}},{capture:true,passive:true});
+  e.addEventListener("scrollend",ev=>{if(ev.isTrusted&&ev.target===e&&retainedWheel.trusted&&e.scrollTop>y+60)retainedWheel.settled=true;});
+ });
+ const point=await contact.evaluate(e=>{const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};});
+ await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,1000);
+ await p.waitForFunction(old=>{
+  const e=document.querySelector("#person-more"),gate=retainedWheel,top=e.scrollTop,max=e.scrollHeight-e.clientHeight,now=performance.now();
+  if(gate.edge?.top!==top)gate.edge={top,since:now};
+  return gate.trusted&&top>old+60&&top>=max-1&&(gate.supported?gate.settled:now-gate.edge.since>=120);
+ },before.scroll);
+ const chosen=await geo();assert.ok(chosen.active&&!chosen.hit&&chosen.scroll>before.scroll+60&&chosen.scroll>=chosen.max-1,JSON.stringify(chosen));
+ // A passive role rename may cause native layout anchoring/clamping. It
+ // must not issue a scripted reveal or scroll write to the parked reader.
+ await p.evaluate(()=>{
+  const pane=document.querySelector("#person-more"),target=document.querySelector('#description [data-manager="eng"]');
+  window.retainedWrites={reveal:0,top:0,scroll:0};
+  const proto=Element.prototype,scrollTop=Object.getOwnPropertyDescriptor(proto,"scrollTop"),reveal=proto.scrollIntoView;
+  Object.defineProperty(proto,"scrollTop",{...scrollTop,set(value){if(this===pane)retainedWrites.top++;return scrollTop.set.call(this,value);}});
+  proto.scrollIntoView=function(...args){if(this===target||this===pane)retainedWrites.reveal++;return reveal.apply(this,args);};
+  for(const name of ["scroll","scrollTo","scrollBy"]){const fn=proto[name];if(fn)proto[name]=function(...args){if(this===pane)retainedWrites.scroll++;return fn.apply(this,args);};}
+ });
+ subject.role="Reviewer";await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector("#description").textContent.includes("Reviewer"));await p.clock.runFor(50);
+ const after=await geo(),writes=await p.evaluate(()=>retainedWrites);
+ console.log("RETAINED_MANAGER_PARKED",JSON.stringify({width,height,before,chosen,after,writes}));
+ assert.ok(await oldNode.evaluate(e=>e.isConnected&&e===document.querySelector('#description [data-manager="eng"]')));
+ assert.ok(after.active&&!after.hit&&after.scroll>0&&after.scroll<=after.max,JSON.stringify({chosen,after}));
+ assert.deepEqual(writes,{reveal:0,top:0,scroll:0});
+ assert.equal(await p.locator("#person").innerText(),subject.name);assert.equal(await p.inputValue("#draft"),"Fictional unsent note");assert.deepEqual(posts,[]);
+});

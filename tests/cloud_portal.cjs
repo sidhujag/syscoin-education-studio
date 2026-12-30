@@ -29188,8 +29188,8 @@ test("Edit message · an older edit preserves the newer wait, draft and file fee
   assert.equal(await receipt(),"");assert.equal(posts.length,3);
 });
 
-async function editDesk(t,width){
-  const setup=await streamPortal(t,{width});
+async function editDesk(t,width,{wheel=false}={}){
+  const setup=await streamPortal(t,{width,wheel});
   const {p,handlers,open,ready}=setup;
   const items=[{id:9,member_id:"owner",body:"Review the Friday schedule.",created_at:now},
     {id:10,member_id:"eng",body:"I have the draft.",created_at:now+1}];
@@ -53195,7 +53195,7 @@ test(`Knowledge · detail actions retain touch targets ${width}x${height} ${scal
 });
 
 for(const width of [320,1180])for(const mode of ["newer focus","reader scroll","nonterminal scroll","owned success","owned retry"])test("Edit history · pending earlier version respects "+mode+" at "+width,async t=>{
- const {p,items,handlers,link,row,requests}=await editDesk(t,width);
+ const {p,items,handlers,link,row,requests}=await editDesk(t,width,{wheel:mode.includes("scroll")});
  const passage=label=>Array.from({length:12},(_,i)=>label+" line "+(i+1)+": fictional reading passage.").join("\n");
  items[0].body=passage("Original");
  amendOwnerPost(items,11,{reply_to:9,supersedes:9,body:passage("Previous")});

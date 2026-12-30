@@ -358,8 +358,6 @@ def retirement_effects(db, now, key):
     for room, in db.execute("SELECT group_id FROM org_chat_members WHERE member_id=%s",(key,)):
         org_chat.membership(db,now,room,key,"left",[key])
     interrupt(db, now, key)
-    from . import org_dispatch
-    org_dispatch.retire(db, key)
 
 
 def retire(db, now, target, reason, replace, *, owner=False):

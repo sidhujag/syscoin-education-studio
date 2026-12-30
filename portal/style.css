@@ -1053,8 +1053,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
  }
 }
-#reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
-#receipt:empty,#reply-hold:empty{display:none}
+#receipt:empty{display:none}
 #emoji-tray{position:absolute;bottom:calc(100% + 8px);right:0;background:#1a3129;box-shadow:0 4px 22px #0813109c;
  width:min(100%,428px);padding:0 7px;border:1px solid #436556;display:grid;border-radius:18px;z-index:2;
  /* Allow for color fonts whose emoji advance is wider than one em. */

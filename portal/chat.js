@@ -1025,7 +1025,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       // Use the row’s line spacing at the label’s text size. Opening
       // the picker or wrapping the label must not change this decision.
       const clear=!input.readOnly&&$("quote").hidden&&$("draft-size").hidden&&$("audience").hidden&&
-        !$("receipt").offsetHeight&&!$("reply-hold").offsetHeight;
+        !$("receipt").offsetHeight;
       const row=getComputedStyle(failure);
       const warning=2*parseFloat(row.lineHeight)*Math.max(1,label/parseFloat(row.fontSize));
       const line=Number(style.getPropertyValue("--file-caption-line"));

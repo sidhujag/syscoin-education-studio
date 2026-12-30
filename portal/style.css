@@ -2789,6 +2789,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .chat-size::before{content:"";width:11px;height:11px;border-inline-end:2px solid;border-bottom:2px solid;border-end-end-radius:6px}
  .side-size{inset-inline-start:-6px;top:0;bottom:0;width:11px;cursor:col-resize}
  .side-size::before{content:"";width:3px;height:32px;border-radius:2px;background:currentColor}
+ @media(forced-colors:active){.side-size::before{forced-color-adjust:none;background:CanvasText}}
  #detail :is(.chat-size,.side-size):is(:hover,:active,:focus-visible)::before{color:var(--mint)}
 }
 

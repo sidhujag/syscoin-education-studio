@@ -1751,7 +1751,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #rail-notice,#rail-stale,#rail-outcome{font-size:13px;max-height:22%;overflow:auto;padding:8px 10px;color:#ffd6a7}
 /* A short fixed reconnecting notice belongs to the outer rail scroll. */
 #rail-stale{flex:none;max-height:none}
-#rail-outcome{color:var(--fg)}
+#rail-outcome{flex:none;max-height:none;color:var(--fg)}
 #rail-shortcuts{display:grid;grid-template-columns:1.15fr 1fr;flex:none;padding:8px 0 12px;
  border-top:1px solid #293632}
 #rail-shortcuts button{min-height:38px;gap:7px;padding:0 7px;font-size:13px;color:#b5c7bf;flex-wrap:wrap;align-content:center}

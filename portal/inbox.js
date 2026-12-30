@@ -171,11 +171,11 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
         left=Math.max(b.left,clip.left),right=Math.min(b.right,clip.right);
       if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
       const thread=row.dataset.thread,key=readingMarks.get(row);
-      if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)markers.push({thread,key,top:b.top,clipTop:clip.top});
+      if(key!==undefined&&rows.filter(el=>el.dataset.thread===thread).length===1)markers.push({thread,key,top:b.top,clipTop:clip.top,centered:row.contains(document.elementFromPoint((clip.left+clip.right)/2,(clip.top+clip.bottom)/2))});
     }
     return markers;
   }
-  function restoreReadingMarker(rows,markers){
+  function restoreReadingMarker(rows,markers,preferCenter=false){
     const retained=[];
     for(const anchor of markers){
       const matches=rows.filter(row=>row.dataset.thread===anchor.thread);
@@ -189,11 +189,15 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     // Old screen coordinates can then leave an unchanged reading row wholly
     // clipped. Keep the relative window instead when its central exact marker is lost.
     const clip=readingClip(),shift=clip.top-anchor.clipTop;
-    const middle=retained[Math.floor(retained.length/2)].row,r=middle.getBoundingClientRect(),
+    const central=preferCenter&&retained.find(item=>item.anchor.centered);
+    const middle=(central||retained[Math.floor(retained.length/2)]).row,r=middle.getBoundingClientRect(),
       top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
       left=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
     if(Math.abs(shift)>1&&(top>=bottom||left>=right||
-       !middle.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2))))list.scrollTop-=shift;
+       !middle.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))){
+      list.scrollTop-=shift;
+      return middle;
+    }
   }
   function updateCounts(total){
     // All decision rows are returned, even when there are more than 64
@@ -307,6 +311,13 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       }
     }).catch(()=>{}).finally(()=>sent.delete(thread));
   }
+  let noticeRead=null;
+  function invalidateNoticeRead(){
+    if(noticeRead&&(noticeRead.active!==document.activeElement||noticeRead.scroll!==list.scrollTop||
+       noticeRead.outer!==dialog.scrollTop))noticeRead=null;
+  }
+  dialog.addEventListener("scroll",invalidateNoticeRead,{capture:true,passive:true});
+  dialog.addEventListener("focusin",invalidateNoticeRead);
   function stale(value=true){
     const notice=$("inbox-stale"),hidden=!value;
     $("rail-stale").hidden=hidden;
@@ -316,11 +327,20 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const active=document.activeElement,prior=list.contains(active)?active:null;
     const moved=prior?.dataset.thread&&(rowMotion.has(prior)||listReader.focused()===prior);
     const wasVisible=dialog.open&&prior&&fullyVisible(prior)&&!moved;
-    const markers=dialog.open&&!wasVisible&&list.scrollTop>0?readingMarkers(prior,moved):[];
+    const previous=noticeRead,clip=readingClip();noticeRead=null;
+    const stationary=hidden&&previous&&previous.active===active&&previous.scroll===list.scrollTop&&
+      previous.outer===dialog.scrollTop&&previous.row.isConnected&&readingMarks.get(previous.row)===previous.key&&
+      Object.keys(clip).every(k=>clip[k]===previous.clip[k]);
+    // If the warning forced a relative placement, restore the same original
+    // reading position on recovery only while the reader remains there.
+    const markers=dialog.open&&!wasVisible&&list.scrollTop>0?(stationary?previous.markers:readingMarkers(prior,moved)):[];
     notice.hidden=hidden;
     if(!dialog.open||document.activeElement!==active)return;
     if(wasVisible)reveal(prior);
-    else if(markers.length)restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers);
+    else if(markers.length){
+      const row=restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers,true);
+      if(value&&row)noticeRead={active,scroll:list.scrollTop,outer:dialog.scrollTop,row,key:readingMarks.get(row),clip:readingClip(),markers};
+    }
   }
   function update(inbox){
     if(!owner())return;
@@ -383,6 +403,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   $("inbox-close").onclick=closeInbox;
   dialog.oncancel=event=>{event.preventDefault();closeInbox();};
   dialog.onclose=()=>{
+    noticeRead=null;
     $("organize").open=false;
     $("cleanup-results").replaceChildren();cleanupSeq++;
   };

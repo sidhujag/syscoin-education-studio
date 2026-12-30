@@ -424,6 +424,7 @@ export function sizeChat({resize}){
   // WebKit may deliver visual viewport resize and measure the picker
   // before window resize. Use the current header for those measurements.
   view?.addEventListener("resize",placeExit);
+  view?.addEventListener("resize",revealFocus);
   view?.addEventListener("scroll",keyboard);
   if(view)keyboard();
   // Desktop grips and the compact rail header retire at different widths.

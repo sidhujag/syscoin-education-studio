@@ -1,6 +1,6 @@
 // One current projection. The owner task reader and decision prompt retain
 // authority over exact evidence, conversations and any subsequent action.
-import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,watchReaderScroll} from "./ui.js";
+import {$,button,countLabel,departmentName,evidenceLabels,operatorGroupEvidence,elementPlacement,identitySuffixes,line,localTimestamp,memberDisplayName,node,pathIcon,showProgress,taskLabel,visibleName,watchReaderScroll} from "./ui.js";
 
 const lanes={
   ready:["Ready","M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0Z"],
@@ -23,8 +23,27 @@ const localDay=now=>{
   date.setHours(0,0,0,0);
   const start=date.getTime()/1000;
   date.setDate(date.getDate()+1);
+  // A skipped midnight can normalize the opening hour to 01:00.
+  // Establish the next date’s own midnight, not that inherited hour.
+  date.setHours(0,0,0,0);
   return "&start="+start+"&end="+date.getTime()/1000;
 };
+// Angle brackets are reserved by the department name validator. Mark the
+// root and visually normalized raw keys consistently across owner changes;
+// ordinary authored names only need exact marks when their labels collide.
+function departmentTitles(sectors){
+  if(sectors.length<2)return sectors.map(departmentName);
+  const root=departmentName("studio")+" <studio>";
+  const authored=sectors.filter(id=>id!=="studio").sort().map(id=>({id}));
+  const label=(item,mark)=>mark?item.id+" "+mark:item.id;
+  const exact=item=>"<"+JSON.stringify(item.id).replace(/[^\x20-\x7e]/gu,c=>"\\u{"+c.codePointAt(0).toString(16)+"}")+">";
+  const initial=new Map(authored.filter(item=>visibleName(item.id)!==item.id).map(item=>[item.id,exact(item)]));
+  const marks=identitySuffixes(authored,item=>item.id,exact,{
+    initial,reserved:sectors.includes("studio")?[["studio",root]]:[],
+    labels:(item,mark)=>[label(item,mark)]
+  });
+  return sectors.map(id=>id==="studio"?root:label({id},marks.get(id)));
+}
 function copy(tag,cls,value){
   const el=node(tag,cls,value);el.dir="auto";return el;
 }
@@ -201,11 +220,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const who=id=>person(id)?contact(person(id),true):Object.hasOwn(names,id)?names[id]:"Former member";
     const assigned=item.assignees.filter(Boolean);
     const owners=assigned.map(who),total=item.assignee_count??owners.length;
-    const people=assigned.map(person).filter(Boolean);
+    const members=assigned.map(person),people=members.filter(Boolean);
     const place=assigned.length?people:[person(item.creator)].filter(Boolean);
-    const sectors=[...new Set(place.map(p=>departmentName(p.sector)).filter(Boolean))];
+    const sectors=[...new Set(place.map(p=>p.sector).filter(Boolean))];
     const departments=total>owners.length?item.department_count:sectors.length;
-    const location=departments>1?departments+" departments":departments===1?sectors[0]||"":"";
+    const location=departments>1?departments+" departments":departments===1?departmentName(sectors[0])||"":"";
     const b=action("",()=>task(item.key,b),"team-card");
     b.dataset.taskKey=item.key;b.setAttribute("aria-haspopup","dialog");
     const title=copy("strong","team-objective",item.title);
@@ -231,7 +250,17 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const meta=node("span","team-meta");
     if(location){
       const sector=copy("span","team-place",location);
-      sector.title=total>owners.length?location:(!assigned.length?"Created in ":"")+sectors.join(", ");
+      // Owner identities are already shown on this card. Newlines and @
+      // cannot occur within validated names, so each pair stays readable
+      // across assignment changes, including literal commas.
+      if(total>owners.length)sector.title=location;
+      else if(departments===1)sector.title=(!assigned.length?"Created in ":"")+location;
+      else{
+        const labels=departmentTitles(sectors),titles=new Map(sectors.map((key,i)=>[key,labels[i]]));
+        const rows=members.flatMap((member,i)=>titles.has(member?.sector)?
+          [owners[i]+" @ "+titles.get(member.sector)]:[]);
+        sector.title=[...new Set(rows)].join("\n");
+      }
       meta.append(sector);
     }
     // Clamped authored text can hide the only difference between two cards.
@@ -261,8 +290,12 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const text=node("b"),name=copy("bdi","decision-name",memberDisplayName(label));
     name.title=label;
     text.append(name," needs your decision");
-    by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at))));
-    b.title=line(label,item.title);
+    // The collapsed first question stays compact. When choosing between
+    // multiple questions, identify each by its exact decision reference,
+    // even if the visible prompt prefix and author are indistinguishable.
+    const identity=showQuestions?"Decision #"+item.id:"";
+    by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at),identity)));
+    b.title=line(label,item.title,identity);
     const review=node("span","decision-review","Review");
     review.append(node("span",""," question"),pathIcon("m9 5 7 7-7 7"));
     const prompt=copy("strong","decision-prompt",item.question||item.title);
@@ -307,7 +340,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     }
     const identity=key+"-open-"+item.key;
     const b=action("View details",()=>evidence(item.key,()=>toolFocus(key,identity)),"quiet tool-open");
-    b.ariaLabel=line("View details",item.title,"v"+item.version,name(item.author));
+    b.ariaLabel=line("View details",item.kind==="skill"?"Skill":"Tool",item.title,"v"+item.version,name(item.author));
     b.dataset.boardAction=identity;b.setAttribute("aria-haspopup","dialog");
     row.append(main,facts,b);
     return row;
@@ -342,7 +375,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       b.append(pathIcon("m6 9 6 6 6-6"));bar.append(b);
     }
     if(openTools==="about"){
-      list.append(node("p","tools-empty","No tools or skills yet."));
+      list.append(node("p","tools-empty","No tools or skills to show here."));
     }else if(!openTools&&keys[0]!=="about"){
       const first=overview[keys[0]].items[0],preview=node("span","tool-preview");
       preview.append(copy("bdi","",first.title)," v"+first.version+" · ",copy("bdi","",nextStep(first,name)));

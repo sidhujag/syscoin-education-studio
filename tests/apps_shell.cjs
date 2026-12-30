@@ -6487,3 +6487,26 @@ for(const [width,height] of [[1180,180],[1180,300],[320,300]])for(const scale of
  assert.equal(await find.getAttribute("title"),"Find people, shared knowledge, services and apps");
  assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
 });
+for(const [role,height] of [["owner",180],["participant",240],["owner",640]])test("Agent3 compact exact app context · "+role+" "+height,async t=>{
+ const {p,app,state,requests,writes}=await mount(t,{role,width:320,height});
+ const ids=["release-tracker-north-america-east-sandbox","release-tracker-north-america-east-production"];
+ const items=ids.map(id=>({...app,id,name:"Release calendar",provider:"Dev Forge",permissions:{...app.permissions,invoke:false}}));
+ state.hook=d=>d.action==="catalog"?{items:d.query&&ids.includes(d.query)?items.filter(a=>a.id===d.query):items,pins:[],next:null}:null;
+ const find=button(p,"Find & apps");if(role==="participant"&&!await find.isVisible())await p.locator(".ph-main button.ph-mobile").press("Enter");
+ await find.press("Enter"); const panel=p.locator(".apps-host"),rows=panel.locator(".ap-row");await rows.nth(1).waitFor();
+ await rows.nth(1).press("Enter");const identity=panel.locator(".ap-content>.ap-identity"),text=identity.locator(".ap-hint");await identity.waitFor({state:"attached"});
+ assert.match(await text.innerText(),new RegExp(ids[1]));
+ const initial=await identity.evaluate(el=>({display:getComputedStyle(el).display,content:el.innerText,width:el.scrollWidth,client:el.clientWidth}));
+ assert.notEqual(initial.display,"none",JSON.stringify(initial));
+ assert.ok(initial.width<=initial.client+1,JSON.stringify(initial));
+ const reachable=await text.evaluate(el=>{
+   const port=el.closest(".ap-scroll"),walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT);let n,total=0,reached=0;
+   while(n=walker.nextNode())for(let i=0;i<n.length;i++){if(!/\S/.test(n.data[i]))continue;total++;const range=new Range();range.setStart(n,i);range.setEnd(n,i+1);let r=range.getBoundingClientRect(),b=port.getBoundingClientRect();port.scrollTop+=r.y+r.height/2-(b.y+port.clientTop+port.clientHeight/2);r=range.getBoundingClientRect();b=port.getBoundingClientRect();const x=r.x+r.width/2,y=r.y+r.height/2;const left=b.left+port.clientLeft,top=b.top+port.clientTop;if(r.width>0&&r.height>0&&r.left>=left-1&&r.right<=left+port.clientWidth+1&&r.top>=top-1&&r.bottom<=top+port.clientHeight+1&&x>=0&&x<innerWidth&&y>=0&&y<innerHeight&&el.contains(document.elementFromPoint(x,y)))reached++;}
+   return{total,reached};
+ });
+ assert.ok(reachable.total>0&&reachable.reached===reachable.total,JSON.stringify(reachable));
+ await panel.locator(".ap-settings summary").press("Enter");await panel.locator(".ap-settings[open]").waitFor();
+ assert.ok(await identity.isVisible());assert.match(await text.innerText(),new RegExp(ids[1]));
+ await button(panel,"Disable app").scrollIntoViewIfNeeded();assert.ok(await button(panel,"Disable app").isVisible());
+ assert.ok(await fits(p)); assert.deepEqual(writes,[]);assert.ok(requests.every(d=>["catalog","shared"].includes(d.action)),JSON.stringify(requests));
+});

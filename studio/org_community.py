@@ -241,8 +241,9 @@ def _change(db, now, data, user, owner, viewers):
     _record(db,now,m,data,op)
 
 
-def _observations(db, p, now):
-    members = list(db.execute("SELECT * FROM org_community_members WHERE project=%s", (p["id"],)))
+def _observations(db, p, now, *, members=None):
+    if members is None:
+        members = list(db.execute("SELECT * FROM org_community_members WHERE project=%s", (p["id"],)))
     start = p["started"]
     middle, end = start+WEEK, start+2*WEEK
     active = [m for m in members if m["state"]=="active" and m["updated"]<=now]
@@ -316,7 +317,7 @@ def _view(db, now, user, owner, viewers):
             project = dict(id=p["id"],label=p["label"],brief=p["brief"],kind=p["kind"],members=people,
                            start=p["started"],initial_end=p["started"]+WEEK,end=p["started"]+2*WEEK)
             if owner:
-                project.update(evidence=list(_observations(db,p,now)),baseline=p["baseline"])
+                project.update(evidence=list(_observations(db,p,now,members=members)),baseline=p["baseline"])
             result["projects"].append(project)
     return result
 

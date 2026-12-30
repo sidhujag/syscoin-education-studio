@@ -40,8 +40,9 @@ function save(title,filename,source,label="↓"){
 
 function workFile(row,item,request){
   const work=item.work,details=node("details","shelf-work"),body=node("div");
-  const top=node("summary");
-  top.append(node("strong","",work.title),node("small","","Work #"+work.id+" · Revision "+work.version));
+  const top=node("summary"),revision="Work #"+work.id+" · Revision "+work.version;
+  const label=work.title+" · "+revision;
+  top.append(node("strong","",work.title),node("small","",revision));
   details.append(top,body);row.append(details);
   let serial=0,url,readerSize;
   function release(){
@@ -63,7 +64,7 @@ function workFile(row,item,request){
       if(data.message_id!==item.id||data.work?.id!==work.id||data.work.version!==work.version||
          data.work.title!==work.title||typeof data.work.body!=="string")throw Error();
       const text=data.work.body;
-      const download=save("text file","work-"+work.id+"-v"+work.version+".txt",()=>
+      const download=save("text file · "+label,"work-"+work.id+"-v"+work.version+".txt",()=>
         url??=URL.createObjectURL(new Blob([text],{type:"text/plain;charset=utf-8"})),"Download text");
       const reader=node("div","shelf-document"),reading=node("span","",text);
       reader.append(reading);
@@ -84,7 +85,7 @@ function workFile(row,item,request){
         if(!current()||!reader.isConnected)return;
         const overflow=reader.clientHeight&&reader.scrollHeight>reader.clientHeight;
         if(overflow||document.activeElement===reader){
-          reader.setAttribute("role","region");reader.ariaLabel="Text for "+work.title;
+          reader.setAttribute("role","region");reader.ariaLabel="Text for "+label;
           reader.tabIndex=overflow?0:-1;
         }else{
           reader.setAttribute("role","paragraph");reader.removeAttribute("aria-label");reader.removeAttribute("tabindex");
@@ -331,6 +332,8 @@ export function threadFiles({root,api,name,jump}){
     rememberReaderScroll();
     const rows=new Map(),knownNames=new Map([...entries.values()].map(row=>row.mediaName).filter(Boolean).map(row=>[row.identity,row]));
     const usedNames=new Set([...knownNames.values()].map(row=>row.filename));
+    const dayOptions={day:"numeric",month:"short"};let formatDay;
+    const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
     for(const item of items){
       if(item.held||item.simulated)continue;
       const author=item.member_id==="owner"?"You":name(item.member_id);
@@ -343,7 +346,7 @@ export function threadFiles({root,api,name,jump}){
         if(entries.has(id))return;
         row.dataset.event=item.id;
         const footer=node("div","shelf-meta");
-        const back=button("shelf-jump",category==="media"?date.toLocaleDateString([],{day:"numeric",month:"short"}):when);
+        const back=button("shelf-jump",category==="media"?day(date):when);
         back.title=back.ariaLabel="Go to message #"+item.id+" · "+when;
         back.onclick=()=>{if(list.contains(row))jump(item.id);};
         footer.append(back);build(row,footer);row.append(footer);

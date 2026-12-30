@@ -1224,7 +1224,8 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const strip=$("quote");
     strip.replaceChildren();strip.hidden=!item;
     if(item){
-      const clear=node("button","icon","×");
+      const clear=node("button","icon");
+      clear.append(pathIcon("M5 5l14 14M19 5 5 19"));
       clear.ariaLabel="Cancel reply";clear.type="button";
       clear.onclick=()=>reply(null);
       strip.append(quote(item),clear);
@@ -1712,7 +1713,10 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const held=item=>item&&list.items.some(i=>i.id===item.id&&i.held);
     for(const draft of [sending,...unsent.values()])if(held(draft?.quote))draft.quote=null;
     if(held(target)){
-      reply(null);hint("The quoted message is on hold. Your draft is still here.");
+      // A passive hold retires the quote, not the owner's newer reading
+      // or editing focus. Only a focused control in that quote needs a return.
+      reply(null,$("quote").contains(document.activeElement));
+      hint("The quoted message is on hold. Your draft is still here.");
     }else if(target&&list.items.some(i=>i.id===target.id&&(i.superseded||i.superseded_by))){
       // A quote pins its exact event, including across a lost send receipt.
       // Rebinding it to a newer edit would silently create a second delivery.

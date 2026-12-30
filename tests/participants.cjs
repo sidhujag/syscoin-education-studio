@@ -5879,3 +5879,62 @@ for(const [width,height,scale,dir,touch] of [[1180,180,2,"ltr",false],[1180,180,
  assert.equal(await main.locator("textarea").count(),1);
  await noParticipantWrites(p);
 });
+
+for(const kind of ["member","task"])for(const mode of ["same","reordered","removed"])
+test("Desktop participant Search Back restores the exact root result · "+kind+" "+mode,async t=>{
+ const p=await mount(t,1180,undefined,{height:480});
+ const draft=typed(p,"Message #Release planning");
+ await draft.fill("An unsent thought");
+ await p.evaluate(async()=>{
+   fixture.info.members.push(...Array.from({length:20},(_,i)=>({id:"reader-"+i,name:"Reading member "+i,role:"Educational reviewer"})));
+   fixture.info.tasks.push(...Array.from({length:20},(_,i)=>({key:"peer:"+(100+i),title:"Reading task "+i,state:"open",workers:[],links:[]})));
+   await home.refresh();
+ });
+ const sidebar=p.locator(".ph-sidebar"),search=sidebar.getByRole("searchbox"),side=p.locator(".ph-side");
+ const anchor=kind==="member"?"member:reader-10":"task:peer:110",row=sidebar.locator('[data-anchor="'+anchor+'"]');
+ await search.fill("Reading");
+ const placement=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ assert.deepEqual(await placement(row),{focused:true,full:true,hit:true});
+ await p.keyboard.press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true});await back.waitFor();
+ assert.ok(await back.evaluate(e=>e===document.activeElement));
+ if(mode!=="same")await p.evaluate(async ({kind,mode})=>{
+   const rows=kind==="member"?fixture.info.members:fixture.info.tasks;
+   const at=rows.findIndex(row=>kind==="member"?row.id==="reader-10":row.key==="peer:110");
+   const [item]=rows.splice(at,1);
+   if(mode==="reordered")rows.push(item);
+   await home.refresh();
+ },{kind,mode});
+ await back.press("Enter");await side.waitFor({state:"hidden"});
+ const actual=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor??null,
+   label:document.activeElement.getAttribute("aria-label"),cls:document.activeElement.className}));
+ const target=mode==="removed"?search:row;
+ console.log("ROOT_SEARCH_BACK",JSON.stringify({kind,mode,actual}));
+ assert.deepEqual(await placement(target),{focused:true,full:true,hit:true},JSON.stringify(actual));
+ if(mode==="removed")assert.equal(await row.count(),0);
+ assert.equal(await search.inputValue(),"Reading");
+ assert.equal(await draft.inputValue(),"An unsent thought");
+ await noParticipantWrites(p);
+});
+
+for(const [width,opening,returning] of [[320,"keyboard","keyboard"],[1180,"pointer","keyboard"],[1180,"keyboard","pointer"]])
+test("Participant root Search Back retains compact and pointer navigation · "+[width,opening,returning].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height:480});
+ await menu(p,width);
+ const sidebar=p.locator(".ph-sidebar"),search=sidebar.getByRole("searchbox"),side=p.locator(".ph-side");
+ await search.fill("engineer");
+ const row=sidebar.locator('[data-anchor="member:ana"]');
+ if(opening==="keyboard")await row.press("Enter");else await row.click();
+ const back=side.getByRole("button",{name:"Back",exact:true});await back.waitFor();
+ if(returning==="keyboard")await back.press("Enter");else await back.click();
+ await side.waitFor({state:"hidden"});
+ assert.ok(await p.locator(".ph-main .ph-people").evaluate(el=>el===document.activeElement));
+ assert.equal(await sidebar.locator(".ph-search input").inputValue(),"engineer");
+ if(width===320)assert.ok(await sidebar.isHidden());
+ await noParticipantWrites(p);
+});

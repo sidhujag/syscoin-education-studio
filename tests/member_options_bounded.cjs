@@ -4,10 +4,11 @@ const {test}=require("node:test");
 const ui=fs.readFileSync(path.join(__dirname,"../portal/ui.js"),"utf8");
 const source=ui.match(/^export const departmentName=.*$/m)[0].replace("export ","")+"\n"+
   ui.match(/^export const memberSearchText=.*$/m)[0].replace("export ","")+"\n"+
-  ui.match(/export function matchesMember\(p,term\)\{[\s\S]*?\n\}/)[0].replace("export ","");
-const match=Function(source+"\nreturn matchesMember;")();
+  ui.match(/export function memberMatcher\(term\)\{[\s\S]*?\n\}/)[0].replace("export ","")+"\n"+
+  ui.match(/^export function matchesMember\(p,term\)\{.*\}$/m)[0].replace("export ","");
+const {match,prepare}=Function(source+"\nreturn {match:matchesMember,prepare:memberMatcher};")();
 const picker=ui.match(/function memberOptions\(people,term\)\{[\s\S]*?\n\}/)[0];
-const select=Function("matchesMember",picker+"\nreturn memberOptions;")(match);
+const select=Function("memberMatcher",picker+"\nreturn memberOptions;")(prepare);
 const old=(people,term)=>[...people].filter(p=>p.id.toLowerCase().includes(term.toLowerCase())||match(p,term))
  .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
 const people=Array.from({length:1000},(_,i)=>({id:"fiction-"+i,name:["École","E\u0301cole","O’Neil","ميرا","漢字","🧪 Example","Mira"][i%7]+" Sample "+i,
@@ -22,7 +23,7 @@ test("Bounded picker preserves exact order, source objects and multilingual matc
  }
 });
 test("Broad search only checks enough ordinary matches and still finds late exact ID",()=>{
- let calls=0;const count=Function("matchesMember",picker+"\nreturn memberOptions;")((p,t)=>{calls++;return match(p,t);});
+ let calls=0;const count=Function("memberMatcher",picker+"\nreturn memberOptions;")(term=>{const match=prepare(term);return p=>{calls++;return match(p);};});
  const selection=count(people,"sample");assert.deepEqual(selection,old(people,"sample"));assert.equal(calls,8);
  calls=0;const late={id:"sample",name:"Exact label",role:"",sector:"studio"};
  assert.deepEqual(count([...people,late],"sample"),old([...people,late],"sample"));assert.equal(calls,8);

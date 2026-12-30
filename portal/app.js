@@ -1256,9 +1256,13 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const signature=JSON.stringify(rows.map(([key,person,title,when])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title,elapsed(when)]));
-  if(sharedRowsRendered.get(id)===signature&&target.childElementCount)return false;
+  const signature="owner:"+JSON.stringify(rows.map(([key,person,title])=>[
+    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
+    let changed=false;
+    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});
+    return changed;
+  }
   sharedRowsRendered.set(id,signature);
   target.replaceChildren(...(rows.length?rows.map(row=>listRow(...row)):[node("p","empty",empty)]));
   return true;

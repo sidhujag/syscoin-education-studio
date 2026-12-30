@@ -2074,6 +2074,10 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
             # source pin even if that row no longer exists. No sourceful
             # corrected answer can recover as an unbound, source-free one.
             staged=pending(db,agent_local.decision_key(identity,goal,step)) or {}
+            # A profile is a private input even when the turn read no cards.
+            # Use the same revision check as a direct or choice reply.
+            if staged and not context_current(db,staged):
+                return None
             if staged.get("iteration_context")!=pins.get(step):
                 return None
         if sum(map(len,sources.values()))>ITERATION_CONTEXT_REFERENCES*agent_iterative._MAX_STEPS:

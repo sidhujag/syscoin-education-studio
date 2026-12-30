@@ -53907,18 +53907,37 @@ for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180
  const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary");
  await summary.focus();await p.keyboard.press("Enter");const text=row.locator(".shelf-document>span");await text.waitFor();
  if(scale===2)await text.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));
- const stateOf=await text.evaluate(el=>{
+ const measure=()=>text.evaluate(el=>{
    const n=el.firstChild,r=document.createRange(),rect=el.getBoundingClientRect(),selection=getSelection();
    selection.setBaseAndExtent(n,n.length,n,0);let start=0;
    const measured=n.data.split("\n").map(line=>{
-     const chars=[];for(let i=0;i<line.length;i++){if(/\S/.test(line[i])){r.setStart(n,start+i);r.setEnd(n,start+i+1);const b=r.getBoundingClientRect();chars.push({left:b.left,right:b.right,top:b.top,width:b.width,height:b.height});}}
+     const chars=[];for(let i=0;i<line.length;i++){if(/\S/.test(line[i])){r.setStart(n,start+i);r.setEnd(n,start+i+1);
+       // WebKit can return a zero-width previous-line bidi caret alongside
+       // the actual glyph. The union spans lines; require exactly one
+       // positive glyph box for this ordinary nonspace character.
+       const boxes=[...r.getClientRects()].filter(b=>b.width>0&&b.height>0);
+       if(boxes.length!==1)throw Error("Expected one positive glyph rectangle, got "+boxes.length);
+       const b=boxes[0];chars.push({left:b.left,right:b.right,top:b.top,width:b.width,height:b.height});}}
      start+=line.length+1;const end=chars.at(-1),words=chars.slice(0,-1);
      return {positive:chars.every(c=>c.width>0&&c.height>0),singleLine:chars.every(c=>Math.abs(c.top-end.top)<1),contained:chars.every(c=>c.left>=rect.left-.5&&c.right<=rect.right+.5),left:end.right<=Math.min(...words.map(c=>c.left))+1,right:end.left>=Math.max(...words.map(c=>c.right))-1};
    });
    const result={body:n.data,selection:selection.toString(),backward:selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0,measured};selection.removeAllRanges();return result;
  });
- assert.equal(stateOf.body,body);assert.equal(stateOf.selection,body);assert.ok(stateOf.backward);
- assert.ok(stateOf.measured.every(r=>r.positive&&r.singleLine&&r.contained),JSON.stringify(stateOf));
- assert.deepEqual(stateOf.measured.map((r,i)=>i===1?r.right:r.left),[true,true,true],JSON.stringify({width,scale,dir,...stateOf}));
+ const stateOf=await measure();
+ const verifyText=result=>{
+   assert.equal(result.body,body);assert.equal(result.selection,body);assert.ok(result.backward);
+   assert.ok(result.measured.every(r=>r.positive&&r.singleLine&&r.contained),JSON.stringify(result));
+ };
+ const order=result=>result.measured.map((r,i)=>i===1?r.right:r.left);
+ verifyText(stateOf);assert.deepEqual(order(stateOf),[true,true,true],JSON.stringify({width,scale,dir,...stateOf}));
+ // Nonvacuous negative control: identical text and actual visible glyphs,
+ // but restore inherited paragraph direction, which must misorder at
+ // least one mismatched-language line. Restore the actual style and recheck.
+ const prior=await text.evaluate(e=>{const prop="unicode-bidi",value=e.style.getPropertyValue(prop),priority=e.style.getPropertyPriority(prop);e.style.setProperty(prop,"normal","important");return {value,priority};});
+ try{
+   const wrong=await measure();verifyText(wrong);
+   assert.deepEqual(order(wrong),dir==="ltr"?[false,true,false]:[true,false,true],JSON.stringify(wrong));
+ }finally{await text.evaluate((e,{value,priority})=>value?e.style.setProperty("unicode-bidi",value,priority):e.style.removeProperty("unicode-bidi"),prior);}
+ const restored=await measure();verifyText(restored);assert.deepEqual(order(restored),[true,true,true]);
  assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(posts,[]);
 });

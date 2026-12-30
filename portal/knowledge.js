@@ -112,7 +112,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   const valid=()=>box.open&&allowed()&&session===thread();
   const isDocked=()=>box.parentElement===side;
   let peek,activeRow,total=0,disputes=0,anchor,disputeOrigin=null,returnVisible=false;
-  let sourceFocus,readerTransfer,authorContact;
+  let sourceFocus,readerTransfer,authorContact,displayed;
   function sourcePosition(){
     const link=document.activeElement;
     if(!valid()||!key||isDocked()||!detail.contains(link)||!link.matches(".kb-source a"))return null;
@@ -203,7 +203,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const content=[badge(item),node("strong","",item.title),node("span","kb-summary",item.summary),facts(item,item.release&&line(revision(item),releaseUsage(item)))];
     // A summary is clamped to three lines, so hidden authored tails
     // cannot reliably distinguish otherwise matching reference labels.
-    cardLabels.set(b,content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent));
+    const parts=content.filter(el=>!el.classList.contains("kb-summary")).map(el=>el.textContent),prior=cardLabels.get(b);
+    const labelsChanged=parts.some((part,i)=>part!==prior?.[i]);
+    cardLabels.set(b,parts);
     // Keep the previous marker in the equality comparison. A fresh read
     // with unchanged content must not replace a selected card's text.
     const old=b.querySelector(":scope > .kb-meta > .kb-identity");
@@ -215,7 +217,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const caption=b.parentElement?.querySelector(":scope > .kb-row [data-destination]")?.lastChild;
     const rename=caption?.nodeType===Node.TEXT_NODE&&caption.data!==destinationLabel(item);
     if(rename)caption.data=destinationLabel(item);
-    if(list.contains(b)&&(changed||rename))distinguishCards();
+    if(list.contains(b)&&(labelsChanged||rename))distinguishCards();
   }
   function resolved(b,item){
     // Keep an open dispute filter honest when the underlying review changes
@@ -257,7 +259,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
   }
   function resetDetail(){
     returnVisible=false;
-    sourceFocus=authorContact=null;
+    sourceFocus=authorContact=displayed=null;
     resetInline();pick?.abort();key="";detail.replaceChildren();detail.scrollTop=0;
     back.hidden=true;box.classList.remove("kb-selected");
     list.querySelector("[aria-current]")?.removeAttribute("aria-current");
@@ -355,6 +357,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }catch{feedback.textContent="Select and copy this reference — "+reference(item);}
   }
   function draw(item,sourceVersion){
+    displayed=item;
     const title=node("h3","",item.title),intro=node("div","kb-intro");
     const version=item.scope==="Public guide"?"Version "+(item.version||"unknown"):revision(item);
     intro.append(badge(item),title,facts(item),node("small","kb-meta",line(item.scope,version,item.release||item.key)));
@@ -514,6 +517,14 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
           if(resolved(b,current))return;
           const changed=b.dataset.status!==current.status;
           inline.replaceChildren();present(b,current);
+          // Both readers fetch the full record. A newer read of the selected
+          // card supersedes an older Details request, including its actions.
+          if(key===current.key&&target===b&&JSON.stringify(displayed)!==JSON.stringify(current)){
+            pick.abort();pick=new AbortController();
+            sourceFocus=authorContact=null;
+            if(detail.contains(document.activeElement))detail.focus({preventScroll:true});
+            draw(current,sourceVersion);
+          }
           if((mode==="cite"||mode==="copy")&&!canCite(current))inline.textContent=inReview(current)?
             "This revision is awaiting approval.":"This version has no shareable reference.";
           else if(mode==="cite"&&changed)inline.textContent="The evidence changed. Review it before citing.";
@@ -537,7 +548,9 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         }catch(e){
           if(!valid()||peek!==request||request.signal.aborted||!entry.isConnected)return;
           if([403,404,409].includes(e.status)){
-            const restoreFocus=entry.contains(document.activeElement);
+            const selected=key===item.key&&target===b,focused=document.activeElement;
+            const restoreFocus=entry.contains(focused)||selected&&(focused===back||detail.contains(focused));
+            if(selected){resetDetail();target=null;}
             const notice=node("span","kb-info","This reference is no longer available.");
             notice.setAttribute("role","status");
             entry.after(notice);present(b,null);

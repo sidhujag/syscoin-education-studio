@@ -37873,6 +37873,8 @@ for(const width of [320,1180])for(const mode of [
     const rows=[...document.querySelectorAll("#directory-work .task-card")],row=rows.find(el=>rect(el).full)||rows.find(el=>{const r=rect(el);return r.bottom>0&&r.top<innerHeight&&r.bottom>r.top;});
     return {y:scrollY,max:document.scrollingElement.scrollHeight-innerHeight,
       focus:a===retry?"retry":a.id||a.tagName,retry:rect(retry),title:rect(title),
+      workspaceTop:rect(document.getElementById("workspace")).top,
+      alert:rect(document.getElementById("alert")),
       marker:row?{key:row.dataset.key,top:rect(row).top}:null};
   });
   const before=await geo();assert.equal(before.focus,"retry");assert.equal(before.retry.full,mode!=="clipped origin");
@@ -37933,7 +37935,10 @@ for(const width of [320,1180])for(const mode of [
   }else if(mode==="stationary failure")assert.ok(after.retry.full);
   else{
     assert.deepEqual(reveals,[]);
-    if(mode!=="newer focus"&&after.y!==Math.min(rotated.y,after.max)){
+    // After the reader passes the warning, a fixed scrollY can still hide
+    // a jump by the full height of the warning. Check the task itself.
+    const pastWarning=!failure&&rotated.workspaceTop<0&&mode.endsWith("away");
+    if(mode!=="newer focus"&&(pastWarning||after.y!==Math.min(rotated.y,after.max))){
       const marker=rotated.marker;
       if(marker){
         const top=await p.evaluate(key=>[...document.querySelectorAll("#directory-work .task-card")].find(el=>el.dataset.key===key)?.getBoundingClientRect().top,marker.key);

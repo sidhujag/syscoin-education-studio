@@ -174,7 +174,7 @@ async function showChannels(user){
   $("human-channels").hidden=user.role!=="viewer"||!user.channels;
   $("nav").hidden=user.role==="participant";
   participant??=participantHome({root,api,apps:()=>apps,readyCards,session:()=>!retired&&channelsOnly()?session:null});
-  if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
+  clearOfflineNotice();
   await participant.refresh();
 }
 function closeChannels(){
@@ -504,6 +504,18 @@ function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
 function notice(value=""){text("workspace-notice",value);updateNotices();}
+function clearOfflineNotice(){
+  const panel=$("alert");
+  if(!panel.dataset.offline)return;
+  // A reader may have moved past the warning while reconnecting. Preserve
+  // their place, accounting for any scroll anchoring the browser already did.
+  const root=$("workspace"),top=root.getBoundingClientRect().top;
+  notice();delete panel.dataset.offline;
+  if(top<0){
+    const shift=root.getBoundingClientRect().top-top;
+    if(Math.abs(shift)>1)scrollBy({top:shift,behavior:"instant"});
+  }
+}
 let signOutReader;
 function revealNoticeFocus(){
   const button=document.activeElement,panel=$("alert"),retry=$("logout");
@@ -3631,7 +3643,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     showWorkspace(user);
     const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
-    if($("alert").dataset.offline){notice();delete $("alert").dataset.offline;}
+    clearOfflineNotice();
     render(scrollFocus);
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);

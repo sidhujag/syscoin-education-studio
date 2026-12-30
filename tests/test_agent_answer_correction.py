@@ -1,7 +1,7 @@
 """Natural exchanges retain attributed experience; explicit supersedes invalidate exact sources."""
 from unittest import TestCase
 
-from studio import agent_inference
+from studio import agent_history, agent_inference
 from tests import test_agent_mail_context as context
 from tests import test_agent_live_recall as live, test_agent_memory_mail as mail
 from tests import test_voice_reminder_reply as voice
@@ -82,21 +82,57 @@ class Text(TestCase):
 
     def test_same_answer_on_a_different_subject_survives(self):
         other = "Wallet uses 12 fields."
-        self.turn("How many fields does Wallet use?", ANSWER, topic="Wallet", lesson=other)
+        wallet, _ = self.turn("How many fields does Wallet use?", ANSWER, topic="Wallet", lesson=other)
         self.gap()
-        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        explorer, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
         self.turn(CORRECTION, target=answer)
         self.gap()
         self.turn("Which Wallet field count did we settle on?")
-        self.assertIn(other, str(self.worker.packet()))
-        self.assertNotIn(LESSON, str(self.worker.packet()))
+        memory = self.worker.packet()["your_memory"]
+        card, = [row for row in memory["reminders"] if row["thought"] == other]
+        self.assertEqual((card["topic"], card["source_kind"], card["who"]), ("Wallet", "reflection", "self"))
+        self.assertEqual(self.worker.source_events([card]), [wallet])
+        self.assertNotIn(LESSON, str(memory["reminders"]))
+        # A reply is not a supersession. Recent experience can still include
+        # the separate Explorer hypothesis with its own original source.
+        prior, = [r for r in self.f.a.reflections("Explorer") if r["insight"] == LESSON]
+        observed, = [r for r in memory["recent_observations"] if r["id"] == "reflection:" + prior["id"]]
+        self.assertEqual((observed["source"], observed["audience"], observed["text"]),
+                         ("reflection", "agent_private", "Explorer\n" + LESSON))
+        self.assertTrue(observed["tentative"])
+        self.assertIn(explorer, prior["events"])
+
+    def after_read(self, event, action, body, *, lesson=""):
+        query = "Explorer" if action == "history" else ""
+        lookup = agent_history.selector(query) if action == "history" else {"action": "worklog"}
+        self.model.side_effect = [mail.offer(query, action=action), mail.offer(body, topic="Explorer", lesson=lesson)]
+        self.worker.wake("ready")
+        self.assertEqual(self.worker.c.requests("poll")[-1]["lookup"], lookup)
+        self.worker.wake()
+        self.model.side_effect = None
+        delivery = self.worker.c.requests("deliver")[-1]
+        self.assertEqual((delivery["event"], delivery["lookup"], delivery["body"]), (event, lookup, body))
+        self.assertRegex(delivery["check"], r"^[a-f0-9]{64}$")
+        report = self.f.history()[-1]
+        self.assertEqual(report["body"], body)
+        return report["id"]
+
+    def isolated_answer(self):
+        # Opening a private page isolates the exchange. Remembering an
+        # earlier lesson in this same DM does not change its audience.
+        question = self.worker.ask(QUESTION)
+        answer = self.after_read(question, "worklog", ANSWER, lesson=LESSON)
+        with self.worker.p.db() as db:
+            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s", (answer,)).fetchone())
+        saved, = [r for r in self.f.a.reflections("Explorer") if r["insight"] == LESSON]
+        self.assertIn(question, saved["events"])
+        self.assertIn("studio_resource", saved["provenance"])
+        return answer
 
     def test_isolated_reply_can_be_corrected_without_reopening_the_reply(self):
         self.turn("Please check the original Explorer design.", topic="Explorer",
                   lesson="Check the Explorer design before release.")
-        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
-        with self.worker.p.db() as db:
-            self.assertTrue(db.execute("SELECT 1 FROM org_private_exchanges WHERE event=%s", (answer,)).fetchone())
+        answer = self.isolated_answer()
         self.turn(CORRECTION, target=answer)
         self.gap()
         self.turn(FOLLOWUP)
@@ -107,13 +143,9 @@ class Text(TestCase):
 
     def private_correction(self, lookup, text=CORRECTION):
         self.turn("Check the original Explorer design.", topic="Explorer", lesson="Check design first.")
-        _, answer = self.turn(QUESTION, ANSWER, topic="Explorer", lesson=LESSON)
+        answer = self.isolated_answer()
         change = self.f.owner(body=text, reply_to=answer)["event_id"]
-        self.model.side_effect = [mail.offer("Explorer" if lookup == "history" else "", action=lookup),
-                                  context.decision("answer", "Understood.")]
-        self.worker.wake("ready")
-        self.worker.wake()
-        self.model.side_effect = None
+        self.after_read(change, lookup, "Understood.")
         self.gap()
         self.turn(FOLLOWUP)
         history = self.f.a.history("", person="owner", transport=self.worker.p.exchange)["studio"]["items"]
@@ -207,6 +239,19 @@ class Text(TestCase):
         self.assertNotIn("Never committed.", str(self.f.a.reflections()))
         self.assertEqual(len(self.f.runs()), 5)
 
+    def test_late_edit_reopens_the_corrected_experience_once(self):
+        self.overlap(before_delivery=True)
+        self.model.side_effect = None
+        self.model.return_value = mail.offer("Fourteen.", topic="Explorer", lesson="Use fourteen fields.")
+        self.worker.wake("held")
+        self.worker.wake()
+        self.assertIn(CORRECTION, str(self.worker.packet()))
+        self.worker.wake("held")
+        self.assertEqual([i["body"] for i in self.f.history()].count("Fourteen."), 1)
+        self.assertIn("Use fourteen fields.", str(self.f.a.reflections()))
+        self.assertNotIn("Never committed.", str(self.f.a.reflections()))
+        self.assertEqual(len(self.f.runs()), 6)
+
     def test_correction_during_generation(self):
         self.overlap(before_delivery=False)
 
@@ -240,5 +285,6 @@ class Voice(TestCase):
         fixture.work()
         fixture.r.ask("Use Cherry for the compiler instead.", reply_to=answer)
         events = fixture.poll()
-        self.assertIn("Cherry", str(events))
-        self.assertNotIn(voice.ANSWER, str(events))
+        correction, = [e for e in events if "Use Cherry for the compiler instead." in e["content"]]
+        self.assertIn("Owner wrote In reply to you", correction["content"])
+        fixture.assert_private_answer_context(events)

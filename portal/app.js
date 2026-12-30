@@ -21,7 +21,7 @@ import { teamBoard } from "./team-board.js";
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
-let sessionTimer;
+let sessionTimer,lastWorkspaceUpdate="";
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 let rosterLabelProjection;
 const branchChoices=new Map();
@@ -753,7 +753,7 @@ function clean(){
   $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
 
   $("workspace-goal").hidden=true;text("workspace-goal-text","");
-  pendingPost=state=config=session=null;
+  pendingPost=state=config=session=null;lastWorkspaceUpdate="";
 }
 function signedOut(){
   clean(); location.replace("/signin.html");
@@ -1486,9 +1486,9 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
-function render(scrollFocus=null){
+function render(scrollFocus=null,updatedAt=""){
   const directoryFocus=teamDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
-  text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
+  if(updatedAt)text("sync","Updated "+updatedAt);
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
@@ -3722,7 +3722,12 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
     clearOfflineNotice();
-    render(scrollFocus);
+    // Local redraws also expire stale activity; only a successful current
+    // snapshot may advance the workspace freshness clock. Stamp within the
+    // existing render capture order so recovery keeps the reader anchored.
+    const updatedAt=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    render(scrollFocus,updatedAt);
+    lastWorkspaceUpdate=updatedAt;
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
@@ -3752,9 +3757,11 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     historyFailed();
     learning.lock();
     if(view==="settings")waitForSettings();
-    if($("sync").firstElementChild)text("sync","Reconnecting…");
+    text("sync",lastWorkspaceUpdate?"Reconnecting… · Last updated "+lastWorkspaceUpdate:"Reconnecting…");
     const retryFocus=takeWorkRetry();
-    $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
+    $("alert").dataset.offline="true";notice(lastWorkspaceUpdate?
+      "Connection interrupted. The last update may be stale. Reconnecting…":
+      "Connection interrupted before the first workspace update. Reconnecting…");
     if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){
       expireRosterActivity();
       render();

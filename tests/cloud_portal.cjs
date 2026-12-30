@@ -54480,3 +54480,18 @@ for(const [width,height,scale,dir,nextMeet] of [[320,180,2,"ltr",false],[320,180
  await p.setViewportSize({width:1180,height:760});await p.locator("#draft").focus();assert.ok(await p.isVisible("#draft:focus"));
  assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
 });
+
+for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[320,180,2,"ltr"],[1180,180,3,"rtl"]])test("Meet warning · former recipient Dismiss returns to Close "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,user,handlers,posts,open}=await portal(t,{width});user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});handlers.voice=()=>{meet=null;return "drop";};
+ await open();await p.click("#team-people");await p.click('#people [data-member="dev-1"]');await p.waitForSelector("#meet-leave:enabled");
+ await p.fill("#draft","Keep this private.");await p.click("#meet-leave");await p.waitForSelector("#meet-warning");assert.equal(await p.textContent("#meet-warning"),"Earlier Meet Leave unconfirmed. Check Meet.");
+ const snapshot=handlers.snapshot();handlers.snapshot=()=>({...snapshot,members:snapshot.members.map(m=>m.id==="dev-1"?{...m,id:"replacement"}:m)});
+ await p.clock.fastForward(5100);await p.waitForSelector("#former-note");assert.ok(!await p.isEditable("#draft")&&await p.isDisabled("#post"));
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ const dismiss=p.locator("#meet-dismiss");await dismiss.focus();assert.ok(await dismiss.evaluate(e=>e===document.activeElement));await dismiss.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});
+ const result=await p.locator("#close").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,active:document.activeElement?.id||document.activeElement?.tagName,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),draft:document.getElementById("draft").value}});
+ console.log("MEET_FORMER_RETURN",JSON.stringify({width,height,scale,dir,result}));assert.ok(result.focused&&result.full&&result.hit,JSON.stringify(result));assert.equal(result.draft,"Keep this private.");assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"dev-1",reference:"first"}]);
+});

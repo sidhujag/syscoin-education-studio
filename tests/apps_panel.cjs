@@ -1911,3 +1911,35 @@ for(const dir of ["ltr","rtl"])test("Apps directory held Tab permits newer wheel
  const moved=await measure();assert.ok(moved.focus&&!moved.full&&moved.scroll>before.scroll,JSON.stringify({before,moved}));
  await p.keyboard.up("Tab");await p.waitForTimeout(650);const after=await measure();console.log("R4_HELD_TAB",JSON.stringify({dir,before,moved,after}));assert.deepEqual(after,moved);assert.deepEqual(await calls(p,"call"),[]);
 });
+
+for(const dir of ["ltr","rtl"])for(const mode of ["immediate typing","reader wheel","newer focus"])test("Apps directory typed search reader "+dir+" "+mode,async t=>{
+ const p=await mount(t,320,180);await p.evaluate(()=>fx.panel.open());const host=p.locator(".apps-host");await host.getByText("Build status",{exact:true}).waitFor();
+ await p.evaluate(dir=>{document.documentElement.dir=dir;const d=document.querySelector(".apps-host"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));},dir);
+ const tab=name=>host.getByRole("button",{name,exact:true}),search=host.locator(".ap-search input"),body=host.locator(".ap-scroll");
+ if(mode!=="immediate typing")await p.evaluate(()=>{fx.hook=d=>d.action==="catalog"&&d.query==="B"?new Promise(resolve=>fx.releaseTypedCatalog=()=>resolve({items:[fx.app],next:null,pins:[]})):undefined;});
+ await tab("Browse").focus();
+ for(const name of ["Shared","Updates"]){await p.keyboard.press("Tab");assert.ok(await tab(name).evaluate(e=>e===document.activeElement));}
+ await p.keyboard.press("Tab");assert.ok(await search.evaluate(e=>e===document.activeElement));
+ // Type immediately, without a layout-settling wait or refocusing input.
+ await p.keyboard.type("B");assert.equal(await search.inputValue(),"B");
+ const measure=()=>search.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect(),b=e.closest(".ap-scroll");return {focus:e===document.activeElement,active:document.activeElement.tagName,text:e.value,caret:e.selectionStart,full:g.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),height:r.height,visible:Math.max(0,Math.min(r.bottom,g.clip.bottom)-Math.max(r.top,g.clip.top)),scroll:b.scrollTop,max:b.scrollHeight-b.clientHeight,rect:r.toJSON(),clip:g.clip};});
+ const immediate=await measure();let chosen,newer;
+ if(mode!=="immediate typing"){
+  await p.waitForFunction(()=>!!fx.releaseTypedCatalog);
+  if(mode==="reader wheel"){
+   const parked=await measure();assert.ok(parked.focus&&parked.scroll>20,JSON.stringify(parked));
+   await body.evaluate(e=>{window.ended=false;e.addEventListener("scrollend",()=>window.ended=true,{once:true});});
+   const b=await body.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height-8);await p.mouse.wheel(0,-parked.scroll);await p.waitForFunction(()=>window.ended);
+   chosen=await measure();assert.ok(chosen.focus&&!chosen.full&&chosen.scroll<parked.scroll-20,JSON.stringify({parked,chosen}));
+  }else{
+   await p.keyboard.press("Tab");chosen=await measure();assert.ok(!chosen.focus&&chosen.active==="SELECT",JSON.stringify(chosen));newer=await p.evaluateHandle(()=>document.activeElement);
+  }
+  await p.evaluate(()=>fx.releaseTypedCatalog());
+ }
+ await host.getByText("Build status",{exact:true}).waitFor();await p.waitForTimeout(650);const final=await measure();
+ console.log("R5_TYPED_DIRECTORY",JSON.stringify({dir,mode,immediate,chosen,final}));assert.equal(final.text,"B");assert.equal(final.caret,1);
+ if(mode==="immediate typing")assert.ok(final.focus&&final.full&&final.hit,JSON.stringify(final));
+ else if(mode==="reader wheel")assert.ok(final.focus&&!final.full&&Math.abs(final.scroll-chosen.scroll)<=1,JSON.stringify({chosen,final}));
+ else {assert.ok(!final.focus&&await newer.evaluate(el=>el.isConnected&&el===document.activeElement)&&Math.abs(final.scroll-chosen.scroll)<=1,JSON.stringify({chosen,final}));await newer.dispose();}
+ assert.equal((await calls(p,"catalog")).filter(d=>d.query==="B").length,1);assert.deepEqual(await calls(p,"call"),[]);
+});

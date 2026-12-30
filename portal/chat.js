@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
+import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -499,8 +499,10 @@ export function trackDraft(input,pane,send,review){
 // text before the writer can review it and counts some characters twice.
 export function messageSize(value){
   const limit=Number($("draft").dataset.limit);
-  const left=limit-Array.from(value.trim()).length;
-  return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
+  const trimmed=trimUnicodeWhitespace(value),left=limit-Array.from(trimmed).length;
+  const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(value);
+  return {empty:!trimmed,invalid,over:left<0,hint:invalid?"Use plain text for the message.":
+    left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
 const mentionName=value=>memberSearchText(value).replace(/\s+/gu," ");
@@ -561,7 +563,7 @@ export function mentionDraft(input,members,author){
   function target(){
     const end=input.selectionStart;
     if(input.disabled||end!==input.selectionEnd)return;
-    const typed=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'‘’‛ʼʻ._-]*(?: [\p{L}\p{M}'‘’‛ʼʻ.-]+)?)$/u)?.[1];
+    const typed=input.value.slice(0,end).match(/(?:^|[\p{White_Space}(,¿¡«“])@([\p{L}\p{N}\p{M}'‘’‛ʼʻ._-]*(?: [\p{L}\p{M}'‘’‛ʼʻ.-]+)?)$/u)?.[1];
     return {end,typed,start:typed===undefined?end:end-typed.length-1,query:mentionName(typed||"")};
   }
   // Typed suggestions own their original token. An explicit picker follows
@@ -577,9 +579,9 @@ export function mentionDraft(input,members,author){
     if(!current||!ownsCaret(origin,current)||!matches(mentionName(name),current.query)||
        !members().includes(id)||author(id)!==name)return false;
     const {start,end,typed}=current,rest=input.value.slice(end);
-    const prefix=start===end&&end&&!/\s/.test(input.value[end-1])?" ":"";
+    const prefix=start===end&&end&&!/\p{White_Space}/u.test(input.value[end-1])?" ":"";
     const suffix=mentionSuffix(typed,rest,name);
-    const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
+    const space=/^[\p{White_Space},.:;!?)]/u.test(rest.slice(suffix))?"":" ";
     replace(prefix+"@"+name+space,start,end+suffix);
     const offset=start+prefix.length;
     slots.push({id,start:offset,end:offset+1+name.length,text:"@"+name});clean();
@@ -587,14 +589,14 @@ export function mentionDraft(input,members,author){
   }
   function selected(report){
     sync();
-    slots=slots.filter(t=>(!t.start||/[\s(,¿¡«“]/u.test(input.value[t.start-1]))&&
+    slots=slots.filter(t=>(!t.start||/[\p{White_Space}(,¿¡«“]/u.test(input.value[t.start-1]))&&
       !continuesName(input.value.slice(t.end)));
     if(!slots.length)return [];
     if(slots.some(t=>!members().includes(t.id)||"@"+author(t.id)!==t.text)){
       report("A selected mention is no longer current. Edit or select it again.");return null;
     }
     // Explicit and raw name addressing must never silently mix.
-    for(const match of input.value.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+    for(const match of input.value.matchAll(/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
       const start=match.index+match[0].length-1;
       if(!slots.some(t=>t.start===start)){
         report("Select each @mention when using selected recipients.");return null;
@@ -1036,7 +1038,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const menu=$("mentions");
   let members=[];
   function validTags(raw,report){
-    for(const match of raw.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+    for(const match of raw.matchAll(/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
       const tail=mentionName(raw.slice(match.index+match[0].length));
       const exact=label=>tail.startsWith(label)&&!/^[\p{L}\p{N}_'-]/u.test(tail.slice(label.length));
       const names=members.map(id=>mentionName(author(id)));
@@ -1140,7 +1142,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("draft-size").hidden=!size.hint;
     text("draft-size",size.hint);
     // A draft started outside Meet stays private even if the member joins.
-    if(!input.value.trim())draftVisit=undefined;
+    if(size.empty)draftVisit=undefined;
     else if(draftVisit===undefined)draftVisit=meetReference();
     showQuestion();
     fitDraft();
@@ -1242,7 +1244,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function plainDraft(){
     if(!active?.owner||!input.value||input.readOnly||target||media.list().length||unsent.size||sending||
        cited.size||draftVisit||mentions.snapshot().length||
-       (active.group&&/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
+       (active.group&&/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
     return {body:input.value,start:input.selectionStart,end:input.selectionEnd,
       direction:input.selectionDirection,restore:editor.park()};
   }
@@ -1731,12 +1733,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       $("remove-failed").focus();
       return;
     }
-    if(messageSize(raw).over){resize();input.focus();return;}
+    const size=messageSize(raw);
+    if(size.over||size.invalid){resize();input.focus();return;}
     if(files.length&&!media.available()){
       hint("Preview access changed. Remove the attachments or wait for access to return.");
       return;
     }
-    const body=raw.trim()?raw:files.length>1?files.length+" attachments":
+    const body=!size.empty?raw:files.length>1?files.length+" attachments":
         files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;

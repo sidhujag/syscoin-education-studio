@@ -379,7 +379,9 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
      the actions. Leave room for the entire keyboard focus ring. */
   --action-inset:clamp(6px,20px - .5em,12px);
   max-height:calc(100dvh - 8px);padding:10px;border-radius:14px;
-  padding-block-end:min(10px,var(--action-inset));scroll-padding-block-end:var(--action-inset)}
+  /* Center keyboard focus in the available space even when a wrapped
+     button leaves less spare height than the two scroll insets. */
+  padding-block-end:min(10px,var(--action-inset));scroll-padding-block:var(--action-inset)}
  .site-request [role=status]{line-height:1.25}
  .site-request .buttons button{padding:2px clamp(4px,16px - .45em,10px);line-height:1.18}
  .site-request h2{font-size:24px}

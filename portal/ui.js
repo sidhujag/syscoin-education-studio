@@ -327,7 +327,7 @@ export function followFocus(prior,wheel=false){
 // Works for the page or an independent scrollport. A gesture at its boundary
 // or programmatic layout movement does not release automatic reveal.
 export function watchReaderScroll({events,scrollEvents=events,focused,position,limit,accepts=()=>true,sampled,horizontal=false}){
-  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null;
+  let intent=null,motion=null,touch=null,viewport=position(),lastScroll=null,parking=null;
   const confirm=event=>{
     const y=position();
     // A slow keydown handler can delay native scrolling. Keep a bounded
@@ -374,7 +374,7 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   };
   const endTouch=()=>{touch=null;};
   const active=()=>motion||intent?.row||touch?.row;
-  const moved=e=>{if(e.target!==active())intent=motion=touch=null;viewport=position();lastScroll=null;};
+  const moved=e=>{if(e.target!==active())intent=motion=touch=null;if(e.target===parking)motion=e.target;viewport=position();lastScroll=null;};
   const left=e=>{if(e.target===active())intent=motion=touch=null;};
   const guard=new AbortController(),options={capture:true,passive:true,signal:guard.signal};
   for(const [type,fn] of [["wheel",wheel],["keydown",key],["touchstart",startTouch],["touchmove",moveTouch],
@@ -386,6 +386,14 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
   // then discard its transient intent without erasing the focus lifetime.
   const snapshot=()=>{const row=currentMotion();intent=lastScroll=null;if(touch)touch.scroll=viewport;return row;};
   return {focused:currentMotion,snapshot,
+    // Transfer a parked reading visit synchronously to its exact replacement.
+    // The existing capture focusin marks it before any reveal listener; a
+    // genuine later blur ends this visit just like actual scroll motion.
+    park(target,setup){
+      parking=target;
+      try{setup();if(focused()===target)motion=target;}
+      finally{parking=null;}
+    },
     // Only for a focused result at the end of a pane. A reader who returns
     // to the bottom can follow its replacement. Sample before it grows.
     readingAboveEnd(){
@@ -395,6 +403,21 @@ export function watchReaderScroll({events,scrollEvents=events,focused,position,l
       return false;
     },
     reset(){intent=motion=touch=lastScroll=null;viewport=position();},close(){guard.abort();}};
+}
+
+// A current native text selection belongs to consecutive direct children.
+// Callers decide which children and current values are eligible for reuse.
+export function selectedChildRange(parent,accepts){
+  const selection=document.getSelection();
+  if(!document.hasFocus()||selection?.rangeCount!==1||selection.isCollapsed||
+     (document.activeElement!==document.body&&!parent.contains(document.activeElement)))return [];
+  // Native Range endpoints are ordered, even for a backward selection.
+  const range=selection.getRangeAt(0),children=[...parent.children];
+  const start=children.findIndex(row=>row.contains(range.startContainer));
+  const end=children.findIndex(row=>row.contains(range.endContainer));
+  if(start<0||end<start)return [];
+  const rows=children.slice(start,end+1);
+  return rows.every(accepts)?rows:[];
 }
 
 // A surviving focused control may gain a longer current identity during a
@@ -1182,12 +1205,19 @@ function fitMention(list,option,prefix,preview,height){
 }
 // Prepare one query per list traversal; exact IDs and blank searches
 // still avoid reading or normalizing any displayed member fields.
+// Unicode 16.0 post-lower casefold delta for discovery only, generated from
+// Python 3.14: for c with NFKD(c)==c and category(c)[0]!="M", set
+// k=c.lower(); when k.casefold()!=k, map k to k.casefold(). Keep raw
+// memberSearchText for names, mentions, and non-member search projections.
+const memberCasefoldDelta={"ß":"ss","ς":"σ","ᏸ":"Ᏸ","ᏹ":"Ᏹ","ᏺ":"Ᏺ","ᏻ":"Ᏻ","ᏼ":"Ᏼ","ᏽ":"Ᏽ","ᲀ":"в","ᲁ":"д","ᲂ":"о","ᲃ":"с","ᲄ":"т","ᲅ":"т","ᲆ":"ъ","ᲇ":"ѣ","ᲈ":"ꙋ","ꭰ":"Ꭰ","ꭱ":"Ꭱ","ꭲ":"Ꭲ","ꭳ":"Ꭳ","ꭴ":"Ꭴ","ꭵ":"Ꭵ","ꭶ":"Ꭶ","ꭷ":"Ꭷ","ꭸ":"Ꭸ","ꭹ":"Ꭹ","ꭺ":"Ꭺ","ꭻ":"Ꭻ","ꭼ":"Ꭼ","ꭽ":"Ꭽ","ꭾ":"Ꭾ","ꭿ":"Ꭿ","ꮀ":"Ꮀ","ꮁ":"Ꮁ","ꮂ":"Ꮂ","ꮃ":"Ꮃ","ꮄ":"Ꮄ","ꮅ":"Ꮅ","ꮆ":"Ꮆ","ꮇ":"Ꮇ","ꮈ":"Ꮈ","ꮉ":"Ꮉ","ꮊ":"Ꮊ","ꮋ":"Ꮋ","ꮌ":"Ꮌ","ꮍ":"Ꮍ","ꮎ":"Ꮎ","ꮏ":"Ꮏ","ꮐ":"Ꮐ","ꮑ":"Ꮑ","ꮒ":"Ꮒ","ꮓ":"Ꮓ","ꮔ":"Ꮔ","ꮕ":"Ꮕ","ꮖ":"Ꮖ","ꮗ":"Ꮗ","ꮘ":"Ꮘ","ꮙ":"Ꮙ","ꮚ":"Ꮚ","ꮛ":"Ꮛ","ꮜ":"Ꮜ","ꮝ":"Ꮝ","ꮞ":"Ꮞ","ꮟ":"Ꮟ","ꮠ":"Ꮠ","ꮡ":"Ꮡ","ꮢ":"Ꮢ","ꮣ":"Ꮣ","ꮤ":"Ꮤ","ꮥ":"Ꮥ","ꮦ":"Ꮦ","ꮧ":"Ꮧ","ꮨ":"Ꮨ","ꮩ":"Ꮩ","ꮪ":"Ꮪ","ꮫ":"Ꮫ","ꮬ":"Ꮬ","ꮭ":"Ꮭ","ꮮ":"Ꮮ","ꮯ":"Ꮯ","ꮰ":"Ꮰ","ꮱ":"Ꮱ","ꮲ":"Ꮲ","ꮳ":"Ꮳ","ꮴ":"Ꮴ","ꮵ":"Ꮵ","ꮶ":"Ꮶ","ꮷ":"Ꮷ","ꮸ":"Ꮸ","ꮹ":"Ꮹ","ꮺ":"Ꮺ","ꮻ":"Ꮻ","ꮼ":"Ꮼ","ꮽ":"Ꮽ","ꮾ":"Ꮾ","ꮿ":"Ꮿ"};
+const memberCasefoldPattern=new RegExp("["+Object.keys(memberCasefoldDelta).join("")+"]","gu");
+const memberDiscoveryText=value=>memberSearchText(value).replace(memberCasefoldPattern,c=>memberCasefoldDelta[c]);
 export function memberMatcher(term){
   const query=term.trim();let words;
   return p=>{
     if(query===p.id||typeof term==="string"&&query==="")return true;
-    const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
-    return (words??=memberSearchText(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
+    const searchable=memberDiscoveryText([p.name,p.role,departmentName(p.sector)].join(" "));
+    return (words??=memberDiscoveryText(term).trim().split(/\s+/u)).every(word=>searchable.includes(word));
   };
 }
 export function matchesMember(p,term){return memberMatcher(term)(p);}

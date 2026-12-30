@@ -1701,9 +1701,15 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const inside=()=>current()&&identity===thread()&&modal.open;
   const standing=$("profile-standing");
   let pendingReview,nextReview=0;
-  function clearStanding(){
+  function clearStanding(passive=false){
+    const active=document.activeElement;
+    const prior=passive&&document.hasFocus()&&inside()&&panel==="profile"&&standing.contains(active)?active:null;
     pendingReview?.abort();pendingReview=null;nextReview=0;
     standing.hidden=true;standing.replaceChildren();
+    // A current Profile may lose its reviews during a passive session
+    // update. Keep the reader, not another task or the previous account.
+    if(prior&&[prior,document.body,modal].includes(document.activeElement))
+      targets.profile.focus({preventScroll:true});
   }
   function showStanding(report){
     const title=node("h3","","Reviews and credit");
@@ -1753,7 +1759,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
   const gallery=threadFiles({root:targets.shared,api,name,jump:id=>openChat({id,thread:identity})});
   const discussion=discussionPanel({pane:targets.discussion,api,name,recipientLabels,rememberAudience,thread,ready,busy,version,changed,posted,settled,renderPost,edits,focusMessage,apps,
     seen,validate,decorate:decoratePosts,removed:gallery.removed,current:()=>inside()&&panel==="discussion",show:()=>setPanel("discussion"),channelActionState,channelRestricted,acceptThreadStatus});
-  const {syncSize,restoreDock}=sizeChat({resize});
+  const {syncSize,restoreDock,readerMotion,parkReaderFocus}=sizeChat({resize});
   // WebKit can focus the dialog between a press and its click. Start each
   // profile at the active pane and only switch when a pane takes focus.
   const body=$("chat-body"),main=$("chat-main");
@@ -1988,6 +1994,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       return true;
     },
     closeKnowledge(){if(panel==="knowledge")setPanel("");},
+    readerMotion,parkReaderFocus,
     workContactFocus:all.contactFocus,restoreWorkContact:all.restoreContact,watchWorkContacts:all.watchContacts,
     reset,begin,decoratePosts,updateSide,hide,openTask,hasDraft:discussion.hasDraft,busy:discussion.busy,uncertain:discussion.uncertain,
     tasks(item=""){setPanel("work",item,null,item?person:"");},
@@ -2017,7 +2024,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       if(!current())return hide();
       if(person)labelTasks();
       if(panel==="profile"&&person){
-        if(session().standing!==true)clearStanding();
+        if(session().standing!==true)clearStanding(true);
         // Reuse the regular overview poll. A coalesced work hint also
         // supersedes a read begun before the change.
         else if(inside()&&(workChanged||(!pendingReview&&Date.now()>=nextReview)))loadStanding(person,true);

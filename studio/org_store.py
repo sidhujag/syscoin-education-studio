@@ -126,7 +126,7 @@ def install(db, now=None):
     from . import org_app_forms, org_apps, org_app_chat, org_app_results, app_native, app_directory
     from . import org_chat, org_decisions, org_guide_catalog, org_signoffs
     from . import org_readers, org_projects, org_growth, org_semantic, org_agenda, org_inboxes
-    from . import org_coordination, org_lineage, org_cases, org_improve
+    from . import org_lineage, org_cases, org_improve
     from . import org_arrivals, org_peer_access, org_peers, org_shared_work, org_storyboard
     from . import org_expenses, org_peer_methods, org_tool_review, org_worklog, org_field_reports
     from . import org_grants, org_requests, org_peer_services, org_people, org_spoken
@@ -143,7 +143,7 @@ def install(db, now=None):
     for schema in (knowledge.SCHEMA, org_readers.SCHEMA, org_projects.SCHEMA,
                    org_readers.ASSIGNMENTS, org_growth.SCHEMA, org_semantic.SCHEMA,
                    org_agenda.SCHEMA, org_inboxes.SCHEMA,
-                   org_chat.SCHEMA, org_decisions.SCHEMA, org_coordination.SCHEMA, org_lineage.SCHEMA,
+                   org_chat.SCHEMA, org_decisions.SCHEMA, org_lineage.SCHEMA,
                    org_cases.SCHEMA,
                    org_improve.SCHEMA):
         db.execute(schema)
@@ -281,14 +281,10 @@ def event(db, now, actor, kind, title, body="", *, peer=None, notify=False, atte
     if kind=="handoff" and work_id:
         from . import org_projects
         org_projects.pin(db,"handoff",key,work_id)
-    if reply_to:
-        from . import org_lineage
-        org_lineage.inherit(db,"event",reply_to,key)
     if notify:
         if kind in ("project","handoff","decision"):
-            from . import org_coordination, org_lineage
-            if org_coordination.integrated(db):
-                org_lineage.remember_wake(db,peer,now)
+            from . import org_lineage
+            org_lineage.remember_wake(db,peer,now)
         db.execute("UPDATE org_minds SET next_at=least(next_at,%s) WHERE id=%s", (now, peer))
     return key
 
@@ -404,8 +400,6 @@ def retire(db, now, target, reason, replace, *, owner=False):
             successor = knowledge.remember(db, sector=target["sector"], group_id=replacement,
                 kind=note["kind"], title=note["title"], body=note["body"], source=note["source"], now=now)
             db.execute("INSERT INTO org_authors VALUES(%s,%s)", (successor, note["author"] or key))
-            from . import org_lineage
-            org_lineage.inherit(db,"note",note["id"],successor)
             knowledge.withdraw(db, note["id"], now=now)
     pending = db.execute("SELECT count(*) FROM org_events WHERE peer_id=%s AND unread=1", (key,)).fetchone()[0]
     db.execute("UPDATE org_events SET unread=0 WHERE peer_id=%s AND unread=1", (key,))

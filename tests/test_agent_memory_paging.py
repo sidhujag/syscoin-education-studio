@@ -758,21 +758,26 @@ class IterativePageRecoveryCases:
             values=[row[0] for row in db.execute("SELECT value FROM checkpoints WHERE goal=?",(goal,))]
             self.assertNotIn("Cypress private reference",str(values))
 
-    def test_legacy_offer_without_page_pin_replays_unchanged_original_receipt(self):
+    def _change_saved_history_pin(self,goal,change):
+        with self.a.store(write=True) as db:
+            offer=json.loads(agent_iterative.policy(db,goal)["offer"])
+            change(offer)
+            db.execute("UPDATE agent_goal_loops SET offer=? WHERE goal=?",(json.dumps(offer),goal))
+
+    def test_missing_page_pin_cannot_rerank_or_repeat_completed_receipt(self):
         self.a.remember("Cypress prior receipt.")
         goal=self.choose_page(dict(query="Cypress",cursor="",open=[]))
-        # The older offer captured only the whole-source digest. Recreate
-        # that exact persisted shape and its real paid receipt.
-        def legacy(db,agent,selector):
-            return agent_recall.model_page(db,agent,selector),None
-        with patch.object(agent_recall,"capture_page",side_effect=legacy):
-            receipt=self.interrupted_answer(goal)
-        self.assertNotIn("history_page",self.offer(goal))
-        result=self.cold().run(goal=goal)
-        self.assertEqual((result["state"],result["text"]),("completed",receipt["text"]))
+        receipt=self.interrupted_answer(goal)
+        self.assertIn("view",self.offer(goal)["history_page"])
+        self._change_saved_history_pin(goal,lambda offer:offer.pop("history_page"))
+        self.model.side_effect=AssertionError("Do not repeat a completed receipt.")
+        with patch.object(agent_recall,"model_page",side_effect=AssertionError("Do not rerank a saved page.")):
+            result=self.cold().run(goal=goal)
+        self.assertEqual(result["state"],"held")
+        self.assertEqual(self.receipt(goal),receipt)
         self.assertEqual(self.model.call_count,2)
 
-    def legacy_excerpt_offer(self,*,committed=True):
+    def excerpt_offer(self,*,committed=True):
         self.a.remember("Cypress original project reference. "+"Other neutral material. "*90)
         self.route="openai:synthetic-private-history"
         self.enterContext(patch.dict(os.environ,{"EXCERPT_FIXTURE_MODEL_KEY":"synthetic-not-a-real-key"}))
@@ -781,43 +786,24 @@ class IterativePageRecoveryCases:
                 key_env="EXCERPT_FIXTURE_MODEL_KEY",budget_micros=100000,input_rate=1000,output_rate=1000,efforts=["low"])
         selector=dict(query="Cypress",cursor="",open=[])
         goal=self.choose_page(selector,budget_micros=100000)
-        capture=agent_recall.capture_page
-        restore=agent_recall.restore_page
-        selected={}
-        def old_capture(db,agent,lookup):
-            page,pin=capture(db,agent,lookup)
-            self.assertTrue(page["items"][0]["excerpt"])
-            selected["view"]=pin.pop("view")
-            self.assertEqual(pin.pop("ranking"),6)
-            return page,pin
-        def old_restore(db,agent,lookup,pin,**options):
-            # The original generic query produced the same excerpt before
-            # the lexical migration. Simulate only its old saved pin shape
-            # while recording the genuine decision/receipt and whole offer.
-            return restore(db,agent,lookup,dict(pin,view=selected["view"]))
-        with patch.object(agent_recall,"capture_page",side_effect=old_capture),patch.object(agent_recall,"restore_page",side_effect=old_restore):
-            if committed:
-                receipt=self.interrupted_answer(goal)
-                with self.a.store() as db:
-                    request=agent_local.decision_key(self.a.identity,goal,1)
-                    self.assertGreater(db.execute("SELECT coalesce(cost,reserve) FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()[0],0)
-            else:
-                with patch.object(agent_inference,"infer",side_effect=RuntimeError("Before reservation")),self.assertRaisesRegex(RuntimeError,"Before reservation"):
-                    self.cold().run(goal=goal)
-                receipt=None
-        self.assertNotIn("view",self.offer(goal)["history_page"])
+        if committed:
+            receipt=self.interrupted_answer(goal)
+            with self.a.store() as db:
+                request=agent_local.decision_key(self.a.identity,goal,1)
+                self.assertGreater(db.execute("SELECT coalesce(cost,reserve) FROM agent_model_runs WHERE request_id=?",(request,)).fetchone()[0],0)
+        else:
+            with patch.object(agent_inference,"infer",side_effect=RuntimeError("Before reservation")),self.assertRaisesRegex(RuntimeError,"Before reservation"):
+                self.cold().run(goal=goal)
+            receipt=None
+        pin=self.offer(goal)["history_page"]
+        self.assertEqual(pin["ranking"],6)
+        self.assertIn("view",pin)
+        self.assertIn("labels",pin)
         self.assertEqual(self.receipt(goal),receipt)
         return goal,receipt
 
-    def test_legacy_generic_excerpt_reopens_completed_exact_receipt(self):
-        goal,receipt=self.legacy_excerpt_offer()
-        offer=self.offer(goal)
-        with self.a.store() as db:
-            selector=dict(query="Cypress",cursor="",open=[])
-            with self.assertRaisesRegex(ValueError,"Reopen the selected local excerpt"):
-                agent_recall.restore_page(db,self.a,selector,offer["history_page"])
-        # Only this already completed caller has the persisted whole-offer
-        # digest. It must not repeat or substitute the original inference.
+    def test_current_excerpt_recovers_completed_exact_receipt(self):
+        goal,receipt=self.excerpt_offer()
         self.model.side_effect=AssertionError("No repeated provider call.")
         result=self.cold().run(goal=goal)
         self.assertEqual((result["state"],result.get("text")),("completed",receipt["text"]))
@@ -825,8 +811,8 @@ class IterativePageRecoveryCases:
         self.assertEqual(self.receipt(goal),receipt)
         self.assertEqual(self.model.call_count,2)
 
-    def test_legacy_excerpt_changed_projection_cannot_recover_completed_receipt(self):
-        goal,receipt=self.legacy_excerpt_offer()
+    def test_current_excerpt_changed_projection_cannot_recover_completed_receipt(self):
+        goal,receipt=self.excerpt_offer()
         snippet=agent_recall._snippet
         def changed(text,terms,**kwargs):
             value=snippet(text,terms,**kwargs)
@@ -834,13 +820,14 @@ class IterativePageRecoveryCases:
         self.model.side_effect=AssertionError("No repeated provider call.")
         with patch.object(agent_recall,"_snippet",side_effect=changed):
             result=self.cold().run(goal=goal)
-        self.assertEqual((result["state"],result["reason"]),("held","The original decision inputs or permissions changed."))
+        self.assertEqual((result["state"],result["reason"]),("held","Reopen the current private memory history."))
         self.assertEqual(self.receipt(goal),receipt)
         self.assertEqual(self.model.call_count,2)
 
-    def test_legacy_excerpt_without_completed_receipt_stays_held(self):
-        goal,receipt=self.legacy_excerpt_offer(committed=False)
+    def test_incomplete_excerpt_pin_without_completed_receipt_stays_held(self):
+        goal,receipt=self.excerpt_offer(committed=False)
         self.assertIsNone(receipt)
+        self._change_saved_history_pin(goal,lambda offer:offer["history_page"].pop("view"))
         self.model.side_effect=AssertionError("Do not dispatch an unproven excerpt.")
         result=self.cold().run(goal=goal)
         self.assertEqual((result["state"],result["reason"]),("held","Reopen the current private memory history."))

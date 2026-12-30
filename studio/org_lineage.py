@@ -11,10 +11,6 @@ from . import org_group_sources, org_project_sources, org_review_links, org_stor
 
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS org_brief_links(
- family TEXT NOT NULL, ref BIGINT NOT NULL, project_id BIGINT NOT NULL REFERENCES org_briefs_workflow(project_id),
- PRIMARY KEY(family,ref,project_id)
-);
 CREATE TABLE IF NOT EXISTS org_held_events(
  event_id BIGINT PRIMARY KEY REFERENCES org_events(id), recheck_at BIGINT NOT NULL
 );
@@ -24,34 +20,6 @@ CREATE TABLE IF NOT EXISTS org_brief_wakes(
  advanced_at BIGINT NOT NULL, prior_due BIGINT NOT NULL
 );
 """
-# Appended records are committed in the same immediate transaction as the turn.
-_TABLES = {"event":"org_events", "work":"org_work", "note":"org_notes",
-           "milestone":"org_milestones", "agenda":"org_agenda",
-           "reaction":"org_reactions","update":"org_project_updates"}
-
-
-def _state(db, now, project):
-    from . import org_coordination
-    row = org_coordination.brief(db,project)
-    if not row or row["phase"] == "archived":
-        return False, None
-    return row["source_id"] is None, row["revision"]
-
-
-def review_id(db, project, *, accepted=False):
-    """Find the substantive update that supplied the visible review text."""
-    where = "AND member_id IN (SELECT id FROM org_members WHERE rank='coordinator') AND status='done'" if accepted else ""
-    return db.execute(f"""SELECT max(id) FROM org_project_updates WHERE project_id=%s
-                         AND kind!='reassign' {where}""",(project,)).fetchone()[0]
-
-
-def inherit(db, family, previous, successor):
-    """Carry dependencies across a manager succession or an owner reply."""
-    from . import org_coordination
-    if org_coordination.integrated(db):
-        db.execute("""INSERT INTO org_brief_links
-                      SELECT family,%s,project_id FROM org_brief_links WHERE family=%s AND ref=%s ON CONFLICT(family,ref,project_id) DO NOTHING""",
-                   (successor,family,previous))
 
 
 def remember_wake(db, member, now):
@@ -59,39 +27,6 @@ def remember_wake(db, member, now):
     db.execute("""INSERT INTO org_brief_wakes(member_id,advanced_at,prior_due)
                   SELECT id,%s,next_at FROM org_minds WHERE id=%s AND next_at>%s
                   ON CONFLICT(member_id) DO UPDATE SET advanced_at=excluded.advanced_at,prior_due=excluded.prior_due""",(now,member,now))
-
-
-def supersede(db, project, now, assignment=None):
-    """A new owner direction replaces pending requests, never their history."""
-    from . import org_inboxes
-    refs = """SELECT ref FROM org_brief_links WHERE family='event' AND project_id=%s
-              UNION SELECT %s::bigint"""
-    params = (project,assignment)
-    # A replacement brief supersedes the original question, even when Aster
-    # has already sent a recommendation. Retain both events for history.
-    db.execute(f"""UPDATE org_events SET resolved_at=%s WHERE attention=1 AND resolved_at IS NULL
-                AND id IN (SELECT event_id FROM org_decision_queue WHERE action IS NULL OR action IN ('escalate','direct'))
-                AND (id IN ({refs}) OR work_id IN
-                    (SELECT ref FROM org_brief_links WHERE family='work' AND project_id=%s)
-                    OR id IN (SELECT event_id FROM org_decision_queue WHERE answer_id IN ({refs})))""",
-               (now,*params,project,*params))
-    # Keep still-open human questions visible, but never forward an old
-    # question against a replacement assignment.
-    db.execute(f"""INSERT INTO org_decision_queue(event_id,queued_at,action)
-                SELECT id,%s,'superseded' FROM org_events WHERE attention=1 AND resolved_at IS NULL
-                AND id IN ({refs}) ON CONFLICT(event_id) DO NOTHING""",(now,*params))
-    peers = db.execute(f"""SELECT DISTINCT peer_id FROM org_events
-                          WHERE unread=1 AND id IN ({refs})""",params).fetchall()
-    db.execute(f"DELETE FROM org_held_events WHERE event_id IN ({refs})",params)
-    db.execute(f"DELETE FROM org_delivery WHERE event_id IN ({refs})",params)
-    db.execute(f"UPDATE org_events SET unread=0 WHERE unread=1 AND id IN ({refs})",params)
-    for (peer,) in peers:
-        if (db.execute("SELECT 1 FROM org_events WHERE peer_id=%s AND unread=1",(peer,)).fetchone()
-                or org_inboxes.pending_invite(db,peer,now)):
-            continue
-        db.execute("""UPDATE org_minds SET next_at=w.prior_due FROM org_brief_wakes w
-                      WHERE id=%s AND w.member_id=id AND next_at=w.advanced_at""",(peer,))
-        db.execute("DELETE FROM org_brief_wakes WHERE member_id=%s",(peer,))
 
 
 def resume(db, now):
@@ -110,9 +45,7 @@ def resume(db, now):
             if not blocked:
                 db.execute("UPDATE org_events SET unread=1 WHERE id=%s",(item,))
                 db.execute("UPDATE org_minds SET next_at=0 WHERE id=%s",(peer,))
-            elif not db.execute("""SELECT 1 FROM org_brief_links l JOIN org_briefs_workflow b
-                     ON b.project_id=l.project_id WHERE family='event' AND ref=%s
-                     AND b.phase='archived'""",(item,)).fetchone():
+            else:
                 db.execute("UPDATE org_held_events SET recheck_at=%s WHERE event_id=%s",(now+60,item))
                 continue
         db.execute("DELETE FROM org_held_events WHERE event_id=%s",(item,))
@@ -199,10 +132,6 @@ class Inputs:
     """A turn can consult several records without mixing separate assignments."""
 
     def __init__(self):
-        self.seen = {}
-        self.used = set()
-        self.scope = None
-        self.batches = set()
         self.episodes = None
         self.speakers = None
         self.alerts = None
@@ -227,7 +156,7 @@ class Inputs:
     def focus(self, db, now, who):
         """Use only this member's current step and its explicitly credited source."""
         actor,step = who["id"],who["focus"]
-        if not step or self.filter(db,now,"focus:"+actor,[1]):
+        if not step:
             return ""
         if db.table_exists("org_influences"):
             last = db.execute("""SELECT step,origin FROM org_influences
@@ -317,56 +246,20 @@ class Inputs:
                                               for r in evidence["voice"]])
             if not org_episodes.current(db, member, evidence, now):
                 return False
-        return all(_state(db,now,p) == prior for p,prior in self.seen.items())
+        return True
 
     def filter(self, db, now, family, ids):
-        keys = [key for key in ids if key]
-        if not keys:
-            return set()
-        rows = db.execute("""SELECT ref,project_id FROM org_brief_links
-                WHERE family=%s AND ref IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (family,store.compact(keys)))
-        hidden, links = set(), {}
-        for ref, project in rows:
-            if self.scope is not None and project not in self.scope:
-                hidden.add(ref)
-                continue
-            if project not in self.seen:
-                self.seen[project] = _state(db,now,project)
-            if not self.seen[project][0]:
-                hidden.add(ref)
-            else:
-                links.setdefault(ref,set()).add(project)
-        # Don't assign dependencies for a record that wasn't actually shown.
-        for ref, projects in links.items():
-            if ref not in hidden:
-                self.used.update(projects)
-        if family=="event":
-            hidden.update(org_review_links.hidden(db,set(keys)-hidden,watch=self.review_events))
-        elif family=="work":
-            events=org_review_links.work_events(db,set(keys)-hidden)
-            hidden.update(events[e] for e in org_review_links.hidden(db,events,watch=self.review_events))
-        return hidden
+        keys = {key for key in ids if key}
+        if family == "event":
+            return org_review_links.hidden(db,keys,watch=self.review_events)
+        if family == "work":
+            events=org_review_links.work_events(db,keys)
+            return {events[e] for e in org_review_links.hidden(db,events,watch=self.review_events)}
+        return set()
 
     def projects(self, db, now, items, *, summary=False):
-        """Child projects retain the original instructions alongside later updates."""
-        from . import org_coordination
-        if not items or not org_coordination.integrated(db):
-            return items
-        # A later update or reassignment never erases the original project
-        # description. Check all its linked inputs as one unit.
-        visible = []
-        for item in items:
-            refs = [r[0] for r in db.execute("""SELECT u.id FROM org_project_updates u
-                       WHERE u.project_id=%s AND NOT EXISTS
-                       (SELECT 1 FROM org_briefs_workflow WHERE project_id=u.project_id)
-                       AND EXISTS (SELECT 1 FROM org_brief_links WHERE family='update' AND ref=u.id)""",
-                       (item["id"],))]
-            previous = self.used.copy()
-            if refs and self.filter(db,now,"update",refs):
-                self.used = previous
-                continue
-            visible.append(item)
-        return org_project_sources.visible(db,visible,self.project_fields,summary=summary)
+        """Check the current generic project title and body sources."""
+        return org_project_sources.visible(db,items,self.project_fields,summary=summary)
 
     def _practice(self, db, context):
         # The four recent milestones can outlive the one-time task delivery.
@@ -379,51 +272,21 @@ class Inputs:
                     OR m.work_id IS NOT NULL)""",(ids,context["you"]["id"])))
 
     def prepare(self, db, now, context, trace):
-        from . import org_coordination, org_spoken
+        from . import org_spoken
         ids=sorted({row["note"] for row in context.get("recent_dialogue",())
                     if row.get("source")=="Meet" and row.get("role")=="user" and row.get("note")})
         if ids:
             self.speakers=ids,org_spoken.attribution(db,ids),_ambient_question(context)
         self.episodes = context.pop("_episode_rows",None)
-        if not org_coordination.integrated(db):
-            self._practice(db,context)
-            return
         messages = context["messages"]
         alerts = [m["id"] for m in messages if m.get("kind") == "infrastructure"]
         if alerts:
             self.alerts = alerts, _alerts(db,alerts)
-        actor = context["you"]["id"]
         if request := context.get("decision_request"):
             self.filter(db,now,"event",[request["event_id"]])
             self.filter(db,now,"work",[request.get("work_id")])
-            self.scope = set(self.used)
-        explicit = {m["project_id"] for m in messages if m.get("project_id")}
-        briefs = context.get("studio",{}).get("briefs",())
-        for brief in briefs:
-            row = org_coordination.brief(db,brief["project_id"])
-            if row and row["phase"]!="archived" and not brief["issue"]:
-                if row["source_id"] is not None or row["project_id"] in explicit:
-                    self.used.add(row["project_id"])
-                self.filter(db,now,"update",[review_id(db,row["project_id"],accepted=row["phase"]=="accepted")])
-        # A project and its expert replies are delivered together. Ordinary
-        # unassigned work can recall relevant history. A recalled document
-        # carries its conditions forward to any further copies or summaries.
-        from . import org_delivery
-        # The owner's explicit attachments may span more projects than
-        # the automatic board window. Check only this portion and the
-        # saved summary of the previous portion, independently.
-        attached = org_coordination.attachment_ids(context)
-        for msg in messages:
-            batch = msg.get("batch")
-            if batch:
-                self.batches.add(msg["id"])
-                if self.filter(db,now,"batch",[msg["id"]]):
-                    batch["previous"] = ""
-            if msg.get("sender")=="owner" and msg.get("kind")=="message":
-                refs = org_delivery._references(msg)
-                if batch:
-                    refs = refs[batch["start"]:batch["through"]]
-                self.filter(db,now,"work",(k for kind,k in refs if kind=="work" and k in attached))
+        work = context.get("my_work",{})
+        attached = {item["id"] for item in [work.get("inspect"),*work.get("also_attached",[])] if item}
         hidden = self.filter(db,now,"event",(m.get("id") for m in messages))
         quotes = self.filter(db,now,"event",(m["answers"]["id"] for m in messages if m.get("answers")))
         for msg in messages:
@@ -435,12 +298,7 @@ class Inputs:
                     msg.pop(key,None)
                 if msg.get("batch"):
                     msg["batch"].pop("previous",None)
-                # A project assignment already has a dedicated versioned
-                # recovery queue. Other messages keep their own delivery cursor.
-                if not org_coordination.brief(db,msg.get("project_id")):
-                    msg["held_event"] = True
-        if explicit or self.used or hidden:
-            self.scope = set(self.used)
+                msg["held_event"] = True
         for key in ("projects","assigned"):
             if key in context:
                 context[key] = self.projects(db,now,context[key])
@@ -474,60 +332,12 @@ class Inputs:
         self._practice(db,context)
         if context["you"].get("focus"):
             context["you"]["focus"] = self.focus(db,now,context["you"])
-        if context.get("prior_reaction"):
-            row = db.execute("SELECT max(id) FROM org_reactions WHERE member_id=%s",(actor,)).fetchone()
-            if self.filter(db,now,"reaction",row):
-                context.pop("prior_reaction")
-        reminders = context.get("agenda",[])
-        hidden = self.filter(db,now,"agenda",(r["id"] for r in reminders))
-        for item in reminders:
-            if item["id"] in hidden:
-                item.update(title="This reminder belongs to a separate source review.",held_event=True)
-        # Simulated participants have no note IDs in their prompt. The
-        # private trace is ordered exactly like the recalled memory list.
-        keys = [t[1] for t in trace if t[0]=="note"]
-        hidden = self.filter(db,now,"note",keys)
-        if hidden:
-            memory = context["memory"]
-            context["memory"] = [v for k,v in zip(keys[:len(memory)],memory,strict=True) if k not in hidden]
-            if "recent_dialogue" in context:
-                context["recent_dialogue"] = [v for v in context["recent_dialogue"] if v["note"] not in hidden]
-            trace[:] = [t for t in trace if not (t[0]=="note" and t[1] in hidden)]
 
     @contextmanager
     def recording(self, db, now, *, question=None, actor=None):
-        from . import org_coordination
         from .org_turn_history import Interrupted
         if not self.current(db,now):
             raise Interrupted()
-        if not org_coordination.integrated(db):
-            yield
-            return
-        # Only one writer can hold this transaction. Capture all records
-        # produced by this turn and any changes to existing agenda text.
-        high = {kind:db.execute(f"SELECT coalesce(max(id),0) FROM {table}").fetchone()[0]
-                for kind,table in _TABLES.items()} if self.used else {}
-        def agenda():
-            return dict(db.execute("SELECT id,title FROM org_agenda WHERE member_id=%s",(actor,)))
-        prior = agenda() if actor else {}
         yield
-        for event in self.batches:
-            db.execute("DELETE FROM org_brief_links WHERE family='batch' AND ref=%s",(event,))
-            if db.execute("SELECT 1 FROM org_delivery WHERE event_id=%s",(event,)).fetchone():
-                db.executemany("INSERT INTO org_brief_links VALUES('batch',%s,%s)",((event,p) for p in self.used))
         if actor:
             db.execute("DELETE FROM org_brief_wakes WHERE member_id=%s",(actor,))
-            db.execute("DELETE FROM org_brief_links WHERE family=%s",("focus:"+actor,))
-            for key,title in agenda().items():
-                if key in prior and prior[key]!=title:
-                    db.execute("DELETE FROM org_brief_links WHERE family='agenda' AND ref=%s",(key,))
-                    db.executemany("INSERT INTO org_brief_links VALUES('agenda',%s,%s)",
-                                   ((key,p) for p in self.used))
-        for project in self.used:
-            for kind,table in _TABLES.items():
-                db.execute(f"""INSERT INTO org_brief_links(family,ref,project_id)
-                        SELECT %s,id,%s FROM {table} WHERE id>%s ON CONFLICT(family,ref,project_id) DO NOTHING""",(kind,project,high[kind]))
-            if question is not None:
-                db.execute("INSERT INTO org_brief_links VALUES('question',%s,%s) ON CONFLICT(family,ref,project_id) DO NOTHING",(question,project))
-            if actor:
-                db.execute("INSERT INTO org_brief_links VALUES(%s,1,%s) ON CONFLICT(family,ref,project_id) DO NOTHING",("focus:"+actor,project))

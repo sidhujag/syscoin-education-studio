@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import re
 import unicodedata
 
-from . import org_chat, org_chat_cleanup, org_conversation, org_coordination, org_delivery
+from . import org_chat, org_chat_cleanup, org_conversation, org_delivery
 from . import org_group_sources, org_meet_history, org_people, org_personal, org_replies, org_review_links
 from . import org_store as store
 from .client_dialogue import _TASK, _TECHNICAL, _THREAD, reference_confidential, technical_topic
@@ -83,11 +83,8 @@ def _messages(db, now, thread, before, query, *, ids=None):
         restrictions += " AND "+org_chat.empty_or("org_review_events",
             "NOT "+org_review_links.unavailable(db,installed_here=True))
     restrictions += org_chat.replay_filter(db,guard_empty=True)
-    if org_coordination.integrated(db):
-        restrictions += " AND "+org_chat.empty_or("org_brief_links",
-            "NOT EXISTS (SELECT 1 FROM org_brief_links b WHERE b.family='event' AND b.ref=e.id)")
-        restrictions += " AND "+org_chat.empty_or("org_held_events",
-            "NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)")
+    restrictions += " AND "+org_chat.empty_or("org_held_events",
+        "NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)")
     args = dict(now=now)
     # The role confers oversight from succession onward, never the former
     # member's private history. Event IDs also fence a same-second cutover.

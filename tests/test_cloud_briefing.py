@@ -91,12 +91,11 @@ class Briefing(TestCase):
             self.assertEqual(self.client.get(url+key).status_code,400)
         self.assertEqual(self.client.get(url+"project:2").status_code,409)
         with org_store.database(self.service.swarm.db_path,write=True) as db:
-            from studio import org_coordination
-            key=archived.brief(db,3,dict(track="engineering",title="Held brief",body="Owner-only instructions."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',1,%s)",(key,))
-            org_coordination.owner_review(db,4,dict(project_id=key,
-                revision=org_coordination.brief(db,key)["revision"],decision="archive"))
-        self.assertEqual(self.client.get(url+"project:1").status_code,409)
+            from studio import org_project_sources
+            job,source=archived.reviewed(db,3,"coordinator")
+            org_project_sources._pin(db,1,"body",{job})
+            archived.withdraw_review(db,4,source)
+        self.assertEqual(self.client.get(url+"project:1").status_code,200)
         self.assertNotIn("Missing example",self.client.get(url+"project:1").text)
 
     def test_owner_cleanup_exposes_only_generic_archive_and_trash(self):

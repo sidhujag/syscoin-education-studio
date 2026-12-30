@@ -933,6 +933,28 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const row=control?.tagName==="SUMMARY"?control.closest("details[data-study-id]"):null;
     return row?.parentElement===body?row:null;
   }
+  function studyPassages(row){
+    // Only fresh readable blocks in the outer disclosure, never an editor
+    // or a nested disclosure that a save intentionally closes.
+    return [...row.children].flatMap(el=>el.matches("dl,ul,ol")?[...el.children]:[el])
+      .filter(el=>!el.matches("summary,details,form,button")&&
+        !el.querySelector("details,form,button,input,select,textarea")&&el.textContent.trim());
+  }
+  function visibleStudyPassage(row){
+    let partial=null;
+    for(const [index,el] of studyPassages(row).entries()){
+      const place=elementPlacement(el);
+      if(!place?.visible)continue;
+      const {rect:r,clip:c}=place;
+      const x=(Math.max(r.left,c.left)+Math.min(r.right,c.right))/2;
+      const y=(Math.max(r.top,c.top)+Math.min(r.bottom,c.bottom))/2;
+      if(!el.contains(document.elementFromPoint(x,y)))continue;
+      const anchor={index,tag:el.tagName,text:el.textContent,top:r.top};
+      if(place.full)return anchor;
+      partial??=anchor;
+    }
+    return partial;
+  }
   function reportControl(){
     const active=document.activeElement;
     if(active?.tagName!=="SUMMARY"||!body.contains(active))return null;
@@ -950,23 +972,37 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       const editor=form.closest("[data-attempt]");
       if(editor)drafts.set(editor.dataset.attempt,editor);
     }
+    const previousStudies=board?.studies;
     board=data;
     const people=roster(data);
     team=signature(people);offset=data.now*1000-Date.now();
     asOf.textContent="Updated "+date(data.now);
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
-    const reading=!saved&&box.id==="experiments";
+    const reading=!saved&&box.id==="experiments",focused=document.activeElement;
+    const reader=studyDisclosure(focused);
+    // A save must retire its editor and changed evidence. Preserve only the
+    // exact unchanged study summary the reader currently owns.
+    const savedReader=(()=>{
+      if(!saved||box.id!=="experiments"||!reader||focused.parentElement!==reader)return false;
+      const id=Number(reader.dataset.studyId);
+      if(saved.id===id)return false;
+      const before=previousStudies?.filter(item=>item.id===id),after=data.studies.filter(item=>item.id===id);
+      return before?.length===1&&after.length===1&&JSON.stringify(before[0])===JSON.stringify(after[0]);
+    })();
     const openStudies=reading?new Set([...body.querySelectorAll(":scope > details[data-study-id][open]")]
-      .map(item=>item.dataset.studyId)):null;
-    const focused=document.activeElement;
-    const focusedStudyRow=reading?studyDisclosure(focused):null;
+      .map(item=>item.dataset.studyId)):savedReader?new Set(reader.open?[reader.dataset.studyId]:[]):null;
+    const focusedStudyRow=reading||savedReader?reader:null;
     const focusedStudy=focusedStudyRow?.dataset.studyId;
     const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
-    const reveal=previous&&previous.top>=0&&previous.bottom<=innerHeight&&
-      (focused.parentElement===focusedStudyRow||nestedReveal);
-    const studyViewport=previous&&!reveal?(()=>{
+    const reveal=previous&&(savedReader?elementPlacement(focused)?.full:
+      previous.top>=0&&previous.bottom<=innerHeight)&&(focused.parentElement===focusedStudyRow||nestedReveal);
+    // PageDown may leave the summary focused while a fact is now being
+    // read. Preserve that in-view passage, not the retired editor or a
+    // summary the reader scrolled away from.
+    const savedPassage=savedReader&&reader.open&&!reveal?visibleStudyPassage(reader):null;
+    const studyViewport=reading&&previous&&!reveal?(()=>{
       const rows=[...body.querySelectorAll(":scope > details[data-study-id]")];
       const marker=rows.find(row=>{
         const summary=row.querySelector(":scope > summary"),r=summary?.getBoundingClientRect();
@@ -1004,10 +1040,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         const target=studySummary||box.querySelector(":scope > summary");
         target.focus({preventScroll:true});
         if(reveal&&document.activeElement===target){
+          if(savedReader)scrollBy({top:target.getBoundingClientRect().top-previous.top,behavior:"instant"});
           target.scrollIntoView({block:"nearest",behavior:"instant"});
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;
           if(r.height<=innerHeight&&delta&&Math.abs(delta)<=1)scrollBy({top:delta,behavior:"instant"});
+        }else if(savedPassage&&studySummary&&document.activeElement===target){
+          const anchor=studyPassages(studySummary.parentElement)[savedPassage.index];
+          if(anchor?.tagName===savedPassage.tag&&anchor.textContent===savedPassage.text&&anchor.getClientRects().length)
+            scrollBy({top:anchor.getBoundingClientRect().top-savedPassage.top,behavior:"instant"});
         }else if(retained&&studyViewport&&document.activeElement===target){
           // Keeping an unrelated report row attached can change the browser's
           // scroll anchor when the surrounding Study rows are replaced.

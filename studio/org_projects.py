@@ -78,10 +78,7 @@ def confirmed(db, key, work_id):
         return False
     if pinned(db,"update",row["id"],work_id):
         return True
-    # Versioned Studio briefs already recorded an exact assignment separately.
-    from . import org_coordination
-    brief = org_coordination.brief(db,key)
-    return bool(brief and work_id in (brief["engineering_work"],brief["marketing_work"]))
+    return False
 
 
 def _lead(db, manager_id, lead_id, *, assigning=False):
@@ -113,14 +110,6 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
             if kind!="create":
                 from . import org_project_sources
                 org_project_sources.notice(db,key,notification,title)
-            # A roster change may create this notification outside a model
-            # turn. Carry the source restrictions on the original child task.
-            from . import org_coordination
-            if org_coordination.integrated(db) and not org_coordination.brief(db,key):
-                db.execute("""INSERT INTO org_brief_links
-                              SELECT 'event',%s,l.project_id FROM org_brief_links l
-                              JOIN org_project_updates u ON u.id=l.ref
-                              WHERE l.family='update' AND u.project_id=%s ON CONFLICT(family,ref,project_id) DO NOTHING""",(notification,key))
     elif notification and work_id:
         # Unopened invitations point to the current evidence. Preserve receipts
         # for work that was already delivered, and all explicit handoffs.
@@ -141,18 +130,7 @@ def _record(db, project, now, actor, kind, body, work_id=None, *, assigned=False
 
 
 def apply(db, who, now, decision, work_id=None, *, context=None):
-    """Ordinary projects and Studio briefs share one board and revision log."""
-    if isinstance(decision, dict) and decision.get("action") == "update":
-        from . import org_coordination
-        row = org_coordination.brief(db, decision.get("id"))
-        if row:
-            return org_coordination.advance(db, who, now, decision, work_id, row, context)
-        if context is not None and org_coordination.integrated(db):
-            key = store.integer(decision.get("id"),1,2**63-1,"project ID")
-            if not any(p["id"]==key for p in context.get("projects",())) and db.execute("""
-                   SELECT 1 FROM org_project_updates u JOIN org_brief_links l
-                   ON l.family='update' AND l.ref=u.id WHERE u.project_id=%s LIMIT 1""",(key,)).fetchone():
-                raise ValueError("Review the available project before updating this assignment.")
+    """Apply the ordinary project decision on the shared revision log."""
     project_id = _apply(db, who, now, decision, work_id)
     if project_id and decision["status"]=="done":
         from . import org_storyboard
@@ -253,13 +231,6 @@ def reassign(db, old_id, successor_id, now):
             project["lead_id"] = successor_id
         _lead(db,project["manager_id"],project["lead_id"],assigning=assigned)
         body = f"{successor['name']} took over {old['name']}’s project responsibilities."
-        if assigned:
-            from . import org_coordination
-            brief = org_coordination.brief(db,project["id"])
-            if brief:
-                # Only an active delivery belongs to the successor. In review,
-                # the notification and original submission stay with Aster.
-                assigned = brief["phase"] in org_coordination.HEADS and project["status"]=="active"
         _record(db,project,now,None,"reassign",body,assigned=assigned)
     return len(items)
 
@@ -354,15 +325,10 @@ def _rotation(db, actor):
         return []
     previous = db.execute("SELECT shown FROM org_project_cursor WHERE member_id=%s",(actor,)).fetchone()
     # Walk backwards by immutable ID. New arrivals and updates to popular cards
-    # cannot move ahead of the remainder of this pass. Studio briefs and their
-    # dependent work retain their own invitation and permission checks.
+    # cannot move ahead of the remainder of this pass.
     row = db.execute("""SELECT p.id,p.manager_id FROM org_projects p
         WHERE (p.manager_id=%(actor)s OR p.lead_id=%(actor)s)
         AND p.status IN ('proposed','active','blocked')
-        AND NOT EXISTS (SELECT 1 FROM org_briefs_workflow WHERE project_id=p.id)
-        AND NOT EXISTS (SELECT 1 FROM org_brief_links WHERE family='work' AND ref=p.work_id)
-        AND NOT EXISTS (SELECT 1 FROM org_project_updates u JOIN org_brief_links l
-            ON l.family='update' AND l.ref=u.id WHERE u.project_id=p.id)
         ORDER BY p.id<%(previous)s DESC,p.id DESC LIMIT 1""",
         dict(actor=actor,previous=previous[0] if previous else 0)).fetchone()
     if not row:

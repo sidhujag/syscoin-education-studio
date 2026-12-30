@@ -8,7 +8,7 @@ from contextlib import closing
 import heapq
 import re
 
-from . import org_activity, org_coordination, org_decisions, org_lineage, org_peer_tasks, org_peers
+from . import org_activity, org_decisions, org_lineage, org_peer_tasks, org_peers
 from . import org_project_sources, org_work_state
 from .agent_release import release_key, release_parts
 from .agent_store import digest
@@ -21,11 +21,8 @@ _TOOLS = ("tool_reviews", "approved_tools")
 _GROUPS = (*_LANES, "decisions", *_TOOLS)
 _REPUTATION = ("checks", "uses", "contested", "recommended")
 _PROJECT_LANE = {
-    "proposed": "ready", "plan": "ready",
-    "active": "working", "engineering": "working", "marketing": "working",
-    "blocked": "attention", "paused": "attention",
-    "owner": "review", "check_engineering": "review", "check_marketing": "review",
-    "done": "done", "accepted": "done",
+    "proposed": "ready", "active": "working",
+    "blocked": "attention", "paused": "attention", "done": "done",
 }
 _BATCH = 256
 _PEER_BATCH = 1024
@@ -257,31 +254,17 @@ def _peers(view, start, end, lane, add_tool=None):
 
 
 def _projects(db, now, start, end, requested, *, ref=None):
-    # Batch the predicates of org_activity._project, Inputs.projects and
-    # org_coordination.evidence_issue. Preserve all original child-project
-    # inputs. A workflow checks the exact review update and both work pins.
+    # Batch ordinary project visibility and current source checks.
     # A reassignment of an old completion cannot move it into today.
     states = [state for state, lane in _PROJECT_LANE.items() if lane == requested] if requested else None
     exact = " AND p.id=%s" if ref is not None else ""
-    with db.stream("""SELECT p.id,p.title,current_state.status,p.updated_at,p.proposer_id,p.manager_id,
+    with db.stream("""SELECT p.id,p.title,p.status,p.updated_at,p.proposer_id,p.manager_id,
             p.lead_id,p.work_id,p.blocker,CASE WHEN u.kind='update' THEN u.body END AS latest,
             u.member_id AS latest_by,u.created_at AS latest_at,
             blocked.member_id AS blocked_by,blocked.created_at AS blocked_at,
-            b.phase,b.engineering_work,b.marketing_work,
-            b.prior_engineering,b.prior_marketing,coalesce(done.created_at,p.updated_at) AS completed,
-            ARRAY(SELECT h.id FROM org_project_updates h WHERE h.project_id=p.id AND
-                (b.project_id IS NULL AND EXISTS (SELECT 1 FROM org_brief_links l
-                    WHERE l.family='update' AND l.ref=h.id)
-                 OR b.project_id IS NOT NULL AND h.id=(
-                    SELECT max(r.id) FROM org_project_updates r WHERE r.project_id=p.id
-                    AND r.kind!='reassign' AND (b.phase!='accepted' OR
-                      (r.member_id IN (SELECT id FROM org_members WHERE rank='coordinator')
-                       AND r.status='done'))))) AS sources
+            coalesce(done.created_at,p.updated_at) AS completed
         FROM org_projects p
         LEFT JOIN org_project_updates u ON u.id=p.last_update AND u.project_id=p.id
-        LEFT JOIN org_briefs_workflow b ON b.project_id=p.id
-        CROSS JOIN LATERAL (SELECT CASE WHEN p.status IN ('paused','blocked') THEN p.status
-            ELSE coalesce(b.phase,p.status) END AS status) current_state
         LEFT JOIN LATERAL (SELECT member_id,created_at FROM org_project_updates
             WHERE project_id=p.id AND p.blocker!='' AND body=p.blocker
               AND member_id=manager_id AND status='blocked'
@@ -289,43 +272,35 @@ def _projects(db, now, start, end, requested, *, ref=None):
         LEFT JOIN LATERAL (SELECT created_at FROM org_project_updates
             WHERE project_id=p.id AND kind!='reassign' AND status='done'
             ORDER BY id DESC LIMIT 1) done ON p.status='done'
-        WHERE (p.status!='done' OR b.phase='owner' OR (coalesce(done.created_at,p.updated_at)>=%s
+        WHERE (p.status!='done' OR (coalesce(done.created_at,p.updated_at)>=%s
                AND coalesce(done.created_at,p.updated_at)<%s))
-          AND (%s::text[] IS NULL OR current_state.status=ANY(%s::text[]))
-          AND b.source_id IS NULL AND b.phase IS DISTINCT FROM 'archived'
+          AND (%s::text[] IS NULL OR p.status=ANY(%s::text[]))
           AND NOT EXISTS (SELECT 1 FROM org_reading WHERE project=p.id OR
                           member_id IN (p.proposer_id,p.manager_id,p.lead_id))
           AND NOT EXISTS (SELECT 1 FROM org_project_updates h WHERE h.project_id=p.id
                           AND h.work_id IN (SELECT id FROM org_simulated_work))
           AND NOT EXISTS (SELECT 1 FROM org_project_updates h WHERE h.project_id=p.id
                           AND h.member_id IS NULL AND h.kind='reassign' AND h.body LIKE 'Simulated reading · %%')
-          AND NOT EXISTS (SELECT 1 FROM org_work w JOIN org_work n ON w.root=n.root AND n.version>w.version
-                          WHERE w.id IN (b.engineering_work,b.marketing_work))""" + exact,
+""" + exact,
                    (start, end, states, states) + ((ref,) if exact else ())) as rows:
         while batch := rows.fetchmany(_BATCH):
             inputs = org_lineage.Inputs()
-            held = inputs.filter(db, now, "update", (ref for row in batch for ref in row["sources"]))
-            works = {row["id"]: [row["work_id"], *org_coordination.work_refs(row)] for row in batch}
-            hidden = inputs.filter(db, now, "work", (ref for refs in works.values() for ref in refs))
-            visible = [dict(r) for r in batch if not held.intersection(r["sources"])
-                       and not hidden.intersection(works[r["id"]])]
+            hidden = inputs.filter(db, now, "work", (row["work_id"] for row in batch))
+            visible = [dict(r) for r in batch if r["work_id"] not in hidden]
             for row in org_project_sources.visible(db, visible, inputs.project_fields):
                 state = row["status"]
                 lane = _PROJECT_LANE[state]
                 reviewer = ""
-                if lane == "review":
-                    reviewer = "owner" if state == "owner" else row["manager_id"]
                 item = org_activity._result(f'project:{row["id"]}', row["title"], state, lane == "done",
                     row["completed"] if lane == "done" else row["updated_at"],
-                    "owner" if row["phase"] else row["proposer_id"], row["manager_id"], row["lead_id"])
+                    row["proposer_id"], row["manager_id"], row["lead_id"])
                 # Attribute only surviving text. A newer lead update or a
                 # reassignment must not redate the manager's blocked report.
                 if state == "blocked" and row["blocker"]:
                     if row["blocked_by"]:
                         item.update(reporter=row["blocked_by"], reported_at=row["blocked_at"])
                 elif row["latest"] and not reviewer and state != "paused":
-                    # Match the Work timeline for an owner-returned brief.
-                    reporter = row["latest_by"] or ("owner" if row["phase"] else "studio")
+                    reporter = row["latest_by"] or "studio"
                     item.update(reporter=reporter, reported_at=row["latest_at"])
                 yield lane, _card(item, update=row["latest"], blocker=row["blocker"], reviewer=reviewer)
 

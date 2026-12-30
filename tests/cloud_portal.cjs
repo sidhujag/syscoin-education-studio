@@ -1213,6 +1213,28 @@ async function passiveCommunityPulse(p){
   const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");await p.clock.fastForward(23000);await (await response).finished();
   await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
 }
+for(const width of [320,1180])for(const mode of ["single","plural","replacement"])test("Community manual Refresh respects the known read-only project disclosure · "+mode+" at "+width,async t=>{
+ const {p,project,projects,panel,summary,reads,posts}=await passiveCommunityRead(t,width,mode!=="plural");
+ const first=summary(0),opened=()=>panel.locator(":scope > [data-project][open]").evaluateAll(rows=>rows.map(row=>row.dataset.project));
+ if(mode==="plural"){
+   assert.deepEqual(await opened(),[]);
+   await first.press("Enter");await first.press("Enter");await summary(1).press("Enter");
+   assert.deepEqual(await opened(),["reading-1"]);
+ }else{
+   assert.deepEqual(await opened(),["reading-0"]);
+   await first.press("Enter");assert.deepEqual(await opened(),[]);
+ }
+ if(mode==="replacement")projects.splice(0,1,project(99));
+ const refresh=panel.getByRole("button",{name:"Refresh projects",exact:true}),count=reads.filter(op=>op==="community").length;
+ const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="community");
+ await refresh.press("Enter");await (await response).finished();
+ await p.waitForFunction(()=>!document.querySelector("#community-panel").inert&&document.activeElement===document.querySelector("[data-community-refresh]"));
+ const actual=await opened();console.log("Agent2 Community manual disclosure",JSON.stringify({width,mode,actual}));
+ assert.deepEqual(actual,mode==="plural"?["reading-1"]:mode==="replacement"?["reading-99"]:[]);
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+ assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
+
 async function passiveProjectGeometry(summary){return summary.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,open:el.parentElement.open,top:r.top,bottom:r.bottom,y:scrollY,h:innerHeight};});}
 for(const width of [320,1180])for(const mode of ["same visible","removed visible","same clipped","same offscreen","unchanged","single deliberately closed","newer focus"])test("Ultra23 passive Community reading · "+mode+" at "+width,async t=>{
   const single=mode.startsWith("single"),{p,project,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width,single);
@@ -11994,6 +12016,102 @@ for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["success",
  }
  assert.equal(reads.filter(x=>x==="learning").length,readCount);
  assert.equal(posts.length,mode==="unknown retry"?2:1);
+});
+
+for(const width of [320,1180])for(const mode of ["unchanged","changed","saved"])test("Learning observation save retains only the newer unchanged study reader · "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,handlers,response,reads}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height:340});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"2");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return held.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ assert.ok(await message.evaluate(el=>el===document.activeElement));
+ const study=p.locator('#experiments [data-study-id="'+(mode==="saved"?7:8)+'"]'),summary=study.locator(":scope > summary");
+ await summary.focus();if(!await study.evaluate(el=>el.open))await p.keyboard.press("Enter");
+ await summary.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const state=()=>summary.evaluate(el=>({focused:document.activeElement===el,open:el.parentElement.open,
+   top:el.getBoundingClientRect().top,hit:el.contains(document.elementFromPoint(el.getBoundingClientRect().x+4,el.getBoundingClientRect().top+4))}));
+ const before=await state();assert.ok(before.focused&&before.open&&before.hit,JSON.stringify(before));
+ const count=reads.filter(x=>x==="learning").length,data=response(body);
+ if(mode==="changed")data.studies=data.studies.map(item=>item.id===8?{...item,revision:item.revision+1,reason:"The latest comparison changed."}:item);
+ held.resolve(data);await message.getByText(/Observation recorded/).waitFor();
+ const after=await state();
+ if(mode==="unchanged")assert.ok(after.focused&&after.open&&after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ else{
+   assert.ok(!after.open&&!after.focused,JSON.stringify({before,after}));
+   if(mode==="changed"){await summary.click();assert.match(await study.innerText(),/The latest comparison changed/);}
+   else assert.equal(await study.locator("details[open]").count(),0);
+ }
+ assert.deepEqual(posts.map(r=>r.op),["learning_action"]);assert.equal(reads.filter(x=>x==="learning").length,count);
+});
+
+for(const [width,mode] of [[320,"passage"],[1180,"passage"],[320,"departed"],[1180,"newer focus"],[1180,"fractional"]])
+test("Learning unchanged study · preserve exact visible passage "+mode+" at "+width,async t=>{
+ const {p,inspect,posts,handlers,response,reads}=await learningPage(t,width,"activity");
+ await p.setViewportSize({width,height:340});await inspect("Faster first transfer");await inspect("Add observation");
+ await p.fill('[name=numerator]',"2");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
+ const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
+ await submit.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const held=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning_action=b=>{started.resolve(b);return held.promise;};
+ p.once("dialog",d=>d.accept());await p.keyboard.press("Enter");const body=await started.promise;
+ const count=reads.filter(x=>x==="learning").length;
+ const study=p.locator('#experiments [data-study-id="8"]'),summary=study.locator(":scope > summary");
+ const state=()=>study.evaluate(el=>{
+  const summary=el.querySelector(":scope > summary"),r=summary.getBoundingClientRect();
+  const rows=[...el.querySelectorAll(":scope > dl > dt,:scope > dl > dd")].map((e,i)=>{
+    const r=e.getBoundingClientRect();return {i,text:e.textContent,top:r.top,bottom:r.bottom,
+      hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  return {focus:document.activeElement===summary,open:el.open,top:r.top,bottom:r.bottom,
+    hit:summary.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,rows};
+ });
+ let before;
+ try{
+  await summary.focus();if(!await study.evaluate(el=>el.open))await p.keyboard.press("Enter");
+  if(mode==="fractional"){
+    const rule='#experiments [data-study-id="8"] > summary';
+    const style=css=>p.evaluate(css=>{
+      const sheet=new CSSStyleSheet();sheet.replaceSync(css);
+      document.adoptedStyleSheets=[...document.adoptedStyleSheets,sheet];
+    },css);
+    await style(rule+'{font-size:150%;line-height:1.35}');
+    // Real enlarged layout with a fractional lower edge within the existing
+    // half-pixel placement tolerance; do not round the measured geometry.
+    const padding=await summary.evaluate(el=>{
+      const bottom=el.getBoundingClientRect().bottom,frac=bottom-Math.floor(bottom);
+      return parseFloat(getComputedStyle(el).paddingBottom)+(1.25-frac)%1;
+    });
+    await style(rule+'{padding-bottom:'+padding+'px}');
+    await summary.evaluate(el=>scrollBy({top:Math.floor(el.getBoundingClientRect().bottom-innerHeight),behavior:"instant"}));
+  }else{
+    await summary.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+    await p.keyboard.press("PageDown");await p.waitForTimeout(500);
+    if(mode==="departed"||mode==="newer focus")await p.evaluate(mode=>{
+      if(mode==="newer focus")document.querySelector("#experiments > summary").focus({preventScroll:true});
+      scrollTo({top:0,behavior:"instant"});
+    },mode);
+  }
+  before=await state();
+ }finally{held.resolve(response(body));}
+ await message.getByText(/Observation recorded/).waitFor();
+ const after=await state(),marker=before.rows.find(r=>r.hit&&r.top>=0&&r.bottom<=340);
+ const next=marker&&after.rows.find(r=>r.i===marker.i&&r.text===marker.text);
+ console.log("LEARNING_STUDY_PASSAGE",JSON.stringify({width,mode,before:{focus:before.focus,top:before.top,bottom:before.bottom,y:before.y},after:{focus:after.focus,top:after.top,bottom:after.bottom,y:after.y},marker,next}));
+ if(mode==="passage"){
+  assert.ok(before.focus&&before.open&&before.top<0&&marker,JSON.stringify(before));
+  assert.ok(after.focus&&after.open&&next?.hit&&Math.abs(next.top-marker.top)<=1,JSON.stringify({marker,next}));
+ }else if(mode==="fractional"){
+  assert.ok(before.focus&&before.open&&before.hit&&before.bottom>340&&before.bottom<=340.5,JSON.stringify(before));
+  assert.ok(after.focus&&after.open&&after.hit&&Math.abs(after.top-before.top)<=1&&after.bottom<=340.5,JSON.stringify(after));
+ }else if(mode==="departed"){
+  assert.ok(before.focus&&before.open&&before.top>=340&&before.y===0&&!marker,JSON.stringify(before));
+  assert.ok(after.focus&&after.open&&after.top>=340&&after.y===0,JSON.stringify(after));
+ }else{
+  assert.ok(!before.focus&&before.open&&!marker,JSON.stringify(before));
+  assert.ok(!after.focus&&!after.open&&await p.locator("#experiments > summary").evaluate(el=>el===document.activeElement),JSON.stringify(after));
+ }
+ assert.deepEqual(posts.map(r=>r.op),["learning_action"]);assert.equal(reads.filter(x=>x==="learning").length,count);
 });
 
 for(const [width,height] of [[320,240],[1180,240]])for(const mode of ["definite refusal","conflict","offscreen","wheel","wheel return","newer refocus"])test("Learning observation keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
@@ -24029,6 +24147,68 @@ test("Knowledge · First results returns keyboard reader from a retained history
     const recovered=await geometry(card(0));assert.ok(recovered.focus&&recovered.hit,JSON.stringify(recovered));
     assert.deepEqual(queries.at(-1),["release","writing","",""]);
     assert.equal(queries.length,11);
+  }
+  await box.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
+for(const [width,mode] of [[320,"stationary reader"],[320,"newer search"],[1180,"stationary reader"],[1180,"newer search"],
+  [1180,"rotation stationary"],[1180,"rotation newer search"],...([320,1180].flatMap(width=>[[width,"retry stationary"],[width,"retry newer search"]]))])
+test("Knowledge · retained detail Refresh respects "+mode+" at "+width,async t=>{
+  const move=mode.includes("newer"),rotate=mode.startsWith("rotation"),retrying=mode.startsWith("retry");
+  const {p,posts,handlers,item}=await libraryDesk(t,width,false,rotate?{nativeClock:true}:undefined),queries=[];
+  let record={...item,key:"knowledge:30",kind:"note",title:"Release note",body:"Original evidence",task_key:"",status:"reference",evidence:[]};
+  const held=Promise.withResolvers(),started=Promise.withResolvers();let pending=false,failNext=false;
+  t.after(()=>held.resolve({items:[record],before:"",total:1,disputed:0}));
+  handlers.knowledge=(_member,before,_job,q)=>{
+    queries.push([q.get("search")||"",q.get("kind")||"",before||"",q.get("item")||""]);
+    if(q.has("item"))return {item:record};
+    if(pending){started.resolve();return held.promise;}
+    if(failNext){failNext=false;return {status:503,error:"Synthetic read unavailable"};}
+    return {items:[record],before:"",total:1,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");await p.setViewportSize({width,height:rotate?456:340});await p.locator("#top-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),detail=box.locator("#knowledge-detail"),
+    filter=box.locator('#knowledge-filters button[data-kind="writing"]'),card=box.locator('[data-item="knowledge:30"]'),refresh=box.locator("#knowledge-refresh");
+  await card.waitFor();await filter.press("Enter");await card.waitFor();
+  if(!rotate)await pauseAfterSetup(p);await search.fill("release");if(!rotate)await p.clock.fastForward(200);await card.waitFor();
+  await card.press("Enter");await detail.getByText("Original evidence",{exact:true}).waitFor();
+  pending=true;record={...record,revision:2,body:"Refreshed ordinary evidence"};
+  await refresh.press("Enter");await started.promise;
+  if(move){await search.focus();await search.evaluate(el=>el.setSelectionRange(2,5));}
+  const owner=move?search:refresh;assert.ok(await owner.evaluate(e=>e===document.activeElement));
+  let transfers=[];
+  if(rotate){
+    await p.locator("#side-knowledge #knowledge").waitFor();
+    await p.evaluate(()=>{window.knowledgeRefreshTransfers=[];document.addEventListener("focusin",e=>knowledgeRefreshTransfers.push(e.target.id||e.target.tagName));});
+    await p.setViewportSize({width:320,height:340});await p.locator("#knowledge:modal").waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    transfers=await p.evaluate(()=>knowledgeRefreshTransfers);assert.ok(await owner.evaluate(e=>e===document.activeElement));
+  }
+  pending=false;failNext=retrying;held.resolve(retrying?{status:503,error:"Synthetic read unavailable"}:{items:[record],before:"",total:1,disputed:0});
+  if(retrying){
+    const retry=box.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();assert.ok(await owner.evaluate(e=>e===document.activeElement));
+    // Two deliberate retries, including a repeat failure, must not resurrect
+    // an abandoned detail or drop a still-owned one through the Retry handoff.
+    const previous=await retry.elementHandle();await retry.press("Enter");await p.waitForFunction(el=>!el.isConnected,previous,{polling:25});
+    await retry.waitFor();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+    await retry.press("Enter");
+  }
+  await card.waitFor({state:"attached"});
+  await p.waitForFunction(()=>!document.querySelector("#knowledge-status").textContent.includes("Searching"),null,{polling:25});
+  const observed=await search.evaluate(e=>({focused:e===document.activeElement,selection:[e.selectionStart,e.selectionEnd],
+    active:document.activeElement.id||document.activeElement.dataset.item||document.activeElement.tagName,
+    visible:!!e.getClientRects().length,selected:document.querySelector("#knowledge").classList.contains("kb-selected")}));
+  console.log("KNOWLEDGE_RETAINED_REFRESH",JSON.stringify({width,mode,observed,transfers,queries}));
+  assert.equal(await search.inputValue(),"release");assert.equal(await filter.getAttribute("aria-pressed"),"true");assert.deepEqual(posts,[]);
+  const expected=[["","","",""],["","writing","",""],["release","writing","",""],["","","",record.key],["release","writing","",""]];
+  if(retrying)expected.push(["release","writing","",""],["release","writing","",""]);
+  if(move){
+    assert.ok(observed.visible&&!observed.selected,JSON.stringify(observed));
+    if(retrying)assert.equal(observed.active,record.key);else{assert.ok(observed.focused,JSON.stringify(observed));assert.deepEqual(observed.selection,[2,5]);}
+    assert.deepEqual(queries,expected);
+  }else{
+    assert.equal(observed.active,"knowledge-detail");assert.ok(observed.selected);await detail.getByText("Refreshed ordinary evidence",{exact:true}).waitFor();
+    assert.deepEqual(queries,[...expected,["","","",record.key]]);
   }
   await box.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
@@ -52753,4 +52933,46 @@ test("Learning pagination · later visible report anchor survives first report "
   const after=await position();console.log("AGENT2_REPORT_SURVIVOR",JSON.stringify({width,direction,mode,before,after,requests}));
   assert.equal(after.priorConnected,false);assert.ok(after.hit&&after.focus===before.focus&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
   assert.deepEqual(requests,latest?[cursor,""]:[cursor]);assert.deepEqual(posts,[]);
+});
+
+// Native local membership modes: no membership mutation or live service.
+for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[390,390,640,1],[320,568,300,1],[320,568,300,2],[1180,1180,760,1]])test("Channel settings · membership mode touch targets "+width+"x"+height+" text="+scale,async t=>{
+ const {p,enter,posts}=await channelFixture(t,initial);
+ await enter();
+ if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+ await p.locator("#manage-group").click();
+ const dialog=p.locator("#group-picker"),close=p.locator("#group-close");
+ await dialog.waitFor();
+ await p.setViewportSize({width,height});
+ if(scale===2)await dialog.evaluate(d=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+ const coarse=await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches);
+ assert.equal(coarse,initial<500);
+ const ids=["group-add","group-remove","group-humans"];
+ const inspect=async panel=>{
+  await close.focus();
+  for(const id of ids){
+   const mode=p.locator("#"+id);
+   await p.keyboard.press("Tab");assert.ok(await mode.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+   const geometry=await mode.evaluate(e=>{
+    const r=e.getBoundingClientRect(),s=getComputedStyle(e),d=e.closest("dialog"),form=e.closest("form"),q=d.getBoundingClientRect(),f=form.getBoundingClientRect(),scroll=getComputedStyle(form).overflowY;
+    const left=Math.max(0,q.left),right=Math.min(innerWidth,q.right),top=Math.max(0,q.top,scroll==="auto"?f.top:0),bottom=Math.min(innerHeight,q.bottom,scroll==="auto"?f.bottom:innerHeight);
+    return {id:e.id,width:r.width,height:r.height,minHeight:s.minHeight,minWidth:s.minWidth,full:r.left>=left-.5&&r.right<=right+.5&&r.top>=top-.5&&r.bottom<=bottom+.5,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),overflow:Math.max(d.scrollWidth-d.clientWidth,form.scrollWidth-form.clientWidth)};
+   });
+   console.log("GROUP_TOUCH",JSON.stringify({width,height,scale,coarse,panel,geometry}));
+   assert.ok(geometry.full&&geometry.hit&&geometry.overflow<=1,JSON.stringify(geometry));
+   if(coarse)assert.ok(geometry.width>=43.9&&geometry.height>=43.9,"Actual coarse-pointer mode should be 44px: "+JSON.stringify(geometry));
+   else assert.ok(["auto","0px"].includes(geometry.minHeight)&&["auto","0px"].includes(geometry.minWidth),"Fine pointer retains natural dimensions: "+JSON.stringify(geometry));
+  }
+ };
+ await inspect("agents");
+ const humans=p.locator("#group-humans");
+ if(coarse)await humans.tap();else await humans.press("Enter");
+ await p.locator("#people-form").waitFor();
+ assert.equal(await humans.getAttribute("aria-pressed"),"true");
+ await inspect("people");
+ const add=p.locator("#group-add");
+ if(coarse)await add.tap();else await add.press("Enter");
+ await p.waitForSelector("#people-form",{state:"hidden"});
+ assert.equal(await add.getAttribute("aria-pressed"),"true");
+ assert.deepEqual(posts,[]);
 });

@@ -45,7 +45,7 @@ _KINDS = "('accepted','review')"
 
 def _tables(db):
     names = ("org_project_signoffs","org_attachment_pins","org_review_events",
-             "org_project_sources","org_brief_links","org_advances","org_advance_history")
+             "org_project_sources","org_advances","org_advance_history")
     return {r[0] for r in db.execute("""SELECT c.relname FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname=current_schema() AND c.relkind IN ('r','p')
@@ -53,7 +53,7 @@ def _tables(db):
 
 
 def _sources(db, tables, *, handoff=False):
-    """Respect the same withdrawn task and archived brief receipts as ordinary delivery."""
+    """Respect the same withdrawn task receipts as ordinary delivery."""
     from . import org_review_links
     clauses = []
     work = "org_milestones.work_id" if handoff else "w.id"
@@ -70,13 +70,6 @@ def _sources(db, tables, *, handoff=False):
                     SELECT 1 FROM org_project_updates change WHERE change.project_id=d.project_id
                     AND change.id>u.id AND change.id<=d.id AND change.title!=u.title)))
             AND {org_review_links.source_missing(db)})""")
-    if "org_brief_links" in tables:
-        project = "" if handoff else """OR (l.family='update' AND l.ref IN (s.id,d.id))
-                OR (l.family='milestone' AND l.ref=org_milestones.id)"""
-        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_brief_links l
-            JOIN org_briefs_workflow b ON b.project_id=l.project_id
-            WHERE ((l.family='work' AND l.ref={work}) {project})
-              AND (b.phase='archived' OR b.source_id IS NOT NULL))""")
     return " AND ".join(clauses) or "TRUE"
 
 

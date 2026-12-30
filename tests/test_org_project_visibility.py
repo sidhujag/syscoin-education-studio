@@ -4,7 +4,7 @@ import json
 from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 
-from studio import cloud_briefing, org_coordination, org_delivery, org_projects, org_store, org_work
+from studio import cloud_briefing, org_delivery, org_projects, org_store, org_work
 from tests import historical_workspace_fixture as historical
 
 
@@ -116,16 +116,16 @@ class ProjectVisibility(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM org_projects").fetchone()[0],12)
             self.assertEqual(seen,[6,5,4,3,2,1])
 
-    def test_work_pages_do_not_count_withdrawn_projects_or_expose_private_inputs(self):
+    def test_work_pages_keep_project_identity_without_exposing_withdrawn_fields(self):
         f = self.f
         with org_store.database(f.path,write=True) as db:
             for i in range(1,123):
                 self.assign(db,i)
-            private = archived.brief(db,f.now,dict(track="engineering",
-                title="Unpublished instructions",body="Private text."))["project_id"]
-            db.execute("INSERT INTO org_brief_links(family,ref,project_id) VALUES('update',122,%s)",(private,))
-            org_coordination.owner_review(db,f.now+1,dict(project_id=private,
-                revision=org_coordination.brief(db,private)["revision"],decision="archive"))
+            from studio import org_project_sources
+            job,source=archived.reviewed(db,f.now,"coordinator")
+            org_project_sources._pin(db,122,"title",{job})
+            org_project_sources._pin(db,122,"body",{job})
+            archived.withdraw_review(db,f.now+1,source)
         f.restart()
         def page(**args):
             info = cloud_briefing.read(f.swarm,f.now+5,**args)
@@ -134,11 +134,12 @@ class ProjectVisibility(TestCase):
             return [p["id"] for p in items],info["more_projects"]
         first, second, third = page(),page(page=2),page(page=3)
         self.assertEqual([first[1],second[1],third[1]],[True,True,False])
-        self.assertEqual([len(first[0]),len(second[0]),third[0]],[60,60,[1]])
-        self.assertEqual(first[0]+second[0]+third[0],list(range(121,0,-1)))
+        self.assertEqual([len(first[0]),len(second[0]),third[0]],[60,60,[2,1]])
+        self.assertEqual(first[0]+second[0]+third[0],list(range(122,0,-1)))
         self.assertEqual(page(page=2,project_page=1),first)
         self.assertEqual(page(page=1,project_page=3),third)
         self.assertEqual(page(project_page=4),([],False))
         self.assertEqual(cloud_briefing.details(f.swarm,"project:1",f.now+5)["body"],"Check release 1.")
-        with self.assertRaises(ValueError):
-            cloud_briefing.details(f.swarm,"project:122",f.now+5)
+        hidden=cloud_briefing.details(f.swarm,"project:122",f.now+5)
+        self.assertEqual(hidden["title"],"Project #122")
+        self.assertEqual(hidden["body"],"")

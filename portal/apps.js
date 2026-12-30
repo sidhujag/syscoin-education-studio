@@ -1519,7 +1519,7 @@ export function createApps(host){
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
-        const navigation=directoryView(v)&&tabs.querySelector(".ap-segments");
+        const navigation=directoryView(v)?tabs.querySelector(".ap-segments"):null;
         // A saved top position includes the tabs, even if they changed parent.
         body.scrollTop=Math.max(0,(v.scroll||0)+(navigation&&v.scroll>0?directoryTabHeight()-(v.directoryTabHeight||0):0));
         if(followRefusal&&!elementPlacement(refusal)?.full)

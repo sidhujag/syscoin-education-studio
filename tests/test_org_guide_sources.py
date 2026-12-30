@@ -1,129 +1,59 @@
-"""Withdrawals follow exact reviewed excerpts without affecting independent guides."""
+"""Explicit current guide sources and unrelated knowledge remain separate."""
 from unittest import TestCase
-from tests import archived_review_fixture
+from unittest.mock import patch
 
-from studio import cloud_voice, org_guides, org_knowledge, org_lineage, org_reference_sources, org_store as store
-from tests import test_org_review_memory as reviews
+from studio import cloud_voice, guide_sources, org_guides, org_knowledge, org_lineage, org_store as store
+from tests import test_org_guides as fixture
 
-GUIDE=dict(action="share",id=0,revision=0,source_note=0,title="Samples",summary="Compare two public samples.",
-           url="https://docs.example.invalid/samples",example="")
+URL=fixture.URL
 
 
 class GuideSources(TestCase):
     def setUp(self):
-        self.t=t=archived_review_fixture.ArchivedReview()
-        self.addCleanup(t.doCleanups)
-        t.setUp()
-        self.f=t.f
-        self.job,self.note=t.result()
-        body="Prepare a public example. "+reviews.FACT
-        event=t.handoff(self.job,"auxpow",body)
-        self.context=t.message(event,body)
+        self.g=fixture.Guides()
+        self.addCleanup(self.g.doCleanups)
+        self.g.setUp()
+        self.f=self.g.f
 
-    def share(self,action="share_studio",**fields):
+    def test_team_reference_explicit_origin_controls_only_dependent_card(self):
         with store.database(self.f.path,write=True) as db:
-            reply=org_guides.apply(db,store.member(db,"auxpow"),self.context,
-                                   dict(guide=dict(GUIDE,action=action,**fields)),self.f.now)
-            self.assertIn("Shared",reply)
-
-    def lookup(self,actor="rpc",key=1,inputs=None):
-        with store.database(self.f.path) as db:
-            return org_guides.discover(db,store.member(db,actor),f"@guides:{key}",
-                inputs or org_lineage.Inputs(),self.f.now).get("guides",[])
-
-    def test_public_example_access_before_and_after_withdrawal(self):
-        self.share(example=reviews.FACT)
-        inputs=org_lineage.Inputs()
-        card,=self.lookup("marketing",inputs=inputs)
-        self.assertEqual(card["example"],reviews.FACT)
-        self.assertEqual(card["source_note"],0)
-        self.assertNotIn("job",card)
-        self.assertNotIn("protocol-research",str(card))
-        def voice():
-            with store.database(self.f.path) as db:
-                return cloud_voice._shared_search(db,store.member(db,"marketing"),"@guides:1",
-                                                  self.f.now,None)
-        self.assertNotIn(reviews.FACT,str(voice()))
-        with store.database(self.f.path) as db:
-            self.assertTrue(inputs.current(db,self.f.now))
-        self.t.withdraw(self.note)
+            who=store.member(db,"auxpow")
+            note=store.remember(db,self.f.now,"owner","shared",who,"core","Source",
+                                "Private source text.",URL)
+            self.assertIn("held",self.g.action(db,action="share_studio",source_note=note))
+            self.assertIn("Shared",self.g.action(db,source_note=note))
+            self.assertIn("Shared",self.g.action(db,action="share_studio",title="Independent public guide",
+                                                url="https://docs.example.invalid/independent"))
+            refs=org_lineage.Inputs()
+            card,=self.g.search(db,"@guides:1",inputs=refs)["guides"]
+            self.assertEqual(card["source_note"],note)
+            self.assertNotIn("Private source text.",str(card))
+            self.assertTrue(refs.current(db,self.f.now))
+            self.assertFalse(self.g.search(db,"@guides:1",actor="marketing").get("guides"))
+            self.assertIn("Independent public guide",str(self.g.search(db,"@guides:2",actor="marketing")))
+            self.assertNotIn(URL,str(cloud_voice._shared_search(db,who,"@guides:1",self.f.now,None)))
+            org_knowledge.withdraw(db,note,now=self.f.now)
         self.f.restart()
-        self.assertNotIn(reviews.FACT,str(voice()))
-        self.assertFalse(self.lookup("marketing"))
-        self.assertFalse(self.lookup("auxpow"))
         with store.database(self.f.path) as db:
+            self.assertFalse(refs.current(db,self.f.now))
+            self.assertFalse(self.g.search(db,"@guides:1").get("guides"))
+            self.assertFalse(self.g.search(db,"@guides:1",actor="auxpow").get("guides"))
+            self.assertIn("Independent public guide",str(self.g.search(db,"@guides:2",actor="marketing")))
+            self.assertNotIn("Private source text.",str(self.g.search(db,"@guides",actor="rpc")))
+
+    def test_replacing_explicit_source_requires_current_origin_and_exact_revision(self):
+        with store.database(self.f.path,write=True) as db:
+            who=store.member(db,"auxpow")
+            source=store.remember(db,self.f.now,"owner","shared",who,"core","Origin","Original text.",URL)
+            self.assertIn("Shared",self.g.action(db,source_note=source))
+            inputs=org_lineage.Inputs()
+            self.g.search(db,"@guides:1",inputs=inputs)
+            self.assertIn("Shared",self.g.action(db,title="Separate guide",url="https://docs.example.invalid/other"))
+            org_knowledge.supersede(db,source,now=self.f.now,title="Correction",body="Current source.",source=URL)
             self.assertFalse(inputs.current(db,self.f.now))
-
-    def test_team_only_title_remains_pinned_across_edits_but_separate_guide_survives(self):
-        self.share("share",title=reviews.FACT)
-        self.assertFalse(self.lookup("marketing"))
-        self.assertEqual(self.lookup()[0]["title"],reviews.FACT)
-        def save(**fields):
-            with store.database(self.f.path,write=True) as db:
-                return org_guides.apply(db,store.member(db,"auxpow"),{},
-                                      dict(guide=dict(GUIDE,**fields)),self.f.now)
-        self.assertIn("Shared",save(title="Unrelated"))
-        self.assertIn("Shared",save(id=1,revision=1,action="replace",summary="Example. "+reviews.FACT))
-        self.assertIn(reviews.FACT,self.lookup()[0]["summary"])
-        with store.database(self.f.path,write=True) as db:
-            org_knowledge.supersede(db,self.note,now=self.f.now+1,title="Correction",
-                                    body="Red failed verification.",source="New trial")
-        self.f.restart()
-        self.assertFalse(self.lookup())
-        self.assertEqual(self.lookup(key=2)[0]["title"],"Unrelated")
-        self.assertIn("held",save(id=1,revision=2,action="replace",example=reviews.FACT))
-        self.assertIn("Shared",save(id=1,revision=2,action="replace"))
-        self.assertEqual(self.lookup()[0]["revision"],3)
-        self.assertFalse(self.lookup("marketing"))
-
-    def test_unseen_part_of_review_cannot_invalidate_independent_guide(self):
-        independent=reviews.q.EVIDENCE[2]["quote"]
-        self.share(summary=independent)
-        self.assertNotIn(independent,str(self.context))
-        self.t.withdraw(self.note)
-        self.f.restart()
-        self.assertEqual(self.lookup("marketing")[0]["summary"],independent)
-
-    def test_managed_lookup_only_links_copied_answers_and_rechecks_pending_task(self):
-        self.share(summary=reviews.FACT)
-        inputs=org_lineage.Inputs()
-        self.assertTrue(self.lookup("marketing",inputs=inputs))
-        # Explicit archived lookup pins and current copied-source dependency,
-        # not the retired hosted stage/finish writer.
-        with store.database(self.f.path,write=True) as db:
-            who=store.member(db,"marketing")
-            copied=store.remember(db,self.f.now,"marketing","personal",who,"note","Copied example",
-                                  reviews.NOTE,"Exact observed guide")
-            clean=store.remember(db,self.f.now,"marketing","personal",who,"note","Separate evidence",
-                                 "Separate evidence.","Independent note")
-            for note,body in ((copied,reviews.NOTE),(clean,"Separate evidence.")):
-                org_knowledge.depends_on(db,note,org_reference_sources.dependencies(db,inputs,body))
-            org_guides.remember(db,self.job,inputs.guides)
-            pending=dict(id=self.job,actor="marketing")
-            self.assertTrue(org_guides.session_current(db,pending,self.f.now))
-        self.t.withdraw(self.note)
-        self.f.restart()
-        with store.database(self.f.path) as db:
-            self.assertFalse(org_guides.session_current(db,pending,self.f.now))
-            for note,live in ((copied,False),(clean,True)):
-                self.assertEqual(db.execute("SELECT withdrawn_at IS NULL FROM org_notes WHERE id=%s",
-                                            (note,)).fetchone()[0],live)
-
-    def test_current_guide_only_links_the_observed_excerpt_to_another_card(self):
-        self.share(summary=reviews.FACT)
-        inputs=org_lineage.Inputs()
-        self.assertTrue(self.lookup("marketing",inputs=inputs))
-        with store.database(self.f.path,write=True) as db:
-            context=dict(_reference_sources=org_reference_sources.relay(inputs))
-            who=store.member(db,"marketing")
-            self.assertIn("Shared",org_guides.apply(db,who,context,
-                          dict(guide=dict(GUIDE,action="share",example=reviews.FACT)),self.f.now))
-            note=store.remember(db,self.f.now,who["id"],"personal",who,"note","Example",
-                                reviews.NOTE,"Guide")
-            org_knowledge.depends_on(db,note,org_reference_sources.dependencies(db,inputs,reviews.NOTE))
-        self.assertTrue(self.t.active(reviews.NOTE))
-        self.assertIn(reviews.FACT,str(self.lookup("marketing",2)))
-        self.t.withdraw(self.note)
-        self.f.restart()
-        self.assertFalse(self.t.active(reviews.NOTE))
-        self.assertFalse(self.lookup("marketing",2))
+            self.assertFalse(self.g.search(db,"@guides:1").get("guides"))
+            self.assertIn("Separate guide",str(self.g.search(db,"@guides:2")))
+            self.assertIn("held",self.g.action(db,id=1,revision=1,action="replace",source_note=source))
+            self.assertIn("Shared",self.g.action(db,id=1,revision=1,action="replace",source_note=0))
+            self.assertEqual(self.g.search(db,"@guides:1")["guides"][0]["revision"],2)
+            self.assertIn("held",self.g.action(db,id=1,revision=1,action="withdraw"))

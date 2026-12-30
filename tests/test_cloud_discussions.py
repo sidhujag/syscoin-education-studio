@@ -3,7 +3,6 @@ from dataclasses import replace
 from importlib.util import find_spec
 from types import SimpleNamespace
 from uuid import uuid4
-from tests import historical_hosted_receipts as archived
 from unittest import SkipTest, TestCase
 from unittest.mock import Mock, patch
 
@@ -147,7 +146,7 @@ class Discussion(TestCase):
         self.assertEqual(responders(redirected),["engineering"])
 
     def test_owner_edit_preserves_selected_identity_and_never_reopens_a_tag(self):
-        from studio import org_lineage, org_replies
+        from studio import org_replies
 
         def pending():
             with store.database(self.path) as db:
@@ -168,13 +167,19 @@ class Discussion(TestCase):
         reply=self.post("protocol","Ready.",reply=long)
         with store.database(self.path,write=True) as db:
             org_replies.settle_group(db,self.now,"protocol",{"group_request":{"posts":[long]}},reply)
-        with patch.object(org_lineage,"remember_wake",wraps=org_lineage.remember_wake) as wake:
-            fixed=self.owner_post("@Sam May I see the Sunday drafts?",long)
-            self.assertEqual(pending(),[(short,"engineering")])
-            wake.assert_not_called()
+            keys=["engineering","protocol","community"]
+            future=self.now+300
+            db.execute("UPDATE org_minds SET next_at=%s WHERE id=ANY(%s)",(future,keys))
+        def wakes():
+            with store.database(self.path) as db:
+                return dict(db.execute("SELECT id,next_at FROM org_minds WHERE id=ANY(%s)",(keys,)))
+        fixed=self.owner_post("@Sam May I see the Sunday drafts?",long)
+        self.assertEqual(pending(),[(short,"engineering")])
+        self.assertEqual(wakes(),dict.fromkeys(keys,future))
         # An explicit, current selection still works, including after an answer.
         chosen=self.owner_post("@Sam Reed Please verify the notes.",fixed,mentions=["community"])
         self.assertEqual(pending(),[(short,"engineering"),(chosen,"community")])
+        self.assertEqual(wakes(),dict(engineering=future,protocol=future,community=self.now))
 
     def test_owner_edit_retains_only_the_unanswered_part_of_a_request(self):
         from studio import org_replies
@@ -188,39 +193,15 @@ class Discussion(TestCase):
             routes=org_replies.pending(db,self.now,rooms={self.room},include_waiting=True)
             self.assertEqual([(r["event"],r["member"]) for r in routes],[(current,"protocol")])
 
-    def test_owner_edit_incomplete_or_unrelated_source_stays_separate(self):
-        ordinary = self.owner_post("Separate original.")
-        self.owner_post("Unthreaded amendment.",supersedes=ordinary)
-        previous = self.owner_post("Before.")
-        middle = self.owner_post("Middle.",previous)
-        latest = self.owner_post("After.",middle)
-        with store.database(self.path,write=True) as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(middle,self.now+60))
-        rows = {r["id"]:r for r in self.read()["items"]}
-        self.assertFalse(any("edit" in r for r in rows.values()))
-        self.assertTrue(rows[previous]["superseded"])
-        self.assertNotIn("superseded_by",rows[previous])
-        self.assertNotIn("supersedes",rows[latest])
-        self.assertEqual(rows[ordinary]["body"],"Separate original.")
-        self.assertIn("superseded_by",rows[ordinary])
-        self.assertNotIn("After.",str(self.read(before=previous+1)))
 
-    def test_owner_edit_withdrawn_successor_cannot_supply_preview_or_current_body(self):
-        root = self.owner_post("Original note.")
-        first = self.owner_post("Earlier edit.",root)
-        last = self.owner_post("Private version.",first)
-        with store.database(self.path,write=True) as db:
-            _,source=archived.reviewed(db,self.now,"coordinator",events=[last])
-            archived.withdraw_review(db,self.now+1,source)
-        for data in (self.read(),self.read(root=root,before=last),self.read(before=first)):
-            self.assertNotIn("Private version.",str(data))
-            original = data.get("root",data["items"][0])
-            self.assertNotIn("edit",original)
-            self.assertEqual(original["discussion"]["body"],"Original note.")
-        previous = self.read(before=last)["items"][-1]
-        self.assertTrue(previous["superseded"])
-        self.assertNotIn("superseded_by",previous)
-        self.assertNotIn("edit",previous)
+
+    def test_owner_unthreaded_amendment_stays_separate(self):
+        ordinary=self.owner_post("Separate original.")
+        amended=self.owner_post("Unthreaded amendment.",supersedes=ordinary)
+        rows={r["id"]:r for r in self.read()["items"]}
+        self.assertEqual(rows[ordinary]["body"],"Separate original.")
+        self.assertEqual(rows[ordinary]["superseded_by"],amended)
+        self.assertFalse(any("edit" in r for r in rows.values()))
 
     def test_owner_edit_only_complete_plain_text_chains_are_combined(self):
         file = self.owner_post("Attached.")
@@ -390,30 +371,6 @@ class Discussion(TestCase):
         self.assertEqual(empty["items"],[])
         self.assertEqual(empty["root"],page["root"])
 
-    def test_held_source_masks_root_quote_and_related_media_in_both_views(self):
-        root=self.post("owner","Restricted attachment.",subject="Restricted subject")
-        reply=self.post("community","Checking it.",root)
-        attachments={event:uuid4() for event in (root,reply)}
-        with self.service.pool.connection() as pg:
-            for event, key in attachments.items():
-                pg.execute("""INSERT INTO studio_media(id,mime,size,preview,event_id,position)
-                    VALUES(%s,'image/png',45,%s,%s,0)""",(key,b"synthetic-private-preview",event))
-        before=self.read(root=reply)
-        self.assertEqual(before["root"]["media"][0],dict(id=str(attachments[root]),mime="image/png",size=45))
-        self.assertEqual(before["items"][0]["reply"]["body"],"Restricted attachment.")
-        with store.database(self.path,write=True) as db:
-            _,source=archived.reviewed(db,self.now,"coordinator",events=[root])
-            archived.withdraw_review(db,self.now+1,source)
-        for data in (self.read(),self.read(root=reply)):
-            self.assertNotIn("Restricted",str(data))
-            self.assertNotIn(str(attachments[root]),str(data))
-            self.assertNotIn("synthetic-private-preview",str(data))
-            head=data.get("root") or data["items"][0]
-            self.assertTrue(head["held"])
-            self.assertNotIn("media",head)
-            self.assertNotIn("reply",data["items"][-1])
-            self.assertEqual(data["items"][-1]["discussion"]["body"],head["body"])
-            self.assertEqual(data["items"][-1]["media"][0],dict(id=str(attachments[reply]),mime="image/png",size=45))
 
     def test_missing_and_cross_conversation_anchors_do_not_disclose_content(self):
         foreign=self.post("community","Hidden group body.",room=self.create("Private review"))

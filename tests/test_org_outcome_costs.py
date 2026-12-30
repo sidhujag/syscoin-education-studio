@@ -6,7 +6,6 @@ from unittest.mock import patch
 from studio import cloud_learning, org_grants, org_outcome_costs as costs
 from studio import org_cost_sources, org_expenses, org_store as store
 from tests import test_cloud_learning as desk, test_org_grants as permissions, test_org_learning as studies
-from tests import historical_session_fixture as historical_sessions, historical_workspace_fixture as scripted
 from tests.native_pg_fixture import reopen_workspace
 
 
@@ -117,16 +116,17 @@ class OutcomeCosts(TestCase):
             self.assertEqual(cost["reported_micros"],"9007199254740993")
             self.assertEqual(cost["per_outcome_micros"],4503599627370497)
 
-    def test_unpinned_historical_session_cannot_become_current_cost_identity(self):
-        case=self.fixture(scripted.History)
-        now=scripted.NOW
-        with store.database(case.path,write=True) as db:
-            job,_=historical_sessions.seed_completed(db,now,"rpc","An exact retained observation.")
-            ref=f"session:{job}"
-            db.execute("UPDATE org_sessions SET started=%s,spent=7,peak_cents=7,state='completed' WHERE id=%s",(now,job))
-            org_expenses.bind(db,now,ref,"session","rpc")
-            self.assertEqual(org_cost_sources.cumulative(db,ref),(70_000,False))
-            # Explicit synthetic prior record with no original accounting pin.
+    def test_unpinned_operation_cannot_become_current_cost_identity(self):
+        case=self.fixture(permissions.StandingPermissions)
+        now=permissions.NOW
+        with case.write() as db:
+            permissions.issue(db)
+            claim=permissions.reserve(db,"exact",max_micros=20)
+            ref=f"operation:{claim}"
+            self.assertTrue(org_grants.finish(db,now,claim,"succeeded",spent_micros=7,receipt="checked"))
+            self.assertEqual(org_cost_sources.cumulative(db,ref),(7,False))
+            # A physical record is not authority to reconstruct an absent
+            # original accounting pin. Simulate that absence, not a new send.
             db.execute("DELETE FROM org_cost_usage WHERE usage_ref=%s",(ref,))
         case.path=reopen_workspace(self,case.path)
         revision=case.path.revision()
@@ -134,5 +134,5 @@ class OutcomeCosts(TestCase):
             self.assertNotIn(ref,org_expenses.identities(db))
             self.assertEqual(org_cost_sources.cumulative(db,ref),(None,True))
             self.assertNotIn(ref,str(cloud_learning.view(db,now)["unpriced"]))
-            self.assertNotIn("tasks",costs.snapshot(db,now)[1])
+            self.assertNotIn("draft_pr",costs.snapshot(db,now)[1])
         self.assertEqual(case.path.revision(),revision)

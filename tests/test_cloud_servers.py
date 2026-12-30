@@ -13,7 +13,7 @@ if not os.getenv("STUDIO_TEST_PG_URL") or not importlib.util.find_spec("asyncssh
     raise SkipTest("Local SSH fixture and disposable PG required")
 import asyncssh
 from studio import cloud_ssh as transport, cloud_resources as vault, cloud_servers as servers
-from studio import org_fleet, org_delivery, org_compute, org_store as store
+from studio import org_fleet, org_delivery, org_store as store
 from tests.independent_pg_fixture import IndependentService
 from tests import test_vercel_http as web
 

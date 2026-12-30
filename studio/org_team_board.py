@@ -8,8 +8,8 @@ from contextlib import closing
 import heapq
 import re
 
-from . import org_activity, org_decisions, org_lineage, org_peer_tasks, org_peers
-from . import org_project_sources, org_work_state
+from . import org_activity, org_decisions, org_peer_tasks, org_peers
+from . import org_work_state
 from .agent_release import release_key, release_parts
 from .agent_store import digest
 from .client_dialogue import task_key
@@ -284,17 +284,14 @@ def _projects(db, now, start, end, requested, *, ref=None):
 """ + exact,
                    (start, end, states, states) + ((ref,) if exact else ())) as rows:
         while batch := rows.fetchmany(_BATCH):
-            inputs = org_lineage.Inputs()
-            hidden = inputs.filter(db, now, "work", (row["work_id"] for row in batch))
-            visible = [dict(r) for r in batch if r["work_id"] not in hidden]
-            for row in org_project_sources.visible(db, visible, inputs.project_fields):
+            for row in batch:
                 state = row["status"]
                 lane = _PROJECT_LANE[state]
                 reviewer = ""
                 item = org_activity._result(f'project:{row["id"]}', row["title"], state, lane == "done",
                     row["completed"] if lane == "done" else row["updated_at"],
                     row["proposer_id"], row["manager_id"], row["lead_id"])
-                # Attribute only surviving text. A newer lead update or a
+                # Attribute the exact report. A newer lead update or a
                 # reassignment must not redate the manager's blocked report.
                 if state == "blocked" and row["blocker"]:
                     if row["blocked_by"]:

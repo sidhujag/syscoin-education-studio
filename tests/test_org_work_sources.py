@@ -2,8 +2,8 @@
 
 from unittest import TestCase
 
-from studio import org_delivery, org_growth, org_knowledge, org_review_links, org_store as store, org_work
-from tests import historical_hosted_receipts, historical_session_fixture, seeded_roster
+from studio import org_delivery, org_growth, org_store as store, org_work
+from tests import seeded_roster
 from tests.native_pg_fixture import reopen_workspace
 
 
@@ -15,14 +15,12 @@ class WorkSources(TestCase):
     def setUp(self):
         self.path = seeded_roster.init(self, NOW - 30)
 
-    def handoff(self, db, context=None):
+    def handoff(self, db):
         author = store.member(db, "rpc")
         recipient = store.member(db, "operations")
         spec = org_work.prepare(dict(kind="brief", title=FACT, body="Review summary.",
                                      code="private implementation", revision_of=0), None)
         work = org_work.save(db, NOW+1, author, spec, [])
-        if context:
-            org_review_links.bind_work(db, context, work, spec)
         reply = org_work.prepare(dict(kind="brief", title="Follow-up", body=f"Based on work #{work}.",
                                       code="", revision_of=0), None)
         citation = org_work.save(db, NOW+2, recipient, reply, [])
@@ -31,40 +29,21 @@ class WorkSources(TestCase):
         return work
 
     def credited(self, db):
-        rows = org_growth.history(db, store.member(db, "rpc"))["milestones"]
-        return {row["work_id"] for row in rows}
+        return {row[0] for row in db.execute(f"""SELECT work_id FROM org_milestones
+            WHERE member_id='rpc' AND kind='handoff' AND {org_growth.current(db)}""")}
 
-    def test_review_withdrawal_hides_only_the_cited_source_across_reopen(self):
+    def test_distinct_cited_deliverables_keep_current_credit_after_reopen(self):
         with store.database(self.path, write=True) as db:
-            job, source = historical_session_fixture.seed_completed(db, NOW, "engineering-tools", FACT)
-            event = store.event(db, NOW, "engineering-team", "handoff", "Review the result", FACT,
-                                peer="rpc", notify=True)
-            org_review_links.bind(db, event, {job})
-            packet = dict(you=dict(id="rpc"), messages=[dict(id=event, kind="handoff", body=FACT)])
-            linked = self.handoff(db, packet)
-            other = self.handoff(db)
-            self.assertEqual(self.credited(db), {linked, other})
-            self.assertTrue(org_knowledge.withdraw(db, source, now=NOW+5))
-            self.assertEqual(self.credited(db), {other})
-        previous = self.path
-        self.path = reopen_workspace(self, previous)
+            first=self.handoff(db)
+            second=self.handoff(db)
+            self.assertEqual(self.credited(db), {first, second})
+        previous=self.path
+        self.path=reopen_workspace(self,previous)
         previous.pool.close()
         with store.database(self.path) as db:
-            self.assertEqual(self.credited(db), {other})
-            self.assertTrue(db.execute("SELECT 1 FROM org_milestones WHERE work_id=%s", (linked,)).fetchone())
-
-    def test_unavailable_review_hides_only_its_handoff(self):
-        with store.database(self.path, write=True) as db:
-            linked = self.handoff(db)
-            other = self.handoff(db)
-            _,source=historical_hosted_receipts.reviewed(db,NOW,"coordinator",work=[linked])
-            self.assertEqual(self.credited(db), {linked, other})
-            with db.transaction(force_rollback=True):
-                historical_hosted_receipts.withdraw_review(db,NOW,source)
-                self.assertEqual(self.credited(db), {other})
-            self.assertEqual(self.credited(db), {linked, other})
-            historical_hosted_receipts.withdraw_review(db,NOW,source)
-            self.assertEqual(self.credited(db), {other})
+            self.assertEqual(self.credited(db), {first,second})
+            for linked in (first,second):
+                self.assertTrue(db.execute("SELECT 1 FROM org_milestones WHERE work_id=%s",(linked,)).fetchone())
 
     def test_fresh_work_has_only_private_code_and_ordinary_document_fields(self):
         with store.database(self.path, write=True) as db:

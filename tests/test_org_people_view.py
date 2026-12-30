@@ -1,7 +1,6 @@
 """Real workspace grants and discussion history, with no browser, mail or services."""
 import os
 from tests.borrowed_fixture import setup_fixture
-from tests import historical_hosted_receipts as archived
 from unittest import TestCase, skipUnless
 
 from studio import org_chat, org_people, org_people_chat, org_people_view as view, org_store as store
@@ -118,7 +117,7 @@ class Channel(TestCase):
                         post(db,room,"Ineligible older parent.",parent=old)
                     elif n%5==2:
                         held = post(db,room,"On hold.")
-                        db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(held,NOW+10))
+                        db.execute("INSERT INTO org_simulated_events VALUES(%s)",(held,))
                     elif n%5==3:
                         expected[room] = post(db,room,"Answer.",parent=key)
             remove(db,room,self.sam)
@@ -203,7 +202,7 @@ class Channel(TestCase):
         # A held latest post and a prejoin branch must not become visible.
         with store.database(path,write=True) as db:
             db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(NOW+2,roots[0]))
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(dense_posts[-1],NOW+30))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(dense_posts[-1],))
             db.execute("UPDATE org_events SET created_at=%s WHERE id=%s",(NOW+3,dense_posts[-1]))
             hidden=post(db,dense,"Prejoin reply.",parent=prejoins[-1])
             self.assertFalse(org_discussions.indexed(db))
@@ -283,7 +282,7 @@ class Channel(TestCase):
             good = post(db,self.g,"Checked.",parent=root)
             hidden = post(db,self.g,"Held copy.",author="engineering",parent=root,now=NOW+1)
             following = post(db,self.g,"A reply about that copy.",parent=hidden,now=NOW+2)
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(hidden,NOW+99))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(hidden,))
             simulated = post(db,self.g,"Simulated.")
             db.execute("INSERT INTO org_simulated_events VALUES(%s)",(simulated,))
             inferred = post(db,self.g,"Inferred.")
@@ -320,13 +319,12 @@ class Channel(TestCase):
             self.assertFalse({"coordinator","engineering"} & {m["id"] for m in data["members"]})
             self.assertEqual(data["channels"][0]["latest"],0)
 
-    def test_private_brief_cannot_authorize_a_reply_even_while_the_brief_is_current(self):
+    def test_simulated_ancestor_cannot_authorize_a_current_reply(self):
         with store.database(self.path,write=True) as db:
             head = post(db,self.g,"Restricted report.")
             child = post(db,self.g,"A dependent answer.",parent=head)
             other = post(db,self.g,"Workshop notes.")
-            _,source=archived.reviewed(db,NOW,"coordinator",events=[head])
-            archived.withdraw_review(db,NOW,source)
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(head,))
             data = dict(group_id=self.g,revision=2,request_id="followup",body="Thanks.",reply_to=child)
             self.assertRaises(store.Conflict,org_people_chat.post,db,NOW,self.sam,data)
             result = org_people_chat.post(db,NOW,self.sam,dict(data,reply_to=other))
@@ -424,9 +422,9 @@ class PublicTasks(TestCase):
             self.assertEqual(room["root"]["body"],"New public update.")
             self.assertNotIn(self.key,str(room))
 
-    def test_recheck_task_and_chat_separately_on_hold_pause_and_revocation(self):
+    def test_recheck_task_and_chat_separately_on_simulation_pause_and_revocation(self):
         with self.t.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(self.item,NOW+99))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(self.item,))
             self.assertFalse(view.overview(db,NOW,self.sam)["tasks"][0]["links"])
             self.assertRaises(store.Conflict,view.conversation,db,NOW,self.sam,self.g,root=self.item)
         self.t.p.share(False)
@@ -444,17 +442,17 @@ class PublicTasks(TestCase):
             self.assertFalse(view.overview(db,NOW,self.sam)["tasks"])
             self.assertEqual(view.verify_reply(db,NOW,self.sam,self.g,self.item),self.item)
 
-    def test_recent_link_limit_applies_after_held_post_and_descendants_are_filtered(self):
+    def test_recent_link_limit_applies_after_simulated_post_and_descendants_are_filtered(self):
         with self.t.p.db() as db:
             posts = [post(db,self.g,f"Next {i}") for i in range(4)]
             child = post(db,self.g,"Newest, with a hidden parent.",parent=posts[-1])
             for event in [*posts,child]:
                 org_task_threads.bind(db,NOW,"owner",self.key,self.thread,event)
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(posts[-1],NOW+3))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(posts[-1],))
             card, = view.overview(db,NOW,self.sam)["tasks"]
             self.assertEqual(card["links"],[dict(thread=self.thread,id=e) for e in reversed(posts[:-1])])
 
-    def test_task_link_pages_batch_held_ancestry_without_reordering_or_reopening_stays(self):
+    def test_task_link_pages_batch_private_ancestry_without_reordering_or_reopening_stays(self):
         from tests.native_pg_metrics import trace_statements
         with self.t.p.db() as db:
             other=create(db,"Second invited channel",["coordinator",self.worker])
@@ -468,7 +466,7 @@ class PublicTasks(TestCase):
                 thread=f"group:{room}"
                 org_task_threads.bind(db,NOW,"owner",self.key,thread,ident)
                 visible.append(dict(thread=thread,id=ident))
-            # Bind repeated requests idempotently, then hold the shared
+            # Bind repeated requests idempotently, then isolate the shared
             # ancestors. Newer linked descendants cannot reopen the root.
             last=visible[-1]
             org_task_threads.bind(db,NOW,"owner",self.key,last["thread"],last["id"])
@@ -477,8 +475,9 @@ class PublicTasks(TestCase):
                 room=(self.g,other)[n%2]
                 ident=post(db,room,f"Linked descendant {n}.",parent=parents[room])
                 org_task_threads.bind(db,NOW,"owner",self.key,f"group:{room}",ident)
+            from studio import org_personal
             for ident in parents.values():
-                db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(ident,NOW+99))
+                org_personal.isolate(db,ident,{})
 
         def links(*,before=None,measure=False):
             with store.database(self.t.p.path) as db:
@@ -586,7 +585,7 @@ class PublicTasks(TestCase):
                          [[dict(thread=self.thread,id=self.item)]])
         self.assertEqual(first["channels"],third["channels"])
         with self.t.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(self.item,NOW+99))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(self.item,))
         self.assertEqual(read(before=second["before"])["tasks"][-1]["links"],[])
         self.t.p.share(False)
         paused = read(before=first["before"])
@@ -602,26 +601,3 @@ class PublicTasks(TestCase):
                         "1:peer:2","9"*19+":1","1:"+"9"*19,"１:2","1:2\n"):
                 with self.subTest(value=bad):
                     self.assertRaises(ValueError,view.overview,db,NOW,self.sam,before=bad)
-
-
-class ReviewedSource(TestCase):
-    def test_actual_withdrawal_invalidates_discussion_and_reply_authority(self):
-        from studio import org_review_links
-        from tests import test_cloud_direct_review as archived_review
-        case=archived_review.DirectReview()
-        self.addCleanup(case.doCleanups)
-        case.setUp()
-        now=case.f.now+5
-        claim=archived_review.FACT
-        with store.database(case.f.path,write=True) as db:
-            room = create(db,"Results")
-            sam = add(db,room)
-            head = post(db,room,claim,now=now)
-            org_review_links.bind(db,head,{case.job})
-            child = post(db,room,"Following up on this report.",parent=head,now=now)
-            self.assertEqual(view.conversation(db,now,sam,room,root=child)["root"]["body"],claim)
-        case.withdraw()
-        with store.database(case.f.path) as db:
-            self.assertEqual(view.overview(db,now,sam)["channels"][0]["latest"],0)
-            self.assertEqual(view.conversation(db,now,sam,room)["items"],[])
-            self.assertRaises(store.Conflict,view.verify_reply,db,now,sam,room,child)

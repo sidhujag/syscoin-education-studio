@@ -90,6 +90,7 @@
 .peer-flag{color:#ffcf98;background:#463327}
 #peer-records summary.peer-flag{padding:8px 12px;border-radius:8px}
 #peer-counts button{min-height:38px;padding:6px 10px;margin-left:6px}
+@media(any-pointer:coarse){#peer-counts button{min-width:44px;min-height:44px}}
 #peer-counts .peer-flag:hover{background:#654431}
 #knowledge .kb-card strong{unicode-bidi:plaintext;font-size:16px;line-height:1.32;color:#edf6f1;letter-spacing:-.018em;font-weight:600;margin:10px 0 5px}
 #knowledge .kb-card:hover strong{color:var(--accent)}

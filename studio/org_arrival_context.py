@@ -1,6 +1,6 @@
 """Scoped, read-only observations for a signed private owner reply."""
 from . import org_personal
-from . import org_peer_dialogue as dialogue, org_peer_resources, org_project_sources, org_review_links
+from . import org_peer_dialogue as dialogue, org_peer_resources
 from . import org_store as store, org_worklog
 from .agent_store import digest, encode
 
@@ -166,8 +166,6 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
     if earlier:
         # Ordinary follow-ups stay in this DM, but the underlying evidence
         # must still be able to withdraw a dependent answer.
-        jobs = {job for _, job, _ in org_review_links.links(db, {r["id"] for r in earlier})}
-        org_review_links.bind(db, sent, jobs)
         if not lookup and not _separate(msg, prior):
             _references(db, sent, earlier)
             return
@@ -191,19 +189,3 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
     from . import org_chat_sources
     hide_question = lookup and lookup.get("action") != "apps" and not org_chat_sources.amendment(db,msg["id"])
     dialogue.View(who, context, "owner", lookup, conversations).isolate(db, sent, context if hide_question else {})
-    if lookup.get("action") != "worklog" or not org_project_sources._installed(db):
-        return
-    # Project headings, creation text and individual updates have independent
-    # sources. A list view sees headings only.
-    cards = [page["card"]] if "card" in page else page["items"]
-    projects = [dict(id=int(c["key"].removeprefix("project:")), title=c["title"], body=page.get("summary"))
-                for c in cards if c["key"].startswith("project:")]
-    if not projects:
-        return
-    watch = set()
-    org_project_sources.visible(db, projects, watch)
-    jobs = {job for _, _, job in watch}
-    entries = [e["id"] for e in page.get("events", ())]
-    jobs.update(r[0] for r in db.execute("""SELECT job FROM org_project_sources
-        WHERE part='body' AND entry IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""", (store.compact(entries),)))
-    org_review_links.bind(db, sent, jobs)

@@ -130,7 +130,7 @@ class Semantic(TestCase):
         self.assertRaises(ValueError,self.page)
         self.index.query.assert_not_called()
 
-    def test_non_owner_stale_and_held_mail_sources_never_encode(self):
+    def test_non_owner_stale_and_superseded_mail_sources_never_encode(self):
         sent = mail.post(self.f.ada.agent, self.f.b, "Which build?", self.p.exchange,
                          operation="ask", needs_reply=True)["result"]["event"]
         lookup = history.selector(TOPIC)
@@ -138,8 +138,7 @@ class Semantic(TestCase):
         self.assertRaises(ValueError, self.f.read, self.bob, peer, lookup)
         owner = self.f.ask(self.bob)
         self.assertRaises(ValueError, self.f.read, self.bob, dict(owner, source="0" * 64), lookup)
-        with self.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (owner["event"], self.p.now + 300))
+        self.f.owner("message",member_id=self.f.b,supersedes=owner["event"],reply_to=owner["event"],body="Corrected question.")
         self.assertRaises(ValueError, self.f.read, self.bob, owner, lookup)
         self.index.query.assert_not_called()
 

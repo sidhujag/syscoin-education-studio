@@ -1,7 +1,7 @@
 """A short owner briefing. The shared dashboard remains metadata-only."""
 import re
 import time
-from . import org_chat, org_decisions, org_lineage, org_operations, org_store, org_storyboard
+from . import org_chat, org_decisions, org_operations, org_store, org_storyboard
 
 
 def _writing_limits(db,now):
@@ -23,25 +23,14 @@ def _writing_limits(db,now):
 
 
 def _projects(db, now, page):
-    """Page visible cards. A withdrawn source cannot count toward a page or a next link."""
+    """Read one exact ordered project page plus its lookahead."""
     size = 60
-    skip = (page-1)*size
-    visible = []
-    inputs = org_lineage.Inputs()
-    with db.stream("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
+    rows = db.execute("""SELECT p.id,p.title,p.lead_id,p.status,p.updated_at,p.last_update AS revision,p.work_id,
           (SELECT w.id FROM org_work w WHERE w.id=p.work_id AND w.kind='storyboard') AS storyboard
           FROM org_projects p
-          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC""") as rows:
-        while batch:=rows.fetchmany(size+1):
-            allowed = inputs.projects(db,now,[dict(r) for r in batch],summary=True)
-            if skip>=len(allowed):
-                skip -= len(allowed)
-                continue
-            visible.extend(allowed[skip:])
-            skip = 0
-            if len(visible)>size:
-                break
-    return visible[:size],len(visible)>size
+          ORDER BY p.status='blocked' DESC,p.status IN ('done','paused'),p.updated_at DESC,p.id DESC
+          LIMIT %s OFFSET %s""",(size+1,(page-1)*size)).fetchall()
+    return [dict(row) for row in rows[:size]],len(rows)>size
 
 
 def read(swarm, now=None, *, kind="", page=1, project_page=None):
@@ -52,11 +41,8 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
         decisions,owner_wait=org_decisions.owner_board(db,now)
         cards.extend(decisions)
         projects,more_projects = _projects(db,now,project_page or page)
-        unavailable=org_lineage.Inputs().filter(db,now,"work",(row["work_id"] for row in projects))
         for row in projects:
-            # A withdrawal or a review need not change the project timestamp.
-            if row.pop("work_id") in unavailable:
-                row.setdefault("held_fields",[]).append("work")
+            row.pop("work_id")
             if work:=row.pop("storyboard"):
                 try:
                     info=org_storyboard.details(db,now,row["id"],work)["media"]
@@ -67,11 +53,6 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
         cases=db.execute("""SELECT c.id,c.title,c.lead_id,c.status,c.updated_at,c.revision FROM org_cases c
             ORDER BY c.status='answered',c.updated_at DESC,c.id DESC LIMIT 40""")
         cards.extend(dict(r,category="Case") for r in cases)
-        from . import org_compute, org_research, org_sessions
-        for card in org_sessions.cards(db,now):
-            if card.get("research_scope") and (check:=org_research.owner_check(db,card["id"])):
-                card["owner_check"]=check
-            cards.append(card)
         inbox=org_chat.index(db,now,kind=kind,page=page)
         threads=[{k:row[k] for k in ("thread","preview","created_at","title","revision","unread",
                                      "stale","archived","concluded") if k in row}
@@ -80,11 +61,7 @@ def read(swarm, now=None, *, kind="", page=1, project_page=None):
                                 not r.get("review"),r["status"]!="blocked",
                                 r["status"] in ("done","paused","answered","accepted","historical","cancelled","completed"),
                                 -r["updated_at"]))
-        readers=[r[0] for r in db.execute("SELECT member_id FROM org_reading ORDER BY member_id")]
-        return dict(items=cards,research=org_research.board(db,now),research_readers=readers,
-                    benchmarks=sorted(org_compute.MEASUREMENTS),
-                    measurements={k:dict(metric=m,unit=u) for k,(m,u) in org_compute.MEASUREMENTS.items()},
-                    threads=threads,owner_wait=owner_wait,
+        return dict(items=cards,threads=threads,owner_wait=owner_wait,
                     retired=inbox["retired"],more_threads=inbox["more"],
                     more_projects=more_projects,
                     stale_groups=inbox["stale_groups"],archived_groups=inbox["archived_groups"])
@@ -104,10 +81,9 @@ def _update_work(db,now,links,*,detail=False):
           AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)
           AND NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version)""",
         (detail,org_store.compact(list(links)))).fetchall()
-    held=org_lineage.Inputs().filter(db,now,"work",(r["id"] for r in rows))
     fields=("id","version","title","body") if detail else ("id","version","title")
-    return {r["message"]:{key:r[key] for key in fields} for r in rows if r["id"] not in held
-            and (r["kind"]!="storyboard" or org_storyboard.review_flags(db,r["id"]).get("media_review")!="held")}
+    return {r["message"]:{key:r[key] for key in fields} for r in rows
+            if r["kind"]!="storyboard" or org_storyboard.review_flags(db,r["id"]).get("media_review")!="held"}
 
 
 def update_attachments(db,now,items):
@@ -155,13 +131,10 @@ def details(swarm,item,now=None):
                     FROM org_projects p LEFT JOIN org_project_updates u
                       ON u.id=p.last_update AND u.project_id=p.id
                     WHERE p.id=%s""",(key,)).fetchone()
-            inputs = org_lineage.Inputs()
-            if row and (visible:=inputs.projects(db,now,[dict(row)])):
-                detail = visible[0]
+            if row:
+                detail = dict(row)
                 work = detail.pop("work_id")
-                if work and inputs.filter(db,now,"work",[work]):
-                    detail.setdefault("held_fields",[]).append("work")
-                elif work:
+                if work:
                     result = db.execute("""SELECT w.id,w.title,w.body,w.version,w.ok,w.kind FROM org_work w
                          WHERE w.id=%s AND NOT EXISTS (SELECT 1 FROM org_simulated_work s WHERE s.id=w.id)""",
                          (work,)).fetchone()
@@ -214,18 +187,14 @@ def owner_post(item, *, direct=False):
 
 
 def conversation(swarm,thread,before,root=None):
-    from . import org_steering
     with org_store.database(swarm.db_path) as db:
         page,items,visible=owner_history(db,int(time.time()),thread,before,root=root,
             apps=getattr(swarm,"org_apps",None))
-        steering=org_steering.receipts(db,visible)
         if pool := getattr(swarm.db_path,"pool",None):
             from . import cloud_media
             cloud_media.describe(pool,items)
         def project(item):
             result=owner_post(item)
-            if item["id"] in steering:
-                result["direction"]=steering[item["id"]]
             return result
         result=dict(thread=thread,before=page["before"],group=page["group"],**page["owner"],
                     items=[project(item) for item in page["items"]])

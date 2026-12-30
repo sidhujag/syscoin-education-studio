@@ -7,7 +7,7 @@ existing inbox-shelf groups may also reopen on a new post or authorized reply.
 
 from hashlib import sha256
 
-from . import org_chat, org_chat_cleanup, org_dispatch, org_replies, org_store as store
+from . import org_chat, org_chat_cleanup, org_replies, org_store as store
 
 STALE_AFTER = 3600
 OWNER_ACTIONS = ("archive_group", "restore_group", "conclude_group", "archive_quiet")
@@ -71,7 +71,7 @@ def _digest(*facts):
     return sha256(store.compact(facts).encode()).hexdigest()[:32]
 
 
-def _state(g, now, enabled, paused, *, native=False):
+def _state(g, now, enabled, *, native=False):
     """Keep the oldest request visible through later posts and history paging."""
     pending = g["pending"]
     seats = set(g["members"])
@@ -100,10 +100,6 @@ def _state(g, now, enabled, paused, *, native=False):
     elif pending:
         if not enabled:
             reason = "Team work is stopped."
-        elif g.get("reply_holds"):
-            reason = ""  # The owner's chat names the paused responders separately.
-        elif paused.intersection(waiting):
-            reason = "A reply is on hold. Check the pending turn in Settings."
         elif any(p["returning"] for p in pending.values()):
             reason = "A reply still needs to get back to the requester."
         elif any(p["followup"] for p in pending.values()):
@@ -125,7 +121,7 @@ def _state(g, now, enabled, paused, *, native=False):
                                and not blocked and not concluded))
 
 
-def groups(db, now, ids=None, *, owner_chat=False):
+def groups(db, now, ids=None):
     """Read current facts in batches. No background sweep or extra model call."""
     from . import org_discussions, org_people
     if ids is not None:
@@ -222,7 +218,6 @@ def groups(db, now, ids=None, *, owner_chat=False):
     ctl = store.settings(db)
     enabled = ctl["enabled"]
     shared_enabled = org_shared_work.access(db,ctl)["enabled"] if native_rooms else False
-    paused = {r["member_id"] for r in org_dispatch.held(db, now)} if enabled else set()
     # A single-room view also needs nested requests returning to that room,
     # but unrelated rooms do not require repeated lineage checks.
     for r in org_replies.pending(db, now, include_waiting=True, group_status=True,
@@ -232,9 +227,6 @@ def groups(db, now, ids=None, *, owner_chat=False):
             actor = r["actor"] if key == r["room"] else r["sender"]
             if not g or actor not in g["members"]:
                 continue
-            # A nested check or a colleague's own request is not an owner reply.
-            if owner_chat and key==r["room"] and r["sender"]=="owner" and r["answer"] is None and actor in paused:
-                g.setdefault("reply_holds",set()).add(actor)
             event = r["event"] if key == r["room"] else r["question"]
             prior = g["pending"].get(actor)
             if not prior or event < prior["event"]:
@@ -247,8 +239,7 @@ def groups(db, now, ids=None, *, owner_chat=False):
         for p in g["pending"].values():
             p["at"] = times[p["event"]]
         native = g["id"] in native_rooms
-        g["status"] = _state(g, now, shared_enabled if native else enabled,
-                             set() if owner_chat or native else paused, native=native)
+        g["status"] = _state(g, now, shared_enabled if native else enabled, native=native)
     return rooms
 
 

@@ -8,6 +8,7 @@ from studio import agent_anam_account, agent_arrival_mail, agent_call_memory as 
 from studio import agent_live, agent_live_sdk, agent_models, client_live
 from studio.agent_store import digest
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture
 from tests.test_agent_anam_account import profile
 from tests import test_agent_unified_experience as experience
 
@@ -57,11 +58,11 @@ class ActiveCallContext(TestCase):
             self.assertNotIn(call.ticket,prompt)
             self.assertNotIn(sid,prompt)
             result=dict(action="answer",text="I will review it.")
-            if "next" in kwargs["schema"]["properties"]:
+            if "next" in (kwargs.get("schema") or {}).get("properties",{}):
                 result["next"]="keep"
             return json.dumps(result),(40,12)
 
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.f.owner("message",member_id="coordinator",body="Can you review the receipt?")
             self.assertEqual(agent_arrival_mail.idle(self.agent,self.f.transport,mail_tools=True),"completed")
             room=self.f.owner("create_group",title="Logistics",members=["coordinator"])["group_id"]
@@ -100,7 +101,7 @@ class ActiveCallContext(TestCase):
                 self.assertTrue(row["text"].startswith(f"Request {i}."))
                 self.assertTrue(row["text"].endswith(f"Deadline {i}."))
             return json.dumps(dict(text="Order reviewed.",reflection=lesson("Dispatch",insight))),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             result=self.agent.run(goal=goal,route=experience.ROUTE)
             self.assertEqual(result["state"],"completed")
             self.assertNotIn(insight,str(result))

@@ -214,6 +214,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
   #shared-activity .lineitem>.avatar{grid-row:1/span 2}
 }
 /* A narrow card may occur in a wider two-column layout or with enlarged text. */
+#shared-activity .lineitem .copy{text-align:start}
 #shared-activity>.panel{container:shared-activity-card / inline-size}
 @container shared-activity-card (max-width:14em){
   #shared-activity .lineitem{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 13px;align-items:start}
@@ -304,6 +305,7 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #meet-connection>summary{cursor:pointer;font-weight:560;line-height:1.5}
 #meet-connection>summary .pill{margin-inline-start:6px;vertical-align:middle}
 #meet-connection p{margin:8px 0 14px}
+#host-summary{overflow-wrap:anywhere}
 #meet-choice{max-width:30rem}
 #access-resources,#service-health{margin-top:20px}
 #access-resources>p{margin:10px 0 18px}
@@ -318,7 +320,9 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
 #email-invite,.invite-entry{max-width:42rem}
+#email-invite :is(input,button){scroll-margin-block:8px}
 #invite-message-hint{display:block;margin:5px 0 12px}
+#invite-message[aria-invalid="true"]+#invite-message-hint{color:#eccb85}
 .invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .invite-entry select{flex:1 1 16rem}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
@@ -331,16 +335,6 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
-#project-accounts{margin:12px 0;border-block:1px solid var(--hair)}
-#project-accounts[open]{padding-bottom:18px}
-#project-accounts>summary{padding-block:12px}
-#project-accounts[open]>summary{padding-bottom:0}
-#project-accounts details>summary{padding-block:8px}
-#project-accounts summary{min-height:44px}
-#project-accounts p{margin:8px 0}
-#project-accounts p:empty{display:none}
-#project-accounts details{margin-top:16px}
-#project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
 #resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}
@@ -361,7 +355,7 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
 .decision-body summary{padding-block:12px;min-height:44px}
 .decision-body .answer{padding:0 0 8px 12px;border-left:2px solid var(--hair)}
 .decision-body label{display:grid;gap:8px;border-top:1px solid var(--hair);padding-top:16px;font-weight:550}
-.decision-body textarea{font-weight:400;padding:10px 12px;max-height:50dvh}
+.decision-body textarea{font-weight:400;padding:10px 12px;min-height:calc(1lh + 22px);max-height:50dvh}
 .site-request [role=status]{white-space:pre-line}
 /* Keep the instruction and actions together. Let a long label wrap
    inside its control instead of pushing the whole action to a new row. */
@@ -474,7 +468,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #quiet-list small{display:block}
 .initiative .trace p{margin:4px 0 10px;white-space:pre-wrap}
 .count{padding:2px 6px;border-radius:1rem;background:var(--mint);color:#10251c;margin-left:5px;font-size:12px;font-weight:700}
-#chat-inbox{width:min(470px,95vw);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
+#chat-inbox{width:min(470px,95vw);max-width:calc(100vw - 24px);max-height:85dvh;overflow:auto;overflow-wrap:anywhere;padding:22px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
@@ -630,6 +624,9 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
  color:inherit;border:0;background:transparent;overflow-wrap:anywhere;font-weight:500}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}
+.message-actions.message-actions-compact{padding:3px}
+.message-actions-compact button{padding:2px;gap:0;line-height:1.2}
+.message-actions-compact button svg{display:none}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
 .correction-reference{background:none;border:0;color:var(--mint);padding:4px 0;font-size:12px;text-decoration:underline;text-underline-offset:3px;white-space:nowrap}
@@ -1059,8 +1056,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
  }
 }
-#reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
-#receipt:empty,#reply-hold:empty{display:none}
+#receipt:empty{display:none}
 #emoji-tray{position:absolute;bottom:calc(100% + 8px);right:0;background:#1a3129;box-shadow:0 4px 22px #0813109c;
  width:min(100%,428px);padding:0 7px;border:1px solid #436556;display:grid;border-radius:18px;z-index:2;
  /* Allow for color fonts whose emoji advance is wider than one em. */
@@ -1084,10 +1080,10 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 @media(any-pointer:coarse){:is(#mentions,.mention-menu) button{min-height:44px}}
 .membership{color:var(--muted);font-size:12px;text-align:center;margin:10px auto;max-width:90%;line-height:1.45}
 .quote{display:flex;align-items:center;justify-content:space-between;gap:10px;border:none;
- background:#0c171754;text-align:left;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
+ background:#0c171754;text-align:start;border-radius:10px;padding:6px 9px;margin:2px 0 8px;max-width:100%}
 #quote{border-radius:10px;margin:0 0 4px}
 #quote .icon{flex:none}
-.quoted{display:grid;gap:1px;flex:1;font-size:13px;border-left:2px solid #82d3a6;padding-left:9px;color:#c8dbd2}
+.quoted{display:grid;gap:1px;flex:1;font-size:13px;border-inline-start:2px solid #82d3a6;padding-inline-start:9px;color:#c8dbd2}
 .quoted strong{color:var(--mint);font-weight:550}
 .quoted span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .frames,#attachments{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
@@ -1121,10 +1117,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .frames video{width:320px}
 .preview span{position:absolute;right:9px;bottom:9px;font-size:12px;border-radius:13px;color:white;background:#101e1ae0;padding:3px 9px}
 /* Put Close outside the original, using the longer viewport axis for its space. */
-#photo-view{--photo-tools:56px;padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
+#photo-view{font-size:24px;--photo-tools:max(56px,calc(.8em + 12px));padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
  background:#0a100e;max-width:96vw;max-height:96dvh;min-width:min(96px,96vw);min-height:min(96px,96dvh)}
 #photo-view[open]{display:grid;place-items:center}
-#photo-close{position:absolute;right:6px;top:6px;width:44px;height:44px;background:#1b3029;color:white}
+#photo-close{position:absolute;right:6px;top:6px;width:max(44px,.8em);height:max(44px,.8em);font-size:inherit;
+ grid-template:minmax(min(1em,48px),1fr)/minmax(0,1fr);background:#1b3029;color:white}
 #photo-full{display:block;max-width:96vw;max-height:min(88dvh,96dvh - var(--photo-tools))}
 @media(orientation:landscape){
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
@@ -1152,12 +1149,22 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
  #group-people .contact label{align-items:flex-start}
 }
 #group-notice:empty,#people-status:empty,#people-list:empty{display:none}
-#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;grid-template-rows:minmax(0,max-content) minmax(min(120px,40dvh),1fr);overflow:hidden}
+/* Reserve a text-relative full heading line and Close aperture. The outer
+   dialog scrolls only if its two existing reader minima exceed the viewport. */
+#group-picker[open]:has(#people-form:not([hidden])){max-height:92dvh;display:grid;
+ --people-heading-min:max(44px,calc(2.5em + 10px));
+ --people-editor-min:max(min(120px,40dvh),calc(1.6em + 30px));
+ grid-template-rows:minmax(var(--people-heading-min),max-content) minmax(var(--people-editor-min),1fr);
+ overflow-y:auto;overscroll-behavior-y:contain}
 /* A wrapped title or enlarged tabs must not cover the people editor on a
    short screen. Give each its own natural scroll only when necessary. */
-#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:0;overflow:auto;overscroll-behavior:contain;padding:5px;margin:-5px -5px 0;scroll-padding:5px}
+#group-picker[open]:has(#people-form:not([hidden])) #group-form{min-height:var(--people-heading-min);max-height:max(77dvh,var(--people-heading-min));overflow:auto;overscroll-behavior:contain;padding:5px;padding-block:max(5px,.32em);margin:-5px -5px 0;scroll-padding:5px;scroll-padding-block:max(5px,.32em)}
 #group-picker[open]:has(#people-form:not([hidden])) #group-notice{display:none}
 #people-form{display:grid;min-height:0;gap:14px;overflow:auto;overscroll-behavior:contain;padding:14px 3px 3px;margin:0 -3px}
+/* Chain each inner reader to the outer dialog only at its boundary. */
+#group-picker[open]:has(#people-form:not([hidden])) :is(#group-form,#people-form){overscroll-behavior-y:auto}
+#group-picker[open]:has(#people-form:not([hidden])) #people-form{min-height:var(--people-editor-min)}
+
 #people-form label,#people-note{margin:0}
 /* A large focused button can fill the People scrollport; keep the ring inside it. */
 #people-form button:focus-visible{outline-offset:-2px}
@@ -1185,7 +1192,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 #ssh .consent{display:flex;gap:9px}
 #server-state{overflow-wrap:anywhere}
 .storyboard{display:grid;gap:.75rem;padding:.9rem 0;border-block:1px solid var(--hair);margin:1rem 0}
-.storyboard ol{margin:0;padding-left:1.4rem}
+.storyboard ol{margin:0;padding-inline-start:1.4rem}
 .storyboard li::marker{color:var(--mint);font-size:13px}
 .storyboard :is(small,p){margin:0}
 .storyboard li>p{unicode-bidi:plaintext}
@@ -1423,6 +1430,10 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail .identity{margin-left:5px}
 :is(#messages,.discussion-list) .linked-task{display:block;max-width:100%;padding:4px 8px;border:1px solid #355548;border-radius:7px;
  color:var(--mint);background:#17362b;margin-top:5px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:is(#messages,.discussion-list) .linked-task-identity{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;text-align:start;white-space:normal}
+.linked-task-identity::before{grid-column:1;grid-row:1}
+.linked-task-title{grid-column:2;grid-row:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.linked-task-key{grid-column:2;grid-row:2;white-space:normal;overflow-wrap:anywhere;color:inherit;font:inherit;text-align:end}
 :is(#messages,.discussion-list) .linked-task::before{content:"↗ ";margin-right:3px}
 :is(#messages,.discussion-list) .mine .linked-task{margin-left:auto}
 /* Mark the linked post and its author together. Keep the keyboard focus
@@ -1832,6 +1843,18 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #rail-home{width:44px;min-height:44px;justify-content:center}
  #rail-home span{display:none}
 }
+/* Reserve room for the exit only when it shares the rail header. */
+@container chat-list (width < 11lh){
+ .rail-head:has(> #rail-close) #rail-title{flex:none}
+ .rail-head:has(> #rail-close) #rail-home{width:44px;justify-content:center}
+ .rail-head:has(> #rail-close) #rail-home span{display:none}
+ #detail .rail-head #rail-close{margin-inline-start:auto}
+}
+/* If the exit label cannot fit beside the named home icon, use its icon. */
+@container chat-list (width < 5.5lh){
+ #detail .rail-head #rail-close{width:44px;justify-content:center}
+ #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
 @media(max-width:859px){
  #detail[open].rail-only{height:min(94dvh,850px);width:min(96vw,680px)}
  #detail.rail-only>.chat-head,#detail.rail-only>#chat-body,#detail.rail-only>#rail-start{display:none}
@@ -1839,17 +1862,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     row. Keep the logo when both full header labels cannot fit. */
  #chat-rail{flex:1;border:0;scroll-padding-block:1px}
  @container chat-list (width < 11lh){
-  #rail-title{flex:none}
-  #rail-home{width:44px;justify-content:center}
-  #rail-home span{display:none}
-  #detail .rail-head #rail-close{margin-inline-start:auto}
   #rail-search{height:1lh;line-height:1.2}
  }
- /* If even the exit label would wrap, keep the named icon and
-    give the search field room for enlarged text. */
+ /* Give the compact search field room for enlarged text. */
  @container chat-list (width < 5.5lh){
-  #detail .rail-head #rail-close{width:44px;justify-content:center}
-  #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
   #rail-search::placeholder{font-size:min(36px,12cqi);text-size-adjust:100%}
  }
  #detail .rail-head{min-height:60px;margin-bottom:0}
@@ -2406,12 +2422,16 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
  }
 }
-/* A duplicate direct chat identity needs a distinct key row and one
-   editing line. Borrow the existing viewport margin only when needed. */
+/* A repeated identity can wrap without hiding the current composer. */
+#detail[open]:not(.view-only,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]):has(#chat-member-key:not([hidden])):not(:has(#rail-toggle:not([hidden]))){
+ overflow-y:auto;overscroll-behavior-y:contain;
+ & :is(#chat-body,#chat-main,#chat){min-height:min-content}
+ & #draft{scroll-margin-block:2px}
+ & #messages{contain:size}
+ & #person{white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
+}
 @media (width > 560px){
- #detail[open]:not(.view-only,.maximized,.sized,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]):has(#chat-member-key:not([hidden])):not(:has(#rail-toggle:not([hidden]))){
-  min-height:min(100dvh,6em);max-height:100dvh
- }
+ #detail[open]:not(.view-only,.maximized,.sized,.rail-only,.board-only,.channel-chat,[data-team-task]):is(:not([data-side]),[data-side=""]):has(#chat-member-key:not([hidden])):not(:has(#rail-toggle:not([hidden]))){min-height:min(var(--visible-height,100dvh),6em);max-height:var(--visible-height,100dvh)}
 }
 /* A second header would crowd out the reader beside a reply and its status. */
 #detail[data-side=discussion]{--thread-open:1}
@@ -2802,6 +2822,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .chat-size::before{content:"";width:11px;height:11px;border-inline-end:2px solid;border-bottom:2px solid;border-end-end-radius:6px}
  .side-size{inset-inline-start:-6px;top:0;bottom:0;width:11px;cursor:col-resize}
  .side-size::before{content:"";width:3px;height:32px;border-radius:2px;background:currentColor}
+ @media(forced-colors:active){.side-size::before{forced-color-adjust:none;background:CanvasText}}
  #detail :is(.chat-size,.side-size):is(:hover,:active,:focus-visible)::before{color:var(--mint)}
 }
 
@@ -2884,10 +2905,14 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   border:0;border-radius:0;background:none;box-shadow:none;padding-block:4px
 }
 #directory.team-operating :where(#team-map,#people) .person{
-  display:grid;grid-template-columns:32px minmax(0,1fr);gap:2px 8px;
+  display:grid;grid-template-columns:max-content minmax(0,1fr);gap:2px 8px;
   border:0;background:transparent;box-shadow:none;text-align:start;padding:4px;min-height:48px
 }
 #directory.team-operating :where(#team-map,#people) .avatar{width:32px;height:32px;font-size:12px}
+#directory.team-operating :where(#team-map,#people) .avatar:not([data-portrait]){
+  width:max-content;min-width:max(32px,1.5em);max-width:min(8rem,max(3em,25cqi));height:auto;aspect-ratio:1;white-space:nowrap;overflow-x:clip;line-height:1.4;padding-inline:max(0px,calc(.25em - 3px));
+  border-radius:clamp(8px,calc(40px - 2em),16px)
+}
 #directory.team-operating :where(#team-map,#people) .person .copy{display:flex;flex-direction:column;gap:0}
 #directory.team-operating :where(#team-map,#people) :is(.copy>*,.task-jump>span,.report-summary){unicode-bidi:plaintext}
 #directory.team-operating :where(#team-map,#people) .copy strong{font-size:15px}
@@ -2913,12 +2938,12 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #directory.team-operating .person-task-label{font-size:12px;margin:0;font-weight:400}
 #directory.team-operating :where(#team-map,#people) :is(.person,.task-jump):hover:enabled{background:#233f34}
 @container team-row (min-width:20rem){
-  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:32px minmax(0,1fr) minmax(0,7.5rem)}
+  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:max-content minmax(0,1fr) minmax(0,min(7.5rem,25%))}
   #directory.team-operating :where(#team-map,#people) .time{grid-column:3}
 }
 @container team-row (min-width:40rem){
   #directory.team-operating .directory-contact{grid-template-columns:minmax(0,57%) minmax(0,1fr)}
-  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:32px minmax(0,1fr) minmax(0,32%)}
+  #directory.team-operating :where(#team-map,#people) .person{grid-template-columns:max-content minmax(0,1fr) minmax(0,32%)}
 }
 @container team-row (min-width:60rem){
   #directory.team-operating :where(#team-map,#people) .person .copy{flex-flow:row wrap;align-items:baseline}

@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,actual_functions
 
 from tests.agent_fixture import operator_directory
 from studio import agent_inference as ai, agent_iterative, agent_models
@@ -51,7 +52,7 @@ class InspectPolicies(TestCase):
             ai.grant(db,a.actor,route=ROUTE,payer="own",calls=64,private=True)
         # Actual independently completed ordinary goals, in one repeated
         # objective, with synthetic local model responses and real receipts.
-        provider = self.enterContext(patch.object(agent_models,"complete",return_value=("Ready.",(10,4))))
+        provider = self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=("Ready.",(10,4))))
         goals = []
         for i in range(24):
             goal = a.goal("Check the local build.",text=f"Check observation {i}.")

@@ -1,4 +1,4 @@
-import { $, node, text, setMemberName, memberRole, memberDisambiguators, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
+import { $, node, text, setMemberName, memberRole, memberDisambiguators, identitySuffixes, authoredDisplayName, line, matchesMember, elementPlacement, watchReaderScroll } from "./ui.js";
 
 export function groups({api,opened,refresh,state,allowed,session,updated=refresh,confirmPeople}){
   const dialog=$("group-picker"),search=$("group-find"),title=$("group-name");
@@ -22,13 +22,17 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     humans.setAttribute("aria-pressed",String(show));
     for(const v of ["add","remove"])$("group-"+v).setAttribute("aria-pressed",String(!show&&mode===v));
   }
-  function showPeople(message="",renew=expired()){
-    const members=group.people||[],archived=!!group.status?.archived;
+  function namedPeople(){
+    const members=group.people||[],marks=identitySuffixes(members,p=>p.name,p=>p.id);
+    return members.map(p=>({id:p.id,label:line(authoredDisplayName(p.name),marks.get(p.id))}));
+  }
+  function showPeople(message="",renew=expired(),members=namedPeople()){
+    const archived=!!group.status?.archived;
     const rows=members.map(p=>{
       const row=node("div","contact"),remove=node("button","sub","Remove");
-      remove.type="button";remove.ariaLabel="Remove "+p.name;
+      remove.type="button";remove.ariaLabel="Remove "+p.label;
       remove.onclick=()=>{if(remove.isConnected)savePerson(p);};
-      row.append(setMemberName(node("strong","copy"),p.name),remove);
+      row.append(setMemberName(node("strong","copy"),p.label),remove);
       return row;
     });
     roster.replaceChildren(...(rows.length?rows:[node("small","","No people added yet.")]));
@@ -48,8 +52,9 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     const status=$("people-status"),active=document.activeElement;
     const visible=el=>{
       const r=el.getBoundingClientRect(),pane=panel.contains(el)?panel:dialog,b=pane.getBoundingClientRect();
-      const top=Math.max(0,b.top+pane.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight);
-      const left=Math.max(0,r.left,b.left+pane.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth);
+      const d=dialog.getBoundingClientRect();
+      const top=Math.max(0,b.top+pane.clientTop,d.top+dialog.clientTop),bottom=Math.min(innerHeight,b.top+pane.clientTop+pane.clientHeight,d.top+dialog.clientTop+dialog.clientHeight);
+      const left=Math.max(0,r.left,b.left+pane.clientLeft,d.left+dialog.clientLeft),right=Math.min(innerWidth,r.right,b.left+pane.clientLeft+pane.clientWidth,d.left+dialog.clientLeft+dialog.clientWidth);
       if(!r.height||bottom<=top||right<=left)return false;
       // Enlarged type can make a field taller than the entire scrollport.
       // Filling that scrollport is visible focus, unlike a deliberately
@@ -65,7 +70,8 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
         if(panel.contains(el)){
           const r=el.getBoundingClientRect(),b=panel.getBoundingClientRect();
           panel.scrollBy({top:(r.top+r.bottom)/2-(b.top+panel.clientTop+panel.clientHeight/2),behavior:"instant"});
-        }else el.scrollIntoView({block:"center",behavior:"instant"});
+        }
+        if(!visible(el))el.scrollIntoView({block:"center",behavior:"instant"});
       }
     };
     const moved=()=>{owned=false;};
@@ -75,12 +81,24 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
       owned=document.activeElement===status;
       if(owned)status.addEventListener("blur",moved,{once:true});
     }
-    let scroll=panel.scrollTop;
+    const offsets=()=>[dialog.scrollTop,panel.scrollTop];
+    let scroll=offsets(),reading;
+    // A reader who came back to this status owns its position. Keep the
+    // same line in place when rows above it are rebuilt without refocusing.
+    const position=()=>status.getBoundingClientRect().top-panel.getBoundingClientRect().top;
+    const restore=()=>{
+      if(reading!=null&&document.activeElement===status)panel.scrollTop+=position()-reading;
+    };
     return {
+      // Both the short dialog and its People reader can now be scrolled.
       // Compare before changing the result; a rebuilt roster may clamp scroll.
-      check(){reveal=reveal&&Math.abs(panel.scrollTop-scroll)<1;},
-      drawn(){if(owned&&document.activeElement===status)focus(status);scroll=panel.scrollTop;},
+      check(){
+        reveal=reveal&&offsets().every((value,i)=>Math.abs(value-scroll[i])<1);
+        reading=!owned&&document.activeElement===status&&visible(status)?position():null;
+      },
+      drawn(){restore();if(owned&&document.activeElement===status)focus(status);scroll=offsets();},
       finish(target){
+        restore();
         status.removeEventListener("blur",moved);
         if(owned&&document.activeElement===status&&target&&!target.disabled&&!target.hidden)focus(target);
       }
@@ -132,17 +150,27 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
     group=latest;pending=null;search.value="";selected.clear();expanded.clear();
     unlock();list();
     const confirmed=verified&&group.revision===receipt.revision;
-    const saved=confirmed&&(group.people||[]).find(p=>p.id===receipt.id);
+    // Removals refer to the selected row. Additions use the confirmed new list.
+    const members=namedPeople(),saved=confirmed&&members.find(p=>p.id===receipt.id);
     let note="No confirmation. Check the current list before trying again.";
     if(status===409)note="Membership changed or that name is taken. Check the current list.";
     if(verified&&!confirmed)note="Membership changed again. Check the current list.";
-    if(confirmed&&remove&&!saved)note=remove.name+" no longer has access to this channel.";
-    if(saved&&!remove)note=saved.name+" added. Share the Studio link so they can sign in.";
-    showPeople(note);
+    if(confirmed&&remove&&!saved)note=remove.label+" no longer has access to this channel.";
+    if(saved&&!remove)note=saved.label+" added. Share the Studio link so they can sign in.";
+    showPeople(note,expired(),members);
     handoff.finish(!confirm.hidden?confirm:saved&&!remove&&!copy.hidden?copy:person);
     updated();
   }
   if(panel){
+    // Follow a new field or actual edit immediately. A later Tab release
+    // must not reverse a scroll, and a pending receipt owns its own return.
+    function revealField({target,relatedTarget,isComposing,isTrusted}){
+      if(isTrusted&&!isComposing&&relatedTarget!==$("people-status")&&target===document.activeElement&&
+         target.matches("input")&&!elementPlacement(target)?.full)
+        target.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+    }
+    panel.addEventListener("focusin",revealField);
+    panel.addEventListener("input",revealField);
     humans.onclick=openPeople;
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};
     confirm.onclick=()=>{

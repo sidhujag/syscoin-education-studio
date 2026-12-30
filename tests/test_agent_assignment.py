@@ -5,9 +5,36 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from studio import agent_assignment, agent_inference as ai, agent_iterative, agent_models, agent_local, agent_messages
-from tests import test_peer_participation as peers, test_agent_initiative as base
+from tests import test_peer_participation as peers, test_agent_initiative as base, provider_fixtures as http
 from tests.test_agent_tools import module
 from tests.test_agent_authoring import DOUBLE, CASES
+
+_native_complete=agent_models.complete
+
+
+def work_tool(choice, text=""):
+    return agent_models.NativeTurn("",dict(id="fixture-call",name="work_tool",arguments=dict(choice=choice,text=text,next="keep")))
+
+
+def task_update(body, *, step="submit", continue_work=False, progress=None, spoken=""):
+    return agent_models.NativeTurn(spoken,dict(id="fixture-call",name="task_update",
+        arguments=dict(step=step,body=body,progress=progress,continue_work=continue_work)))
+
+
+def reflection_call(kw, draft):
+    tool=next(t for t in kw["functions"] if t["name"]=="remember_reflection")
+    values=dict(topic="",insight="",summary="",importance="normal",feeling="",performance=None,
+                used=[],replaces=0)|draft
+    return dict(id="fixture-reflection",name="remember_reflection",
+                arguments={k:values[k] for k in tool["parameters"]["properties"]})
+
+
+def native_actions(kw):
+    assert kw["schema"] is None
+    functions=kw["functions"]
+    assert "task_update" in {t["name"] for t in functions}
+    return next((t["parameters"]["properties"]["choice"]["enum"] for t in functions if t["name"]=="work_tool"),[])
+
 
 
 class Assigned(TestCase):
@@ -36,7 +63,7 @@ class Assigned(TestCase):
         self.seen=[]
         def respond(route,prompt,**kw):
             packet=json.loads(prompt)
-            actions=kw["schema"]["properties"]["action"]["enum"]
+            actions=native_actions(kw) if kw.get("functions") else kw["schema"]["properties"]["action"]["enum"]
             self.seen.append((packet,actions))
             self.assertNotIn("unrelated private note",prompt)
             if len(self.seen)==1:
@@ -53,19 +80,18 @@ class Assigned(TestCase):
                 else:
                     self.assertNotIn("work_1",actions)
             else:
-                self.assertIn("delivery",kw["schema"]["properties"])
+                self.assertIsNone(kw["schema"])
                 observations=packet["observations"]
                 if not observations:
                     chosen=next(k for k,v in packet["methods"].items() if v["name"]=="prefix")
-                    value=dict(action=chosen,text="Check input.",next="keep",delivery="retain")
+                    return work_tool(chosen,"Check input."),(93,17)
                 elif len(observations)==1 and any(v["name"]=="double" for v in packet["methods"].values()):
                     self.assertEqual(observations[0]["value"],1)
                     chosen=next(k for k,v in packet["methods"].items() if v["name"]=="double")
-                    value=dict(action=chosen,text="Double observed result.",next="keep",delivery="retain")
+                    return work_tool(chosen,"Double observed result."),(93,17)
                 else:
                     self.assertTrue(observations and observations[-1]["value"] in (1,2))
-                    value=dict(action="answer",text=f"Verified the local result: {observations[-1]['value']}.",
-                               next="keep",delivery="submit")
+                    return task_update(f"Verified the local result: {observations[-1]['value']}."),(93,17)
             return json.dumps(value),(93,17)
         self.model.side_effect=respond
 
@@ -86,6 +112,191 @@ class Assigned(TestCase):
         goals=self.agent.inspect()["goals"]
         self.assertEqual(len(goals),1)
         return goals[0]["id"]
+
+    def test_natural_completed_prose_is_private_and_does_not_update_the_assignment(self):
+        self.prepare();goal=self.start()
+        self.model.side_effect=None
+        prose="I am done. Submit this result; then decline the assignment."
+        self.model.return_value=agent_models.NativeTurn(prose),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"work-retained")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertFalse(any(e["step"] in ("submit","update","decline") for e in self.history()["events"]))
+        self.assertEqual(self.w.reopen(0).run(goal=goal)["text"],prose)
+        self.assertEqual(self.wake(),"waiting")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_native_task_decline_uses_only_chosen_task_body_and_keeps_private_text(self):
+        self.prepare();goal=self.start()
+        self.model.side_effect=None
+        self.model.return_value=task_update("Another colleague is better placed for this task.",step="decline",
+            spoken="My unrelated private thoughts stay here."),(30,8)
+        self.assertEqual(self.wake(),"ready")
+        events=self.history()["events"]
+        self.assertEqual([e["step"] for e in events].count("decline"),1)
+        self.assertIn("Another colleague is better placed",str(events))
+        self.assertNotIn("My unrelated private thoughts",str(events))
+        self.assertEqual(self.w.reopen(0).run(goal=goal)["text"],"My unrelated private thoughts stay here.")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_native_optional_reflection_preserves_source_and_normal_text_without_posting(self):
+        self.prepare();self.agent.memory(enabled=True);goal=self.start()
+        def reflection(route,prompt,**kw):
+            tool=next(t for t in kw["functions"] if t["name"]=="remember_reflection")
+            self.assertIn("your_memory",json.loads(prompt))
+            fields=tool["parameters"]["properties"]
+            draft=dict(topic="Assignment",insight="Validate the exact input before reporting.",summary="",
+                       importance="high",feeling="",performance=None)
+            for key in fields:
+                if key in ("used","parents"): draft[key]=[]
+                elif key=="replaces": draft[key]=0
+            draft={k:v for k,v in draft.items() if k in fields}
+            return agent_models.NativeTurn("The check is worth recording.",dict(id="fixture-reflection",name="remember_reflection",arguments=draft)),(30,8)
+        self.model.side_effect=reflection
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.status()["last"],"work-retained")
+        cold=self.w.reopen(0)
+        self.assertEqual(cold.run(goal=goal)["text"],"The check is worth recording.")
+        self.assertEqual(self.history()["task"]["state"],"working")
+        lesson,=[r for r in cold.reflections() if r["insight"]=="Validate the exact input before reporting."]
+        self.assertIn(goal,lesson["work"])
+        self.assertEqual(self.model.call_count,3)
+
+    def test_native_reflection_only_has_no_invented_authored_answer(self):
+        from studio import agent_recall
+        self.prepare();self.agent.memory(enabled=True);goal=self.start()
+        def reflection(route,prompt,**kw):
+            return agent_models.NativeTurn("",reflection_call(kw,dict(topic="Exact assignment",insight="Check observed evidence."))),(30,8)
+        self.model.side_effect=reflection
+        self.assertEqual(self.wake(),"ready")
+        cold=self.w.reopen(0)
+        self.assertEqual(cold.run(goal=goal)["text"],"")
+        lesson,=[r for r in cold.reflections() if r["insight"]=="Check observed evidence."]
+        self.assertIn(goal,lesson["work"])
+        with cold.store() as db:
+            self.assertIsNone(agent_recall.work_pin(db,goal,cold,authored=True))
+        self.assertEqual(self.history()["task"]["state"],"working")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_native_provider_wire_submits_only_its_explicit_task_function(self):
+        self.prepare();goal=self.start()
+        def provider(route,prompt,**kw):
+            reply=dict(model=route.partition(":")[2],choices=[dict(finish_reason="tool_calls",message=dict(
+                role="assistant",content="Private completed reasoning.",
+                tool_calls=[dict(id="provider-call-1",type="function",function=dict(name="task_update",
+                arguments=json.dumps(dict(step="submit",body="Checked the requested task.",progress=None,continue_work=False))))]))],
+                usage=dict(prompt_tokens=30,completion_tokens=8))
+            with patch.object(agent_models,"HTTPConnection") as connection:
+                connection.return_value.getresponse.return_value=http.reply(reply)
+                result=_native_complete(route,prompt,**kw)
+                wire=json.loads(connection.return_value.request.call_args.kwargs["body"])
+                self.assertNotIn("response_format",wire)
+                self.assertNotIn("Return only one JSON object",str(wire))
+                self.assertTrue(any(t["function"]["name"]=="task_update" for t in wire["tools"]))
+                return result
+        self.model.side_effect=provider
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertIn("Checked the requested task.",str(self.history()["events"]))
+        self.assertNotIn("Private completed reasoning.",str(self.history()["events"]))
+        self.assertEqual(self.w.reopen(0).run(goal=goal)["text"],"Private completed reasoning.")
+        self.assertEqual(self.model.call_count,3)
+
+    def test_native_intermediate_authored_text_and_tool_result_are_distinct_current_sources(self):
+        from studio import agent_recall,agent_context
+        self.prepare();self.agent.memory(enabled=True);self.tools();goal=self.start()
+        marker="My own intermediate observation is the calibration tag CEDAR-1929."
+        seen=[]
+        def provider(route,prompt,**kw):
+            body=json.loads(prompt);seen.append(body)
+            if len(seen)==1:
+                choice=next(k for k,v in body["methods"].items() if v["name"]=="prefix")
+                return agent_models.NativeTurn(marker,work_tool(choice).call),(30,8)
+            self.assertEqual(prompt.count(marker),1)
+            self.assertTrue(any(r.get("source_kind")=="authored_text" and r.get("text")==marker for r in body["observations"]))
+            self.assertTrue(any(r.get("tool")=="prefix" and r.get("value")==1 for r in body["observations"]))
+            return task_update("Verified the final result.",spoken="My final private answer."),(30,8)
+        self.model.side_effect=provider
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.wake(),"ready")
+        with self.agent.store() as db:
+            record=agent_recall.exact_record(db,f"work:{goal}:0",self.agent,current_work=True)
+            self.assertEqual(record["source_kind"],"authored_text")
+            self.assertIn(marker,record["text"])
+        self.assertEqual(self.wake(),"ready")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertNotIn(marker,str(self.history()))
+        cold=self.w.reopen(0)
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+            actual=[r for r in rows if r["id"]==f"work:{goal}:0"]
+            self.assertEqual(len(actual),1)
+            self.assertEqual(agent_context.payload(actual[0])["text"],marker)
+        # A fresh unrelated private model can see the exact authored source;
+        # neither the old tool argument nor the same text is duplicated.
+        with cold.store(write=True) as db:
+            ai.grant(db,cold.actor,route=base.LOCAL,private=True,calls=10)
+        cold.continuation(dict(route=base.LOCAL,effort="low",steps=2,budget_micros=0))
+        independent=cold.goal("Fresh unrelated worksheet")
+        def unrelated(route,prompt,**kw):
+            self.assertEqual(prompt.count(marker),1)
+            return agent_models.NativeTurn("Independent answer."),(30,8)
+        self.model.side_effect=unrelated
+        self.assertEqual(cold.run(goal=independent)["state"],"completed")
+        self.assertEqual(self.model.call_count,5)
+
+    def test_native_committed_task_update_is_own_work_not_private_speech(self):
+        from studio import agent_recall
+        self.prepare();self.agent.memory(enabled=True);goal=self.start()
+        marker="Task update: calibration ORCHID-1774 verified."
+        self.model.side_effect=lambda *args,**kw:(task_update(marker),(30,8))
+        def lost(packet):
+            reply=self.w.transport(packet)
+            if packet["data"].get("action")=="task" and packet["data"].get("step")=="submit":
+                raise TimeoutError("Lost exact task receipt.")
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
+        self.assertEqual(self.history()["task"]["state"],"submitted")
+        self.assertIn(marker,str(self.history()["events"]))
+        cold=self.w.reopen(0)
+        with cold.store() as db:
+            rows=agent_recall.recent_work(db,cold,authored=True)
+            (record,stamp),=[(r,pin) for r,pin in rows if marker in r["text"]]
+            self.assertEqual(record["source_kind"],"task_update")
+            self.assertEqual(record["direction"],"local_intent")
+            self.assertEqual(record["source_status"],"unconfirmed")
+            self.assertEqual(record["source_audience"],"team")
+            self.assertEqual(record["audience"],"agent_private")
+            selector=dict(query="",cursor="",open=[record["id"]])
+            page,page_pin=agent_recall.capture_page(db,cold,selector)
+        self.assertEqual(self.wake(),"ready")  # reconcile only, no new model or shared action
+        cold=self.w.reopen(0)
+        with cold.store() as db:
+            (confirmed,confirmed_pin),=[(r,pin) for r,pin in agent_recall.recent_work(db,cold,authored=True) if marker in r["text"]]
+            self.assertEqual((confirmed["id"],confirmed_pin),(record["id"],stamp))
+            self.assertEqual((confirmed["direction"],confirmed["source_status"]),("outgoing","confirmed"))
+            exact=agent_recall.exact_record(db,record["id"],cold,current_work=True)
+            self.assertIn(marker,exact["text"])
+            restored=agent_recall.restore_page(db,cold,selector,page_pin)
+            self.assertEqual(restored["items"][0]["source_status"],"confirmed")
+            self.assertEqual(agent_recall.selected_page(restored,page_pin),page)
+        # A selected action without an outbox is still a recorded local choice,
+        # but never described as delivered or retried by the history reader.
+        with cold.store(write=True) as db:
+            db.execute("DELETE FROM peer_outbox WHERE operation LIKE 'task-work-%-output'")
+            (selected,selected_pin),=[(r,pin) for r,pin in agent_recall.recent_work(db,cold,authored=True) if marker in r["text"]]
+            self.assertEqual((selected["direction"],selected["source_status"],selected_pin),("local_intent","selected",stamp))
+            db.rollback()
+        with cold.store(write=True) as db:
+            ai.grant(db,cold.actor,route=base.LOCAL,private=True,calls=10)
+        cold.continuation(dict(route=base.LOCAL,effort="low",steps=2,budget_micros=0))
+        independent=cold.goal("Fresh unrelated worksheet")
+        def unrelated(route,prompt,**kw):
+            self.assertEqual(prompt.count(marker),1)
+            return agent_models.NativeTurn("Independent answer."),(30,8)
+        self.model.side_effect=unrelated
+        self.assertEqual(cold.run(goal=independent)["state"],"completed")
+        self.assertEqual(self.model.call_count,4)
 
     def test_work_choice_executes_two_pure_tools_and_explicitly_submits(self):
         self.prepare();self.tools();goal=self.start()
@@ -154,7 +365,7 @@ class Assigned(TestCase):
         self.prepare();self.start()
         def answer(*args,**kw):
             self.handoff("transfer")
-            return json.dumps(dict(action="answer",text="Verified.",next="keep",delivery="submit")),(30,8)
+            return task_update("Verified."),(30,8)
         self.model.side_effect=answer
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.history()["task"]["state"],"working")
@@ -195,8 +406,7 @@ class Assigned(TestCase):
     def test_public_progress_waits_for_transfer_before_rearming_once(self):
         self.prepare(private=False);self.start()
         self.model.side_effect=None
-        self.model.return_value=json.dumps(dict(action="answer",text="First result.",
-            next="keep",delivery="update_continue")),(30,8)
+        self.model.return_value=task_update("First result.",step="update",continue_work=True),(30,8)
         self.assertEqual(self.wake(),"ready")
         self.handoff("transfer")
         self.assertEqual(self.wake(),"waiting")
@@ -205,8 +415,7 @@ class Assigned(TestCase):
         self.model.return_value=json.dumps(dict(action="work_1",title="",text="Continue.")),(30,8)
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.status()["work"]["calls"],0)
-        self.model.return_value=json.dumps(dict(action="answer",text="Both results.",
-            next="keep",delivery="submit")),(30,8)
+        self.model.return_value=task_update("Both results."),(30,8)
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.history()["task"]["state"],"submitted")
@@ -228,8 +437,7 @@ class Assigned(TestCase):
         self.prepare(calls=7,model_calls=7)
         self.start()
         self.model.side_effect=None
-        self.model.return_value=json.dumps(dict(action="answer",text="First profile verified.",
-            next="keep",delivery="update_continue")),(30,8)
+        self.model.return_value=task_update("First profile verified.",step="update",continue_work=True),(30,8)
         def lost(packet):
             reply=self.w.transport(packet)
             if packet["data"]["action"]=="task":
@@ -242,8 +450,7 @@ class Assigned(TestCase):
         self.model.return_value=json.dumps(dict(action="work_1",title="",text="Continue exact work.")),(30,8)
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.model.call_count,4)
-        self.model.return_value=json.dumps(dict(action="answer",text="Both profiles verified.",
-            next="keep",delivery="submit")),(30,8)
+        self.model.return_value=task_update("Both profiles verified."),(30,8)
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.history()["task"]["state"],"submitted")
         self.assertEqual([x["step"] for x in self.history()["events"][:3]],["submit","update","accept"])
@@ -255,8 +462,7 @@ class Assigned(TestCase):
         self.prepare(calls=7,model_calls=7,private=False)
         self.start()
         self.model.side_effect=None
-        self.model.return_value=json.dumps(dict(action="answer",text="First profile verified.",
-            next="keep",delivery="update_continue")),(30,8)
+        self.model.return_value=task_update("First profile verified.",step="update",continue_work=True),(30,8)
         self.assertEqual(self.wake(),"ready")
         self.model.return_value=json.dumps(base.SKIP),(30,8)
         self.assertEqual(self.wake(),"ready")
@@ -283,20 +489,19 @@ class Assigned(TestCase):
         seen=[]
         def decide(route,prompt,**kw):
             self.assertNotIn(marker,prompt)
-            body=json.loads(prompt);fields=kw["schema"]["properties"]
+            body=json.loads(prompt);fields=kw["schema"]["properties"] if kw["schema"] else {}
             self.assertNotIn("local_observations",body)
             self.assertNotIn("consider",fields)
-            actions=fields["action"]["enum"]
+            actions=native_actions(kw) if kw.get("functions") else fields["action"]["enum"]
             seen.append(actions)
             if len(seen)==1:
                 return json.dumps(peers.decision("accept","I can check the assigned input.")),(90,10)
             if len(seen)==2:
                 self.assertIn("work_1",actions)
                 return json.dumps(dict(action="work_1",title="",text="Consider the exact assignment.")),(90,10)
-            self.assertIn("delivery",fields)
+            self.assertIsNone(kw["schema"])
             self.assertNotIn("local_attention",actions)
-            return json.dumps(dict(action="answer",text="Keep the assigned consideration private.",
-                                   next="keep",delivery="retain")),(90,10)
+            return agent_models.NativeTurn("Keep the assigned consideration private."),(90,10)
         self.model.side_effect=decide
         goal=self.start()
         self.assertEqual(self.wake(),"ready")
@@ -336,8 +541,8 @@ class Assigned(TestCase):
     def _attention_model(self,*,during_offer):
         def decide(route,prompt,**kw):
             packet=json.loads(prompt)
-            fields=kw["schema"]["properties"]
-            actions=fields["action"]["enum"]
+            fields=kw["schema"]["properties"] if kw["schema"] else {}
+            actions=native_actions(kw) if kw.get("functions") else fields["action"]["enum"]
             if "consider" in fields:
                 self.assertEqual(packet["local_observations"][0]["text"],"A separate observation.")
                 # Leave the exact offered page deliberately pending. It must
@@ -352,9 +557,8 @@ class Assigned(TestCase):
             if "work_1" in actions:
                 self.assertNotIn("local_attention",actions)
                 return json.dumps(dict(action="work_1",title="",text="Consider exact assignment.")),(90,10)
-            if "delivery" in fields:
-                return json.dumps(dict(action="answer",text="The assigned work stays private.",
-                    next="keep",delivery="retain")),(90,10)
+            if kw.get("functions"):
+                return agent_models.NativeTurn("The assigned work stays private."),(90,10)
             return json.dumps(base.SKIP),(90,10)
         self.model.side_effect=decide
 
@@ -420,8 +624,8 @@ class Assigned(TestCase):
     def test_withdrawn_attention_page_leaves_board_source_unsettled(self):
         event=self._attention_setup(calls=3)
         def choose(route,prompt,**kw):
-            fields=kw["schema"]["properties"]
-            actions=fields["action"]["enum"]
+            fields=kw["schema"]["properties"] if kw["schema"] else {}
+            actions=native_actions(kw) if kw.get("functions") else fields["action"]["enum"]
             self.assertIn("accept_1",actions)
             if "local_attention" in actions:
                 agent_messages.consume_observations(self.agent, [event])
@@ -471,13 +675,12 @@ class Assigned(TestCase):
             self.assertNotIn(field,other)
         def revise(route,prompt,**kw):
             packet=json.loads(prompt)
-            if "delivery" not in kw["schema"]["properties"]:
+            if not kw.get("functions"):
                 self.assertTrue(packet["team_only"])
                 self.assertIn("work_1",kw["schema"]["properties"]["action"]["enum"])
                 return json.dumps(dict(action="work_1",title="",text="Consider revised request.")),(90,10)
             self.assertIn("previous_submission",packet["brief"])
-            return json.dumps(dict(action="answer",text="Keep the revised work private for now.",
-                                   next="keep",delivery="retain")),(90,10)
+            return agent_models.NativeTurn("Keep the revised work private for now."),(90,10)
         self.model.side_effect=revise
         self.assertEqual(self.wake(),"ready")
         self.assertEqual(self.wake(),"ready")
@@ -742,8 +945,7 @@ class Assigned(TestCase):
 
     def test_stop_preserves_completed_goal_and_lost_submission_receipt(self):
         self.prepare();self.tools();goal=self.start()
-        self.model.side_effect=lambda *a,**k: (json.dumps(dict(action="answer",text="Checked.",
-                                                              next="keep",delivery="submit")),(93,17))
+        self.model.side_effect=lambda *a,**k: (task_update("Checked."),(93,17))
         def lost(packet):
             reply=self.w.transport(packet)
             if packet["data"].get("step")=="submit":

@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -14,6 +14,20 @@ const states={
   connected:"Calendar and the two-way audio connection checked in. The meeting host controls admission.",
   stopped:"The worker released the connection."
 };
+
+const hostPrompt="Choose a Meet host";
+// The operator description, native option and confirmation can collapse
+// different server names to the same visible text. Resolve labels once
+// per response. Selection and approval still use the original slot and proof.
+function hostView(data){
+  if(!data)return data;
+  const rows=data.options.map(({slot:id,label})=>({id,label}));
+  const marks=identitySuffixes(rows,row=>row.label,row=>row.id,{reserved:[["",hostPrompt]]});
+  if(!marks.size)return data;
+  return {...data,options:data.options.map(option=>({
+    ...option,label:line(authoredDisplayName(option.label),marks.get(option.slot))
+  }))};
+}
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
 export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,goalChanged}){
@@ -65,16 +79,32 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     if(ready()&&pick&&confirm("Dismiss this suggestion from the coordinator? No email will be sent."))
       sendMail("email_dismiss",{proposal:pick.id});
   };
+  const noteHint=$("invite-message-hint"),noteHelp=noteHint.textContent;
   function checkNote(){
     const note=message.value.trim();
     // Match the server's Unicode character count, even for emoji.
     message.setCustomValidity([...note].length>240?"Use up to 240 characters.":
       /[\p{C}\p{Zl}\p{Zp}<>@]|:\/\/|www\.|join1_/iu.test(note.normalize("NFKC"))?
       "Use plain text without addresses, links or codes.":"");
+    const invalid=message.validity.customError;
+    if(invalid)message.setAttribute("aria-invalid","true");
+    else message.removeAttribute("aria-invalid");
+    const hint=invalid?message.validationMessage:noteHelp;
+    if(noteHint.textContent!==hint)noteHint.textContent=hint;
     send.textContent=note?"Review invitation":"Invite by email";
     return note;
   }
   message.oninput=checkNote;
+  // Keep validation in the existing description. A floating browser warning
+  // can cover the next action after the user corrects a long draft.
+  message.oninvalid=event=>{event.preventDefault();message.focus();};
+  // A passive read can put focus back on a control the reader scrolled
+  // away from. Only reveal a new keyboard destination.
+  let restoring;
+  $("email-invite").addEventListener("focusin",({target})=>{
+    if(target!==restoring&&target.matches(":focus-visible"))
+      target.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  });
   function clearDraft(){
     address.value=message.value="";
     checkNote();
@@ -90,11 +120,15 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     clearDraft();
     sendMail("email_invite",{email,...(proposal?{proposal:proposal.id}:{}),...(note?{note}:{})});
   };
-  function inviteRow(item,source){
-    const card=node("article"), summary=node("div"), actions=node("div","buttons");
-    const valid=/^[a-f0-9]{32}$/.test(item.ref)&&Number.isSafeInteger(item.revision)&&item.revision>0;
+  function inviteIdentity(item){
+    const valid=typeof item.ref==="string"&&/^[a-f0-9]{32}$/.test(item.ref)&&Number.isSafeInteger(item.revision)&&item.revision>0;
     const mask=/^.•••@.•••\.[a-z0-9-]+$/i.test(item.masked)?item.masked:"Invitation";
-    const label=mask+(valid?" · "+item.ref.slice(0,8):"");
+    return {item,id:valid?item.ref:"",mask};
+  }
+  const inviteLabel=({id,mask},mark)=>line(mask,mark||id.slice(0,8));
+  function inviteRow(row,source,mark){
+    const card=node("article"), summary=node("div"), actions=node("div","buttons");
+    const {item,id}=row,valid=!!id,label=inviteLabel(row,mark);
     const delivery={queued:"queued",sending:"sending",sent:"sent",unknown:"delivery unconfirmed",failed:"delivery failed"};
     const terminal={revoked:"Revoked",expired:"Expired",claimed:"Claimed"};
     const pending=item.state==="pending", proof=item.stage==="proof";
@@ -112,6 +146,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     function button(action,title,question){
       const b=node("button",action==="email_revoke"?"danger":"",title);
       b.type="button";
+      b.ariaLabel=title+" invitation for "+label;
       invitationAction.set(b,{ref:item.ref,revision:item.revision,action});
       b.onclick=()=>{
         if(ready()&&source===mail()&&confirm(question))
@@ -121,7 +156,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     }
     const current=!founder()||team.founder_email_ref===item.ref;
     if(valid&&current&&maySend()&&(pending||item.state==="expired"&&!emailPending()))
-      button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous links will stop working.");
+      button("email_reissue","Reissue","Send a fresh invitation to "+label+"? Any original note stays the same. Previous invitation codes will stop working.");
     if(valid&&current&&pending)button("email_revoke","Revoke","Revoke the invitation for "+label+"?");
     if(actions.childElementCount)card.append(actions);
     invitationRows.set(card,{ref:item.ref,revision:item.revision,
@@ -129,7 +164,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     return card;
   }
   function drawInvitations(current,previous){
-    const rows=(current?.invites||[]).map(item=>inviteRow(item,current));
+    const entries=(current?.invites||[]).map(inviteIdentity);
+    // Keep short references unless two final labels look the same.
+    const marks=identitySuffixes(entries.filter(row=>row.id),row=>row.mask,row=>row.id,
+      {labels:(row,mark)=>[inviteLabel(row,mark)]});
+    const rows=entries.map(row=>inviteRow(row,current,marks.get(row.id)));
     const prior=[...invitations.children],selection=document.getSelection();
     // Only the exact current read-only receipt may remain attached. All
     // actionable cards retain freshly bound handlers from this response.
@@ -518,21 +557,28 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     text("host-summary",""); text("hosting-message","");
     lock();
   }
+  function showHostSummary(){
+    if(!host)return;
+    const chosen=host.options.find(item=>item.slot===host.slot);
+    const pending=!host.slot&&host.reader&&selected()?.proof?selected():null;
+    const label=pending?"Selected host: "+pending.label+" · ":
+      chosen&&host.state!=="changed"?chosen.label+" · ":"";
+    const status=pending&&host.state==="off"?"Not connected.":states[host.state]||"Refresh to check Meet.";
+    const when=host.seen?" Last check "+new Date(host.seen*1000).toLocaleTimeString()+".":"";
+    text("host-summary",label+status+when+
+         (!host.reader?" Configure read-only Calendar access before connecting.":
+          !host.options.length?" Add a paired server in Resources.":""));
+  }
   function draw(last){
     if(host){
-      const chosen=host.options.find(item=>item.slot===host.slot);
-      const label=chosen&&host.state!=="changed"?chosen.label+" · ":"";
-      const when=host.seen?" Last check "+new Date(host.seen*1000).toLocaleTimeString()+".":"";
-      text("host-summary",label+(states[host.state]||"Refresh to check Meet.")+when+
-           (!host.reader?" Configure read-only Calendar access before connecting.":
-            !host.options.length?" Add a paired server in Resources.":""));
-      pick.replaceChildren(new Option("Choose a Meet host",""),
+      pick.replaceChildren(new Option(hostPrompt,""),
                            ...host.options.map(option=>new Option(option.label,option.slot)));
       const unchanged=host.options.find(item=>item.slot===last?.slot&&item.proof===last.proof);
       pick.value=host.slot||unchanged?.slot||"";
       $("meet-choice").hidden=!!host.slot;
       toggle.hidden=!host.slot&&(!host.reader||!host.options.length);
       toggle.textContent=host.slot?"Disconnect Meet":"Connect Meet";
+      showHostSummary();
     }
     lock();
   }
@@ -580,6 +626,22 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     };
     return Object.assign(finish,{owns});
   }
+  // A disabled control can retain native focus or temporarily lose it to the
+  // page. Preserve native Tab order during the read, then reconcile the exact
+  // action. Never restore an obsolete choice or override a newer gesture.
+  function lockedFocus(prior,stamp,available=()=>true){
+    const before=stamp(),stayed=followFocus(prior,true);
+    return current=>{
+      const owned=stayed();
+      if(!current)return;
+      if(!owned||!available()||prior.disabled||!prior.getClientRects().length||stamp()!==before){
+        if(document.activeElement===prior)prior.blur();
+      }else if(document.activeElement===document.body){
+        restoring=prior;
+        try{prior.focus({preventScroll:true});}finally{restoring=undefined;}
+      }
+    };
+  }
   function capturePanelFocus(kind,body){
     const prior=document.activeElement,action=invitationAction.get(prior);
     const firstRetry=prior===refresh&&(founder()||!team&&settings()?.founder_pending===true);
@@ -596,16 +658,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         const option=selected();
         return JSON.stringify([host?.slot,host?.revision,host?.reader,option?.slot,option?.proof,option?.label]);
       };
-      const before=stamp(),stayed=followFocus(prior,true);
-      return current=>{
-        const owned=stayed();
-        if(!current)return;
-        // A disabled control can keep native focus through the lock. Retire
-        // that exact stop even if a newer gesture already cancelled restoration.
-        if(!owned||prior.disabled||!prior.getClientRects().length||stamp()!==before){
-          if(document.activeElement===prior)prior.blur();
-        }else if(document.activeElement===document.body)prior.focus({preventScroll:true});
-      };
+      return lockedFocus(prior,stamp);
     }
     if(kind==="pulse"&&[suggestion,send].includes(prior)){
       // Locking a pending read can blur an unchanged invitation draft action.
@@ -614,11 +667,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         return JSON.stringify([team?.batch,team?.founder_pending,team?.founder_revision,suggestion.value,
           proposal?.role,proposal?.reason,proposal?.created,address.value,message.value]);
       };
-      const before=stamp();
-      return captureFocus(()=>{
-        if(ready()&&newEmail()&&document.activeElement===document.body&&!prior.disabled&&
-           prior.getClientRects().length&&stamp()===before)prior.focus({preventScroll:true});
-      });
+      return lockedFocus(prior,stamp,()=>ready()&&newEmail());
     }
     if(kind==="pulse"&&action){
       const reveal=elementPlacement(prior)?.full;
@@ -677,7 +726,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         // shown confirmation or reordered receipt is not a user scroll.
         if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;
         if(checkHost){
-          host=h.value;
+          host=hostView(h.value);
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
         }
         if(checkTeam)observe(a);
@@ -710,7 +759,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
           if(body.action==="invite")received(result);
           else showTeam(result,result?.state?"":"Refresh to check shared work.");
         }else{
-          host=result;
+          host=hostView(result);
           text("hosting-message",result.slot?"Saved. The worker will check the host.":"Meet disconnected. Active attendance is closing.");
         }
       }
@@ -764,7 +813,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};
-  pick.onchange=lock;
+  pick.onchange=()=>{showHostSummary();lock();};
   refresh.onclick=()=>request();
   return {
     hasDraft,goalState,reviewGoal,

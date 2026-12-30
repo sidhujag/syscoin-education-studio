@@ -499,8 +499,7 @@ class PersonalProgress(TestCase):
         self.start()
         self.model.side_effect=None
         progress=report(requested=True)
-        self.model.return_value=json.dumps(dict(action="answer",text=dict(body="First profile checked.",progress=progress),
-            next="keep",delivery="update_continue")),(30,8)
+        self.model.return_value=assigned.task_update("First profile checked.",progress=progress,step="update",continue_work=True),(30,8)
         def lost(packet):
             reply=self.w.transport(packet)
             if packet["data"]["action"]=="task":

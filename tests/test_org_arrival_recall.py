@@ -42,6 +42,34 @@ class Recall(TestCase):
             self.assertEqual(result,{"event":0})
         return result["event"]
 
+    def test_current_signed_anchor_uses_actual_authorized_communication(self):
+        f=self.f
+        topic="What was in our private standup?"
+        prior=f.owner("message",member_id=f.b,body=topic)["event_id"]
+        altered=f.owner("message",member_id=f.b,body="A prior ordinary update.")["event_id"]
+        isolated=f.owner("message",member_id=f.b,body="Private exercise plan.")["event_id"]
+        other=f.owner("message",member_id=f.d,body="Our private standup.")["event_id"]
+        with f.p.db() as db:
+            org_personal.isolate(db,isolated,{})
+            db.execute("UPDATE org_events SET body=%s WHERE id=%s",
+                       ("password=syntheticlongcredential123456",altered))
+            # Real owner authoring receipt, existing input validation for stored
+            # text is exercised even if a historical row was damaged.
+        source=self.ask("What did we discuss?")
+        ids=[prior,altered,isolated,other,source["event"]]
+        replay=f.call(f.bob,"events",dict(after=0,limit=20))["events"]
+        self.assertIn(prior,[r["id"] for r in replay])
+        self.assertFalse({altered,isolated,other}.intersection(r["id"] for r in replay))
+        actual,reply=self.recall(source,ids)
+        self.assertEqual([r["id"] for r in actual],[prior,source["event"]])
+        self.assertEqual(actual[0]["text"],topic)
+        self.assertEqual([r["id"] for r in actual[-1]["earlier"]],[prior])
+        page,_=f.read(f.bob,source,agent_history.selector(person="owner"))
+        self.assertIn(prior,[r["id"] for r in page["items"]])
+        self.assertFalse({altered,isolated,other}.intersection(r["id"] for r in page["items"]))
+        self.assertEqual(self.recall(source,ids)[0],actual)
+        self.deliver(reply)
+
     def test_repeated_owner_questions_keep_their_original_sources_but_not_derived_answers(self):
         first = self.ask("Track the Arm build.")
         initial, reply = self.recall(first, [first["event"]])

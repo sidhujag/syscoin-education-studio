@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
@@ -23,6 +23,7 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
 let sessionTimer;
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
+let rosterLabelProjection;
 const branchChoices=new Map();
 const operatingRoster=()=>session?.team_board===true&&hasRail();
 const directReports=id=>reportsByManager.get(id)||[];
@@ -502,7 +503,7 @@ function hasWorkspaceDraft({changingSection=false}={}){
     community.hasDraft()||participant?.hasDraft()||hosting.hasDraft()||
     (!changingSection||channelsOnly())&&apps?.hasDraft();
 }
-const pool=resourcePanel({api,expires,members:()=>roster,visible:()=>!retired&&owner()&&view==="settings"});
+const pool=resourcePanel({api,expires,visible:()=>!retired&&owner()&&view==="settings"});
 function updateNotices(){
   $("alert").hidden=!$("workspace-notice").hasChildNodes()&&!$("alert").querySelector(".delivery-notice");
 }
@@ -732,7 +733,7 @@ function clean(){
   notice();
   returnMemberFocus=null;
   board.clear();onlyWorking=false;
-  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
+  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterLabelProjection=undefined;rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -1191,6 +1192,22 @@ function departmentControls(){
     host.replaceChildren(...controls);
   if(menu&&(host.value!==filter||host.dataset.group!==filter))host.dataset.group=host.value=filter;
 }
+// A native Tab may stop on a sliver of a filter in the compact strip.
+// Reveal only fresh keyboard navigation, not a passive focus restoration.
+document.addEventListener("keydown",event=>{
+  if(!event.isTrusted||event.key!=="Tab"||event.altKey||event.ctrlKey||event.metaKey)return;
+  const filters=$("filters");
+  if(filters.scrollWidth<=filters.clientWidth)return;
+  const reveal=({target})=>{
+    if(event.defaultPrevented||target.parentElement!==filters||!target.matches("button:focus-visible"))return;
+    const bounds=filters.getBoundingClientRect(),r=target.getBoundingClientRect();
+    if(!r.width||r.width>bounds.width)return;
+    const delta=r.left<bounds.left?Math.floor(r.left-bounds.left):r.right>bounds.right?Math.ceil(r.right-bounds.right):0;
+    if(delta)filters.scrollBy({left:delta,behavior:"instant"});
+  };
+  filters.addEventListener("focusin",reveal,{once:true});
+  setTimeout(()=>filters.removeEventListener("focusin",reveal),0);
+});
 narrowRoster.addEventListener("change",()=>{
   if(!teamEnabled||!state)return;
   const anchor=teamDirectoryFocus();
@@ -1256,9 +1273,13 @@ function viewerSharedRows(id,rows,empty){
 function sharedRows(id,rows,empty){
   if(!owner())return viewerSharedRows(id,rows,empty);
   const target=$(id);
-  const signature=JSON.stringify(rows.map(([key,person,title,when])=>[
-    key,person?.id,person?.name,person?.sector,person?.portrait,title,elapsed(when)]));
-  if(sharedRowsRendered.get(id)===signature&&target.childElementCount)return false;
+  const signature="owner:"+JSON.stringify(rows.map(([key,person,title])=>[
+    key,person?.id,person?.name,person?.sector,person?.portrait,title]));
+  if(sharedRowsRendered.get(id)===signature&&target.childElementCount===(rows.length||1)){
+    let changed=false;
+    rows.forEach((item,i)=>{changed=sharedAge(target.children[i],item[3])||changed;});
+    return changed;
+  }
   sharedRowsRendered.set(id,signature);
   target.replaceChildren(...(rows.length?rows.map(row=>listRow(...row)):[node("p","empty",empty)]));
   return true;
@@ -1702,7 +1723,6 @@ function resetThread(){
   channelPress=null;
   $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;pageTrail=[];inbox.release();
-  text("reply-hold","");
   stopWatching();
   waitingRoster=null;
   voice.select(null);
@@ -1892,7 +1912,6 @@ function retireChannelPage(){
   $("manage-group").hidden=true;
   text("description","Unavailable");
   text("sector","");
-  text("reply-hold","");
   $("send").hidden=$("pages").hidden=$("audience").hidden=true;
   setChannelPost(false);
   // Preserve an existing pager's keyboard handoff to Retry.
@@ -1954,7 +1973,7 @@ function acceptThreadStatus(group,status){
   // a draft is awaiting member review. Leave that review and its focus alone.
   if(!waitingRoster){
     keepChannelActionVisible();
-    groupStatus(group,[]);
+    groupStatus(group);
   }
   refreshChannelActions();
   setChannelPost(false);
@@ -2177,7 +2196,7 @@ function focusChannelDetails(){
   const panel=$("chat-side");
   panel.tabIndex=-1;panel.focus({preventScroll:true});
 }
-function groupStatus(group,paused){
+function groupStatus(group){
   const box=$("group-status"),s=group.status;
   // The owner is part of the audience, but never an additional recipient.
   const total=1+group.members.length+(group.people?.length||0);
@@ -2192,7 +2211,7 @@ function groupStatus(group,paused){
   if(replaced&&receipt!==channelChanges.get("group:"+group.id)?.receipt)text("receipt","");
   const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
-  const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberCaption).join(", ");
+  const waiting=s.waiting?.map(memberCaption).join(", ");
   const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
     !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to end this channel.":""].filter(Boolean).join(" ");
   const signature=JSON.stringify([group.id,group.revision,s,info,!!messageCursor]);
@@ -2348,7 +2367,7 @@ function drawAudience(list){
   // clamp the reader to the end of an intermediate, shorter member list.
   const description=$("description"),names=recipients.length?recipientList(recipients):document.createTextNode("No current members");
   if(!description.firstChild?.isEqualNode(names))description.replaceChildren(names);
-  groupStatus(next,list.reply_holds||[]);
+  groupStatus(next);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
@@ -2465,7 +2484,8 @@ function adoptRoster(next){
   state=next.founder_pending?{...next,members:[]}:next;
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
-  rosterLabels=memberDisambiguators(roster.values());
+  rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
+  rosterLabels=rosterLabelProjection.labels;
   // A conversation read may have rendered before this authoritative roster.
   // Reconcile only the already opened and confirmed exact pair, never an
   // unselected, closed or still-loading historical source.
@@ -2511,6 +2531,7 @@ function historyNotice(reason){
   text("history-notice",reason||"");$("history-notice").hidden=!reason;
 }
 function historyLoading(){
+  historyProjection=undefined;
   const focused=document.activeElement;
   if($("conversations").contains(focused)||focused===$("chat-back")||focused===$("chat-more")){
     $("work-history-title").focus({preventScroll:true});
@@ -2519,18 +2540,30 @@ function historyLoading(){
   $("conversations").replaceChildren(showProgress(node("p","empty"),"Loading…","Still loading conversations…"));
   $("chat-back").hidden=$("chat-more").hidden=true;
 }
+function captureHistoryFocus(){
+  const dialog=$("chat-history"),focused=document.activeElement;
+  const rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect(),scroll=dialog.scrollTop;
+  const visible=rect.top>=bounds.top&&rect.bottom<=bounds.bottom;
+  const restoreHistoryFocus=fallback=>{
+    if(document.activeElement!==focused&&document.activeElement!==document.body)return;
+    fallback?.focus({preventScroll:true});
+    if(visible)fallback?.scrollIntoView({block:"nearest"});
+    else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.
+  };
+  return {dialog,focused,rect,bounds,visible,restoreHistoryFocus};
+}
 function historyFailed(){
   if(!historyOpen()||briefing)return;
-  const focused=document.activeElement,retry=node("button","quiet","Retry history");
+  const {focused,restoreHistoryFocus}=captureHistoryFocus();
+  const replaceFocus=focused===$("work-history-title")||$("conversations").contains(focused);
+  const retry=node("button","quiet","Retry history");
   retry.id="history-retry";
   retry.onclick=()=>{historyLoading();refresh(undefined,false,undefined,true);};
   const failed=node("p","empty","Conversation history couldn’t be loaded.");
   failed.setAttribute("role","status");
+  historyProjection=undefined;
   $("conversations").replaceChildren(failed,retry);
-  if(focused===$("work-history-title")||focused.id==="history-retry"){
-    retry.focus({preventScroll:true});
-    retry.scrollIntoView({block:"nearest"});
-  }
+  if(replaceFocus)restoreHistoryFocus(retry);
 }
 function openHistory(key=null){
   if(!historyAllowed()||historyOpen())return;
@@ -2603,7 +2636,7 @@ function prepareWork(){
   $("briefing").inert=true;
   showProgress($("sync"),"Loading work…","Still loading…");
 }
-let briefingCoordinator,workProjection;
+let workProjection,historyProjection;
 function drawBriefing(next){
   if(historyOpen()&&chatPage>1&&!next.threads.length&&!next.more_threads){
     changePage(chatPage-1);
@@ -2615,9 +2648,7 @@ function drawBriefing(next){
     return;
   }
   const head=coordinatorId(),coordinator=roster.get(head)?.name;
-  const same=historyOpen()&&briefing&&briefingCoordinator===coordinator&&JSON.stringify(briefing)===JSON.stringify(next);
   const prior=briefing;
-  briefingCoordinator=coordinator;
   briefing=next;
   if(view==="activity"){
     const pagerHandoff=prior?captureWorkPager():null;
@@ -2660,16 +2691,30 @@ function drawBriefing(next){
     }
   }
   if(!historyOpen())return;
-  if(same&&!revealChats&&$("conversations").childElementCount){
+  const channels=new Map();
+  for(const row of next.threads)if(row.thread.startsWith("group:"))
+    channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
+  const labels=channelDisambiguators(channels.values());
+  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
+    ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
+  const presented=filtered.slice(0,maxChats).map(row=>{
+    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
+    return {row,identity,title:channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row)};
+  });
+  // Only the current History projection can invalidate its selectable rows.
+  // An unrelated Work update must not detach a reader's native selection.
+  const historyKey=JSON.stringify([chatPage,chatKind,maxChats,filterRemote,next.stale_groups||0,
+    next.archived_groups||0,!!next.more_threads,filtered.length,presented]);
+  if(historyProjection===historyKey&&!revealChats&&$("conversations").childElementCount){
     for(const stamp of $("conversations").querySelectorAll("[data-work-conversation-at]")){
       const age=elapsed(Number(stamp.dataset.workConversationAt));
       if(stamp.textContent!==age)stamp.textContent=age;
     }
     return;
   }
-  const dialog=$("chat-history"),focused=document.activeElement,keep=dialog.contains(focused)&&!revealChats;
-  const rect=focused.getBoundingClientRect(),bounds=dialog.getBoundingClientRect(),scroll=dialog.scrollTop;
-  const top=keep&&rect.top,visible=rect.top>=bounds.top&&rect.bottom<=bounds.bottom;
+  historyProjection=historyKey;
+  const {dialog,focused,rect,bounds,visible,restoreHistoryFocus}=captureHistoryFocus();
+  const keep=dialog.contains(focused)&&!revealChats,top=keep&&rect.top;
   let hiddenFocus=false;
   for(const kind of ["stale","archived"]){
     const count=next[kind+"_groups"]||0,filter=$(kind+"-filter");
@@ -2679,17 +2724,9 @@ function drawBriefing(next){
   }
   // History can include channels outside the rail page. Keep identities
   // stable across local filters and carry the selected label into chat.
-  const channels=new Map();
-  for(const row of next.threads)if(row.thread.startsWith("group:"))
-    channels.set(row.thread,{id:row.thread.slice(6),title:row.title||""});
-  const labels=channelDisambiguators(channels.values());
-  const filtered=next.threads.filter(row=>!chatKind||row.thread.startsWith(chatKind+":")||
-    ((chatKind==="stale"||chatKind==="archived")&&row[chatKind]));
-  const rows=filtered.slice(0,maxChats).map(row=>{
+  const rows=presented.map(({row,identity,title})=>{
     const btn=node("button","lineitem"),copy=node("span","copy");
     btn.dataset.thread=row.thread;
-    const channel=channels.get(row.thread),identity=channel&&labels.get(channel.id);
-    const title=channel?channelTitle(channel.title,channel.id,"# ",identity):threadTitle(row);
     copy.append(node("strong","",title),node("small","",row.preview||"New conversation"));
     if(row.thread.startsWith("pair:"))copy.firstChild.prepend("↔ ");
     for(const kind of ["stale","concluded","archived"]){
@@ -2720,12 +2757,7 @@ function drawBriefing(next){
   $("chat-more").dataset.older=String(!!next.more_threads&&maxChats>=filtered.length);
   text("chat-more",maxChats>=filtered.length&&next.more_threads?"Older conversations":"Show more");
   const retiredPager=prior&&keep&&focused===$("chat-more")&&focused.hidden;
-  const restoreHistoryFocus=fallback=>{
-    fallback?.focus({preventScroll:true});
-    if(visible)fallback?.scrollIntoView({block:"nearest"});
-    else dialog.scrollTop=scroll; // A deliberate clipped/offscreen position isn't a request to reveal.
-  };
-  if((hiddenFocus||retiredPager)&&(document.activeElement===focused||document.activeElement===document.body))
+  if(hiddenFocus||retiredPager)
     restoreHistoryFocus(retiredPager&&rows.at(-1)||$("chat-filter").querySelector('[aria-pressed="true"]'));
   if(keep&&document.activeElement===document.body){
     const current=focused.isConnected?focused:rows.find(b=>b.dataset.thread===focused.dataset.thread);
@@ -2741,7 +2773,7 @@ function drawBriefing(next){
         if(delta)dialog.scrollTop+=delta;
       }
     }
-    if(!current&&focused.dataset.thread)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
+    if(!current)restoreHistoryFocus($("chat-filter").querySelector('[aria-pressed="true"]'));
   }
   if(revealChats){
     revealChats=false;
@@ -3345,7 +3377,6 @@ function drawMessages(list,auth=session){
   if(!thread&&(list.role_brief||!messageCursor))guidance.draw(list.role_brief);
   if(thread)drawAudience(list);
   else inspection.show(person?.independent?selected:null);
-  const paused=list.reply_holds||[];
   if(!thread){
     // Independent agents have no hosted preference record. Their own permission
     // comes from this private read, separately from any Calendar invitation.
@@ -3361,10 +3392,6 @@ function drawMessages(list,auth=session){
       voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
-  const people=paused.length>2?paused.length+" members":paused.map(memberCaption).join(" and ");
-  const note=paused.length?"Chat replies from "+people+" are paused."+
-    " Check the existing reply history separately from current agent activity.":"";
-  if($("reply-hold").textContent!==note)text("reply-hold",note);
   if(!thread)drawMeet(list.meet);
   chat.previews(person?.independent&&list.media_previews);
   refreshComposer();

@@ -67,6 +67,23 @@ class Accounts(TestCase):
             [run]=self.worker.rows("agent_model_runs",agent=agents[i])
             self.assertEqual((run["state"],run["dispatches"]),("completed",1))
 
+    def test_native_audio_preference_does_not_replace_signed_renderer_media(self):
+        from studio import agent_live_sdk
+        self.install(self.agent,0)
+        self.agent.preferences(voice="other-provider-voice")
+        grant=self.opening(self.agent,profile(0))
+        media_id=client_live.media_id(profile(0))
+        config=dict(audio=dict(output=dict(voice=media_id)),instructions="Renderer test.")
+        binding=digest(grant._record)
+        agent_live_sdk._dispatch(grant,config)
+        self.assertEqual(config["audio"]["output"]["voice"],media_id)
+        self.assertEqual(grant.media,profile(0))
+        self.assertEqual(digest(grant._record),binding)
+        [receipt],[run]=self.worker.rows(),self.worker.rows("agent_model_runs")
+        self.assertEqual((receipt["state"],receipt["binding"],receipt["model"]),("unknown",binding,media_id))
+        self.assertEqual((run["state"],run["dispatches"],run["route"]),("unknown",1,fixture.ROUTE))
+        grant.settle({"refused":True},final=True)
+
     def test_non_anam_declared_renderer_cannot_use_reference_local_account(self):
         self.install(self.agent,0)
         external=dict(profile(0),provider="local-renderer")

@@ -68,15 +68,18 @@ class Inbox(TestCase):
         quoted=self.v.dm(text)
         self.v.pump()
         self.v.reply("Noted.")
-        self.v.dm("Unrelated later visit message.")
+        later=self.v.dm("Unrelated later visit message.")
         self.v.pump()
         self.v.reply("Noted.")
         self.v.dm("What did I say in this call?",reply_to=quoted)
         self.v.pump()
         self.v.reply("Please clarify.")
         memory=self.w.packet()["your_memory"]
-        rows=memory.get("recent_dialogue",[])
-        self.assertEqual([(r["id"],r["text"],r.get("quoted")) for r in rows],[(quoted,text,True)])
+        rows=sorted(memory.get("recent_dialogue",[])+memory.get("your_previous_replies",[]),key=lambda row:row["id"])
+        self.assertEqual([r["text"] for r in rows],[text,"Noted.","Unrelated later visit message.","Noted."])
+        self.assertEqual([r["id"] for r in rows if r.get("quoted")],[quoted])
+        self.assertEqual(rows[2]["id"],later)
+        self.assertNotIn(self.original,[r["id"] for r in rows])
         # The worker still knows its lesson. No earlier DM or private lesson
         # becomes a quote, a related reminder or a message in this visit.
         lesson, = [r for r in memory["recent_observations"] if LESSON in r["text"]]

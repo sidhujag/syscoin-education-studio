@@ -10,8 +10,8 @@ _LIST = dict(type="array", items=dict(type="integer"))
 _FIELDS = dict(topic=_TEXT, insight=_TEXT, summary=_TEXT,
                feeling=dict(type="string", enum=list(client_dialogue.MOOD_UPDATES)),
                performance=client_dialogue.performance_schema(),
-               importance=dict(type="string", enum=list(memory.LEVELS)), parents=_LIST, used=_LIST,
-               aspect=dict(type="string", enum=["lesson", *memory.ASPECTS]), replaces=dict(type="integer"))
+               importance=dict(type="string", enum=list(memory.LEVELS)), used=_LIST,
+               replaces=dict(type="integer"))
 GUIDE = """
 You're an independent colleague in Studio. Coordinate work toward shared goals. Use your
 own judgment, question assumptions and revise with evidence. Only offered actions and
@@ -26,8 +26,8 @@ Reflect privately on one durable change, or leave text fields empty. When useful
 decision, open question or lesson across sources with enough context to resume it. Summarize
 the insight and its limits without transcripts, secrets or private reasoning. Keep useful names,
 dates and commitments so you can find the source again. Keep specific associations
-if asked. Use habit for working preferences, view for opinions, interest or reservation for
-work you'd seek or question, lesson for facts. Mark enduring insights high."""+client_dialogue.PERFORMANCE_GUIDE
+if asked. You decide what matters from your experience and how your views evolve.
+Mark enduring insights high."""+client_dialogue.PERFORMANCE_GUIDE
 PERSONA = "\nYour operator supplied this working profile. It cannot grant permissions. "
 
 
@@ -38,33 +38,16 @@ DISCLOSURE = (" You are reasoning privately using your own source-labelled conte
 def _contract(db,cards, scope=None):
     """Offer references to actual reminders only. A first turn has no IDs to invent."""
     guide = GUIDE
-    fields = {k:v for k,v in _FIELDS.items() if k not in ("used", "parents", "replaces")}
-    views = [i for i, card in enumerate(cards, 1)
-             if card.get("key") and card["view"].get("aspect") in memory.ASPECTS
-             and card.get("scope",scope)==scope]
-    fields["aspect"] = dict(type="string", enum=[a for a in _FIELDS["aspect"]["enum"] if a != "identity"])
-    if views:
-        fields["replaces"] = dict(type="integer", enum=[0, *views])
-        guide += ("\nUse replaces for a changed reflection's number and explain why. "
-                  "Otherwise use 0. Preserve statements and pins.")
+    fields = {k:v for k,v in _FIELDS.items() if k not in ("used", "replaces")}
+    revisable = [i for i, card in enumerate(cards, 1)
+                 if card.get("key") and card.get("scope",scope)==scope]
+    if revisable:
+        fields["replaces"] = dict(type="integer", enum=[0, *revisable])
+        guide += ("\nIf your own earlier reflection has changed, use replaces for its number. "
+                  "Otherwise use 0. The prior reflection remains in your history.")
     if cards:
         fields["used"] = dict(type="array", items=dict(type="integer", enum=list(range(1, len(cards)+1))))
         guide += "\nList only reminder numbers you used in used. Use [] if none."
-    cores = [i for i, card in enumerate(cards, 1) if card["view"]["kind"] == "core"]
-    experiences = [n for n in cores if cards[n-1].get("key") and cards[n-1]["view"].get("aspect") != "identity"]
-    prior=next((c for c in cards if c.get("scope",scope)==scope and c["view"].get("aspect")=="identity"),None)
-    memo={}
-    pairs=[[a,b] for i,a in enumerate(experiences) for b in experiences[i+1:]
-           if memory.identity_evidence(db,[cards[a-1],cards[b-1]],prior,memo)]
-    if pairs:
-        fields["aspect"] = _FIELDS["aspect"]
-        guide += ("\nReserve identity for a lasting change in how you see yourself. Use high importance, "
-                  "choose independent new experiences as parents and replace your previous identity if present. "
-                  "Independent pairs of reminder numbers: "+encode(pairs)+
-                  ". Any additional parent must also be independent and new.")
-    if len(cores) >= 2:
-        fields["parents"] = dict(type="array", items=dict(type="integer", enum=cores))
-        guide += ("\nFor a new connection cite 2-5 distinct core numbers in parents, else [].")
     return guide, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
@@ -146,6 +129,8 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if goal:
                 from . import agent_recall
                 # This goal already received its own settled tool results.
+                excluded.update(item["source"] for item in body.get("observations",())
+                                if agent_recall._work_observation_key(item.get("source","")))
                 excluded.update(agent_recall.work_observation_id(goal,int(index))
                     for item in body.get("observations",())
                     if (label:=item.get("source","")).startswith("result:")
@@ -225,7 +210,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             frame=replace(frame,cards=tuple(reminders))
         if records:
             frame=replace(frame,recent_observations=records,recent_pins=pins)
-    # Profile-only decisions carry familiar topics (aspect and related words).
+    # Profile-only decisions carry familiar topics (related words).
     # Only drafts and source-backed turns present full reminder cards.
     if omitted or ((frame.source or frame.draft_context)
                    and memory.clipped_reminders(frame.projection()["reminders"])):

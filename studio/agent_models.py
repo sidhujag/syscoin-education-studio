@@ -1,6 +1,7 @@
 """Stateless model adapters. No discovery requests, session handles, tools with side effects or retries."""
 
 from collections import Counter
+from typing import NamedTuple
 from contextlib import closing
 from http.client import HTTPConnection, HTTPSConnection
 import json
@@ -119,8 +120,107 @@ def _issue(reason, counts=None):
     raise model.StepError(reason, usage=model._usage(counts), uncertain=not model._usage(counts))
 
 
+
+class NativeTurn(NamedTuple):
+    text: str
+    call: dict | tuple | None = None
+
+
+def native_turn(text, call, functions):
+    """Normalize completed native calls; never execute or infer an operation from prose."""
+    from .client_provider import _unique
+    if not isinstance(text,str) or (not text.strip() and not call) or len(text.encode())>64000:
+        raise ValueError("Empty or oversized model turn.")
+    calls=[] if call is None else list(call) if isinstance(call,(list,tuple)) else [call]
+    offered={tool["name"]:tool["parameters"] for tool in functions}
+    names=[];ids=[]
+    for call in calls:
+        if not isinstance(call,dict) or set(call)!={"id","name","arguments"}:
+            raise ValueError("Invalid function call.")
+        if not isinstance(call["id"],str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}",call["id"]):
+            raise ValueError("Invalid function call identity.")
+        if not isinstance(call["name"],str) or call["name"] not in offered:
+            raise ValueError("Function not offered.")
+        ids.append(call["id"]);names.append(call["name"])
+    if len(set(ids))!=len(ids) or len(calls)>1 and (len(calls)!=2 or len(set(names))!=2 or "remember_reflection" not in names):
+        raise ValueError("Only one work action and its optional local reflection can share a turn.")
+    valid=[]
+    for call in calls:
+        args=call["arguments"]
+        try:
+            if isinstance(args,str):
+                args=json.loads(args,object_pairs_hook=_unique)
+            if not model._matches(args,offered[call["name"]]):
+                raise ValueError("Invalid function arguments.")
+            json.dumps(args,ensure_ascii=False,allow_nan=False).encode("utf-8")
+        except (KeyError,TypeError,ValueError,RecursionError):
+            if call["name"]=="remember_reflection":
+                continue  # A malformed optional private lesson is not a task failure.
+            raise
+        valid.append(dict(call,arguments=args))
+    if not valid and not text.strip():
+        raise ValueError("No usable model turn.")
+    result=valid[0] if len(valid)==1 else tuple(valid) if valid else None
+    raw=_json([text,result]);raw.encode("utf-8")
+    if "<think>" in raw.casefold() or "</think>" in raw.casefold():
+        raise ValueError("Unexpected inline reasoning.")
+    return NativeTurn(text,result)
+
+
+def _openai_native(output, functions):
+    from .client_provider import commentary
+    text=[];calls=[]
+    for item in output:
+        kind=item["type"]
+        if kind=="reasoning" or commentary(item):
+            continue
+        if kind=="function_call":
+            if item.get("status","completed")!="completed" or item.get("caller") not in (None,{"type":"direct"}) or item.get("namespace"):
+                raise ValueError
+            calls.append(dict(id=item["call_id"],name=item["name"],arguments=item["arguments"]))
+        elif (kind=="message" and item.get("role")=="assistant" and item.get("status","completed")=="completed"
+              and item.get("phase") in (None,"final_answer") and not text):
+            for part in item["content"]:
+                if part["type"]!="output_text" or not isinstance(part["text"],str):
+                    raise ValueError
+                text.append(part["text"])
+        else:
+            raise ValueError
+    return native_turn("".join(text),calls or None,functions)
+
+
+def _generated_native(doc, provider, functions):
+    if provider=="anthropic":
+        if doc.get("type")!="message" or doc.get("role")!="assistant" or doc.get("stop_details") is not None:
+            raise ValueError
+        calls=[];parts=[]
+        for block in doc["content"]:
+            if block["type"] in ("thinking","redacted_thinking"):
+                continue
+            if block["type"]=="tool_use":
+                calls.append(dict(id=block["id"],name=block["name"],arguments=block["input"]))
+            elif block["type"]=="text" and isinstance(block["text"],str):
+                parts.append(block["text"])
+            else:
+                raise ValueError
+        if doc.get("stop_reason")!=("tool_use" if calls else "end_turn"):
+            raise ValueError
+        return native_turn("".join(parts),calls or None,functions)
+    choice,=doc["choices"]
+    msg=choice["message"]
+    calls=msg.get("tool_calls") or []
+    if msg["role"]!="assistant" or msg.get("refusal") or choice["finish_reason"]!=("tool_calls" if calls else "stop"):
+        raise ValueError
+    parsed=[]
+    for item in calls:
+        if item["type"]!="function":
+            raise ValueError
+        parsed.append(dict(id=item["id"],name=item["function"]["name"],arguments=item["function"]["arguments"]))
+    return native_turn(msg.get("content") or "",parsed or None,functions)
+
+
 def generated(*, provider, name, key, port, instructions, prompt, effort, limit, timeout, schema=None, grammar=None,
-              accounts=False, on_throttle=None, before_post=None):
+              accounts=False, on_throttle=None, before_post=None, functions=()):
     """One Messages or llama.cpp request. Both accept the same portable JSON contract."""
     from . import client_provider as errors
     # Studio's full work schema can exceed a provider's compiled grammar limits.
@@ -139,6 +239,9 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
         data.update(output_config=dict(effort=effort))
         if instructions:
             data.update(system=instructions)
+        if functions:
+            data["tools"]=[dict(name=t["name"],description=t["description"],input_schema=t["parameters"]) for t in functions]
+            data["tool_choice"]=dict(type="auto",disable_parallel_tool_use=not any(t["name"]=="remember_reflection" for t in functions))
         path = claude._PATH
     elif provider == "llama" and effort == "low" and not key and type(port) is int and 1 <= port <= 65535:
         if instructions:
@@ -157,6 +260,10 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
                                          for field in properties.values()))
                     and len(_json(schema).encode()) <= 4096):
                 data["response_format"]["schema"] = schema
+        if functions:
+            data["tools"]=[dict(type="function",function={k:v for k,v in t.items() if k not in ("type","strict")}) for t in functions]
+            data["tool_choice"]="auto"
+            data["parallel_tool_calls"]=any(t["name"]=="remember_reflection" for t in functions)
         path = "/v1/chat/completions"
     else:
         raise model.StepError(errors._CONFIG, unspent=True)
@@ -215,6 +322,11 @@ def generated(*, provider, name, key, port, instructions, prompt, effort, limit,
     try:
         if doc.get("model") != name:
             raise ValueError
+        if functions:
+            turn=_generated_native(doc,provider,functions)
+            if key and key in _json(turn):
+                raise ValueError
+            return turn,counts
         if provider == "anthropic":
             text = claude._answer(doc, name)
         else:
@@ -263,7 +375,9 @@ def visual_signature(visuals):
 
 
 def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions="", schema=None, grammar=None,
-             accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False, before_post=None):
+             accounts=False, on_throttle=None, previews=(), public_visuals=(), defer_next=False, before_post=None, functions=()):
+    if functions and (schema is not None or route in LOCAL):
+        raise model.StepError("Choose an approved native-tool model.",unspent=True)
     if previews:
         if not route.startswith("openai:"):
             raise model.StepError("Choose a provider that supports previews.", unspent=True)
@@ -290,6 +404,8 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
             payload["instructions"] = instructions
         if schema:
             payload["text"] = {"format": dict(type="json_schema", name="next_step", schema=schema, strict=True)}
+        if functions:
+            payload.update(tools=list(functions),tool_choice="auto",parallel_tool_calls=any(t["name"]=="remember_reflection" for t in functions))
         raw = _json(payload).encode()
         if not key or key.encode() in raw or len(raw) > model.MAX_REQUEST_BYTES + 65536 * len(previews):
             raise model.StepError("Check the approved model settings.", unspent=True)
@@ -298,12 +414,19 @@ def complete(route, prompt, *, effort, key="", port=0, limit=1024, instructions=
             # The caller handles optional personal annotations then validates
             # every remaining field against the original strict action schema.
             validation = dict(type="object", properties={}, required=[])
+        decode=None
+        if functions:
+            from .client_provider import _reply
+            def decode(status,headers,body):
+                return _reply(status,headers,body,None,limit,accounts=accounts,plain=True,
+                    parse=lambda output,usage:(None,_openai_native(output,functions)))
         result, counts = Provider(lambda: key)._send(payload, raw, validation, limit, 90, lambda: True,
                                                     plain=schema is None, accounts=accounts,
-                                                    on_throttle=on_throttle, before_post=before_post)
+                                                    on_throttle=on_throttle, before_post=before_post,
+                                                    **({"decode":decode} if decode else {}))
         return (_json(result) if schema else result), counts
     text, counts = generated(provider=provider, name=name, key=key, port=port,
                              instructions=instructions, prompt=prompt, effort=effort, limit=limit,
                              timeout=90, schema=schema, grammar=grammar, accounts=accounts, on_throttle=on_throttle,
-                             before_post=before_post)
+                             before_post=before_post,**({"functions":functions} if functions else {}))
     return text, model._usage(counts)

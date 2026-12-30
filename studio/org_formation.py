@@ -2,7 +2,6 @@
 from collections import Counter
 from dataclasses import dataclass
 from hashlib import sha256
-import re
 from uuid import uuid4
 
 from . import model, org_arrivals, org_grants, org_roster as roster, org_store as store, org_team_plan
@@ -11,7 +10,6 @@ from .client_roster import placement_schema as _schema
 
 PLACEMENT_BATCH = 40
 _PROFILE = ("name", "role", "region", "qualifications", "introduction")
-_RANK = re.compile(r"\b(?:(?:team )?(?:lead(?:er)?|manager)|director|coordinator|staff|supervisor|head)\b", re.I)
 
 
 def _method_use(scope, author, adopters):
@@ -142,9 +140,6 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
             members[key] = row["sponsor"]
         if key != "founder":
             profile = org_arrivals.profile({field:row[field] for field in _PROFILE})
-            if row["sponsor"]:
-                focus = " ".join(_RANK.sub("", profile["role"]).split()).strip(" -,:/")
-                profile["role"] = focus or "General contributor"
             applications.append(dict(application=key, current=False, **profile))
     reports = Counter(r["parent_id"] for r in active.values())
     for actor, row in active.items():
@@ -158,17 +153,12 @@ def _snapshot(db, batch, now, reorganize, *, bounded=False):
             leads.append(dict(manager=current[actor], name=row["name"], role=row["role"], sector=row["sector"],
                               depth=len(paths[actor])-1, reports=0 if formation or reorganize else reports[actor]))
     applications.sort(key=lambda r:r["application"])
-    from . import org_arrival_mail
-    outside = org_arrival_mail.external(db,members.values())
-    text_only = [key for key, row in arrivals.items() if not row["sponsor"]]
-    text_only.extend(key for key, member in members.items() if member in outside)
     # A fresh formation keeps only the founder's position from the old chart.
     departments = {r["sector"] for r in active.values()
                    if not formation and r["parent_id"] == founder_id and r["sector"] != "studio"}
     departments.update(d["name"] for d in planned)
     rules = dict(sectors=["studio", *sorted(departments, key=roster._name_key)],
-                 max_reports=roster.MAX_REPORTS, max_depth=roster.MAX_DEPTH,
-                 text_only=sorted(text_only))
+                 max_reports=roster.MAX_REPORTS, max_depth=roster.MAX_DEPTH)
     if bounded and not formation:
         rules.update(partial=True, remaining_applications=0)
     if planned:

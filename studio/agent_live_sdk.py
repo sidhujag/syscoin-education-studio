@@ -2120,7 +2120,12 @@ async def _worker_audio(grant,config,packet,names,receive,send,dispatch,*,transp
 def _dispatch(grant, config):
     # Voice consent and the worker's memory settings can change while
     # waiting for confirmation. Take one snapshot for this session.
-    if mood := grant.dispatch():
+    voice, mood = grant.dispatch()
+    if voice:
+        # Replace only the worker's provider config, not the signed envelope
+        # (the original audio/output dictionaries are shared by _profile).
+        config["audio"] = dict(config["audio"],output={"voice":voice})
+    if mood:
         style=mood.get("performance")
         if style is not None:
             direction=client_dialogue.performance_style(style)

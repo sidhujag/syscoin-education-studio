@@ -121,7 +121,13 @@ export function threadFiles({root,api,name,jump}){
   const keys=Object.keys(categories);
   let thread="",category="",pages=[],next=0,scope,busy=false,again=false,entries=new Map(),readerFocus;
   const request=(op,body,query="")=>api(op,body,query,false,scope.signal);
-  const viewer=mediaViewer(request,null,{root:null,readOnly:true});
+  const viewer=mediaViewer(request,null,{root:null,readOnly:true,retirePhoto(control){
+    // Only an exact modal source being retired calls this. Reuse the
+    // shelf's normal reader parking and respect a newer focus during read.
+    if(!entryControl(control))return;
+    if(document.activeElement!==control)control.focus({preventScroll:true});
+    parkReaderFocus(control);
+  }});
   tabs.setAttribute("role","tablist");tabs.ariaLabel="Conversation attachments";
   panel.id=(root.id||"thread-files")+"-page";panel.setAttribute("role","tabpanel");
   status.setAttribute("role","status");
@@ -328,7 +334,8 @@ export function threadFiles({root,api,name,jump}){
   }
   function render(items){
     rememberReaderScroll();
-    const rows=new Map();
+    const rows=new Map(),knownNames=new Map([...entries.values()].map(row=>row.mediaName).filter(Boolean).map(row=>[row.identity,row]));
+    const usedNames=new Set([...knownNames.values()].map(row=>row.filename));
     for(const item of items){
       if(item.held||item.simulated)continue;
       const author=item.member_id==="owner"?"You":name(item.member_id);
@@ -353,10 +360,24 @@ export function threadFiles({root,api,name,jump}){
             const [kind,subtype]=file.mime.split("/"),ext=endings[file.mime]||subtype;
             const frame=viewer.render(item,file),opener=frame.querySelector(".preview");
             const title=kind==="image"?"photo":kind;
-            opener.ariaLabel=(kind==="image"?"Open ":"Play ")+title+" · "+when;
+            const open=(kind==="image"?"Open ":"Play ")+title+" · "+when;
             const size=file.size<1048576?Math.ceil(file.size/1024)+" KiB":(file.size/1048576).toFixed(1)+" MiB";
-            const filename="attachment-"+item.id+"-"+(index+1)+"."+ext;
-            footer.append(save(title+" · "+size,filename,frame.original));
+            const caption=title+" · "+size;
+            // A retained file keeps the exact generated name captured by
+            // its existing download closure even if a sibling disappears.
+            const identity=JSON.stringify([item.id,item.member_id,item.created_at,file.id,file.mime,file.size]);
+            const prior=knownNames.get(identity);
+            let ordinal=index+1,filename=prior?.filename;
+            if(!filename){
+              do{filename="attachment-"+item.id+"-"+ordinal+"."+ext;ordinal++;}while(usedNames.has(filename));
+              usedNames.add(filename);
+            }
+            const back=footer.firstElementChild;
+            row.mediaName={identity,open,download:"Download "+caption,filename,back,day:back.textContent,marked:prior?.marked};
+            if(prior?.marked)back.textContent=row.mediaName.day+" · "+filename.slice("attachment-".length);
+            opener.ariaLabel=open+" · "+filename;
+            back.title=back.ariaLabel+" · "+filename;back.ariaLabel=back.title;
+            footer.append(save(caption+" · "+filename,filename,frame.original));
             row.append(frame);row.release=frame.release;row.fileId=file.id;
           });
         }
@@ -377,8 +398,14 @@ export function threadFiles({root,api,name,jump}){
         }
       }
     }
+    // In the compact grid, distinguish otherwise matching open/download
+    // controls with the same generated name the save handler uses. Once
+    // shown, keep that file label during this visit even if a sibling leaves.
+    const media=[...rows.values()].map(row=>row.mediaName).filter(Boolean),counts=new Map();
+    for(const row of media)for(const label of [row.open,row.download])counts.set(label,(counts.get(label)||0)+1);
+    const markers=media.filter(row=>!row.marked&&(counts.get(row.open)>1||counts.get(row.download)>1));
     // An unchanged page needs no layout measurements or DOM edits.
-    if(rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
+    if(!markers.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
@@ -386,7 +413,8 @@ export function threadFiles({root,api,name,jump}){
     // has the same meaning. Preserve the first visible row that survives.
     const anchor=readingAnchor(rows);
     const top=anchor&&anchor.getBoundingClientRect().top;
-    for(const [id,row] of entries)if(!rows.has(id)){row.release?.();row.remove();}
+    for(const row of markers){row.back.textContent=row.day+" · "+row.filename.slice("attachment-".length);row.marked=true;}
+    for(const [id,row] of entries)if(!rows.has(id)){row.release?.(true);row.remove();}
     entries=rows;
     let i=0;
     for(const row of rows.values()){
@@ -479,7 +507,12 @@ export function threadFiles({root,api,name,jump}){
       if(category!=="media")return;
       for(const [key,row] of entries){
         if(row.fileId===id&&Number(row.dataset.event)===event){
-          row.release();row.remove();entries.delete(key);
+          // A confirmed removal can land while the reader is focused on
+          // this shared copy. Park its exact control before retirement,
+          // just as a passive refresh does, without acquiring newer focus.
+          const active=document.activeElement;
+          if(row.contains(active)&&entryControl(active))parkReaderFocus(active);
+          row.release(true);row.remove();entries.delete(key);
         }
       }
       // Discard a read started before deletion and refill the page.

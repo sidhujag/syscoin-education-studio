@@ -7,6 +7,7 @@ import re
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from studio import agent_arrival, agent_inference, agent_iterative, agent_local, agent_messages
 from studio import agent_models, agent_recall, agent_store, agent_wasm, source_ref
@@ -21,7 +22,7 @@ TOPIC="Café package training"
 
 def response(action,body):
     return json.dumps(dict(action=action,text=body,next="keep",
-                           reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
+                           reflection=dict(topic="",insight="",summary="",importance="normal",used=[]))),(30,8)
 
 
 def seed_practice(agent):
@@ -90,7 +91,7 @@ def prepare(agent):
 
 def selected_goal(agent,selector):
     goal=agent.goal("Inspect the exact previous Café training sources",loop=dict(route=ROUTE,effort="low",steps=3,budget_micros=0))
-    with patch.object(agent_models,"complete",return_value=response("reconsider",selector)) as model:
+    with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=response("reconsider",selector)) as model:
         result=agent.run(goal=goal,steps=1)
         assert result["state"]=="ready" and model.call_count==1
     return goal
@@ -123,7 +124,7 @@ class PracticeHistoryProvenance(TestCase):
                 self.assertEqual(actual["source_kind"],record.get("source_kind",record["source"]))
                 seen.append((actual["source_kind"],actual["origin"],actual["who"]))
             return response("answer","The exact original training sources were located.")
-        with patch.object(agent_models,"complete",side_effect=inspect) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=inspect) as model:
             result=Agent(a.path).run(goal=goal)
             self.assertEqual(result["state"],"completed")
             self.assertEqual(model.call_count,1)
@@ -135,7 +136,7 @@ class PracticeHistoryProvenance(TestCase):
             # The completed answer can itself be a new ranked hit. Recover
             # the original view, never a newly ranked search.
             self.assertEqual(agent_recall.restore_page(db,a,selector,pin),page)
-        with patch.object(agent_models,"complete",side_effect=AssertionError("No repeated model receipt.")):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=AssertionError("No repeated model receipt.")):
             self.assertEqual(Agent(a.path).run(goal=goal),result)
         if query:
             self.assertCountEqual(seen,expected)

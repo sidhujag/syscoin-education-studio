@@ -86,8 +86,8 @@ class VercelHTTP(TestCase):
             self.assertEqual(c.post(API+"message",content=raw,headers={"Content-Type":"application/json"}).status_code,400)
         self.assertEqual(c.post(API+"message",json={"body":"a"*13000}).status_code, 413)
 
-    def test_fresh_owner_public_media_without_historical_ledger_is_cleanly_rejected(self):
-        from studio import cloud_public, cloud_resources, org_storyboard
+    def test_retired_public_operation_is_not_registered(self):
+        from studio import cloud_resources, org_storyboard
         from tests.native_signed_checks import schema
 
         self.login()
@@ -103,6 +103,19 @@ class VercelHTTP(TestCase):
                              for table in ("org_events","org_receipts","org_turns","studio_media"))
                 return schema(db),counts,path.revision()
         before=snapshot()
+        inventory=self.client.get(API+"resources")
+        self.assertEqual(inventory.status_code,200,inventory.text)
+        self.assertNotIn("public",inventory.json())
+        self.assertTrue({"servers","providers"} <= inventory.json().keys())
+        # The first real resource read may initialize only the current inventory.
+        initialized=snapshot()
+        allowed={("studio_resources","r"),("studio_resources_pkey","i")}
+        self.assertEqual(set(initialized[0])-set(before[0]),allowed-set(before[0]))
+        self.assertEqual(set(before[0])-set(initialized[0]),set())
+        self.assertEqual(initialized[1:],before[1:])
+        before=initialized
+        self.assertEqual(self.client.get(API+"resources").json(),inventory.json())
+        self.assertEqual(snapshot(),before)
         file="f"*64
         fields={"media_export":{},"media_file":{"format":"svg","sha256":file,"previous":""},
                 "media_confirm":{"format":"svg","sha256":file,"remote":"124"},
@@ -112,19 +125,16 @@ class VercelHTTP(TestCase):
             for action,extra in fields.items():
                 data=dict(action=action,approved=True,post_id=1,digest="a"*64,**extra)
                 with self.subTest(action=action):
-                    self.assertEqual(anonymous.post(API+"public",json=data).status_code,401)
-                    self.assertEqual(viewer.post(API+"public",json=data).status_code,403)
                     with patch.object(org_store,"database",side_effect=AssertionError("No workspace access")) as workspace:
-                        with self.assertRaisesRegex(ValueError,r"^Project accounts are managed by independent agents\.$"):
-                            cloud_public.edit(self.service,data)
+                        for client in (anonymous,viewer,self.client):
+                            result=client.post(API+"public",json=data)
+                            self.assertEqual(result.status_code,404,result.text)
+                            self.assertEqual(result.json(),{"error":"Unknown operation."})
                         workspace.assert_not_called()
-                    result=self.client.post(API+"public",json=data)
-                    self.assertEqual(result.status_code,400,result.text)
-                    self.assertEqual(result.json(),{"error":"Invalid Studio request. Check the fields and limits."})
                     self.assertIn("no-store",result.headers["cache-control"])
                     self.assertEqual(snapshot(),before)
-            self.assertEqual(self.client.post(API+"public",json=dict(data,approved=False)).status_code,400)
-            self.assertEqual(self.client.post(API+"public",json=dict(action="questions",provider="x",page=1)).status_code,400)
+            self.assertEqual(self.client.post(API+"public",json=dict(data,approved=False)).status_code,404)
+            self.assertEqual(self.client.post(API+"public",json=dict(action="questions",provider="x",page=1)).status_code,404)
             render.assert_not_called()
             vault.assert_not_called()
         self.assertEqual(snapshot(),before)

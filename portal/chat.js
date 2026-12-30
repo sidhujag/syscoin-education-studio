@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemePrefix, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon } from "./ui.js";
+import { buttonAction, $, node, text, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -113,10 +113,6 @@ export function roleGuidance(api,member){
     }
   };
   return {draw,reset,editing};
-}
-
-function initials(name){
-  return memberDisplayName(name).trim().split(/\s+/u).slice(0,2).map(word=>graphemePrefix(word,1)).join("");
 }
 
 function sender(article,id,name){
@@ -755,16 +751,35 @@ function messageMenu(article){
     const left=visualViewport.offsetLeft+8,right=left+visualViewport.width-16;
     const top=visualViewport.offsetTop+8,bottom=top+visualViewport.height-16;
     menu.style.maxWidth=Math.max(0,right-left)+"px";
-    const w=menu.offsetWidth;
-    const above=rect.top-top-4,below=bottom-rect.bottom-4;
-    const h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,bottom-top);
+    menu.style.width="";menu.classList.remove("message-actions-compact");
+    let w=menu.offsetWidth;
+    const above=rect.top-top-4,below=bottom-rect.bottom-4,vertical=Math.max(above,below),height=bottom-top;
+    const sideLeft=rect.left-left-4,sideRight=right-rect.right-4;
+    const space=Math.max(sideLeft,sideRight);
+    let h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,height);
+    let side=sideLeft>=w?-1:sideRight>=w?1:0;
     // When there isn't room above or below, keep the trigger exposed.
     // A second tap on it must never choose a command.
-    const beside=Math.max(above,below)<h&&rect.left>=left+w+4;
+    let beside=vertical<h&&!!side;
+    let limit=beside?height:vertical;
+    const commandHeight=()=>Math.max(...[...menu.children].map(b=>b.offsetHeight))+menu.offsetHeight-menu.clientHeight+2;
+    if(commandHeight()>limit&&space>=96){
+      // A full-sized menu can leave less than one command line. Try the
+      // larger physical side with its actual width and retain the user's
+      // text size, dropping only the decorative icons and spare padding.
+      menu.style.width=Math.min(space,right-left)+"px";
+      menu.classList.add("message-actions-compact");
+      if(commandHeight()<=height){
+        w=menu.offsetWidth;h=Math.min(menu.scrollHeight+menu.offsetHeight-menu.clientHeight,height);
+        side=sideLeft>=sideRight?-1:1;beside=true;limit=height;
+      }else{
+        menu.style.width="";menu.classList.remove("message-actions-compact");
+      }
+    }
     const up=below<h&&above>below;
-    const limit=beside?bottom-top:Math.max(above,below);
     menu.style.maxHeight=Math.max(0,limit)+"px";
-    menu.style.left=Math.max(left,Math.min(right-w,beside?rect.left-w-4:rect.right-w))+"px";
+    const x=beside?(side<0?rect.left-w-4:rect.right+4):rect.right-w;
+    menu.style.left=Math.max(left,Math.min(right-w,x))+"px";
     menu.style.top=(beside?Math.max(top,Math.min(bottom-h,rect.top-h/2)):
       up?rect.top-Math.min(limit,h)-4:rect.bottom+4)+"px";
     // A resize or arrow key can leave a command partly clipped. Move only the menu.
@@ -1029,7 +1044,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       // Use the row’s line spacing at the label’s text size. Opening
       // the picker or wrapping the label must not change this decision.
       const clear=!input.readOnly&&$("quote").hidden&&$("draft-size").hidden&&$("audience").hidden&&
-        !$("receipt").offsetHeight&&!$("reply-hold").offsetHeight;
+        !$("receipt").offsetHeight;
       const row=getComputedStyle(failure);
       const warning=2*parseFloat(row.lineHeight)*Math.max(1,label/parseFloat(row.fontSize));
       const line=Number(style.getPropertyValue("--file-caption-line"));
@@ -1400,7 +1415,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     offered=0;showQuestion();
     viewer.reset();signature="";
   }
-  function renderPost(item,list,container=box,files=viewer,allowReply=false){
+  function renderPost(item,list,container=box,files=viewer,allowReply=false,shortTime=shortTimeFormatter()){
     const display=id=>Object.hasOwn(list.names||{},id)?list.names[id]:author(id);
     const direction=item.direction||list.directions?.[item.id];
     const mine=item.member_id==="owner",article=node("article",mine?"mine":"");
@@ -1413,7 +1428,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
     const head=node("div","message-head");
     const time=new Date(item.created_at*1000);
-    const stamp=node("time",direction?"routed":"",time.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+deliveryLabel(direction));
+    const stamp=node("time",direction?"routed":"",shortTime(time)+deliveryLabel(direction));
     stamp.title=time.toLocaleString();
     if(Number.isFinite(time.getTime()))stamp.dateTime=time.toISOString();
     stamp.ariaLabel=stamp.title+deliveryLabel(direction);
@@ -1495,7 +1510,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       article.append(node("small","meet-delivery",delivery));
     return article;
   }
-  function threadLink(article,id,info){
+  function threadLink(article,id,info,shortTime){
     const link=article.querySelector(".thread-open, .thread-summary")||node("button");
     link.type="button";link.setAttribute("aria-controls","side-discussion");link.dataset.root=id;
     link.onclick=()=>openDiscussion(id);
@@ -1514,11 +1529,11 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       const faces=node("span","thread-faces"),date=new Date(info.updated_at*1000);
       faces.ariaHidden="true";
       for(const who of info.participants){
-        const face=node("span","thread-face",initials(author(who)));
+        const face=node("span","thread-face",avatarInitials(author(who),{compact:true}));
         face.dataset.author=who;face.title=author(who);faces.append(face);
       }
       const when=date.toDateString()===new Date().toDateString()?
-        date.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):date.toLocaleDateString([],{month:"short",day:"numeric"});
+        shortTime(date):date.toLocaleDateString([],{month:"short",day:"numeric"});
       const stamp=node("time","",(info.edited?"· Updated ":"· Last reply ")+when);
       stamp.title=date.toLocaleString();stamp.dateTime=date.toISOString();
       link.className="thread-summary";
@@ -1574,6 +1589,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }):posts;
     // A changing reply count should never interrupt playback on the root.
     const previous=new Map(Array.from(box.children,n=>[n.key,n]));
+    const shortTime=shortTimeFormatter();
     const lines=rows.map((item,i)=>{
       const {discussion,app_card,tasks,...content}=item;
       const original=revision(item)?.original||item.id;
@@ -1589,16 +1605,16 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           head.append(setMemberName(node("strong"),name));
           excerpt.append(head,node("p","thread-excerpt",discussion.body));
         }
-        threadLink(excerpt,discussion.root,discussion);
+        threadLink(excerpt,discussion.root,discussion,shortTime);
         return excerpt;
       }
       const id=JSON.stringify([item.id||i,content,shell?!!app_card:app_card?.summary,list.directions?.[item.id],author(item.member_id),
         item.reply&&author(item.reply.member_id),allowReply,!!list.group?.status?.restore_required,app_card&&list.group?.revision]);
-      const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply);
+      const article=previous.get(id)||renderPost(item,list,box,viewer,allowReply,shortTime);
       if(app_card&&previous.has(id))shell?.updateCard(article,app_card);
       article.key=id;
       if(group&&item.id&&!item.held&&!item.inferred&&!item.simulated&&(!item.kind||item.kind==="group"))
-        threadLink(article,original,discussion);
+        threadLink(article,original,discussion,shortTime);
       return article;
     });
     // A marker is ordered after the last post visible when membership changed.

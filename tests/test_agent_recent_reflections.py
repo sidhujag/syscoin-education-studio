@@ -55,8 +55,8 @@ class RecentReflections(TestCase):
                       memory.open_reflection(self.db, card["view"]["source_id"])["links"])
 
     def test_revision_keeps_original_link_and_rechecks_evidence(self):
-        self.save("initial", 1, aspect="view")
-        self.save("revised", 2, aspect="question", parents=["initial"], replaces="initial")
+        self.save("initial", 1)
+        self.save("revised", 2, parents=["initial"], replaces="initial")
         card, = memory.recent_reflections(self.db)
         view = card["view"]
         self.assertEqual((view["source_id"], view["audience"], view["recalled_provenance"]),

@@ -269,6 +269,22 @@ class ActorAudio(IsolatedAsyncioTestCase):
             model.assert_called_once()
             return result["event"]
 
+    async def test_private_pcm_uses_actor_voice_and_preserves_signed_envelope(self):
+        with self.hiring.db() as db:
+            default=cloud_voice.setup(db,org_store.member(db,"coordinator"),self.live_fixture.now,
+                                      "fixture-route")["audio"]["output"]["voice"]
+        choice="marin" if default!="marin" else "ash"
+        self.agent.preferences(voice=choice)
+        await self.open(prior=False)
+        [start]=[c for c in self.provider.commands if c["type"]=="session.start"]
+        self.assertEqual(start["session"]["audio"]["output"]["voice"],choice)
+        self.assertEqual(self.packet["session"]["audio"]["output"]["voice"],default)
+        self.assertEqual(digest(self.packet),self.record["content"])
+        self.assertEqual(start["session"]["delegation"]["responses"]["model"],self.grant.model)
+        await self.close()
+        [run]=self.live_fixture.rows("agent_model_runs")
+        self.assertEqual((run["state"],run["dispatches"],run["route"]),("completed",1,live_fixture.ROUTE))
+
     async def test_pcm_two_way_and_private_context_never_browser(self):
         await self.open()
         # The owner writes after call startup. The worker's signed inbox

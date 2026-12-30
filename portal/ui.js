@@ -590,19 +590,27 @@ export function graphemePrefix(text,count){
   }
   return result;
 }
-export function displayMark(name){
-  const first=graphemePrefix(name,1);
-  if(visibleName(first))return first.toUpperCase();
-  for(const part of displaySegmenter?displaySegmenter.segment(name):name){
+function visibleGraphemePrefix(text,count){
+  const prefix=graphemePrefix(text,count);
+  if(count===1?visibleName(prefix):/^[!-~]*$/.test(prefix))return prefix;
+  const preserveSelector=!displaySegmenter&&count>1;
+  let result="",adjacent=false;
+  for(const part of displaySegmenter?displaySegmenter.segment(text):text){
     const segment=typeof part==="string"?part:part.segment;
-    if(visibleName(segment))return segment.toUpperCase();
+    const visible=!!visibleName(segment);
+    if(!visible&&!(preserveSelector&&adjacent&&/\p{Variation_Selector}/u.test(segment))){adjacent=false;continue;}
+    adjacent=visible;
+    result+=segment;
+    if(--count===0)break;
   }
-  return first.toUpperCase();
+  return result||prefix;
 }
-export function avatarInitials(name){
-  const [first,second]=memberDisplayName(name).trim().split(/\s+/u,2);
-  const letters=second?graphemePrefix(first,1)+graphemePrefix(second,1):graphemePrefix(first,2);
-  return graphemePrefix(letters.toUpperCase(),2);
+export function displayMark(name){return visibleGraphemePrefix(name,1).toUpperCase();}
+export function avatarInitials(name,{compact=false}={}){
+  const words=memberDisplayName(name).trim().split(/\s+/u);
+  const visible=words.filter(visibleName),[first,second]=visible.length?visible:words;
+  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,compact?1:2);
+  return compact?letters:graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
   if(id==="coordinator")return 0;
@@ -639,6 +647,14 @@ export function memberDisambiguators(people,context=[],reserved=[]){
       [p.name,full].filter(Boolean).join(", "),line(p.name,full||memberRole(p))];
   }});
   return new Map(members.map(p=>[p.id,detail(p,marks.get(p.id))]).filter(([,label])=>label));
+}
+// The roster's live status is independent of its exact display labels.
+// Keep one ordered snapshot of only the fields the label projection reads.
+export function projectMemberLabels(people,previous){
+  const members=[...people],fields=members.map(({id,name,role,sector})=>[id,name,role,sector]);
+  if(previous&&fields.length===previous.fields.length&&fields.every((row,i)=>
+    row.every((value,j)=>Object.is(value,previous.fields[i][j]))))return previous;
+  return {fields,labels:memberDisambiguators(members)};
 }
 export function memberIdentity(person,detail){
   const role=memberRole(person);
@@ -1143,9 +1159,21 @@ function fitMention(list,option,prefix,preview,height){
   return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
 }
 export function matchesMember(p,term){
-  if(term.trim()===p.id)return true;
+  const query=term.trim();
+  if(query===p.id||typeof term==="string"&&query==="")return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
+}
+
+// Keep the first eight display matches without sorting or materializing the
+// roster. Exact IDs retain priority, even if they appear late in the list.
+function memberOptions(people,term){
+  const exact=[],ordinary=[],lower=term.toLowerCase();
+  for(const person of people){
+    if(person.id===term){exact.push(person);if(exact.length===8)break;}
+    else if(ordinary.length<8&&(person.id.toLowerCase().includes(lower)||matchesMember(person,term)))ordinary.push(person);
+  }
+  return [...exact,...ordinary].slice(0,8);
 }
 
 // Shared current Studio member selector. Callers supply only the locally
@@ -1198,9 +1226,7 @@ export function memberLookup(input,members){
     if(input.matches(":disabled")){close();return;}
     const previous=keep&&options[index]?.dataset.member;
     const roster=people(),term=input.value.trim();
-    const matches=[...(roster?.values()||[])].filter(person=>
-      person.id.toLowerCase().includes(term.toLowerCase())||matchesMember(person,term))
-      .sort((a,b)=>Number(b.id===term)-Number(a.id===term)).slice(0,8);
+    const matches=memberOptions(roster?.values()||[],term);
     const signature=JSON.stringify([!!roster,matches.map(person=>[person.id,person.name,memberRole(person)])]);
     if(keep&&shown===signature)return;
     shown=signature;
@@ -1276,6 +1302,12 @@ export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
 export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
+// Share lazy native short-time formatting for one synchronous reader draw.
+export function shortTimeFormatter(){
+  const options={hour:"numeric",minute:"2-digit"};
+  let format;
+  return date=>Number.isFinite(date.getTime())?(format??=new Intl.DateTimeFormat([],options).format)(date):date.toLocaleTimeString([],options);
+}
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
   month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];

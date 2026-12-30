@@ -37,6 +37,55 @@ class LocalDispatch(TestCase):
         with patch.object(sdk.client_live,"meeting_sdk",connected):
             await sdk.run(self.grant,inbox.get,send)
 
+    def voice_preference(self, preference):
+        original=digest(self.body)
+        default=self.body["session"]["audio"]["output"]["voice"]
+        choice=("marin" if default!="marin" else "ash") if preference=="selected" else ""
+        # Choice set after signed reservation, before the final admission lock.
+        self.f.agent.preferences(voice=choice)
+        commands=[]
+        class Provider:
+            async def send(self,packet):
+                commands.append(packet)
+            async def recv(self):
+                return SimpleNamespace(type="session.started",
+                    session=SimpleNamespace(id="synthetic-voice",model=client_live.MODEL))
+            async def __aiter__(self):
+                yield SimpleNamespace(type="session.closed",reason="remote_hangup",
+                    session=SimpleNamespace(id="synthetic-voice"),usage=SimpleNamespace(seconds=3))
+        asyncio.run(self.run_call(Provider()))
+        [start]=[c for c in commands if c["type"]=="session.start"]
+        self.assertEqual(start["session"]["audio"]["output"]["voice"],choice or default)
+        self.assertEqual(start["session"]["audio"]["format"],self.body["session"]["audio"]["format"])
+        self.assertEqual(start["session"]["delegation"]["responses"]["model"],self.grant.model)
+        self.assertEqual(digest(self.body),original)
+        self.assertEqual(self.grant._record["content"],original)
+        [receipt],[run]=self.f.rows(),self.f.rows("agent_model_runs")
+        self.assertEqual((receipt["state"],receipt["seconds"],receipt["final"]),("ended",3,1))
+        self.assertEqual((run["state"],run["dispatches"],run["route"]),("completed",1,fixture.ROUTE))
+
+    def test_meet_uses_current_actor_voice_without_changing_original_envelope(self):
+        self.voice_preference("selected")
+
+    def test_meet_empty_actor_voice_preserves_signed_default(self):
+        self.voice_preference("default")
+
+    def test_unsupported_actor_voice_refuses_before_provider_start_and_model_reservation(self):
+        self.f.agent.preferences(voice="other-provider-voice")
+        provider=AsyncMock()
+        asyncio.run(self.run_call(provider))
+        provider.send.assert_not_awaited()
+        self.assertEqual([r["state"] for r in self.f.rows()],["refused"])
+        self.assertEqual(self.f.rows("agent_model_runs"),[])
+
+    def test_actor_voice_choice_does_not_resume_withdrawn_grant(self):
+        self.f.agent.preferences(voice="marin")
+        self.f.agent.pause()
+        provider=AsyncMock()
+        asyncio.run(self.run_call(provider))
+        provider.send.assert_not_awaited()
+        self.assertEqual(self.f.rows("agent_model_runs"),[])
+
     def cancel_claim(self,*,prior=False):
         entered,release=Event(),Event()
         dispatch=sdk._dispatch

@@ -61,7 +61,7 @@ Open **Settings → Access & resources → Agent permissions** to inspect and ch
 
 ## Granting one permission
 
-Use **Settings → Access & resources → Agent permissions → New permission**. Central social accounts are retired; independent agents manage their own provider identities. [Distribution receipts](project-accounts.md) are read-only in Shared resources. Account authorization is managed directly with the provider.
+Use **Settings → Access & resources → Agent permissions → New permission**. Central social accounts are retired; independent agents manage their own provider identities. [Independent project accounts](project-accounts.md) operate outside Shared resources. Account authorization is managed directly with the provider.
 
 Choose one member, or a manager and the team shown at confirmation. The grant records the included member IDs and reporting paths. New hires and replacements do not inherit it. A changed reporting path invalidates that member's old access. A selection that includes a simulated reader is ineligible.
 

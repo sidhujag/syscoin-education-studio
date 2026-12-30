@@ -152,9 +152,6 @@ def _clear_draft(case):
 def _assign_source(db, now, data, case):
     _approved(data)
     thread,source,url = _public(data.get("url"))
-    from . import org_public
-    if org_public.publication(db,source):
-        raise store.Conflict("A project publication cannot be a new support question.")
     prior = db.execute("""SELECT case_id FROM org_case_threads WHERE thread=%s OR thread=(
         SELECT thread FROM org_case_sources WHERE source=%s)""",
                        (thread,source)).fetchone()
@@ -217,21 +214,14 @@ def _verify(db, now, data, case):
             raise ValueError("Choose a comment on the same public Reddit post.")
     elif not root.startswith("x:"):
         raise ValueError("Choose the public X reply.")
-    from . import org_public, org_public_support
-    if org_public.publication(db,source):
-        raise store.Conflict("A project publication cannot verify an answer to a support question.")
     store.clean(data.get("observed"),1800,"observed answer")
-    bound=org_public_support.bind_reply(db,now,target["thread"],source,url)
-    if not bound and db.execute("SELECT 1 FROM org_case_sources WHERE source=%s",(source,)).fetchone():
+    if db.execute("SELECT 1 FROM org_case_sources WHERE source=%s",(source,)).fetchone():
         raise store.Conflict("This source was already recorded. Check the new public reply.")
     if data["observed"]!=case["draft"]:
         db.execute("UPDATE org_case_threads SET status='uncertain' WHERE thread=%s",(target["thread"],))
         case["status"] = "uncertain"
         return "Public answer differs from the draft. Inspect the original discussion.", url
-    if bound:
-        db.execute("UPDATE org_case_sources SET url=%s,created_at=%s WHERE source=%s",(url,now,source))
-    else:
-        db.execute("INSERT INTO org_case_sources(source,thread,url,kind,created_at) VALUES(%s,%s,%s,'reply',%s)",(source,target["thread"],url,now))
+    db.execute("INSERT INTO org_case_sources(source,thread,url,kind,created_at) VALUES(%s,%s,%s,'reply',%s)",(source,target["thread"],url,now))
     db.execute("UPDATE org_case_threads SET status='answered',reply_url=%s,answered_at=%s WHERE thread=%s",
                (url,now,target["thread"]))
     pending = db.execute("""SELECT status FROM org_case_threads WHERE case_id=%s AND status!='answered'""",

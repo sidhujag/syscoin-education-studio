@@ -108,7 +108,7 @@ def _merge_receipt_goals(memo,proof):
     """Reuse exact receipts without widening this caller's independent goal budget."""
     from . import agent_history
     def goal_key(key):
-        return isinstance(key,str) or isinstance(key,tuple) and key[0] in ("learned-iteration","experience-iteration")
+        return isinstance(key,str) or isinstance(key,tuple) and key[0] in ("learned-iteration","experience-iteration","experience-step")
     for key,result in proof.items():
         if result is not None and goal_key(key):
             memo.setdefault(key,result)
@@ -116,18 +116,22 @@ def _merge_receipt_goals(memo,proof):
     return len(goals)<=agent_history.MAX_REFERENCES
 
 
-def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
+def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False,step=None):
     """Pin the recorded private answer; ordinary outcome eligibility is separate."""
     from . import agent_history
     memo = {} if memo is None else memo
-    key = (("experience-iteration",goal,learned) if experience else
+    key = (("experience-step",goal,step,learned) if step is not None else
+           ("experience-iteration",goal,learned) if experience else
            ("learned-iteration",goal) if learned else goal)
+    options=dict(learned=learned,experience=experience)
+    if step is not None:
+        options["step"]=step
     if key not in memo:
         # Current and historical checks can share an underlying goal. Other
         # cache entries describe its records, not additional paid decisions.
         if len(memo) >= agent_history.MAX_REFERENCES:
             goals = {k if isinstance(k, str) else k[1] for k in memo
-                     if isinstance(k, str) or isinstance(k, tuple) and k[0] in ("learned-iteration","experience-iteration")}
+                     if isinstance(k, str) or isinstance(k, tuple) and k[0] in ("learned-iteration","experience-iteration","experience-step")}
             if goal not in goals and len(goals) >= agent_history.MAX_REFERENCES:
                 return None
         memo[key] = None  # Reject cycles and share validation of repeated sources.
@@ -140,7 +144,7 @@ def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
             else:
                 db.proofs[cache_key]=None
                 proof=_ContextMemo(direct=memo.direct,reminders=memo.unqualified is not None) if qualified else {}
-                pin=_iteration_receipt(db,goal,proof,learned=learned,experience=experience)
+                pin=_iteration_receipt(db,goal,proof,**options)
                 cached=(pin,proof) if pin and (not qualified or not proof.over_limit()) else None
                 if cache_key in db.proofs:
                     db.proofs[cache_key]=cached
@@ -153,11 +157,11 @@ def iteration_receipt(db, goal, memo=None, *, learned=False, experience=False):
                 if _merge_receipt_goals(memo,proof) and (not qualified or not memo.over_limit()):
                     memo[key]=pin
         else:
-            memo[key] = _iteration_receipt(db,goal,memo,learned=learned,experience=experience)
+            memo[key] = _iteration_receipt(db,goal,memo,**options)
     return memo[key]
 
 
-def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
+def _iteration_receipt(db, goal, memo, *, learned=False, experience=False,step=None):
     from . import agent_local, agent_memory, agent_outcomes, client_expenses
     try:
         if not agent_outcomes.installed(db):
@@ -169,10 +173,15 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
         if not item:
             return
         row, saved, config = item
-        if (row["state"] != "completed" or row["phase"] != "done" or not 1 <= row["step"] <= config["steps"]
-                or not _safe(goal, row["objective"], row["brief"], row["result"])):
+        explicit=step is not None
+        if not explicit:
+            if (row["state"] != "completed" or row["phase"] != "done" or not 1 <= row["step"] <= config["steps"]
+                    or not _safe(goal, row["objective"], row["brief"], row["result"])):
+                return
+            step = row["step"] - 1
+        elif (not experience or type(step) is not int or not 0<=step<row["step"]<=config["steps"]
+                or not _safe(goal,row["objective"],row["brief"])):
             return
-        step = row["step"] - 1
         key = agent_local.decision_key(row["identity"], goal, step)
         checkpoint = db.execute("""SELECT value,receipt FROM checkpoints
             WHERE goal=? AND step=? AND phase='iterate'""", (goal, step)).fetchone()
@@ -189,21 +198,32 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False):
         if (run["state"] != "completed" or run["kind"] != "ordinary" or run["scope"] != "private"
                 or run["delegate"] or run["check_id"] or run["plan_digest"] or run["payer"] != config["payer"]
                 or run["objective"] != client_expenses.objective_id(row["objective"])
-                or run["route"] != saved["route"] or run["effort"] != saved["effort"]
-                or run["route"] not in config["routes"]
-                or not isinstance(proposal,dict)
-                or set(proposal) != ({"action","next","delivery"} | ({"progress"} if "progress" in proposal else set())
-                                    if config.get("assignment") else {"action","next"})
-                or config.get("assignment") and proposal.get("delivery") not in
-                   ("retain", *config["assignment"]["deliveries"],
-                    *(["update_continue"] if "update" in config["assignment"]["deliveries"] else []))
-                or proposal["action"] != "answer" or value != dict(proposal,text=run["text"])
-                or run["text"] != row["result"] or not run["text"]
+                or run["route"] not in config["routes"] or not isinstance(proposal,dict)
                 or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
             return
+        if explicit:
+            # The private remember function belongs to this actual completed
+            # model step. An unfinished goal or later route choice cannot
+            # make the earlier recorded experience disappear.
+            if (proposal.get("reflected") is not True or value.get("reflected") is not True
+                    or value.get("action")!=proposal.get("action") or value.get("text")!=run["text"]):
+                return
+        else:
+            expected_fields={"action","next"}
+            if config.get("assignment") and "task_update" in proposal:
+                from . import agent_assignment
+                agent_assignment.selected_update(proposal["task_update"],config["assignment"]["deliveries"])
+                expected_fields.add("task_update")
+            if proposal.get("reflected") is True:
+                expected_fields.add("reflected")
+            if (run["route"] != saved["route"] or run["effort"] != saved["effort"]
+                    or set(proposal) != expected_fields
+                    or proposal["action"] != "answer" or value != dict(proposal,text=run["text"])
+                    or run["text"] != row["result"] or not (run["text"] or proposal.get("task_update") or proposal.get("reflected") is True)):
+                return
         # A committed learned conclusion keeps its immutable original
         # receipt. Live exact history/recovery still requires current sources.
-        lineage=agent_memory.iteration_context(db,goal,row["step"],memo=memo,_receipt_links=learned)
+        lineage=agent_memory.iteration_context(db,goal,step+1,memo=memo,_receipt_links=learned)
         if lineage is None:
             return
         # Billing can be reconciled later without rewriting the observation.
@@ -322,6 +342,37 @@ def _work_scope(db, goal):
     return (row[0] if row else "")==agent_memory.owner(db)
 
 
+def _recorded_work_update(db, work, proposal):
+    """An actual selected update remains experience; its delivery is separate."""
+    from . import agent_assignment, agent_iterative
+    try:
+        config=json.loads(agent_iterative.policy(db,work["id"])["config"])
+        selected=agent_assignment.selected_update(proposal["task_update"],config["assignment"]["deliveries"])
+        operation,=db.execute("SELECT operation FROM goal_operations WHERE goal=?",(work["id"],)).fetchone()
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return
+    body=selected["body"]
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='peer_outbox'").fetchone():
+        return body,"selected"
+    rows=db.execute("SELECT checksum,payload,result FROM peer_outbox WHERE operation=?",(operation+"-output",)).fetchall()
+    if len(rows)!=1:
+        return body,"selected"
+    try:
+        row=rows[0]; request=json.loads(row["payload"]); result=json.loads(row["result"] or "null")
+        target=json.loads(work["brief"])["id"]
+        if (agent_store.digest(request)!=row["checksum"] or request.get("operation")!=operation+"-output"
+                or request.get("action")!="task" or request.get("target")!=target
+                or request.get("step")!=selected["step"] or request.get("body")!=body
+                or request.get("member")!="" or request.get("progress")!=selected.get("progress")):
+            return body,"selected"
+        if (not isinstance(result,dict) or result.get("target")!=target or result.get("step")!=selected["step"]
+                or type(result.get("id")) is not int or result["id"]<1):
+            return body,"unconfirmed"
+        return body,"confirmed"
+    except (KeyError,TypeError,ValueError,AttributeError):
+        return body,"selected"
+
+
 def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=False):
     """An actual authored response, not an internal choice or computed help status."""
     from . import agent_local,agent_memory,client_expenses
@@ -339,11 +390,26 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
             or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
         return
     proposal=json.loads(run["proposed"] or "null")
-    if (not isinstance(proposal,dict) or (action:=proposal.get("action")) not in _WORK_RESPONSE_TYPES
-            or not run["text"] or value.get("action")!=action or value.get("text")!=run["text"]):
+    if not isinstance(proposal,dict):
         return
-    if (phase=="iterate" and value!=dict(proposal,text=run["text"])
-            or phase=="decision" and (value.get("state")!="help" or value.get("goal")!=goal)):
+    action=proposal.get("action")
+    authored=proposal.get("assistant_text")
+    authored=authored if isinstance(authored,str) and authored.strip() else None
+    update=_recorded_work_update(db,work,proposal) if phase=="iterate" and proposal.get("task_update") else None
+    if phase=="decision" and authored:
+        if value.get("assistant_text")!=authored or value.get("goal")!=goal:
+            return
+    elif value.get("action")!=action or value.get("text")!=run["text"]:
+        return
+    if not authored and not update and (action not in _WORK_RESPONSE_TYPES or not run["text"]):
+        return
+    if phase=="iterate":
+        # The exact completed model text is already bound to this checkpoint.
+        # Tool plans, opaque selectors and generated implementation pins are
+        # separate host metadata; they cannot rewrite that actual own text.
+        if (value.get("assistant_text")!=authored if authored else value!=dict(proposal,text=run["text"])):
+            return
+    elif not authored and (value.get("state")!="help" or value.get("goal")!=goal):
         return
     # Named checkpoint replay remains immutable. Reusing its text as a
     # current memory has the same source-withdrawal boundary as a finished
@@ -366,7 +432,9 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     elif db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() and db.execute(
             "SELECT 1 FROM agent_iteration_context WHERE goal=? AND step=?",(goal,step)).fetchone():
         return  # Do not reopen a source-bound decision as source-free.
-    return _WORK_RESPONSE_TYPES[action][0],run["text"],links
+    if update:
+        return "task_update",update[0],links,update[1]
+    return ("authored_text",authored,links,None) if authored else (_WORK_RESPONSE_TYPES[action][0],run["text"],links,None)
 
 
 def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _receipt_links=None):
@@ -399,7 +467,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         # Keep its original observation as the current work source instead.
         terminal=("NOT EXISTS (SELECT 1 FROM agent_iteration_context x WHERE x.goal=g.id AND x.step=g.step-1 AND x.retired=0)"
                   if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() else "1")
-        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}))",
+        where.extend([f"(g.state!='completed' OR (c.phase='tool' AND {terminal}) OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN (json_type(c.value,'$.assistant_text')='text' OR json_type(c.value,'$.task_update')='object') ELSE 0 END))",
                       "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
@@ -410,7 +478,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
         WHERE c.step<g.step AND typeof(c.recorded)='integer' AND (
             c.phase IN ('iterate_tool','tool')
             OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN
-                json_extract(c.value,'$.action') IN ({actions}) ELSE 0 END)){extra}""",args):
+                (json_extract(c.value,'$.action') IN ({actions}) OR (json_type(c.value,'$.assistant_text')='text' OR (c.phase='iterate' AND json_type(c.value,'$.task_update')='object'))) ELSE 0 END)){extra}""",args):
         goal,step=row["goal"],row["step"]
         ordinary=row["phase"] in ("decision","tool")
         if not _work_observation_key(work_observation_id(goal,step)):
@@ -441,11 +509,16 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             if row["phase"] not in ("iterate_tool","tool"):
                 if (response:=_work_response(db,current,work,row,value,usage,memo,
                                              _receipt_links=_receipt_links is not None)) and _safe(key,work["objective"],response[1]):
-                    kind,result,links=response
+                    kind,result,links,status=response
                     if _receipt_links is not None:
                         _receipt_links[key]=links  # Internal withdrawal ancestry only, never model context.
+                    source_meta={}
+                    if kind=="task_update":
+                        card=json.loads(work["brief"])
+                        source_meta=dict(direction="outgoing" if status=="confirmed" else "local_intent",source_status=status,target=card["id"],
+                            **({"source_audience":card["audience"]} if "audience" in card else {}))
                     yield key,"work",row["recorded"],row["rowid"],(work["objective"],"",result),dict(
-                        audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step)
+                        audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step,**source_meta)
                 continue
             choice=json.loads(row["choice"])
             pin=usage["tool"]
@@ -723,6 +796,8 @@ def _record(key, source, at, parts, meta):
     if source == "work":
         kind=meta.get("source_kind")
         labels = (("Work objective", "Tool", "Observed result") if kind=="tool_result"
+                  else ("Work objective", "", "Own text") if kind=="authored_text"
+                  else ("Work objective", "", "Own task update") if kind=="task_update"
                   else ("Work objective", "", _WORK_RESPONSE_TITLES[kind]) if kind in _WORK_RESPONSE_TITLES
                   else ("Work objective", "Assigned task (observed)", "Own answer") if meta.get("assignment")
                   else ("Question", "Evidence", "Answer"))
@@ -796,7 +871,7 @@ def exact_record(db,ident,agent=None,memo=None,*,current_work=False):
 
 # Full source pins and exact displayed-page pins serve different purposes.
 # A page binds each row's presentation even when a derived label is added later.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient",*_CONVERSATION)
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient","source_status",*_CONVERSATION)
 
 
 def _presentation_fields(record):
@@ -810,6 +885,8 @@ def _presentation_fields(record):
     # audience stays in its source stamp and in every saved presentation.
     if record.get("source")=="reflection":
         return ("direction","recalled_provenance","audience")
+    if record.get("source_kind")=="task_update":
+        return ("direction","audience","source_status")
     if record.get("source") in ("note","transferred note","practice","work"):
         return ("direction","audience")
     return _PRESENTATION_LABELS[:1]
@@ -1058,7 +1135,7 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
         if answer != fields[-1]:
             record["excerpt"] = True
         found.append(((at, order), record, pin))
-    return [(record, pin) for _, record, pin in sorted(found, reverse=True)[:limit]]
+    return [(record, pin) for _, record, pin in sorted(found,key=lambda item: (*item[0],item[1]["id"]),reverse=True)[:limit]]
 
 
 def work_pin(db, ident, agent=None, memo=None, *, authored=False):
@@ -1283,6 +1360,8 @@ def capture_page(db,agent,selector):
         truncated=found["truncated"],cursor=found.get("cursor",""),
         view=agent_store.digest(found),labels=_page_labels(found,selector),
         pending=[row["id"] for row in found["items"] if row.get("pending") is True])
+    if status:={row["id"]:row["source_status"] for row in found["items"] if row.get("source_kind")=="task_update"}:
+        pin["source_status"]=status
     # A single page has no next cursor to record its excerpt rules.
     if not selector["open"] and any(row.get("excerpt") for row in found["items"]):
         pin["ranking"]=_RANKING
@@ -1291,15 +1370,20 @@ def capture_page(db,agent,selector):
 
 def selected_page(page,pin):
     """Recreate the saved pending label for an unchanged considered observation."""
-    return dict(page,items=[dict(row,pending=True) if row.get("pending") is False
-                            and row["id"] in pin["pending"] else row for row in page["items"]])
+    def present(row):
+        if row.get("pending") is False and row["id"] in pin["pending"]:
+            row=dict(row,pending=True)
+        if row.get("source_kind")=="task_update" and (status:=pin.get("source_status",{}).get(row["id"])):
+            row=dict(row,source_status=status,direction="outgoing" if status=="confirmed" else "local_intent")
+        return row
+    return dict(page,items=[present(row) for row in page["items"]])
 
 
 def restore_page(db,agent,selector,pin):
     """Reopen the exact source and presentation recorded by capture_page."""
     selection(selector)
     required={"binding","rows","truncated","cursor","view","labels","pending"}
-    if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"ranking"}
+    if (not isinstance(pin,dict) or not required<=pin.keys() or pin.keys()-required-{"ranking","source_status"}
             or "ranking" in pin and (selector["open"] or pin["ranking"]!=_RANKING or type(pin["ranking"]) is not int)
             or pin["binding"]!=_history_binding(db,selector["query"],"")
             or type(pin["truncated"])is not bool or type(pin["cursor"])is not str
@@ -1319,6 +1403,9 @@ def restore_page(db,agent,selector,pin):
         ids.append(item[0])
     if (not isinstance(pin["pending"],list) or any(type(key) is not str or key not in ids for key in pin["pending"])):
         raise ValueError("Check the original local history presentation.")
+    status=pin.get("source_status",{})
+    if not isinstance(status,dict) or any(k not in ids or v not in ("selected","unconfirmed","confirmed") for k,v in status.items()):
+        raise ValueError("Check the original local history presentation.")
     read=_exact_reader(db,agent,ids)
     records={}
     for ident,stamp in pin["rows"]:
@@ -1326,6 +1413,8 @@ def restore_page(db,agent,selector,pin):
         if not record or _record_stamp(record)!=stamp:
             raise ValueError("A selected local memory changed.")
         records[ident]=record
+    if set(status)!={key for key,record in records.items() if record.get("source_kind")=="task_update"}:
+        raise ValueError("Check the original work-action presentation.")
     if selector["open"]:
         opened=selector["open"]
         binding=_open_binding(db,selector)
@@ -1381,7 +1470,7 @@ def restore_page(db,agent,selector,pin):
     # JSON false costs one byte more than true. Preserve the exact selected
     # range without relaxing the budget for any new page or source text.
     original=selected_page(result,pin)
-    growth=sum(row.get("pending") is False and row["id"] in pin["pending"] for row in result["items"])
+    growth=max(0,len(agent_store.encode(result).encode())-len(agent_store.encode(original).encode()))
     if (len(agent_store.encode(result).encode())>_BUDGET+growth
             or [row["id"] for row in original["items"] if row.get("pending") is True]!=pin["pending"]
             or agent_store.digest(original)!=pin["view"]):

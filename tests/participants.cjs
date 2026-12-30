@@ -6803,3 +6803,32 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
 });
+
+// Current channel name selection should not be retired by a fresh roster
+// description when the authorized channel and exact title stay unchanged.
+for(const width of [320,1180])for(const mode of ["sibling","rename","newer"])test("Channel title selection on passive read "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{mouse:true}),main=p.locator(".ph-main"),head=main.locator(".ph-heading h2"),draft=main.locator("textarea");
+ await head.waitFor();await draft.fill("Fictional current draft");
+ const people=main.locator(".ph-people"),priorPeople=await people.elementHandle(),priorLabel=await people.getAttribute("aria-label");
+ const point=await head.evaluate(el=>{const n=el.firstChild,index=n.data.indexOf("Release")+2,r=new Range();r.setStart(n,index);r.setEnd(n,index+1);const b=r.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};});
+ assert.ok(point.hit,JSON.stringify(point));await p.mouse.dblclick(point.x,point.y);
+ await head.evaluate(el=>window.oldChannelTitle=el.firstChild);
+ const selection=()=>p.evaluate(()=>{const s=getSelection();return {text:s.toString(),anchor:s.anchorOffset,focus:s.focusOffset,owned:s.anchorNode===window.oldChannelTitle&&s.focusNode===window.oldChannelTitle,connected:window.oldChannelTitle.isConnected,collapsed:s.isCollapsed};});
+ let before=await selection();assert.ok(before.owned&&!before.collapsed&&before.text==="Release",JSON.stringify(before));
+ if(mode==="newer"){
+   const body=main.getByText("We can ship once both checks pass.",{exact:true});
+   await body.evaluate(el=>{window.oldChannelTitle=el.firstChild;getSelection().setBaseAndExtent(el.firstChild,3,el.firstChild,0);});
+   before=await selection();assert.ok(before.owned&&!before.collapsed&&before.anchor===3&&before.focus===0,JSON.stringify(before));
+ }
+ await p.evaluate(async mode=>{fixture.calls.length=0;fixture.info.members[1].role="Updated fictional role";
+  if(mode==="rename")fixture.info.channels[0].title="Updated channel name";
+  fixture.add(1,43,"kai","Fictional new public status");await home.refresh();
+ },mode);
+ await main.getByText("Fictional new public status",{exact:true}).waitFor();
+ const after=await selection();console.log("CHANNEL_TITLE_SELECTION",JSON.stringify({width,mode,before,after}));
+ if(mode==="rename")assert.ok(!after.owned&&after.text!==before.text);
+ else assert.deepEqual(after,before);
+ assert.ok(!await priorPeople.evaluate(el=>el.isConnected));assert.equal(await people.getAttribute("aria-label"),priorLabel);
+ assert.equal(await people.count(),1);assert.equal(await draft.inputValue(),"Fictional current draft");assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),["channel-list","channel-read"]);await noParticipantWrites(p);
+});
+

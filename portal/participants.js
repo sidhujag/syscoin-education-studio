@@ -1202,6 +1202,21 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       if(header===prior)return;
       const active=document.activeElement,owned=prior.contains(active),reveal=owned&&elementPlacement(active)?.full;
+      // A current reader can select the exact channel title while the
+      // surrounding roster changes. Keep only that connected text; controls
+      // still come from the new authorized header.
+      const title=prior.querySelector("h2"),nextTitle=header.querySelector("h2");
+      const selection=document.getSelection();
+      if(room&&document.hasFocus()&&[base,title,document.body].includes(active)&&selection?.rangeCount===1&&!selection.isCollapsed&&
+         title.contains(selection.anchorNode)&&title.contains(selection.focusNode)&&title.textContent===nextTitle.textContent&&
+         title.getAttribute("aria-label")===nextTitle.getAttribute("aria-label")){
+        identifyHeading(prior);
+        prior.firstElementChild.replaceWith(header.firstElementChild);
+        prior.querySelector(".ph-people")?.remove();
+        prior.append(header.querySelector(".ph-people"));
+        if(active===title&&reveal)focusNavigation(title);
+        return;
+      }
       prior.replaceWith(header);
       if(owned&&document.activeElement===document.body){
         const selector=active.matches(".ph-mobile")?".ph-mobile":room&&active.matches(".ph-people")?".ph-people":"h2";

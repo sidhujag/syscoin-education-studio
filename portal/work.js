@@ -12,7 +12,7 @@ const labels={
   unknown:"Checking provider receipt",limit:"Session budget reached",rejected:"Provider declined"
 };
 
-const waitHistoryProjection=new WeakMap();
+const waitHistoryProjection=new WeakMap(),waitHistoryRows=new WeakMap();
 export function decisionWait(info,now,memberName){
   const panel=$("owner-wait");
   if(!info||!(info.open||info.history.length)){
@@ -35,9 +35,9 @@ export function decisionWait(info,now,memberName){
   if(info.superseded_30d)stats.push(info.superseded_30d+" superseded");
   const history=info.history.map(row=>{
     const label="Decision #"+row.id;
-    if(row.status!=="answered")return [label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")];
+    if(row.status!=="answered")return [row.id,label+" · "+(row.status==="superseded"?"Superseded":"Unavailable")];
     const via=row.route==="direct"?"direct":"via the coordinator";
-    return [label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title,
+    return [row.id,label+" · "+memberName(row.lead_id)+" · "+via+" · "+row.title,
       "Answered in "+waitTime(row.wait_seconds)+" · "+new Date(row.answered_at*1000).toLocaleString()];
   });
   // Other Work reads need not replace unchanged historical report content.
@@ -45,14 +45,30 @@ export function decisionWait(info,now,memberName){
   let summary=panel.firstChild;
   if(!summary||waitHistoryProjection.get(panel)!==projection){
     if(!summary){summary=node("summary");panel.append(summary);}
-    for(const child of [...panel.childNodes])if(child!==summary)child.remove();
-    panel.append(node("small","","Past 30 days · "+stats.join(" · ")),
-      node("small","","Time starts when a member asks you directly or the coordinator refers the question to you."));
-    if(info.unavailable)panel.append(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
-    for(const [headline,detail] of history){
+    // Keep only an exact, still-current selected history row attached when
+    // neighboring history or statistics change. Moving its original DOM
+    // through another parent would clear the native text selection.
+    const selection=document.getSelection(),oldRows=[...panel.children].filter(row=>waitHistoryRows.has(row));
+    let selected=document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
+      (document.activeElement===document.body||panel.contains(document.activeElement))&&
+      oldRows.find(row=>row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
+    const prior=selected&&waitHistoryRows.get(selected),id=prior?.[0];
+    if(!prior||oldRows.filter(row=>waitHistoryRows.get(row)[0]===id).length!==1||
+       history.filter(row=>row[0]===id).length!==1||
+       JSON.stringify(history.find(row=>row[0]===id))!==JSON.stringify(prior))selected=null;
+    for(const child of [...panel.childNodes])if(child!==summary&&child!==selected)child.remove();
+    let before=selected;
+    const add=child=>panel.insertBefore(child,before);
+    add(node("small","","Past 30 days · "+stats.join(" · ")));
+    add(node("small","","Time starts when a member asks you directly or the coordinator refers the question to you."));
+    if(info.unavailable)add(node("small","",info.unavailable+" unavailable · Excluded from answer times"));
+    for(const row of history){
+      const [key,headline,detail]=row;
+      if(selected&&key===id){before=null;continue;}
       const line=node("small","",headline);
       if(detail)line.append(node("br"),document.createTextNode(detail));
-      panel.append(line);
+      waitHistoryRows.set(line,row);
+      add(line);
     }
     waitHistoryProjection.set(panel,projection);
   }

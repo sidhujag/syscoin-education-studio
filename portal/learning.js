@@ -22,7 +22,6 @@ const label=s=>String(s||"").replaceAll("_"," ");
 const identity=(people,id)=>people.has(id)?people.get(id).name+" ("+id+")":id;
 const receiptMember=(people,row)=>row.member==null?"Multiple members":identity(people,row.member);
 const roster=data=>new Map(data.roster.map(person=>[person.id,person]));
-const coordinatorId=people=>[...people.values()].find(p=>p.rank==="coordinator")?.id;
 function signature(people){
   return JSON.stringify([...people].map(([id,p])=>[id,p.name,p.role,p.manager_id||""]).sort());
 }
@@ -216,7 +215,7 @@ function observe(item,commit,now){
     };
   },item);
 }
-function study(item,people,ask,commit,now,quantity){
+function study(item,people,ask,commit,now,quantity,coordinator){
   const active=["proposed","running","review"].includes(item.status);
   const lead=identity(people,item.lead_id), includes=item.conflicts||[];
   const needsCost=!item.simulated&&item.source==="community"&&item.status==="review"&&now()>=item.end&&
@@ -267,8 +266,8 @@ function study(item,people,ask,commit,now,quantity){
   const buttons=node("div","buttons");
   const question=(others&&active?"Please review the overlap with "+others+" and suggest how to separate the cohorts for ":
     "What does the evidence show for ")+"experiment #"+item.id+" — "+item.title+"?";
-  for(const actor of new Set([coordinatorId(people),item.lead_id])){
-    if(people.has(actor))buttons.append(button(actor===coordinatorId(people)?"Ask "+people.get(actor).name:"Ask lead",()=>ask(actor,question)));
+  for(const actor of new Set([coordinator,item.lead_id])){
+    if(people.has(actor))buttons.append(button(actor===coordinator?"Ask "+people.get(actor).name:"Ask lead",()=>ask(actor,question)));
   }
   box.append(buttons);
   if(item.status==="running"&&item.source==="owner"&&!item.simulated)box.append(observe(item,commit,now));
@@ -511,9 +510,12 @@ function reconcileReport(body,plan,next){
 }
 function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport(data,people),objective=objectiveReport(data,people)){
   const current=[],history=[],quantity=quantityFormatter();
+  let coordinator;
+  // One current roster supplies every row in this synchronous draw.
+  for(const person of people.values())if(person.rank==="coordinator"){coordinator=person.id;break;}
   for(const item of data.studies){
     const open=["proposed","running","review"].includes(item.status);
-    (open?current:history).push(study(item,people,ask,commit,now,quantity));
+    (open?current:history).push(study(item,people,ask,commit,now,quantity,coordinator));
   }
   let index=0;
   const progress=progressProjection(data),key=progressKey(progress);
@@ -540,7 +542,7 @@ function studies(body,data,people,commit,now,ask,previousRows=[],cost=costReport
   }
   if(history.length)body.append(node("h3","","Past experiments"),...history);
   if(!body.childElementCount)body.append(node("p","","No experiments or outcomes yet."+
-    (!!coordinatorId(people)?" Ask the coordinator about a question you want the team to test.":"")));
+    (!!coordinator?" Ask the coordinator about a question you want the team to test.":"")));
 }
 
 const permissionName=t=>t.initiative?"Propose a private patch":

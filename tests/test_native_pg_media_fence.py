@@ -6,6 +6,7 @@ from unittest import TestCase
 from uuid import uuid4
 
 from studio import cloud_media, org_arrival_media, org_store
+from studio.agent_store import digest
 from tests.native_pg_fixture import native_workspace
 
 
@@ -38,6 +39,21 @@ class MediaFence(TestCase):
             sleep(.01)
         self.fail("The actual PostgreSQL advisory lock wait was not observed")
 
+    def assert_retired_preview(self, reader, db, rows):
+        # Removal keeps the exact event/slot reservation as a tombstone.
+        # It cannot return the previous preview or masquerade as a live file.
+        self.assertEqual([(event,slot,mime,size,bytes(preview)) for event,slot,mime,size,preview in rows],
+                         [(self.event,0,"image/jpeg",0,b"")])
+        for history in (False,True):
+            item = {"id":self.event}
+            view = org_arrival_media.Previews(reader, {"event":self.event,"preview":0})
+            view._bind(db,{self.event:item},{self.event},enabled=True,history=history)
+            self.assertIsNone(view.preview)
+            expected = {"id":self.event}
+            if history:
+                expected["media_revision"] = digest([0])
+            self.assertEqual(item,expected)
+
     def test_read_fence_waits_for_existing_preview_then_removal_retires_it(self):
         read_ready, release = Event(), Event()
         def read():
@@ -62,8 +78,8 @@ class MediaFence(TestCase):
                 release.set()
             self.assertEqual(bytes(first.result(timeout=5)[0][-1]),self.preview)
             self.assertEqual(later.result(timeout=5),{"ok":True})
-        with self.workspace.org_database(current_media=True):
-            self.assertEqual(org_arrival_media._rows(self.workspace,[self.event]),[])
+        with self.workspace.org_database(current_media=True) as db:
+            self.assert_retired_preview(self.workspace,db,org_arrival_media._rows(self.workspace,[self.event]))
 
     def test_read_after_waiting_for_retirement_does_not_recover_old_snapshot(self):
         self._read_after_waiting_for_retirement(self.workspace)
@@ -102,6 +118,7 @@ class MediaFence(TestCase):
                 db.execute("SELECT 1")
                 db.execute("SET LOCAL application_name='fixture-media-read'")
                 rows=org_arrival_media._rows(reader,[self.event])
+                self.assert_retired_preview(reader,db,rows)
                 isolation=db.execute("SHOW transaction_isolation").fetchone()[0]
                 read_only=db.execute("SHOW transaction_read_only").fetchone()[0]
                 return rows,isolation,read_only
@@ -115,6 +132,6 @@ class MediaFence(TestCase):
                 release.set()
             self.assertEqual(first.result(timeout=5),{"ok":True})
             rows,isolation,read_only=later.result(timeout=5)
-            self.assertEqual(rows,[])
+            self.assertEqual(rows,[(self.event,0,"image/jpeg",0,b"")])
             self.assertEqual(isolation,"read committed")
             self.assertEqual(read_only,"on")

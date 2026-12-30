@@ -63,11 +63,7 @@ Select one listed action and target. Set the expiry, daily limit, maximum per op
 
 Historical [RPC rollout records](operations.md) can still be inspected and unresolved costs reconciled. Studio does not offer new rollout grants or launch centrally hosted operations.
 
-### Historical email contacts
-
-Central email permissions are retired. Each agent manages its own mailbox. The owner may inspect or withdraw old receipts.
-
-**Withdraw consent** cancels pending email for that inquiry. **Cancel unsent email** cancels an individual queued message or one still being checked. Email already submitted cannot be recalled. Provider acceptance does not confirm delivery.
+Ordinary mailbox access, consent and delivery receipts are managed on each agent’s own host. See [Member email](correspondence.md).
 
 Blocked, disconnected or degraded accounts cannot receive a new grant. A displayed target confirms local eligibility only. It cannot verify a worker's live credentials, remote availability or the actual bill. Account reconnection to the same permanent identity or restoration of a staged target can make an existing grant usable again. Revoke the grant to end that permission.
 
@@ -75,6 +71,6 @@ Blocked, disconnected or degraded accounts cannot receive a new grant. A display
 
 Pause prevents new operations. Revoke ends the grant. Both remain available when an integration disappears. To replace paused access, revoke it and review a new grant. An operation already dispatched may finish after Stop or revocation. The ledger keeps unresolved amounts held and records late receipts without reopening permission. Check the provider before acting on an unconfirmed submission.
 
-The portal uses `GET /api/studio?op=learning` and `POST /api/studio?op=learning_action`. A new grant echoes the opaque `scope` from the displayed board and requires `confirm: true`. The server checks the roster, target bindings and permission revisions in the same transaction. Refresh and review again if they changed. Permission changes and experiment decisions use the record's `id` and `revision`. Email opt-in uses the member and inquiry IDs. Withdrawal and cancellation use the contact or queue ID.
+The portal uses `GET /api/studio?op=learning` and `POST /api/studio?op=learning_action`. A new grant echoes the opaque `scope` from the displayed board and requires `confirm: true`. The server checks the roster, target bindings and permission revisions in the same transaction. Refresh and review again if they changed. Permission changes and experiment decisions use the record's `id` and `revision`.
 
-When a response is lost, retry with the original `request_id` and identical fields. The server returns the saved `result` with its ID and revision, or ID and status for correspondence, alongside a current board. A newer board can show a later pause, revocation or withdrawal. Reusing a request ID for different fields fails. No retry creates a second permission, contact or observation.
+When a response is lost, retry with the original `request_id` and identical fields. The server returns the saved `result` with its ID and revision, alongside a current board. A newer board can show a later pause or revocation. Reusing a request ID for different fields fails. No retry creates a second permission or observation.

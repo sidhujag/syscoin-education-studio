@@ -177,6 +177,6 @@ def view(db,now,*,deployment="",study_before=""):
     return dict(now=now,**board,actions=list(org_grants.ACTIONS),costs=costs,
                 objectives=objectives,**receipts.view(),
                 progress=org_outcome_costs.progress(db,now,studies),
-                mail=dict(inquiries=[],contacts=[],items=[]),service_reviews=org_service_receipts.reviews(db),
+                service_reviews=org_service_receipts.reviews(db),
                 studies=[_study(s,db) for s in owner_page],older_studies=older_studies,
                 grants=grants,outcomes=list(_outcomes(studies)))

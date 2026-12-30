@@ -2965,6 +2965,17 @@ $("chat-more").onclick=()=>{
   }
 };
 $("remote-chat").onclick=$("ask-aster").onclick=()=>{inspect(coordinatorId());$("draft").focus();};
+function clearCalendarTagSelection(tag){
+  const selection=getSelection();
+  if(selection?.anchorNode&&selection.focusNode&&tag.contains(selection.anchorNode)&&tag.contains(selection.focusNode))selection.removeAllRanges();
+}
+function selectCalendarTag(event){
+  if(event.defaultPrevented||!event.isTrusted||event.isComposing||event.keyCode===229||event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||event.key!=="Enter")return;
+  const selection=getSelection();if(!selection)return;
+  event.preventDefault();
+  const range=document.createRange();range.selectNodeContents(event.currentTarget);selection.removeAllRanges();selection.addRange(range);
+}
+$("calendar-tag").addEventListener("keydown",selectCalendarTag);
 let calendarCopyReader;
 function calendarTag(value=""){
   // Copy only the exact tag from this private read. It is independent of
@@ -2976,8 +2987,9 @@ function calendarTag(value=""){
   // an unchanged button label. A replacement requires a fresh press.
   setButtonDestination(button,value?JSON.stringify([person,value]):null);
   if(tag.textContent===value)return;
-  const focused=document.activeElement===status||!value&&document.activeElement===button;
+  const focused=document.activeElement===status||!value&&(document.activeElement===button||document.activeElement===tag);
   calendarCopyReader?.close();calendarCopyReader=null;
+  clearCalendarTagSelection(tag);
   tag.textContent=value;
   panel.hidden=!value;
   status.textContent="";
@@ -2996,7 +3008,7 @@ function calendarTag(value=""){
     if(reader)reader.park(status,pending);else pending();
     let receipt="Copied";
     try{await navigator.clipboard.writeText(value);}
-    catch{receipt="Select the tag to copy it manually.";}
+    catch{receipt="Select the tag (Tab, then Enter) to copy it manually.";}
     if(button.onclick!==copy){reader?.close();return;}
     reader?.beforeApply();
     button.disabled=false;
@@ -3159,6 +3171,7 @@ function drawMemberDescription(person){
     if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
     prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     prior.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
+    if(wasVisible&&document.activeElement===prior)revealChannelAction(prior);
     return;
   }
   if(manager){

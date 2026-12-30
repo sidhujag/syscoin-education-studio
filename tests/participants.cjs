@@ -5938,3 +5938,54 @@ test("Participant root Search Back retains compact and pointer navigation · "+[
  if(width===320)assert.ok(await sidebar.isHidden());
  await noParticipantWrites(p);
 });
+
+// An already-open channel must keep one consistent local calendar after a
+// browser timezone change, including a cached message and its next update.
+for(const width of [320,1180])test("Participant channel local dates after a timezone change "+width,async t=>{
+  const p=await mount(t,width);
+  const first=42,second=43,at=Date.parse("2027-01-17T00:30:00Z")/1000;
+  // Keep all existing data before the distinctive date and use a real
+  // channel refresh to install the final original message before the switch.
+  await p.evaluate(async({first,at})=>{
+    fixture.messages[1].find(m=>m.id===first).created_at=at;
+    fixture.info.channels[0].revision++;
+    await home.refresh("chat");
+  },{first,at});
+  const beforeRow=p.locator(".ph-main [data-message='"+first+"'] time");
+  await beforeRow.waitFor();
+  const expected=()=>p.evaluate(({at})=>{
+    const options={weekday:"short",month:"short",day:"numeric",year:"numeric"};
+    const short={hour:"numeric",minute:"2-digit"};
+    const one=new Date(at*1000),two=new Date((at+60)*1000);
+    return {heading:new Intl.DateTimeFormat([],options).format(one),times:[one,two].map(date=>date.toLocaleTimeString([],short)),titles:[one,two].map(date=>date.toLocaleString()),zone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+  },{at});
+  const before=await expected();
+  const measure=()=>p.evaluate(({first,second})=>{
+    const feed=document.querySelector(".ph-main .ph-feed"),row=id=>feed.querySelector("[data-message='"+id+"'] time");
+    const rows=[row(first),row(second)];
+    return {headings:[...feed.querySelectorAll(".ph-day")].map(e=>e.textContent),times:rows.map(e=>e?.textContent),titles:rows.map(e=>e?.title),dateTimes:rows.map(e=>e?.dateTime)};
+  },{first,second});
+  const initial=await measure();assert.ok(initial.headings.includes(before.heading));assert.equal(initial.times[0],before.times[0]);
+  await beforeRow.evaluate(e=>{window._timezoneOriginalTime=e;window._timezoneOriginalRow=e.closest("[data-message]");});
+  const draft=typed(p,"Message #Release planning");await draft.fill("Retain my fictional draft");
+  const client=await p.context().newCDPSession(p);
+  const west=await p.evaluate(at=>new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric",timeZone:"America/Los_Angeles"}).format(new Date(at*1000)),at);
+  await client.send("Emulation.setTimezoneOverride",{timezoneId:before.heading===west?"UTC":"America/Los_Angeles"});
+  const after=await expected();assert.notEqual(after.heading,before.heading);assert.notEqual(after.times[0],before.times[0]);
+  await p.evaluate(async({second,at})=>{
+    fixture.add(1,second,"kai","Fictional timezone followup");
+    fixture.messages[1].find(m=>m.id===second).created_at=at+60;
+    await home.refresh("chat");
+  },{second,at});
+  await p.getByText("Fictional timezone followup",{exact:true}).waitFor();
+  const actual=await measure();console.log("PARTICIPANT_TZ",JSON.stringify({width,before,initial,after,actual}));
+  assert.ok(actual.headings.includes(after.heading),"Day header uses current local timezone");
+  assert.ok(!actual.headings.includes(before.heading),"Stale former-zone day heading must not survive");
+  assert.deepEqual(actual.times,after.times,"Both existing and new rows use current local time");
+  assert.deepEqual(actual.titles,after.titles);assert.deepEqual(actual.dateTimes,[new Date(at*1000).toISOString(),new Date((at+60)*1000).toISOString()]);
+  assert.ok(await beforeRow.evaluate(e=>e===window._timezoneOriginalTime&&e.closest("[data-message]")===window._timezoneOriginalRow),"Existing message and timestamp nodes remain attached");
+  assert.equal(await draft.inputValue(),"Retain my fictional draft");
+  assert.ok(await draft.evaluate(e=>e===document.activeElement),"Current draft retains keyboard focus");
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+  await client.detach();
+});

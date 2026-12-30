@@ -987,6 +987,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
   let target=null,signature="",active=null,speaking=null,draftVisit;
   const unsent=new Map();
+  let unsentMediaSerial=0;
   const clearFirst=prompt();
   // Remember only references explicitly picked for this draft. A pasted
   // snippet, copied line or ordinary mention remains normal message text.
@@ -1361,7 +1362,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     if($("preview-details").open)$("preview-details").close();
   }
   function reset(){
-    sending=null;unsent.clear();cited.clear();
+    sending=null;unsent.clear();unsentMediaSerial=0;cited.clear();
     offered=used=0;question.textContent="";question.hidden=true;
     members=[];people.clear();humanPortraits.clear();closePickers();editor.reset();
     edits.reset();
@@ -1798,6 +1799,20 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
           row.append(head,node("p","bubble",raw||body));
           const recover=node("button","quiet","Restore draft");
           recover.type="button";
+          if(files.length){
+            // Parked copies need the same local file identity as the active
+            // composer. A stable draft number also distinguishes two pastes
+            // with the same authored name, without exposing a request key.
+            const ordinal="Draft "+(++unsentMediaSerial),label=node("p","bubble",ordinal);
+            const names=media.labels(files).map(label=>label.name);
+            for(const name of names){
+              const value=node("bdi","",name);value.dir="auto";label.append(" · ",value);
+            }
+            row.append(label);
+            const context=[ordinal,...names].join(" · ");
+            remove.ariaLabel="Dismiss unsent copy · "+context;
+            recover.ariaLabel="Restore draft · "+context;
+          }
           recover.onclick=()=>{
             if(busy()||!active?.owner||input.readOnly||input.disabled)return;
             if(input.value||target||media.list().length)return clearFirst("Send or clear the current draft first.");

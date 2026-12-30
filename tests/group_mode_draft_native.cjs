@@ -21,7 +21,7 @@ async function setup(p){
    {id:"remove-report",name:"Fiction Report",role:"Reader",sector:"Fiction",manager_id:"remove-lead"}
   ],fiction={title:"Detached draft",members:["remove-lead","remove-report"]};
   const allowed=()=>true,state=()=>({version:1,members:people});
-  const names=["$","node","text","setMemberName","memberRole","memberDisambiguators","matchesMember","memberMatcher"];
+  const names=["$","node","text","setMemberName","memberRole","projectMemberLabels","matchesMember","memberMatcher"];
   const factory=Function(...names,"allowed","state","openPeople",local+
    '\nreturn {open,close,draft(){return {mode,search:search.value,caret:[search.selectionStart,search.selectionEnd],selected:[...selected],expanded:[...expanded],total:$("group-total").textContent,saveDisabled:$("group-save").disabled,active:$("group-"+mode)?.getAttribute("aria-pressed"),rows:[...$("group-people").querySelectorAll("[data-member]")].map(row=>({id:row.dataset.member,checks:[...row.querySelectorAll("input")].map(box=>[box.checked,box.disabled])}))}}}');
   window.fixture=factory(...names.map(k=>ui[k]),allowed,state,()=>{throw Error("unexpected editor");});

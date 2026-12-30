@@ -332,7 +332,7 @@ export function threadFiles({root,api,name,jump}){
     rememberReaderScroll();
     const rows=new Map(),knownNames=new Map([...entries.values()].map(row=>row.mediaName).filter(Boolean).map(row=>[row.identity,row]));
     const usedNames=new Set([...knownNames.values()].map(row=>row.filename));
-    const dayOptions={day:"numeric",month:"short"};let formatDay;
+    const relabels=[],dayOptions={day:"numeric",month:"short"};let formatDay;
     const day=date=>Number.isFinite(date.getTime())?(formatDay??=new Intl.DateTimeFormat([],dayOptions).format)(date):date.toLocaleDateString([],dayOptions);
     for(const item of items){
       if(item.held||item.simulated)continue;
@@ -343,6 +343,12 @@ export function threadFiles({root,api,name,jump}){
         if(rows.has(id))return;
         const row=entries.get(id)||node("article","shelf-entry");
         rows.set(id,row);
+        // Local time can change while the exact media and reader stay put.
+        const media=row.mediaName;
+        if(media&&media.when!==when){
+          media.when=when;media.day=day(date);media.open=media.openPrefix+when;
+          relabels.push([media,item.id]);
+        }
         if(entries.has(id))return;
         row.dataset.event=item.id;
         const footer=node("div","shelf-meta");
@@ -358,7 +364,7 @@ export function threadFiles({root,api,name,jump}){
             const [kind,subtype]=file.mime.split("/"),ext=endings[file.mime]||subtype;
             const frame=viewer.render(item,file),opener=frame.querySelector(".preview");
             const title=kind==="image"?"photo":kind;
-            const open=(kind==="image"?"Open ":"Play ")+title+" · "+when;
+            const openPrefix=(kind==="image"?"Open ":"Play ")+title+" · ",open=openPrefix+when;
             const size=file.size<1048576?Math.ceil(file.size/1024)+" KiB":(file.size/1048576).toFixed(1)+" MiB";
             const caption=title+" · "+size;
             // A retained file keeps the exact generated name captured by
@@ -371,7 +377,8 @@ export function threadFiles({root,api,name,jump}){
               usedNames.add(filename);
             }
             const back=footer.firstElementChild;
-            row.mediaName={identity,open,download:"Download "+caption,filename,back,day:back.textContent,marked:prior?.marked};
+            row.mediaName={identity,open,openPrefix,when,download:"Download "+caption,filename,back,
+              day:back.textContent,marked:prior?.marked,setOpenLabel:frame.setOpenLabel};
             if(prior?.marked)back.textContent=row.mediaName.day+" · "+filename.slice("attachment-".length);
             opener.ariaLabel=open+" · "+filename;
             back.title=back.ariaLabel+" · "+filename;back.ariaLabel=back.title;
@@ -403,7 +410,7 @@ export function threadFiles({root,api,name,jump}){
     for(const row of media)for(const label of [row.open,row.download])counts.set(label,(counts.get(label)||0)+1);
     const markers=media.filter(row=>!row.marked&&(counts.get(row.open)>1||counts.get(row.download)>1));
     // An unchanged page needs no layout measurements or DOM edits.
-    if(!markers.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
+    if(!markers.length&&!relabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
@@ -411,6 +418,12 @@ export function threadFiles({root,api,name,jump}){
     // has the same meaning. Preserve the first visible row that survives.
     const anchor=readingAnchor(rows);
     const top=anchor&&anchor.getBoundingClientRect().top;
+    for(const [row,event] of relabels){
+      const caption=row.day+(row.marked?" · "+row.filename.slice("attachment-".length):"");
+      if(row.back.textContent!==caption)row.back.textContent=caption;
+      row.back.title=row.back.ariaLabel="Go to message #"+event+" · "+row.when+" · "+row.filename;
+      row.setOpenLabel(row.open+" · "+row.filename);
+    }
     for(const row of markers){row.back.textContent=row.day+" · "+row.filename.slice("attachment-".length);row.marked=true;}
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.(true);row.remove();}
     entries=rows;

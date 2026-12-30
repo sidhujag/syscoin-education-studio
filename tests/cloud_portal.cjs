@@ -38128,6 +38128,7 @@ test("Team tools & skills · a refreshed group preserves a focused action until 
 for(const [width,scheme] of [[320,"light"],[390,"dark"]])
 test("Team tools & skills · one discoverable entry for an empty workspace at "+width,async t=>{
   const {p,ready,board,data,reads,posts}=await boardDesk(t,width);
+  data.tool_reviews={count:0,items:[],before:""};data.approved_tools={count:0,items:[],before:""};
   await p.emulateMedia({colorScheme:scheme});await pauseBeforeOpen(p,2);await ready();
   const tools=board.getByRole("region",{name:"Tools & skills"}),about=tools.getByRole("button",{name:"How it works"});
   await about.waitFor();
@@ -53783,4 +53784,53 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  console.log("MARKER_OWNER",JSON.stringify({width,scale,dir,states}));
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
+});
+
+for(const width of [320,1180])
+test("Team tools & skills · omitted groups are incomplete, not empty "+width,async t=>{
+  const {p,ready,data,tools,reviews,published,reads,posts}=await teamToolsDesk(t,width);
+  const about=tools.getByRole("button",{name:"How it works"});
+  const incomplete=tools.getByText("Tool and skill status is incomplete in this view.",{exact:true});
+  const empty=tools.getByText("No tools or skills yet.",{exact:true});
+  const explanation=tools.getByText(/^Agents share code as tools/);
+  const zero=()=>({count:0,items:[],before:""});
+  const removed=width===320?"tool_reviews":"approved_tools",kept=removed==="tool_reviews"?"approved_tools":"tool_reviews";
+  const prior={tool_reviews:data.tool_reviews,approved_tools:data.approved_tools};
+  const gone=removed==="tool_reviews"?reviews:published,remaining=kept==="approved_tools"?published:reviews;
+  const update=async()=>{
+    const response=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="team-board");
+    await p.clock.fastForward(5200);await (await response).finished();await p.clock.runFor(50);
+  };
+  await ready();
+  await gone.waitFor();await remaining.waitFor();
+  const initial=await incomplete.count();
+  await gone.focus();
+  delete data[removed];await update();await gone.waitFor({state:"detached"});
+  await ownedResizeTarget(p,'#board-tools [data-board-action="'+kept+'-toggle"]');
+  const partial=await incomplete.isVisible(),known=await remaining.isVisible();
+  assert.equal(await remaining.getAttribute("aria-expanded"),"false");
+  data[kept]=zero();await update();await about.waitFor();
+  await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
+  const partialZero=await incomplete.isVisible(),before=reads.slice();
+  await about.press("Enter");await explanation.waitFor();
+  const misleading=await empty.isVisible(),expandedPartial=await incomplete.isVisible();
+  assert.deepEqual(reads,before);
+  delete data[kept];await update();
+  await p.waitForFunction(()=>document.querySelector('#board-tools [data-board-action="about-toggle"]')?.getAttribute("aria-expanded")==="true");
+  const absent=await incomplete.isVisible(),absentEmpty=await empty.isVisible();
+  await p.keyboard.press("Escape");await ownedResizeTarget(p,'#board-tools [data-board-action="about-toggle"]');
+  const collapsedAbsent=await incomplete.isVisible();
+  data[removed]=zero();data[kept]=zero();await update();
+  // Open About after the actual projection refresh; both explicit zeros now
+  // make the empty statement true. No additional read is needed to disclose it.
+  await p.waitForFunction(()=>!document.querySelector('#board-tools .tools-note'));
+  const bothZero=await incomplete.count(),beforeZero=reads.slice();
+  await about.press("Enter");await explanation.waitFor();
+  const confirmedEmpty=await empty.isVisible();assert.deepEqual(reads,beforeZero);
+  Object.assign(data,prior);await update();await gone.waitFor();await remaining.waitFor();
+  const restored=await incomplete.count(),restoredEmpty=await empty.isVisible();
+  assert.ok(posts.every(({op})=>op==="apps"));
+  console.log("TOOLS_PROJECTION",JSON.stringify({width,initial,partial,known,partialZero,misleading,expandedPartial,absent,absentEmpty,collapsedAbsent,bothZero,confirmedEmpty,restored,restoredEmpty}));
+  assert.deepEqual({initial,partial,known,partialZero,misleading,expandedPartial,absent,absentEmpty,collapsedAbsent,bothZero,confirmedEmpty,restored,restoredEmpty},
+    {initial:0,partial:true,known:true,partialZero:true,misleading:false,expandedPartial:true,absent:true,absentEmpty:false,collapsedAbsent:true,bothZero:0,confirmedEmpty:true,restored:0,restoredEmpty:false});
 });

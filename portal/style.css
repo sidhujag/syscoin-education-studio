@@ -640,7 +640,8 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .message-dialog h2{font:560 20px/1.25 "Helvetica Neue",system-ui,sans-serif;letter-spacing:-.025em;margin:0}
 .message-dialog button{min-height:44px;min-width:44px}
 #edit-form{display:grid;gap:12px}
-#edit-body{resize:vertical;min-height:64px;max-height:45dvh;line-height:1.45;padding:12px;scroll-margin:8px}
+/* The bordered editor must fit at least one complete enlarged text line. */
+#edit-body{resize:vertical;min-height:max(64px,calc(1lh + 26px));max-height:max(45dvh,calc(1lh + 26px));line-height:1.45;padding:12px;scroll-margin:8px}
 #edit-restore{justify-self:start;color:var(--mint)}
 #edit-note{overflow-wrap:anywhere}
 .edit-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}

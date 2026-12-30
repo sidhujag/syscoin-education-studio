@@ -57027,8 +57027,8 @@ test("Community active project · passive disclosure focus "+[width,role,mode].j
 for(const width of [320,1180])for(const mode of ["summary","newer"])
 test("Community active project · sole closed choice survives answers "+width+" "+mode,async t=>{
  const {p,open,user,handlers,posts,reads}=await portal(t,{role:"viewer",width});user.community=true;
- const question={id:100,ticket:1,kind:"question",body:"Ordinary feedback question.",source:"",state:"open",created:now-50};
- const person={id:9,revision:1,state:"active",posts:[question]};
+ const questions=[101,100].map((id,i)=>({id,ticket:2-i,kind:"question",body:"Ordinary feedback question "+id+".",source:"",state:"pending",created:now-50-i}));
+ const person={id:9,revision:1,state:"active",credit:"",first_action:now-51,returned:null,posts:questions};
  const project={id:"single-active",label:"Active feedback project",brief:"Review ordinary workflow feedback.",kind:"general",start:now-100,initial_end:now+604800,end:now+1209600,members:[person],evidence:[]};
  handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
  await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
@@ -57040,8 +57040,8 @@ test("Community active project · sole closed choice survives answers "+width+" 
  if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
  const count=reads.filter(op=>op==="community").length;
  const observed=[];
- for(const reply of ["First ordinary answer.","Updated ordinary answer."]){
-   question.reply=reply;question.state="replied";
+ for(const [i,reply] of ["First ordinary answer.","Second ordinary answer."].entries()){
+   questions[i].reply=reply;questions[i].state="replied";person.revision++;
    await p.clock.fastForward(23000);await panel.getByText(reply,{exact:true}).waitFor({state:"attached"});
    await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
    const state=await summary.evaluate(async el=>{
@@ -57056,7 +57056,8 @@ test("Community active project · sole closed choice survives answers "+width+" 
  console.log("COMMUNITY_SOLE_ACTIVE_DISCLOSURE",JSON.stringify({width,mode,observed}));
  assert.ok(observed.every(state=>!state.open&&(mode==="summary"?state.focus&&state.full&&state.hit:state.outside&&!state.focus)),JSON.stringify(observed));
  await summary.press("Enter");assert.ok(await summary.evaluate(el=>el.parentElement.open&&el===document.activeElement));
- assert.ok(await panel.getByText("Updated ordinary answer.",{exact:true}).isVisible());
+ assert.ok(await panel.getByText("First ordinary answer.",{exact:true}).isVisible());
+ assert.ok(await panel.getByText("Second ordinary answer.",{exact:true}).isVisible());
  assert.equal(await field.inputValue(),"Keep this private draft");
  assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
 });

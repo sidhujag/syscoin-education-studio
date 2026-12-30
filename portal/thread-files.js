@@ -160,12 +160,12 @@ export function threadFiles({root,api,name,jump}){
     }
     readerFocus=null;panel.removeAttribute("tabindex");
   }
-  const fileDetailControl=control=>category==="files"&&list.contains(control)&&
-    control.matches(".shelf-work > summary,.shelf-work[open] :is(.shelf-save,.shelf-document)");
+  // Every category gives each entry a link back to its message.
   const entryControl=control=>list.contains(control)&&(
-    category==="links"&&control.matches(".shelf-link,.shelf-entry .shelf-jump")||
-    category==="media"&&control.matches(".preview,.shelf-save,.shelf-jump,audio,video")||
-    fileDetailControl(control));
+    control.matches(".shelf-jump")||
+    category==="links"&&control.matches(".shelf-link")||
+    category==="media"&&control.matches(".preview,.shelf-save,audio,video")||
+    category==="files"&&control.matches(".shelf-work > summary,.shelf-work[open] :is(.shelf-save,.shelf-document)"));
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});

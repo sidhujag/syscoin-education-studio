@@ -17955,6 +17955,34 @@ for(const width of [320,1180])for(const mode of ["earlier success","earlier fail
   }
 });
 
+for(const width of [320,1180])for(const mode of ["failure","empty","unchanged","newer focus"])
+test("Shared Files · focused message jump · "+width+" "+mode,async t=>{
+ const {p,state,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:540});
+ const jump=p.locator('.shelf-entry[data-event="81"] .shelf-jump'),retry=p.locator(".shelf-retry");
+ const outside=p.locator("#side-close");
+ await jump.focus();await jump.scrollIntoViewIfNeeded();
+ const before=await handoutFocus(p),old=await jump.elementHandle();
+ assert.ok(await old.evaluate(e=>e===document.activeElement));assert.ok(before.top>=before.paneTop-1&&before.bottom<=before.paneBottom+1,JSON.stringify(before));
+ const n=state.reads;
+ const held=state.held={started:Promise.withResolvers(),response:Promise.withResolvers()};
+ const tick=p.clock.fastForward(16000);await held.started.promise;
+ if(mode==="newer focus")await outside.focus();
+ state.held=null;
+ held.response.resolve(mode==="failure"||mode==="newer focus"?{status:503,error:"Unavailable"}:{thread:"dm:eng",category:"files",items:mode==="empty"?[]:state.rows,before:0});
+ await tick;await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+ if(mode!=="unchanged")await jump.waitFor({state:"detached"});
+ const after=await handoutFocus(p);
+ const target=mode==="unchanged"?jump:mode==="newer focus"?outside:mode==="failure"?retry:tab;
+ const owned=await target.evaluate(e=>e===document.activeElement);
+ assert.equal(state.reads,n+1);
+ if(mode==="failure"){
+   await retry.press("Enter");await jump.waitFor({timeout:5000});
+   await p.waitForSelector('.shelf-panel[aria-busy="false"]');
+   assert.equal(state.reads,n+2);assert.ok(await tab.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="media"||op==="briefing").length,0);
+ assert.equal(owned,true,JSON.stringify(after));
+});
 for(const width of [320,1180])for(const mode of ["empty","failure","unchanged"])test("Ultra21 passive handout metadata · "+mode+" at "+width,async t=>{
   const {p,state,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready");
   const summary=p.locator(".shelf-work summary").first(),prior=await summary.elementHandle();

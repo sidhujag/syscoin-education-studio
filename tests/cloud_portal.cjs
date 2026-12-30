@@ -25669,6 +25669,36 @@ for(const width of [390,1220])test("Knowledge · edit after a citation at "+widt
   assert.deepEqual(posts[0].body.citations,[{key:item.key,status:item.status}]);
 });
 
+for(const width of [320,1180])test("Knowledge disputed command exposes its current plain action at "+width,async t=>{
+  const {p,item,row,terms,posts}=await libraryDesk(t,width);
+  item.status="contested";
+  await p.fill("#draft","Keep this unrelated draft.");await p.click("#top-knowledge");
+  const issues=p.locator("#knowledge-issues"),all=p.locator('#knowledge-filters button[data-kind=""]');
+  const check=async name=>{
+    const button=p.getByRole("button",{name,exact:true});await button.waitFor();
+    assert.equal(await button.getAttribute("id"),"knowledge-issues");
+    assert.equal(await issues.getAttribute("aria-pressed"),null);
+    assert.doesNotMatch(await issues.ariaSnapshot(),/\[pressed(?:=[^\]]+)?\]/);
+    assert.ok(await issues.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  };
+  await row.waitFor();await check("1 disputed");assert.equal(await all.getAttribute("aria-pressed"),"true");
+  await issues.press("Enter");await check("Show all");await row.waitFor();
+  assert.equal(terms.at(-1).kind,"contested");assert.equal(await all.getAttribute("aria-pressed"),"false");
+  await issues.press("Space");await check("1 disputed");await row.waitFor();
+  assert.ok(!terms.at(-1).kind);assert.equal(await all.getAttribute("aria-pressed"),"true");
+  await issues.press("Enter");await check("Show all");await row.waitFor();
+  item.status="proven";
+  await row.getByRole("button",{name:"Evidence",exact:true}).click();
+  await p.waitForSelector("#knowledge-status:has-text('No disputed')");
+  assert.equal(await row.count(),0);await check("Show all");
+  await issues.press("Enter");await row.waitFor();assert.ok(await issues.isHidden());
+  assert.equal(await all.getAttribute("aria-pressed"),"true");
+  const searches=terms.filter(q=>!q.item).map(q=>q.kind||"");
+  assert.deepEqual(searches,["","contested","","contested",""]);
+  await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1320]){
   test("Knowledge · reviewing a resolved dispute removes the row and preserves the draft at "+width,async t=>{
     const {p,item,row,terms,posts}=await libraryDesk(t,width);

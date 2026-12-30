@@ -68,14 +68,14 @@ test("Disclosure touch · "+surface+" "+width+"x"+height+" text="+scale+" "+dir+
 });
 
 const workSource=fs.readFileSync(path.join(portal,"work.js"),"utf8");
-assert.ok(workSource.includes('item.answer?"Read result":"Execution details"'));
+assert.ok(workSource.includes('["Project","Case"].includes(item.category))card.append(brief('));
 assert.ok(workSource.includes('"Details · "+item.category+" #"+item.id'));
-for(const [width,height,scale,dir,coarse] of [[320,180,1,"ltr",true],[568,220,1,"rtl",true],[1180,480,1,"ltr",true],[320,340,2,"rtl",true],[1180,480,1,"ltr",false]])
+for(const [width,height,scale,dir,coarse] of [[320,180,1,"ltr",true],[568,220,1,"rtl",true],[1180,480,1,"ltr",true],[320,340,2,"rtl",true],[568,340,2,"ltr",true],[1180,480,1,"ltr",false]])
 test("Work initiative reader summary footprint "+[width,height,scale,dir,coarse].join(" "),async t=>{
  const p=await browser.newPage({viewport:{width,height},hasTouch:coarse,offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
  const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
  await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style><main class="shell"><section id="workspace"><section id="activity"><div class="columns" id="briefing"><section class="panel"><h2 id="initiatives-title">Work updates</h2><div id="initiatives">'+
-   '<article class="initiative"><strong>Fictional task</strong><details class="trace"><summary>Read result</summary><p>Fictional reading.</p></details></article>'+
+   '<article class="initiative"><strong>Fictional case</strong><details class="trace"><summary>Details · Case #16</summary><p>Fictional reading.</p></details></article>'+
    '<article class="initiative"><strong>Fictional project</strong><details class="trace" open><summary>Details · Project #17</summary><p>Fictional project reading.</p></details></article>'+
    '</div><p>Fictional following reading.</p></section></div></section></section></main></html>');
  await p.evaluate(scale=>{const es=[...document.querySelectorAll("#briefing,#briefing *")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
@@ -94,7 +94,7 @@ test("Work initiative reader summary footprint "+[width,height,scale,dir,coarse]
   if(i===0)await p.keyboard.press("Tab");
  }
  console.log("WORK_RESULT_DISCLOSURE",JSON.stringify({width,height,scale,dir,coarse,states}));
- assert.deepEqual(states.map(s=>[s.text,s.open]),[["Read result",false],["Details · Project #17",true]]);
+ assert.deepEqual(states.map(s=>[s.text,s.open]),[["Details · Case #16",false],["Details · Project #17",true]]);
  for(const s of states){
   assert.ok(s.coarse===coarse&&s.focus&&s.display==="list-item"&&s.full&&s.edges&&s.glyphs&&s.doc<=width,JSON.stringify(s));
   if(coarse)assert.ok(s.w>=44&&s.h>=44&&s.fixed,JSON.stringify(s));else assert.ok(s.h<44,JSON.stringify(s));

@@ -1292,6 +1292,7 @@ class Context:
     draft_context: bool = False
     recent_observations: tuple = ()
     recent_pins: dict | None = None
+    continuation_sources: frozenset = frozenset()
 
     @property
     def learning_scope(self):

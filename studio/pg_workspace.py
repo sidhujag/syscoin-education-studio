@@ -13,7 +13,7 @@ from psycopg.pq import TransactionStatus
 
 from . import org_store, org_updates, pg_org, pg_vectors
 
-FORMAT = 5
+FORMAT = 6
 LOG = logging.getLogger(__name__)
 _LOCK = "hashtext(current_schema()),hashtext('studio_workspace')"
 
@@ -32,16 +32,32 @@ def _lock(pg, write):
     pg.execute(f"SELECT pg_advisory_xact_lock{mode}({_LOCK})")
 
 
+def _existing_format(pg):
+    if pg.execute("SELECT to_regclass('studio_workspace') IS NULL").fetchone()[0]:
+        return False
+    row = pg.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()
+    if not row or row[0] != FORMAT:
+        raise RuntimeError("Studio requires a fresh native PostgreSQL workspace.")
+    return True
+
+
+@contextmanager
+def startup(pool):
+    """Reject an incompatible workspace before auth, vault or shared schema edits."""
+    with pool.connection() as pg, pg.transaction():
+        _lock(pg, True)
+        if pg.execute("SHOW server_encoding").fetchone()[0] != "UTF8":
+            raise RuntimeError("Studio requires a UTF-8 PostgreSQL workspace.")
+        yield pg, _existing_format(pg)
+
+
 class Workspace:
     def __init__(self, pool):
         if not pool.shared_coordination:
             raise ValueError("Use a shared coordination PostgreSQL pool.")
         self.pool = pool
         self.pgvector = os.environ.get("STUDIO_PGVECTOR") == "1"
-        with pool.connection() as pg:
-            _lock(pg, True)
-            if pg.execute("SHOW server_encoding").fetchone()[0] != "UTF8":
-                raise RuntimeError("Studio requires a UTF-8 PostgreSQL workspace.")
+        with startup(pool) as (pg, existing):
             from . import cloud_media
             cloud_media.install(pg)
             pg.execute("""CREATE TABLE IF NOT EXISTS studio_record_namespace(
@@ -63,7 +79,7 @@ class Workspace:
             pg.execute("""CREATE TABLE IF NOT EXISTS studio_presence_workers(
                 deployment text NOT NULL, model text NOT NULL, capacity integer NOT NULL,
                 seen timestamptz NOT NULL, PRIMARY KEY(deployment,model,capacity))""")
-            if pg.execute("SELECT to_regclass('studio_workspace') IS NULL").fetchone()[0]:
+            if not existing:
                 pg.execute("""CREATE TABLE studio_workspace(
                     id integer PRIMARY KEY CHECK(id=1), format integer NOT NULL,
                     revision bigint NOT NULL, changed_xact bigint)""")
@@ -75,9 +91,6 @@ class Workspace:
                 finally:
                     db.close()
             else:
-                row = pg.execute("SELECT format FROM studio_workspace WHERE id=1").fetchone()
-                if not row or row[0] != FORMAT:
-                    raise RuntimeError("Studio requires a fresh native PostgreSQL workspace.")
                 # Publish references and add missing read indexes once under
                 # the workspace lock. Both preserve the native storage format.
                 from . import org_cases, org_grants, org_groups, org_guide_catalog, org_peer_compute, org_peers

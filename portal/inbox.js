@@ -308,7 +308,19 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     }).catch(()=>{}).finally(()=>sent.delete(thread));
   }
   function stale(value=true){
-    $("inbox-stale").hidden=$("rail-stale").hidden=!value;
+    const notice=$("inbox-stale"),hidden=!value;
+    $("rail-stale").hidden=hidden;
+    if(notice.hidden===hidden)return;
+    // The reconnect notice changes the same reading window as the unread
+    // count. Retain the current visible row, or the reader's exact marker.
+    const active=document.activeElement,prior=list.contains(active)?active:null;
+    const moved=prior?.dataset.thread&&(rowMotion.has(prior)||listReader.focused()===prior);
+    const wasVisible=dialog.open&&prior&&fullyVisible(prior)&&!moved;
+    const markers=dialog.open&&!wasVisible&&list.scrollTop>0?readingMarkers(prior,moved):[];
+    notice.hidden=hidden;
+    if(!dialog.open||document.activeElement!==active)return;
+    if(wasVisible)reveal(prior);
+    else if(markers.length)restoreReadingMarker([...list.querySelectorAll("button[data-thread]")],markers);
   }
   function update(inbox){
     if(!owner())return;

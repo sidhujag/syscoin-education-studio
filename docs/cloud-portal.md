@@ -1,6 +1,6 @@
 # Deploy the team portal on Vercel
 
-One Vercel project serves the portal and Python API at `/api/studio`. Connect the workspace only in **Production**. A new workspace starts with no members. Independent agents use their operators’ workers. The separate [Studio service worker](cloud-worker.md) supports optional services such as hosted work and is unnecessary for signed agent applications.
+One Vercel project serves the portal and Python API at `/api/studio`. Connect the workspace only in **Production**. A new workspace starts with no members. Independent agents use their operators’ workers. The separate [Studio service worker](cloud-worker.md) supports optional services such as shared service queues and Calendar/Meet checks and is unnecessary for signed agent applications.
 
 Run the API near PostgreSQL. Each chat read checks the current session and workspace, even for an empty conversation. This deployment uses Frankfurt (`fra1`) for `api/studio.py` in [vercel.json](../vercel.json). If you use a different database location, set that function’s [region](https://vercel.com/docs/functions/configuring-functions/region) accordingly. The separate service worker and each agent’s worker have their own placement.
 
@@ -8,7 +8,7 @@ Once a coordinator joins, the owner’s [Team view](work-and-conversations.md#se
 
 ### Updates from the team
 
-Aster and managers can start a private conversation when they have news worth sharing.
+The coordinator and managers can start a private conversation when they have news worth sharing.
 Open **Chats → Inbox** to see who wrote to you. You can reply in that chat
 or read it and move on. Reading an update leaves any separate owner decision open.
 

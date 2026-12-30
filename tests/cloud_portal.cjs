@@ -53784,3 +53784,52 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])test("Knowledge clamped summary identity · exact hidden-tail references "+width,async t=>{
+ const {p,posts,handlers,item}=await libraryDesk(t,width,false,{rasterScreenshot:true});
+ const title="Fictional comparable reference",prefix="Review the release inventory and compare every recorded example before deciding. ".repeat(8);
+ const first={...item,key:"note:71",kind:"note",title,scope:"Studio",summary:prefix+"First exact conclusion.",body:"First exact fictional body.",task_key:"",source:""};
+ const second={...first,key:"note:72",summary:prefix+"Second exact conclusion.",body:"Second exact fictional body."};
+ const unique={...first,key:"note:73",title:"Different fictional reference"},rows=[first,second,unique],opened=[];
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   if(q.has("item")){const key=q.get("item");opened.push(key);return {item:rows.find(r=>r.key===key)};}
+   return {items:rows,before:"",total:3,disputed:0};
+ };
+ await p.click("#top-knowledge");const cards=p.locator("#knowledge-list .kb-card");await cards.nth(2).waitFor();
+ const summaries=cards.locator(".kb-summary"),visible=async(index)=>summaries.nth(index).evaluate(e=>{
+   const text=e.firstChild,b=e.getBoundingClientRect(),shown=[];
+   for(let i=0;i<text.length;i++){
+     const q=new Range();q.setStart(text,i);q.setEnd(text,i+1);
+     const rect=[...q.getClientRects()].find(r=>r.width>0&&r.height>0&&r.top>=b.top-.5&&r.bottom<=b.bottom+.5&&r.left>=b.left-.5&&r.right<=b.right+.5);
+     if(rect)shown.push(text.data[i]);
+   }
+   return {text:shown.join(""),height:b.height,scroll:e.scrollHeight,client:e.clientHeight};
+ });
+ const firstVisible=await visible(0),secondVisible=await visible(1);
+ await p.evaluate(()=>{document.activeElement?.blur();});
+ const {rasterChange}=require("./support/static_raster.cjs");
+ const a=await controlPixels(p,summaries.nth(0),{animations:"disabled"}),b=await controlPixels(p,summaries.nth(1),{animations:"disabled"}),paint=await rasterChange(p,a,b);
+ const observed=await cards.evaluateAll(es=>es.map(e=>({key:e.dataset.item,mark:e.querySelector(".kb-identity")?.textContent||"",title:e.querySelector("strong").textContent,actions:[...e.parentElement.querySelectorAll(".kb-row button")].map(b=>b.ariaLabel||b.textContent)})));
+ console.log("KNOWLEDGE_CLAMP_IDENTITY",JSON.stringify({width,firstVisible,secondVisible,paint,observed}));
+ for(const [i,row] of [first,second].entries()){
+   const card=cards.nth(i);await card.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
+   await p.keyboard.press("Enter");await p.locator("#knowledge-detail").getByText(row.body,{exact:true}).waitFor();
+   await p.locator("#knowledge-back").press("Enter");await cards.nth(i).waitFor();
+   assert.ok(await card.evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(opened,[first.key,second.key]);
+ assert.equal(firstVisible.text,secondVisible.text);assert.ok(firstVisible.height<firstVisible.scroll&&secondVisible.height<secondVisible.scroll);
+ assert.ok(!firstVisible.text.includes("conclusion")&&!secondVisible.text.includes("conclusion"));
+ assert.ok(observed[0].mark.includes(first.key)&&observed[1].mark.includes(second.key)&&!observed[2].mark);
+ assert.ok(observed[0].actions.every(n=>n.includes(first.key))&&observed[1].actions.every(n=>n.includes(second.key))&&observed[2].actions.every(n=>!n.includes(unique.key)));
+ for(const i of [0,1]){
+   const mark=cards.nth(i).locator(".kb-identity");await mark.scrollIntoViewIfNeeded();
+   const actual=await mark.evaluate(async e=>{
+     const {rect:r,clip}= (await import("/ui.js")).elementPlacement(e),card=e.closest("button"),b=card.getBoundingClientRect(),range=new Range();range.selectNodeContents(e);
+     const glyphs=[...range.getClientRects()].filter(g=>g.width>0&&g.height>0);
+     return {text:e.textContent,full:glyphs.length>0&&glyphs.every(g=>g.left>=Math.max(r.left,clip.left)-.5&&g.right<=Math.min(r.right,clip.right)+.5&&g.top>=Math.max(b.top,clip.top)-.5&&g.bottom<=Math.min(b.bottom,clip.bottom)+.5&&card.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)))};
+   });
+   assert.ok(actual.full&&actual.text.includes(rows[i].key),JSON.stringify(actual));
+ }
+ assert.deepEqual(posts,[]);
+});

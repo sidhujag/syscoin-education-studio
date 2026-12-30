@@ -53677,3 +53677,70 @@ for(const width of [320,390])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(results.every(s=>s.body<=s.view&&s.visible.every(b=>b.full&&b.hit&&b.glyphs.length===1)),JSON.stringify(results));
  assert.deepEqual(posts,[]);
 });
+for(const width of [320,1180])for(const route of ["team","activity"])for(const initial of [false,true])
+test("Workspace freshness reflects only successful current snapshots "+width+" "+route+" "+(initial?"initial":"reconnect"),async t=>{
+ const f=await boardDesk(t,width),{p,handlers,open,ready,reads,posts}=f;
+ const snapshot=handlers.snapshot;
+ if(initial){
+   handlers.snapshot=()=>"drop";
+   await p.goto(origin+"/#"+route,{timeout:portalSetupTimeout});await p.waitForSelector("#alert[data-offline=true]");
+ }else{
+   if(route==="team")await ready();else await open("/#activity");
+   await p.waitForFunction(()=>document.getElementById("sync").textContent.startsWith("Updated"));
+ }
+ await pauseAfterSetup(p);
+ const prior=await p.textContent("#sync"),expected=initial?"Reconnecting…":"Reconnecting… · Last updated "+prior.slice("Updated ".length);
+ const n=reads.filter(op=>op==="snapshot").length;
+ handlers.snapshot=()=>"drop";
+ const failed=async()=>{
+   const read=p.waitForEvent("requestfailed",r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+   await p.clock.fastForward(5200);await read;await p.waitForSelector("#alert[data-offline=true]");
+   await p.clock.runFor(50);return p.textContent("#sync");
+ };
+ const first=await failed(),second=await failed();
+ const failures=reads.filter(op=>op==="snapshot").length-n,notice=await p.innerText("#workspace-notice");
+ console.log("WORKSPACE_FRESHNESS",JSON.stringify({width,route,initial,prior,first,second,notice,failures}));
+ assert.equal(first,expected);assert.equal(second,expected);
+ if(initial){assert.equal(prior,"Reconnecting…");assert.match(notice,/before the first workspace update/);}
+ else {assert.match(prior,/^Updated /);assert.match(notice,/last update may be stale/);}
+ assert.equal(failures,2);assert.equal(await p.locator("#sync .still-loading").count(),0);
+ handlers.snapshot=snapshot;
+ const recovered=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(5200);await recovered;await p.waitForSelector("#workspace:not([hidden])");
+ await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline===undefined&&document.getElementById("sync").textContent.startsWith("Updated"));
+ assert.notEqual(await p.textContent("#sync"),prior);assert.equal(reads.filter(op=>op==="snapshot").length-n,3);
+ assert.equal(await p.locator("#sync .still-loading").count(),0);
+ assert.ok(posts.every(post=>post.op==="apps"));
+});
+for(const width of [320,1180])test("Workspace freshness stays stale through a deliberate Work navigation "+width,async t=>{
+ const {p,ready,handlers,reads,posts}=await boardDesk(t,width);await ready();await pauseAfterSetup(p);
+ const good=handlers.snapshot,prior=await p.textContent("#sync"),n=reads.filter(op=>op==="snapshot").length;
+ assert.match(prior,/^Updated /);
+ handlers.snapshot=()=>"drop";const failed=()=>p.waitForEvent("requestfailed",r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ let read=failed();await p.clock.fastForward(5200);await read;await p.waitForSelector("#alert[data-offline=true]");await p.clock.runFor(50);
+ const expected="Reconnecting… · Last updated "+prior.slice("Updated ".length);
+ const stale=await p.textContent("#sync");
+ await p.evaluate(()=>{
+   const sync=document.getElementById("sync");window.freshnessChanges=[];
+   new MutationObserver(rows=>{for(const row of rows){
+     for(const n of row.addedNodes)freshnessChanges.push(n.textContent);
+     if(row.type==="characterData")freshnessChanges.push(row.target.textContent);
+   }}).observe(sync,{subtree:true,childList:true,characterData:true});
+ });
+ read=failed();await p.locator("#workspace-work").press("Enter");await p.waitForURL("**/#activity");await read;await p.clock.runFor(50);
+ const after=await p.textContent("#sync"),changes=await p.evaluate(()=>freshnessChanges);
+ console.log("WORKSPACE_FRESHNESS_ROUTE",JSON.stringify({width,prior,stale,after,changes,reads:reads.filter(op=>op==="snapshot").length-n}));
+ assert.equal(stale,expected);assert.equal(after,expected);assert.ok(!changes.some(s=>s?.startsWith("Updated ")),JSON.stringify(changes));
+ const head=await p.evaluate(()=>{
+   const sync=document.getElementById("sync"),h=document.getElementById("heading"),back=document.getElementById("work-back"),range=new Range();range.selectNodeContents(sync);
+   const lines=[...range.getClientRects()].filter(r=>r.width>0&&r.height>0),box=h.getBoundingClientRect(),button=back.getBoundingClientRect();
+   const overlap=(a,b)=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>.5&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5;
+   return {lines:lines.map(r=>r.toJSON()),heading:box.toJSON(),back:button.toJSON(),spill:document.documentElement.scrollWidth>innerWidth,
+     clear:lines.length>0&&lines.every(r=>r.left>=0&&r.right<=innerWidth&&!overlap(r,box)&&!overlap(r,button))};
+ });
+ assert.ok(head.clear&&!head.spill,JSON.stringify(head));assert.equal(reads.filter(op=>op==="snapshot").length-n,2);
+ handlers.snapshot=good;const recovered=p.waitForResponse(r=>new URL(r.url()).searchParams.get("op")==="snapshot");
+ await p.clock.fastForward(5200);await recovered;await p.waitForFunction(()=>document.getElementById("sync").textContent.startsWith("Updated")&&document.querySelector("#alert").dataset.offline===undefined);
+ assert.notEqual(await p.textContent("#sync"),prior);assert.equal(reads.filter(op=>op==="snapshot").length-n,3);
+ assert.ok(posts.every(post=>post.op==="apps"));
+});

@@ -52314,6 +52314,20 @@ test(`Community passive viewport · restored replacement ${mode} at ${width}`,as
   assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,scale] of [[320,180,2],[320,180,3],[1180,180,2],[1180,180,3],[320,340,1],[1180,760,1]])test("Channel People · title and both readers reachable at "+[width,height,scale].join(" "),async t=>{
+ const {p,enter,posts}=await channelFixture(t,width);await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");await p.locator("#manage-group").press("Enter");
+ const dialog=p.locator("#group-picker"),heading=p.locator("#group-title");await dialog.waitFor();await p.locator("#group-humans").press("Enter");await p.locator("#people-form").waitFor();
+ await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);await p.setViewportSize({width,height});
+ const geometry=await heading.evaluate(el=>{const form=el.closest("form"),d=form.closest("dialog"),r=new Range(),n=el.firstChild,chars=[];d.scrollTop=0;form.scrollTop=0;
+   for(const m of n.data.matchAll(/\S/gu)){r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);let g=r.getBoundingClientRect(),f=form.getBoundingClientRect();form.scrollTop+=g.top+g.height/2-(f.top+form.clientTop+form.clientHeight/2);g=r.getBoundingClientRect();let b=d.getBoundingClientRect();d.scrollTop+=g.top+g.height/2-(b.top+d.clientTop+d.clientHeight/2);g=r.getBoundingClientRect();f=form.getBoundingClientRect();b=d.getBoundingClientRect();const clip={top:Math.max(0,f.top+form.clientTop,b.top+d.clientTop),bottom:Math.min(innerHeight,f.top+form.clientTop+form.clientHeight,b.top+d.clientTop+d.clientHeight),left:Math.max(0,f.left+form.clientLeft,b.left+d.clientLeft),right:Math.min(innerWidth,f.left+form.clientLeft+form.clientWidth,b.left+d.clientLeft+d.clientWidth)};chars.push({positive:g.width>0&&g.height>0,full:g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&g.left>=clip.left-.5&&g.right<=clip.right+.5,hit:el.contains(document.elementFromPoint(g.left+g.width/2,g.top+g.height/2)),height:g.height,aperture:clip.bottom-clip.top});}
+   return {name:el.textContent,form:form.clientHeight,dialog:d.clientHeight,chars};});
+ console.log("PEOPLE_TITLE_REACH",JSON.stringify({width,height,scale,geometry}));assert.ok(geometry.chars.length&&geometry.chars.every(c=>c.positive&&c.full&&c.hit),JSON.stringify(geometry));
+ const close=p.locator("#group-close");await close.focus();const placement=async target=>target.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),g=elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),h:r.height,reading:e.closest("form")?.clientHeight};});
+ assert.ok((await placement(close)).focus&&(await placement(close)).full&&(await placement(close)).hit);
+ const person=p.locator("#people-name");await person.focus();await person.fill("Fictional person");const lower=await placement(person);assert.ok(lower.focus&&lower.hit,JSON.stringify(lower));
+ await close.focus();await close.press("Enter");await dialog.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
+});
+
 for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,"ltr","none","dark","renew"],[320,180,2,"rtl","active","dark","renew"],[320,240,2,"ltr","active","light","renew"],[320,180,3,"ltr","none","dark","add"],[320,180,3,"rtl","active","dark","add"],[1180,340,1,"ltr","none","dark","renew"]])test("Channel People · oversized keyboard button focus paint "+[width,height,scale,dir,forcedColors,mode].join(" "),async t=>{
  const {rasterChange}=require("./support/static_raster.cjs");
  const {p,enter,user,posts}=await channelFixture(t,width,false,{rasterScreenshot:true});

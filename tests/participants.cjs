@@ -133,6 +133,7 @@ async function mount(t,width,timezoneId,{height=760,passiveDirectory=false,mouse
   return page;
 }
 const button=(p,name)=>p.getByRole("button",{name,exact:true});
+const mentionOption=(p,name)=>p.getByRole("option",{name,exact:true});
 async function reviewRecipients(scope){
   const review=button(scope,"Review"),confirm=button(scope,"Confirm recipients");
   await review.or(confirm).first().waitFor();
@@ -239,7 +240,7 @@ for(const width of [320,390,1280]){
     await p.getByText("Thread",{exact:true}).waitFor();
     const reply=typed(p,"Reply in thread");
     await reply.fill("Thanks @An");
-    await button(p,"@Ana Cruz").click();
+    await mentionOption(p,"@Ana Cruz").click();
     assert.equal(await reply.inputValue(),"Thanks @Ana Cruz ");
     await fits(p);
     await button(p,"Back").click();
@@ -378,7 +379,7 @@ test("Participant composer · a held Space cannot send after "+(review?"review":
 test("Participant composer · a held mention selection cannot also send",async t=>{
   const p=await mount(t,1180),draft=typed(p,"Message #Release planning");
   await draft.fill("Can you check @An");
-  await button(p,"@Ana Cruz").waitFor();
+  await mentionOption(p,"@Ana Cruz").waitFor();
   await p.keyboard.down("Enter");await p.keyboard.down("Enter");await p.keyboard.up("Enter");
   assert.equal((await draft.inputValue()).trim(),"Can you check @Ana Cruz");
   assert.equal(await p.evaluate(()=>fixture.calls.filter(r=>r.op==="channel-post").length),0);
@@ -967,7 +968,7 @@ test("Participant composer · held Tab chooses a mention without leaving the "+(
   const p=await mount(t,390);
   if(reply)await p.locator(".ph-main [data-message='40'] .ph-reply").click();
   const draft=p.locator(reply?".ph-side textarea":".ph-main textarea");
-  await draft.fill("@An");await button(p,"@Ana Cruz").waitFor();
+  await draft.fill("@An");await mentionOption(p,"@Ana Cruz").waitFor();
   await heldMentionTab(p,draft,"@Ana Cruz");await noParticipantWrites(p);
 });
 
@@ -1514,7 +1515,7 @@ for(const [width,height,zoom,rtl,reply,lower,mention] of [
     el===document.activeElement&&(await import("/ui.js")).elementPlacement(el).full));
   if(mention){
     await button(pane,"Mention an agent").tap();
-    const pick=button(pane,"@Ana Cruz"),row=await pick.boundingBox();
+    const pick=mentionOption(pane,"@Ana Cruz"),row=await pick.boundingBox();
     assert.ok(row.y>=0&&row.y+44<=height,"Show the next choice above the draft");
     await pick.tap();assert.ok((await draft.inputValue()).includes("@Ana Cruz"));
   }else{
@@ -1667,7 +1668,7 @@ test("Participant composer · new post during "+path+" "+height,async t=>{
   const p=await mount(t,width,"UTC",{height}),draft=typed(p,"Message #Release planning");
   const text="Could you check both pictures and let me know which one to send?";
   const reach=async label=>{
-    const b=button(p,label);await b.waitFor();
+    const b=label.startsWith("@")?mentionOption(p,label):button(p,label);await b.waitFor();
     const full=await b.evaluate(async e=>{
       await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
       const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
@@ -2414,7 +2415,7 @@ for(const width of [320,390,1180]){
       await button(p,"Mention an agent").click();
       await move(right);
       assert.equal(await draft.evaluate(el=>el.selectionStart),right?text.length:0);
-      await button(p,"@Ana Cruz").click();
+      await mentionOption(p,"@Ana Cruz").click();
       assert.equal(await draft.inputValue(),right?text+" @Ana Cruz ":"@Ana Cruz "+text);
     }
     assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==="channel-post")),false);
@@ -2439,7 +2440,7 @@ for(const width of [320,1180])test("Tab chooses a highlighted mention and otherw
 
 for(const width of [320,1180])for(const mode of ["caret","selection","pointer","escape","Tab","Enter",...(width===320?["newline"]:[])])test("Implicit participant mention · current caret and native key intent "+mode+" at "+width,async t=>{
   const p=await mount(t,width),draft=typed(p,"Message #Release planning"),text="Please review @An";
-  await draft.fill("Please review ");await p.keyboard.type("@An");await button(p,"@Ana Cruz").waitFor();
+  await draft.fill("Please review ");await p.keyboard.type("@An");await mentionOption(p,"@Ana Cruz").waitFor();
   assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[text.length,text.length]);
   if(mode==="selection")await p.keyboard.press("Shift+"+lineStartKey);
   else if(mode==="pointer")await draft.click({position:{x:2,y:11}});
@@ -2530,7 +2531,7 @@ for(const variant of ["abbreviated","shared","overlapping","repeated","joined"])
   },people);
   const panel=p.locator(".ph-main"),draft=panel.locator("textarea");
   const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
-  await chooseMovedSurname(draft,panel.locator(".ph-choices"),people,"button",variant==="overlapping");
+  await chooseMovedSurname(draft,panel.locator(".ph-choices"),people,"option",variant==="overlapping");
   assert.deepEqual(await posts(),[]);
   await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
   assert.deepEqual((await posts()).map(b=>[b.body,b.mentions]),[["@"+people.at(-1).name+" Review",[people.at(-1).id]]]);
@@ -2578,7 +2579,7 @@ for(const same of [true,false])test("Participant mentions · "+(same?"similar ID
   },people);
   const panel=p.locator(".ph-main"),draft=panel.locator("textarea");
   const posts=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
-  await chooseCrowdedMention(draft,panel.locator(".ph-choices"),people,"button");
+  await chooseCrowdedMention(draft,panel.locator(".ph-choices"),people,"option");
   assert.deepEqual(await posts(),[]);
   await p.keyboard.type("Review");await button(panel,"Send message").press("Enter");await p.waitForFunction(()=>!home.hasDraft());
   assert.deepEqual((await posts()).map(b=>b.mentions),[[people[1].id]]);
@@ -2605,7 +2606,7 @@ test("Participant mentions · the first and next names stay readable "+(mixed?"w
   const shown=new Set();
   for(const [i,person] of people.entries()){
     if(i)await draft.press("ArrowDown");
-    const row=panel.getByRole("button",{name:"@"+person.name+" · "+person.id,exact:true});
+    const row=panel.getByRole("option",{name:"@"+person.name+" · "+person.id,exact:true});
     assert.match(await row.getAttribute("class"),/ph-selected/);
     const text=await visibleMention(row),letters=text.replace(/[^a-z0-9]/gi,"");
     assert.ok(letters.includes("Fer")&&/\d/.test(letters)&&!shown.has(letters),text);
@@ -2637,7 +2638,7 @@ test("Participant mentions · reversed parts of a compound surname in a reply",a
   await draft.fill("@May");
   for(const [i,person] of people.entries()){
     if(i)await draft.press("ArrowDown");
-    const selected=panel.getByRole("button",{name:"@"+person.name,exact:true});
+    const selected=panel.getByRole("option",{name:"@"+person.name,exact:true});
     const visible=await visibleMention(selected);
     assert.match(await selected.getAttribute("class"),/ph-selected/);
     assert.ok(visible.replace(/[^a-z]/gi,"").includes(order[i].join(""))&&visible.includes("May"),visible);
@@ -2670,7 +2671,7 @@ for(const [query,first,second,third] of [
   const labels=new Set();
   for(const [i,person] of people.entries()){
     if(i)await draft.press("ArrowDown");
-    const selected=panel.getByRole("button",{name:"@"+person.name,exact:true});
+    const selected=panel.getByRole("option",{name:"@"+person.name,exact:true});
     const shown=await visibleMention(selected);
     assert.match(await selected.getAttribute("class"),/ph-selected/);
     assert.ok(shown.includes(query),shown);
@@ -2702,7 +2703,7 @@ for(const thread of [false,true])test("Participant mentions · overlapping surna
   });
   for(const [i,last] of endings.entries()){
     if(i)await draft.press("ArrowDown");
-    const selected=panel.getByRole("button",{name:"@"+people[i].name,exact:true});
+    const selected=panel.getByRole("option",{name:"@"+people[i].name,exact:true});
     const shown=await visibleMention(selected);
     assert.match(await selected.getAttribute("class"),/ph-selected/);
     assert.ok(shown.includes("Iné")&&shown.replace(/\s/g,"").includes(last.replace(" ","")),shown);
@@ -2735,7 +2736,7 @@ for(const thread of [false,true])test("Participant mentions · Page keys reveal 
     if(i)await p.keyboard.press("ArrowDown");
     const visible=await visibleMention(selected);
     assert.ok(visible.includes("Isabella")&&visible.includes(last),visible);
-    assert.equal(await panel.getByRole("button",{name:"@"+names[i],exact:true}).getAttribute("class"),await selected.getAttribute("class"));
+    assert.equal(await panel.getByRole("option",{name:"@"+names[i],exact:true}).getAttribute("class"),await selected.getAttribute("class"));
   }
   const lines=()=>selected.evaluate(el=>{
     const menu=el.parentElement,top=menu.getBoundingClientRect().top+menu.clientTop;
@@ -2834,14 +2835,14 @@ test("Participant mentions · an authored name cannot occupy another recipient�
 for(const width of [320,1180])test("Selected agent mention uses the exact ID and receipt at "+width,async t=>{
   const p=await mount(t,width),draft=typed(p,"Message #Release planning");
   await p.evaluate(()=>fixture.lost=true);
-  await draft.fill("@An");await button(p,"@Ana Cruz").click();
+  await draft.fill("@An");await mentionOption(p,"@Ana Cruz").click();
   await p.keyboard.type("Review please.");
   await button(p,"Send message").click();
   await button(p,"Retry same message").waitFor();await button(p,"Retry same message").click();
   await p.waitForFunction(()=>!home.hasDraft());
   const posts=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").map(c=>c.body));
   assert.deepEqual(posts[0].mentions,["ana"]);assert.deepEqual(posts[1],posts[0]);
-  await draft.fill("@An");await button(p,"@Ana Cruz").click();
+  await draft.fill("@An");await mentionOption(p,"@Ana Cruz").click();
   await draft.fill("Ordinary manual @Kai Lee");await button(p,"Send message").click();
   await p.waitForFunction(()=>!home.hasDraft());
   const raw=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").at(-1).body);
@@ -2854,7 +2855,7 @@ test("An open picker cannot replace a selection, a different name or a following
     await draft.fill(text);
     await button(p,"Mention an agent").click();
     await draft.evaluate((el,range)=>el.setSelectionRange(...range),[start,end]);
-    await button(p,"@Ana Cruz").click();
+    await mentionOption(p,"@Ana Cruz").click();
     return draft.inputValue();
   };
   assert.equal(await pick("Keep this text.",0,4),"Keep this text.");
@@ -5543,4 +5544,30 @@ for(const width of [320,568])test("Public task directory · guard a draft on com
   await back.press("Enter");
   await side.waitFor({state:"hidden"});
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
+for(const width of [320,1180])test("Participant mention · keyboard active descendant exposes selected option at "+width,async t=>{
+ const p=await mount(t,width),draft=typed(p,"Message #Release planning"),pane=p.locator(".ph-main");
+ await draft.fill("@");await pane.locator(".ph-choices:not([hidden])").waitFor();
+ const menu=pane.getByRole("listbox",{name:"Mention an agent",exact:true});
+ assert.equal(await menu.count(),1,"Mention choices must expose listbox semantics");
+ const options=menu.getByRole("option");assert.ok(await options.count()>=2);
+ const selected=menu.getByRole("option",{selected:true});
+ const check=async index=>{
+  const current=options.nth(index);assert.equal(await selected.count(),1);
+  assert.equal(await selected.getAttribute("id"),await current.getAttribute("id"));
+  assert.equal(await draft.getAttribute("aria-controls"),await menu.getAttribute("id"));
+  assert.equal(await draft.getAttribute("aria-activedescendant"),await current.getAttribute("id"));
+  assert.equal(await current.getAttribute("aria-selected"),"true");
+  assert.equal(await menu.getByRole("option",{selected:false}).count(),await options.count()-1);
+  assert.match(await current.ariaSnapshot(),/\[selected\]/);
+  assert.ok(await draft.evaluate(e=>document.activeElement===e&&e.value==="@"&&e.selectionStart===1));
+ };
+ await check(0);await draft.press("ArrowDown");await check(1);
+ await draft.press("ArrowUp");await check(0);
+ await draft.press("Escape");assert.equal(await menu.count(),0);
+ assert.equal(await draft.getAttribute("aria-activedescendant"),null);
+ assert.equal(await draft.getAttribute("aria-controls"),null);
+ assert.equal(await draft.inputValue(),"@");
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post")),[]);
 });

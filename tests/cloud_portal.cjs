@@ -56789,6 +56789,115 @@ for(const width of [320,1180])test("Community authored optional credit retains b
  assert.equal(posts.length,1);assert.equal(posts[0].body.action,"join");assert.equal(posts[0].body.credit,blank);
 });
 
+for(const width of [320,1180])for(const mode of ["rail","group"])
+test("Member discovery · Unicode casefold aliases preserve exact colleague "+mode+" "+width,async t=>{
+ const {p,start,open,handlers,posts,reads}=await chatDesk(t,width);
+ const people=handlers.snapshot().members;
+ const samples=[{id:"eng",name:"Straße Müller"},{id:"dev-1",name:"Νίκος Παππάς"},{id:"tr-sample",name:"Işık"},{id:"cy-historical",name:"Аᲀтора"},{id:"cy-ordinary",name:"Автор Б"}];
+ for(const sample of samples){const person=people.find(m=>m.id===sample.id);if(person)Object.assign(person,{name:sample.name,role:"Reader",sector:"education"});else people.push({...sample,role:"Reader",sector:"education"});}
+ if(mode==="rail")await start();else {await open();await enterNewChannel(p);await p.locator("#group-people .contact").first().waitFor();}
+ const field=p.locator(mode==="rail"?"#rail-search":"#group-find"),rows=p.locator(mode==="rail"?"#rail-dms [data-thread]":"#group-people [data-member]");
+ const queries=[["Straße Müller","eng"],["STRASSE MULLER","eng"],["Strasse","eng"],["Μίλα",""],["Νίκος","dev-1"],["Νίκοσ","dev-1"],["Işık","tr-sample"],["Isik",""],["Автора","cy-historical"],["Аᲀтор Б","cy-ordinary"],["Аᲀтора","cy-historical"],["Автор Б","cy-ordinary"],["eng","eng"],["dev-1","dev-1"]];
+ const seen=[];const expected=[];
+ for(const [term,id] of queries){
+  await field.fill(term);
+  const actual=await rows.evaluateAll((els,rail)=>els.map(e=>[rail?e.dataset.thread.slice(3):e.dataset.member,e.querySelector(rail?".rail-name":"strong").textContent]),mode==="rail");
+  seen.push(actual);expected.push(id?[[id,samples.find(s=>s.id===id).name]]:[]);
+ }
+ console.log("MEMBER_CASEFOLD",JSON.stringify({width,mode,seen,expected}));assert.deepEqual(seen,expected);
+ await field.fill("STRASSE MULLER");const exact=rows.first();
+ if(mode==="rail"){await exact.click();await p.waitForSelector("#messages:has-text('Hello from eng')");}
+ else{await exact.locator("input").first().check();assert.deepEqual(await rows.evaluateAll(es=>es.filter(e=>e.querySelector("input").checked).map(e=>e.dataset.member)),["eng"]);}
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["retired above marker","stationary retirement","newer focus"])
+test(`Community passive viewport · retired reader exact surviving marker ${width} ${mode}`,async t=>{
+ const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width,{wheel:true});
+ const target=summary(5),refresh=panel.locator("[data-community-refresh]");
+ await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const initial=await passiveProjectGeometry(target),original=await target.elementHandle(),count=reads.filter(op=>op==="community").length;
+ assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
+ let marker;
+ if(mode!=="stationary retirement"){
+  await p.evaluate(()=>{window.communityRetireWheel=false;window.communityRetireEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)communityRetireWheel=true;},{once:true,capture:true,passive:true});function end(e){if(e.isTrusted&&communityRetireWheel){communityRetireEnd=true;window.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end,{once:true});});
+  await p.mouse.move(width/2,170);await p.mouse.wheel(0,220);
+  await p.waitForFunction(y=>window.communityRetireWheel&&window.communityRetireEnd&&scrollY>y,initial.y);
+  const chosen=await passiveProjectGeometry(target);assert.ok(chosen.focus&&chosen.bottom<0&&chosen.y>initial.y,JSON.stringify(chosen));
+  marker=await panel.evaluate(el=>{for(const row of el.querySelectorAll(":scope > [data-project] > summary")){const r=row.getBoundingClientRect();if(r.top>=0&&r.bottom<=innerHeight&&r.width>0&&r.height>0&&row.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:row.parentElement.dataset.project,text:row.textContent,top:r.top,height:r.height,y:scrollY};}return null;});
+  assert.ok(marker&&Number(marker.id.slice(8))>5,JSON.stringify(marker));
+  if(mode==="newer focus")await panel.locator(`[data-project="${marker.id}"] > summary`).focus();
+ }
+ projects.splice(5,1);await passiveCommunityPulse(p);await target.waitFor({state:"detached"});
+ const active=await p.evaluate(()=>({id:document.activeElement?.dataset,self:document.activeElement?.matches("[data-community-refresh]"),project:document.activeElement?.parentElement?.dataset.project,y:scrollY}));
+ assert.ok(await original.evaluate(el=>!el.isConnected));
+ if(marker){
+  const next=await panel.locator(`[data-project="${marker.id}"] > summary`).evaluate(el=>{const r=el.getBoundingClientRect();return {text:el.textContent,top:r.top,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+  console.log("COMMUNITY_RETIRED_MARKER",JSON.stringify({width,mode,initial,marker,active,next}));
+  assert.equal(next.text,marker.text);assert.ok(next.hit,JSON.stringify({marker,next}));
+  if(mode==="retired above marker"){assert.ok(active.self);assert.ok(Math.abs(next.top-marker.top)<=1,JSON.stringify({marker,next,active}));}
+  else assert.equal(active.project,marker.id);
+ }else{const after=await passiveProjectGeometry(refresh);assert.ok(after.focus&&after.top>=0&&after.bottom<=340,JSON.stringify(after));}
+ assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+});
+
+
+// A same-session passive entitlement change can remove the whole report.
+// Keep the current Profile reader and do not refetch while it is unavailable.
+for(const width of [320,1180])for(const mode of ["review","retry","heading","newer draft"])
+test("Member standing · passive report retirement "+mode+" at "+width,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+ user.standing=true;
+ const latest={key:"peer:31",title:"Fictional reviewed task",outcome:"approved",at:now-80,reviewer:"coordinator"};
+ let fail=mode==="retry",summary={work:{approved:1,latest}};
+ handlers["member-standing"]=member=>fail?{status:503,error:"Fictional unavailable reviews"}:{member,as_of:now,...summary};
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Keep this fictional private draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),reader=p.locator("#person-more"),draft=p.locator("#draft");
+ const review=panel.getByRole("button",{name:/Approved by Aster/}),retry=panel.getByRole("button",{name:"Retry reviews"});
+ let target=fail?retry:review;await target.waitFor();await target.focus();
+ // Reach the same current native keyboard stop rather than invoking it.
+ await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await target.evaluate(el=>document.activeElement===el&&el.matches(":focus-visible")));
+ if(mode==="heading"){
+  summary={};const read=p.waitForResponse(r=>r.url().includes("op=member-standing"));
+  await p.clock.fastForward(13000);await (await read).finished();
+  target=panel.locator("h3");await p.waitForFunction(()=>document.querySelector("#profile-standing h3")===document.activeElement);
+ }
+ const old=await target.elementHandle(),before=await reader.evaluate(el=>({y:el.scrollTop,visible:!!el.getClientRects().length}));
+ assert.ok(before.visible);
+ if(mode==="newer draft"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
+ user.standing=false;
+ const read=p.waitForResponse(r=>r.url().includes("op=session"));
+ await p.clock.fastForward(5100);await (await read).finished();await panel.waitFor({state:"hidden"});
+ assert.ok(!await old.evaluate(el=>el.isConnected));
+ const landing=mode==="newer draft"?draft:reader;
+ const after=await landing.evaluate(async el=>{
+  const {elementPlacement}=await import("/ui.js"),place=elementPlacement(el);
+  const hit=place?.visible&&el.contains(document.elementFromPoint(
+   (Math.max(place.rect.left,place.clip.left)+Math.min(place.rect.right,place.clip.right))/2,
+   (Math.max(place.rect.top,place.clip.top)+Math.min(place.rect.bottom,place.clip.bottom))/2));
+  return {focus:el===document.activeElement,visible:!!place?.visible,full:!!place?.full,hit,active:document.activeElement.id,y:document.getElementById("person-more").scrollTop,
+   max:Math.max(0,document.getElementById("person-more").scrollHeight-document.getElementById("person-more").clientHeight)};
+ });
+ console.log("PROFILE_STANDING_RETIRE",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focus&&after.visible&&after.hit,JSON.stringify(after));
+ assert.ok(await reader.evaluate(el=>!el.hidden&&el.closest("dialog").open));
+ if(mode==="newer draft")assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
+ else assert.equal(after.y,Math.min(before.y,after.max));
+ const count=reads.filter(op=>op==="member-standing").length;
+ await p.clock.fastForward(13000);assert.equal(reads.filter(op=>op==="member-standing").length,count);
+ fail=false;summary={work:{awaiting:1}};user.standing=true;
+ const recovered=p.waitForResponse(r=>r.url().includes("op=member-standing"));
+ await p.clock.fastForward(5100);await (await recovered).finished();
+ await panel.getByText(/1 awaiting review/).waitFor();
+ assert.equal(reads.filter(op=>op==="member-standing").length,count+1);
+ assert.ok(await landing.evaluate(el=>el===document.activeElement));
+ assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
+ assert.deepEqual(posts,[]);
+});
+
 
 // Passive meeting status changes must not strand a focused control or
 // choose another meeting action. No meeting operation is sent.
@@ -56933,4 +57042,47 @@ test(`Meet passive lost visit · warning reader ${width} ${dir} ${mode}`,async t
  assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));
  await p.keyboard.press("Tab");assert.ok(await dismiss.evaluate(async el=>{const {elementPlacement}=await import("/ui.js");const r=el.getBoundingClientRect();return el===document.activeElement&&elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
  assert.equal(posts.length,1,"No extra meeting request or Dismiss activation");
+});
+
+// A passive warning inherits a retired keyboard visit without adopting a
+// fresh reveal when a real reader wheel already moved the old control.
+for(const [width,height,scale,dir] of [[1180,240,3,"rtl"],[320,180,2,"ltr"]])
+test(`Meet passive lost visit · parked warning reader ${width} ${dir}`,async t=>{
+ const {p,user,handlers,posts,reads,open}=await portal(t,{width,wheel:true});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});handlers.voice=()=>"drop";
+ await open();await p.click('[data-member="coordinator"]');
+ const leave=p.locator("#meet-leave"),warning=p.locator("#meet-warning"),draft=p.locator("#draft"),dismiss=p.locator("#meet-dismiss");
+ await draft.fill("Keep this fictional private draft.");await leave.press("Enter");
+ await p.waitForSelector('#meet-status:has-text("Leave unconfirmed")');await p.waitForSelector("#meet-leave:enabled");assert.ok(await warning.isHidden());
+ await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await leave.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+ const sample=target=>target.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),d=el.closest("dialog"),p=elementPlacement(el),r=el.getBoundingClientRect();
+  return {active:document.activeElement.id,focused:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:p?.full,visible:p?.visible,clip:p?.clip,rect:r.toJSON(),scroll:d.scrollTop,max:d.scrollHeight-d.clientHeight};});
+ const initial=await sample(leave);assert.ok(initial.focused&&initial.keyboard&&initial.visible&&initial.max>0,JSON.stringify(initial));
+ const plan=await leave.evaluate(async el=>{const {rect:r,clip}= (await import("/ui.js")).elementPlacement(el),d=el.closest("dialog"),y=d.scrollTop,max=d.scrollHeight-d.clientHeight;
+  const steps=[max-y,Math.ceil(r.top-clip.top+r.height/2),Math.floor(r.bottom-clip.bottom-r.height/2)];
+  const candidates=steps.map(delta=>Math.max(-y,Math.min(max-y,delta))).filter(delta=>Math.abs(delta)>=2&&r.top-delta<clip.bottom&&r.bottom-delta>clip.top&&(r.top-delta<clip.top-.5||r.bottom-delta>clip.bottom+.5));
+  return {delta:candidates[0],x:(Math.max(r.left,clip.left)+Math.min(r.right,clip.right))/2,y:(Math.max(r.top,clip.top)+Math.min(r.bottom,clip.bottom))/2};});
+ assert.ok(plan.delta,JSON.stringify({initial,plan}));
+ await p.locator("#detail").evaluate(d=>{window.parkedMeetWheel=[];window.parkedMeetEnd=null;d.addEventListener("wheel",e=>window.parkedMeetWheel.push({trusted:e.isTrusted,delta:e.deltaY}),{once:true,capture:true,passive:true});d.addEventListener("scrollend",e=>{if(e.isTrusted)window.parkedMeetEnd=d.scrollTop;},{once:true});});
+ await p.mouse.move(plan.x,plan.y);await p.mouse.wheel(0,plan.delta);
+ await p.waitForFunction(y=>window.parkedMeetEnd!==null&&Math.abs(document.getElementById("detail").scrollTop-y)>1,initial.scroll);
+ const chosen=await sample(leave);assert.ok(chosen.focused&&chosen.visible&&!chosen.full&&chosen.scroll!==initial.scroll&&chosen.max-chosen.scroll<=1,JSON.stringify({initial,plan,chosen}));
+ assert.deepEqual(await p.evaluate(()=>window.parkedMeetWheel),[{trusted:true,delta:plan.delta}]);
+ meet=null;const n=reads.filter(op=>op==="messages").length;await p.clock.fastForward(5100);await warning.waitFor();await p.locator("#meet-bar").waitFor({state:"hidden"});
+ // Observer delivery, including the shared sizing observer, must settle.
+ await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))));
+ const early=await sample(warning);await p.waitForTimeout(300);const after=await sample(warning);
+ console.log("MEET_PARKED_WARNING",JSON.stringify({width,dir,initial,plan,chosen,early,after}));
+ assert.ok(after.focused&&after.keyboard);assert.ok(Math.abs((after.max-after.scroll)-(chosen.max-chosen.scroll))<=1&&after.scroll===early.scroll,JSON.stringify({chosen,early,after}));
+ assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
+ assert.ok(reads.filter(op=>op==="messages").length>n);assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"c".repeat(20)}]);
+ // A genuine later keyboard visit retires the inherited parked ownership.
+ await p.keyboard.press("Tab");const fresh=await sample(dismiss);assert.ok(fresh.focused&&fresh.keyboard&&fresh.full,JSON.stringify(fresh));
+ assert.ok(await dismiss.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.equal(posts.length,1);
 });

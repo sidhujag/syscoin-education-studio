@@ -1052,3 +1052,28 @@ test("Scalar table keeps separators and bounds paragraph markup",async t=>{
  assert.ok(await p.locator(".ap-result *").count()<50);
  await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
 });
+
+for(const width of [320,1180])
+test("Scalar table authored line spacing · "+width,async t=>{
+ const text="First\n\nNext\r\nLast\u2029Final";
+ const data={columns:["Observation","Count"],rows:[[text,5]]};
+ const p=await mount(t,width,{summary:"Observations",data});
+ const observed=await p.locator(".ap-result tbody td").first().evaluate(el=>{
+  const walk=document.createTreeWalker(el,NodeFilter.SHOW_TEXT),range=new Range(),tops=[];
+  for(let n=walk.nextNode();n;n=walk.nextNode()){
+   for(const word of n.data.matchAll(/\S+/gu)){
+    range.setStart(n,word.index);range.setEnd(n,word.index+word[0].length);
+    const b=range.getBoundingClientRect();
+    if(!b.width||!b.height||!el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)))throw Error("Word is not reachable");
+    tops.push(b.top);
+   }
+  }
+  range.selectNodeContents(el);const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+  const copy=selection.toString();selection.removeAllRanges();
+  return {text:el.textContent,copy,line:parseFloat(getComputedStyle(el).lineHeight),tops};
+ });
+ assert.equal(observed.text,text);assert.equal(observed.copy,text);assert.equal(observed.tops.length,4);
+ for(const [i,lines] of [2,1,1].entries()){
+  assert.ok(Math.abs(observed.tops[i+1]-observed.tops[i]-lines*observed.line)<=1,JSON.stringify(observed));
+ }
+});

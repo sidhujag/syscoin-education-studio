@@ -290,15 +290,14 @@ function resultBody(result,choose){
     if(!/[\r\n\u2029]/u.test(text)){
       cell.dir="auto";cell.append(text);return cell;
     }
-    const parts=text.split(/(\r\n|[\r\n\u2029])/u,remaining+1);
+    // End each paragraph after its own separator. Splitting CRLF or
+    // leaving a separator between full-width runs adds an extra line.
+    const parts=text.split(/(?<=[\n\u2029])|(?<=\r)(?!\n)/u,remaining+1);
     if(parts.length>remaining){
       cell.append(node("span","ap-empty","See JSON for details"));return cell;
     }
     remaining-=parts.length;
-    parts.forEach((part,i)=>{
-      if(!part)return;
-      cell.append(i%2?part:node("bdi","",part));
-    });
+    for(const part of parts)cell.append(node("bdi","",part));
     return cell;
   }
   function render(value,depth=0,inArray=false,group=null,choices=[],groupLabel=null){

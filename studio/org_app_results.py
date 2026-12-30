@@ -54,7 +54,7 @@ def check_sources(db, access, row, event, *, query=None):
 def _checked_tool(access, data):
     require(access.native)
     tool=access.native.tools.get(data["tool"])
-    require(tool and not tool.write and not tool.fresh and not tool.operation and tool.recheck)
+    require(tool and tool.readable and tool.recheck)
     return tool
 
 
@@ -212,7 +212,7 @@ def prepare(db, access, data, *, session=None):
             item=access.native.selected(data)
             if data.get("source_check"):
                 tool=access.native.tools[data["tool"]]
-                item=dict(item,source_check=bool(tool.recheck and not tool.write and not tool.fresh and not tool.operation))
+                item=dict(item,source_check=bool(tool.recheck and tool.readable))
             return _schema(access, data,item)
     else:
         raise ValueError("Choose a supported app action.")
@@ -294,10 +294,11 @@ class Remote:
                     org_app_forms.offer(self.access, signer, item)
                     return _schema(self.access, self.data, item)
             raise store.Conflict(CHANGED)
-        rows = allowed if self.access.native else [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
-                     version=item["version"], present=self.access.permits("present", item["name"]),
-                     inputSchema=item["inputSchema"])
-                for item in allowed]
+        rows = [item for item in allowed if item["name"] in self.access.presentable] if session.question else allowed
+        if not self.access.native:
+            rows = [dict(name=item["name"], title=item["title"][:200], description=item["description"][:600],
+                         version=item["version"], present=item["name"] in self.access.presentable,
+                         inputSchema=item["inputSchema"]) for item in rows]
         query = self.data.get("query", "")
         cursor = self.data.get("cursor", 0)
         progress = {} if not cursor and not self.access.native else None

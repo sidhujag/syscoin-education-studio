@@ -914,7 +914,11 @@ class Scenarios:
         ids={r["name"]:r["application"] for r in offer["packet"]["applications"]}
         self.lead.work.place(offer,dict(partial=True,placements=[place(ids["Dan"],ids["Ada"],"engineering",role="Writer")]),operation="same-team-for-room")
         self.join(room,bob,dan)
+        request=dan.post(self.ids["Bob"],"Can you confirm this?",operation="block-request",needs_reply=True)["result"]["event"]
+        requested=next(m for m in bob.inbox()["result"]["messages"] if m["id"]==request)
         dan.chat.preference(self.contact(dan,bob),"blocked",operation="block")
+        with self.assertRaises(ValueError):
+            bob.reply(request,"Blocked requested reply.",source=requested["source"])
         self.assertEqual(bob.post(self.ids["Dan"],"Muted cross-team note.",operation="muted-note"),msg)
         with self.assertRaises(ValueError):
             bob.post(self.ids["Dan"],"Blocked direct note.",operation="blocked-note")

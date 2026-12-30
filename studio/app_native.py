@@ -99,6 +99,10 @@ class Tool:
     # this tool never calls it. No service or model work during revalidation.
     recheck: object = field(default=None, kw_only=True)
 
+    @property
+    def readable(self):
+        return not (self.write or self.fresh or self.operation)
+
     def describe(self):
         schema = dict(type="object", properties=self.inputs, required=list(self.required),
                       additionalProperties=False)

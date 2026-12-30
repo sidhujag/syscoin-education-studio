@@ -1,4 +1,4 @@
-"""Signed deliveries and lost receipts on cold, separately encrypted worker slots."""
+"""Signed deliveries and lost receipts on cold, separate worker files."""
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -132,12 +132,21 @@ class Archive(TestCase):
     def test_lost_ack_commits_its_lesson_once(self):
         self._lost(True)
 
-    def _local_pages(self, *, lost=False):
+    def _local_pages(self, *, lost=False, audience="owner", silent=False):
         c = self.fixture(mail.Context)
         c.actor.memory(enabled=True)
         for i in range(9):
             c.actor.remember(f"Cypress ordinary note {i}.")
-        event = c.f.owner(body=QUESTION)["event_id"]
+        if audience == "group":
+            thread, event = c.f.group_question()
+        elif audience == "peer":
+            from studio import agent_arrival_mail, org_chat
+            event = agent_arrival_mail.post(c.p.agent, c.f.member, QUESTION, c.p.exchange,
+                                            operation="archive-check", needs_reply=True)["result"]["event"]
+            thread = org_chat.pair(c.f.member, "coordinator")
+        else:
+            event = c.f.owner(body=QUESTION)["event_id"]
+            thread = None
         calls = []
 
         def choose(route, prompt, **kw):
@@ -147,7 +156,7 @@ class Archive(TestCase):
                 return mail.decision("history", dict(query="Cypress", cursor="", open=[]))
             if len(calls) == 2:
                 return mail.decision("history", dict(query="Cypress", cursor=packet["local_history"]["cursor"], open=[]))
-            return mail.decision("answer", ANSWER)
+            return mail.decision("read") if silent else mail.decision("answer", ANSWER)
 
         c.model.side_effect = choose
         self.assertEqual(c.wake(cold=True), "ready")
@@ -166,6 +175,9 @@ class Archive(TestCase):
         self.assertEqual(len(before), 3)
         if lost:
             self.assertEqual(runs(c.actor), before)
+            with c.actor.store() as db:
+                staged = [r[0] for r in db.execute("SELECT request FROM agent_pending_insights")]
+            self.assertCountEqual(staged, [r["request_id"] for r in before])
         self.assertEqual(c.wake(cold=True), "idle")
         after = runs(c.actor)
         self.assertEqual(audit(before), audit(after))
@@ -173,11 +185,22 @@ class Archive(TestCase):
         self.assertEqual([row["request_id"].partition(":")[0] for row in after],
                          ["mail-choose", "mail-memory", "mail-memory"])
         self.assertEqual(len(c.requests("deliver")), 1)
-        self.assertEqual(c.f.history()[-1]["body"], ANSWER)
+        delivery, = c.requests("deliver")
+        self.assertEqual((delivery["event"], delivery["body"]), (event, "" if silent else ANSWER))
+        self.assertNotIn("Cypress", str(c.p.sent))
+        history = c.f.history(thread)
+        if silent:
+            self.assertEqual([item["id"] for item in history], [event])
+        else:
+            self.assertEqual(history[-1]["body"], ANSWER)
         with c.actor.store() as db:
-            observations = agent_messages.observations(c.actor, pending=False)["items"]
-            self.assertEqual([(item["id"], item["text"]) for item in observations],
-                             [(event, QUESTION), (c.f.history()[-1]["id"], ANSWER)])
+            if audience == "owner":
+                observations = agent_messages.observations(c.actor, pending=False)["items"]
+                self.assertEqual([(item["id"], item["text"]) for item in observations],
+                                 [(event, QUESTION), (c.f.history()[-1]["id"], ANSWER)])
+            self.assertEqual(tuple(db.execute(
+                "SELECT source,checksum,reply FROM arrival_outgoing WHERE event=?", (event,)).fetchone()),
+                (delivery["source"], agent_store.digest(delivery), history[-1]["id"]))
             self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
         self.assertEqual(c.model.call_count, 3)
 
@@ -186,6 +209,47 @@ class Archive(TestCase):
 
     def test_local_history_pages_compact_after_lost_ack(self):
         self._local_pages(lost=True)
+
+    def test_lost_group_ack_releases_the_exact_history_context(self):
+        self._local_pages(lost=True, audience="group")
+
+    def test_lost_peer_ack_releases_the_exact_history_context(self):
+        self._local_pages(lost=True, audience="peer")
+
+    def test_lost_silent_read_releases_context_without_posting(self):
+        self._local_pages(lost=True, audience="group", silent=True)
+
+    def _lookup_feeling(self, lost):
+        from studio import agent_local, agent_memory
+        c = self.fixture(mail.Context)
+        c.actor.memory(enabled=True)
+        note = c.actor.remember("Magnolia private decision.")
+        c.f.owner(body=QUESTION)
+        c.model.side_effect = [
+            memory.offer(dict(query="", cursor="", open=[note]), action="history", feeling="warm"),
+            memory.offer(ANSWER, feeling="curious"),
+        ]
+        self.assertEqual(c.wake(cold=True), "ready")
+
+        def send(packet):
+            result = c.p.exchange(packet)
+            if lost and packet["action"] == "deliver":
+                raise TimeoutError("Lost committed reply")
+            return result
+
+        self.assertEqual(c.wake(cold=True, send=send), "check slot" if lost else "completed")
+        self.assertEqual(c.wake(cold=True), "idle")
+        self.assertEqual(c.model.call_count, 2)
+        self.assertEqual(len(c.requests("deliver")), 1)
+        with c.actor.store() as db:
+            self.assertEqual(agent_memory.recent_mood(db, agent_local.now())["feeling"], "curious")
+            self.assertFalse(db.execute("SELECT 1 FROM agent_pending_insights").fetchone())
+
+    def test_completed_answer_cue_follows_the_lookup(self):
+        self._lookup_feeling(False)
+
+    def test_recovered_answer_cue_follows_the_lookup(self):
+        self._lookup_feeling(True)
 
     def test_local_history_compaction_does_not_sweep_another_turn(self):
         from studio import agent_inference
@@ -247,8 +311,13 @@ class Archive(TestCase):
         x.model.return_value = memory.offer("I'll check that target.")
         x.ask("What was decided for Magnolia?")
         x.wake()
-        cards = x.packet()["your_memory"]["reminders"]
-        self.assertEqual(cards[-1]["sources"][0]["id"], first)
+        # A history lookup alone does not create a lesson. The agent can
+        # still read the original message after the model drafts are gone.
+        original, = [line for line in x.packet()["your_memory"]["recent_dialogue"] if line["id"] == first]
+        self.assertEqual((original["sender"], original["text"]),
+                         ("owner", "The latest compiler target is Magnolia."))
+        self.assertFalse(x.c.actor.reflections("Magnolia"))
+        self.assertEqual(x.model.call_count, 4)
 
     def _resource(self, follow):
         x = self.fixture(resources.Resources)

@@ -42,12 +42,13 @@ def _local_goals(db, *, exact=False, within=None):
             # result. Exact ID sets may come from a JSON list rather than a
             # constant, so the planner cannot always push down an outer filter.
             where.append(f"{field}=g.id")
-        elif within is not None and table=="originated":
-            # Restrict the positive set once; exclusions still run as one
-            # set operation, not repeated scans for each selected goal.
-            where.append(f"{field} IN ({within})")
+        elif within is not None:
+            # Seek the same bounded IDs on each ledger, including unrelated
+            # mail reservations and withdrawals that can grow indefinitely.
+            where.append(f"{field} IN (SELECT id FROM local_candidates)")
         return f"SELECT {field} FROM {table}"+(" WHERE "+" AND ".join(where) if where else "")
-    return " EXCEPT ".join(operand(*source) for source in sources)
+    prefix = f"WITH local_candidates(id) AS ({within}) " if within is not None and not exact else ""
+    return prefix + " EXCEPT ".join(operand(*source) for source in sources)
 
 
 def _iteration(db, goal):
@@ -84,19 +85,25 @@ def iteration_current(db, goal):
     return bool(item and item[0]["phase"] == "iterate")
 
 
-def iteration_receipt(db, goal, memo=None):
+def iteration_receipt(db, goal, memo=None, *, learned=False):
     """Pin only the exact own completed terminal answer, never an intermediate."""
     from . import agent_history
     memo = {} if memo is None else memo
-    if goal not in memo:
+    key = ("learned-iteration", goal) if learned else goal
+    if key not in memo:
+        # Current and historical checks can share an underlying goal. Other
+        # cache entries describe its records, not additional paid decisions.
         if len(memo) >= agent_history.MAX_REFERENCES:
-            return None
-        memo[goal] = None  # Reject cycles and share validation of repeated sources.
-        memo[goal] = _iteration_receipt(db,goal,memo)
-    return memo[goal]
+            goals = {k if isinstance(k, str) else k[1] for k in memo
+                     if isinstance(k, str) or isinstance(k, tuple) and k[0] == "learned-iteration"}
+            if goal not in goals and len(goals) >= agent_history.MAX_REFERENCES:
+                return None
+        memo[key] = None  # Reject cycles and share validation of repeated sources.
+        memo[key] = _iteration_receipt(db,goal,memo,learned=learned)
+    return memo[key]
 
 
-def _iteration_receipt(db, goal, memo):
+def _iteration_receipt(db, goal, memo, *, learned=False):
     from . import agent_local, agent_memory, agent_outcomes, client_expenses
     try:
         if not agent_outcomes.installed(db):
@@ -132,7 +139,9 @@ def _iteration_receipt(db, goal, memo):
                 or run["text"] != row["result"] or not run["text"]
                 or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
             return
-        lineage=agent_memory.iteration_context(db,goal,row["step"],memo=memo)
+        # A committed learned conclusion keeps its immutable original
+        # receipt. Live exact history/recovery still requires current sources.
+        lineage=agent_memory.iteration_context(db,goal,row["step"],memo=memo,_receipt_links=learned)
         if lineage is None:
             return
         # Billing can be reconciled later without rewriting the observation.
@@ -147,11 +156,17 @@ def _iteration_receipt(db, goal, memo):
 def _practice(db, local, args=()):
     # A practice note can repeat an assigned objective. Require the originating
     # personal exercise as well as its still-active private tool version.
+    # An exact work open needs only the tools named by those plans. Avoid
+    # loading the agent's entire toolbox for a single completed exercise.
+    selected = "" if not args else """ AND t.id IN (
+        SELECT json_extract(value,'$.tool.id') FROM checkpoints
+        WHERE goal IN (SELECT value FROM json_each(?)) AND phase IN ('plan','decision')
+        AND json_valid(value))"""
     live = {(key, version, digest) for key, version, digest in db.execute("""
         SELECT t.id,v.version,v.digest FROM agent_tools t JOIN agent_tool_versions v
         ON v.tool=t.id AND v.version=t.personal JOIN person p ON p.actor=t.author
         WHERE t.shared=0 AND v.origin IN ('authored','examples-v1')
-        AND v.state IN ('private','pending','checked')""")}
+        AND v.state IN ('private','pending','checked')"""+selected, args)}
     lessons, plans = set(), {}
     if live:
         for goal, phase, action, key, version, digest in db.execute(f"""
@@ -179,6 +194,16 @@ def _safe(key, *fields):
     return not any("join1_" in part or _CREDENTIAL.search(part) for part in (key, *fields))
 
 
+_CONVERSATION=("sender","thread","name","kind")
+
+
+def observation_identity(body):
+    """Use the screened original sender and conversation even on a short excerpt."""
+    if body.get("source") not in ("studio_chat","studio_callbacks"):
+        return {}
+    return {k:body[k] for k in _CONVERSATION if k in body}
+
+
 def observation_text(item):
     """Only the same screened attribution and visible prose for lookup or recall."""
     body=item["body"]
@@ -187,7 +212,7 @@ def observation_text(item):
     label=body.get("name") or body.get("role") or ""
     if body.get("speech"):
         label+=f" [{body['speech']}]"
-    line="\n".join(str(v) for v in (label,body.get("title"),body.get("text")) if v)
+    line="\n".join(str(v) for v in (label,body.get("title"),body.get("subject") if body.get("subject")!=body.get("title") else "",body.get("text")) if v)
     if values:=body.get("coordination",{}).get("facts",{}).get("values"):
         line+="\n"+agent_store.encode(values)
     if "card_data" in body:
@@ -197,6 +222,21 @@ def observation_text(item):
     elif body.get("attachment"):
         line+="\n"+agent_store.encode(body["attachment"])
     return line if line and _safe("observation",line) else ""
+
+
+def _attribution(record):
+    """Rank the original correspondence labels separately from the author's words."""
+    return "\n".join(filter(None,(record.get("claimed_sender"),record.get("recipient"))))
+
+
+def observation_search_text(item, *, line=None):
+    """Use only the screened source projection and its visible attribution."""
+    body=item["body"]
+    if body.get("withheld"):
+        return ""
+    if line is None:
+        line=observation_text(item)
+    return "\n".join(filter(None,(_attribution(body),line)))
 
 
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None):
@@ -246,7 +286,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             continue
         notes.add(key)
         if only is None or key in only:
-            yield key, source, at, order, (text,), {}
+            yield key, source, at, order, (text,), dict(audience="agent_private")
 
     # One source-typed local timeline. The observation adapter rechecks
     # current placement/mailbox ownership and original source projection.
@@ -267,10 +307,9 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             at=body.get("at",item["observed"])
             if type(at) is not int:
                 continue
-            meta=dict(pending=item["pending"],audience=body.get("audience","private"))
-            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender") if k in body})
-            if body.get("superseded"):
-                meta["superseded"]=True
+            meta=dict(pending=item["pending"],audience=body.get("audience","private"),**observation_identity(body))
+            meta.update({k:body[k] for k in ("speech","timing","direction","delivery","claimed_sender","recipient",
+                                             "superseded","superseded_sources") if k in body})
             yield item["id"],item["source"],at,item["source_id"],(line,),meta
 
     # A reflection is a fallible interpretation, not a replay of the original.
@@ -301,7 +340,7 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             continue
         if not _safe(key, question, brief, result) or not set(json.loads(inputs)) <= notes:
             continue
-        yield key, "work", at, order, (question, "" if brief == result else brief, result), {}
+        yield key, "work", at, order, (question, "" if brief == result else brief, result), dict(audience="agent_private")
 
 
 def _terms(text):
@@ -380,6 +419,58 @@ def _snippets(source, fields, terms, identifiers=(), *, soft=(), legacy_excerpt=
                           legacy_excerpt=legacy_excerpt) for field in fields)
 
 
+def _literal_window(text,terms,*,normalized=True):
+    # An indivisible long sentence is still a memory. When sentence selection
+    # cannot return usable evidence, keep a bounded literal window, labelled
+    # as an excerpt; exact source continuation can recover the rest.
+    if not terms:
+        return text[:_FIELD].encode()[:_FIELD].decode(errors="ignore")
+    words=client_terms._normalized(text) if normalized else text
+    for match in client_terms._WORD.finditer(words):
+        tokens=(match.group(),) if normalized else client_terms._words(match.group())
+        if not terms.intersection(tokens):
+            continue
+        start=match.start()
+        if normalized and not text.isascii():
+            # Folding can expand a character or remove a combining mark.
+            # Count the same projection to locate the original source span.
+            offset=0
+            for i,char in enumerate(text):
+                offset+=len(client_terms._normalized(char))
+                if offset>start:
+                    start=i
+                    break
+        left=text[:start].encode()[-_FIELD//3:].decode(errors="ignore")
+        return (left+text[start:]).encode()[:_FIELD].decode(errors="ignore")
+    return ""
+
+
+def _ranked_parts(source,fields,terms,identifiers,soft,meta,*,legacy_excerpt=False):
+    parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=legacy_excerpt)
+    attribution=_attribution(meta) if terms else ""
+    if any(parts) and (not terms or _score(parts,terms,identifiers,soft=soft,attribution=attribution)):
+        return parts,False
+    return _literal_parts(fields,terms,identifiers,soft,attribution=attribution),True
+
+
+def _literal_parts(fields,terms,identifiers=(),soft=(),*,attribution=""):
+    # Preserve version 6 receipts when another word already yielded a
+    # readable window. Recover a missing match using the scorer's tokens.
+    windows=tuple(_literal_window(field,terms,normalized=False) for field in fields)
+    if terms and (not any(windows) or not _score(windows,terms,identifiers,soft=soft,attribution=attribution)):
+        windows=tuple(_literal_window(field,terms) for field in fields)
+    # The visible attribution can be the only match. Pair it with a bounded
+    # excerpt without inserting the address into the author's own words.
+    if terms and attribution and not any(windows) and _score((attribution,),terms):
+        windows=tuple(_literal_window(field,()) for field in fields)
+    return windows
+
+
+def observation_excerpt(item,line,terms):
+    """Keep readable reminders and use the same bounded fallback as lookup."""
+    return _snippet(line,terms) or _literal_parts((line,),terms,attribution=_attribution(item["body"]))[0]
+
+
 def _record(key, source, at, parts, meta):
     if source == "work":
         labels = ("Question", "Evidence", "Answer")
@@ -405,9 +496,12 @@ SELECTION_SCHEMA=dict(type="object",properties=dict(
     query=dict(type="string"),cursor=dict(type="string"),
     open=dict(type="array",items=dict(type="string"))),
     required=["query","cursor","open"],additionalProperties=False)
-READ_GUIDE=(" For local memory, choose a topic (empty means recent timeline), "
-            "a cursor returned for that same topic, or exact source/parent link IDs in open. "
-            "Use empty query/cursor when opening links. This reads only your own current private "
+LOOKUP_GUIDE=(" To catch up, leave query, cursor and open empty for your recent timeline, newest first. "
+              "Use query to search by topic. For older entries, keep the same query and use the "
+              "returned cursor. To reopen exact source or parent IDs, put them in open with empty query and cursor. "
+              "To continue a long record or batch, keep the same open IDs and use the returned cursor. "
+              "A range identifies part of the original source, counting text characters then ordered links.")
+READ_GUIDE=(LOOKUP_GUIDE+" This reads only your own current private "
             "memory; no network, provider mailbox request, or automatic disclosure.")
 
 
@@ -419,7 +513,8 @@ def selection(value):
             or not isinstance(value["open"],list) or len(value["open"])>4
             or any(not isinstance(k,str) or not 0<len(k)<=128 for k in value["open"])
             or len(set(value["open"]))!=len(value["open"])
-            or value["open"] and (value["query"] or value["cursor"])):
+            or value["open"] and (value["query"] or value["cursor"] and not value["cursor"].startswith("record1_"))
+            or not value["open"] and value["cursor"].startswith("record1_")):
         raise ValueError("Choose a local topic/page or distinct exact source links.")
     if not _safe("history",value["query"]):
         raise ValueError("Keep credentials out of history selectors.")
@@ -447,22 +542,47 @@ def exact_record(db,ident,agent=None,memo=None):
     return {k:v for k,v in raw.items() if k not in ("reply_allowed","reply_purpose")}
 
 
-# Additive derived labels are not source evidence. A page records which
-# presentation fields it originally used, independently of its source stamps.
-_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance")
+# A page records which fields it displayed. Only derived labels can be
+# omitted from a full source stamp, including on a pre-existing receipt.
+_PRESENTATION_LABELS=("direction","claimed_sender","recalled_provenance","audience","supersedes","recipient",*_CONVERSATION)
 
 
 def _presentation_fields(record):
     if record.get("source")=="personal_mail":
         return _PRESENTATION_LABELS[:2]
+    if record.get("source")=="studio_chat":
+        # The original signed event fixes the predecessor. Adding its local
+        # link does not change what was stored in an earlier history page.
+        return ("direction","supersedes")
+    # Only local records derive their audience. An observation's original
+    # audience stays in its source stamp and in every saved presentation.
     if record.get("source")=="reflection":
-        return ("direction","recalled_provenance")
+        return ("direction","recalled_provenance","audience")
+    if record.get("source") in ("note","transferred note","practice","work"):
+        return ("direction","audience")
     return _PRESENTATION_LABELS[:1]
 
 
 def _record_stamp(record):
     derived={"pending",*_presentation_fields(record)}
     return agent_store.digest({k:v for k,v in record.items() if k not in derived})
+
+
+def _page_fields(record,selector):
+    # Exact opens have always included the signed identity in their source
+    # stamp. Only timeline excerpts need to distinguish older presentations.
+    fields=_presentation_fields(record)
+    if selector["open"]:
+        return fields
+    if record.get("source")=="personal_mail":
+        # The exact outgoing record already pinned its recipient. Older
+        # timeline excerpts did not display it.
+        return (*fields,"recipient")
+    return (*fields,*observation_identity(record))
+
+
+def _page_labels(page,selector):
+    return sorted({key for row in page["items"] for key in _page_fields(row,selector) if key in row})
 
 
 def record_evidence(db,ident,agent=None,memo=None):
@@ -477,6 +597,27 @@ def record_evidence(db,ident,agent=None,memo=None):
     return None,None
 
 
+class _ContextMemo(dict):
+    """Collect distinct local dependencies and shared observations during exact validation."""
+    def __init__(self, *, direct=False, reminders=False):
+        super().__init__()
+        self.direct = direct
+        self.observations = set()
+        self.notes = {}
+        self.records = {}
+        self.studio_reads = {}
+        self.unqualified = set() if reminders else None
+        self.checked_work = set()
+
+    def references(self, *extra):
+        reads = (("studio_reads", goal) for goal in self.studio_reads)
+        return self.observations.union(self.notes, self.records, reads, self.unqualified or (), *extra)
+
+    def over_limit(self, *extra):
+        from . import agent_history
+        return len(self.references(*extra)) > agent_history.MAX_REFERENCES
+
+
 def record_pin(db,ident,agent=None,memo=None):
     memo={} if memo is None else memo
     key=("local-record",ident)
@@ -485,6 +626,21 @@ def record_pin(db,ident,agent=None,memo=None):
     memo[key]=None
     record,pin=record_evidence(db,ident,agent,memo)
     if record is not None:
+        if isinstance(memo, _ContextMemo):
+            from . import agent_observation_turn as attention
+            if record["source"] in attention.SOURCES:
+                memo.observations.add(ident)
+            elif record["source"] in ("note", "transferred note", "practice"):
+                memo.records[ident] = pin
+            elif record["source"] == "work" and ident not in memo.checked_work:
+                # Explicit opens can reach the same private result via a
+                # reflection. Its paid-turn evidence also applies there.
+                if db.execute("""SELECT 1 FROM goals g JOIN checkpoints c ON c.goal=g.id
+                        AND c.step=g.step-1 WHERE g.id=? AND c.phase IN ('answer','decision')
+                        AND (NOT json_valid(c.receipt) OR json_extract(c.receipt,'$.memory_context') IS NOT NULL)""",
+                        (ident,)).fetchone():
+                    if ident not in _work_candidates(db, agent, ident=ident, authored=True, memo=memo):
+                        return None
         memo[key]=pin
         memo["local-record-source",ident]=record["source"]
     return memo[key]
@@ -497,28 +653,289 @@ def record_source(db,ident,expected,memo=None):
         return memo.get(("local-record-source",ident))
 
 
+def _work_candidates(db, agent, *, limit=None, ident=None, authored=False, memo=None):
+    """Only this actor's private, unassisted work in the current placement."""
+    from . import agent_memory, agent_outcomes
+    if not agent_memory.settings(db):
+        return set()
+    current = _actor(db)
+    if agent and (agent.identity, agent.actor) != (current.identity, current.actor):
+        return set()
+    scope = agent_memory.owner(db)
+    # Seek the tail *before* testing eligibility. A long run of unrelated
+    # checkpoints can age a result out of automatic recall, never out of an
+    # exact receipt check or the agent's explicit history.
+    if limit is None:
+        where, args = "g.id=?", [ident]
+    else:
+        where = "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"
+        args = [limit]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_scope'").fetchone():
+        where += " AND coalesce((SELECT scope FROM agent_goal_scope WHERE goal=g.id),'')=?"
+        args.append(scope)
+    elif scope:
+        return set()
+    if agent_outcomes.installed(db):
+        where += " AND NOT EXISTS (SELECT 1 FROM agent_model_trials WHERE actor=? AND goal=g.id)"
+        args.append(current.actor)
+    elif authored:
+        return set()
+    # A loop's exact receipt is checked by the history reader. A missing
+    # or replaced terminal step cannot turn it into an ordinary answer.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
+        where += " AND (c.phase='iterate' OR NOT EXISTS (SELECT 1 FROM agent_goal_loops WHERE goal=g.id))"
+    candidates = f"""FROM checkpoints c
+        JOIN goals g ON g.id=c.goal AND c.step=g.step-1 WHERE {where}
+        AND g.context='private' AND g.memories='[]' AND g.state='completed' AND g.phase='done'
+        AND typeof(c.recorded)='integer' AND g.result!=''
+        AND CASE WHEN NOT json_valid(c.value) THEN 0
+                 WHEN c.phase IN ('answer','summarize') THEN json_extract(c.value,'$')=g.result
+                 WHEN c.phase='decision' THEN json_extract(c.value,'$.action')='answer'
+                      AND json_extract(c.value,'$.state')='completed' AND json_extract(c.value,'$.goal')=g.id
+                      AND json_extract(c.value,'$.text')=g.result
+                 ELSE c.phase='iterate' END"""
+    if not authored:
+        return {key for key, in db.execute("SELECT g.id " + candidates, args)}
+
+    # The final checkpoint can be a verbatim passage or an exact tool
+    # delivery. Seek its original model run from the bounded checkpoint
+    # window. Starting at the actor's model ledger would scan every step.
+    from . import agent_local, agent_models
+    rows = db.execute(f"""SELECT w.id,w.step,w.phase,r.request_id,r.route,r.digest,r.usage_ref,
+              json_extract(w.receipt,'$.memory_context') AS memory_context
+        FROM (SELECT g.id,g.result,c.step,c.phase,
+              CASE WHEN json_valid(c.receipt) THEN c.receipt END AS receipt {candidates}) w
+        CROSS JOIN agent_model_runs r ON r.usage_ref=json_extract(w.receipt,'$.usage_ref')
+        CROSS JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref AND s.goal=w.id
+        WHERE r.actor=? AND r.kind='ordinary' AND r.scope='private' AND r.state='completed'
+        AND s.task=CASE w.phase WHEN 'iterate' THEN 'iteration' ELSE w.phase END
+        AND r.route=json_extract(w.receipt,'$.route') AND r.effort=json_extract(w.receipt,'$.effort')
+        AND r.text=w.result""", [*args,current.actor])
+    keys = set()
+    for row in rows:
+        request = (agent_local.decision_key(current.identity, row["id"], row["step"])
+                   if row["phase"] == "decision" else agent_local._step(current.identity, row).key)
+        try:
+            if (request == row["request_id"] and agent_models.capabilities(row["route"])["structured"]
+                    and (row["phase"] == "iterate" or agent_memory.work_context_current(db, row, memo))):
+                keys.add(row["id"])
+                if isinstance(memo, _ContextMemo):
+                    memo.checked_work.add(row["id"])
+        except ValueError:
+            continue
+    return keys
+
+
+def recent_work(db, agent=None, *, limit=4, authored=False):
+    """Newest private final answers, optionally restricted to verified model authorship."""
+    from . import agent_history
+    if type(limit) is not int or not 1 <= limit <= agent_history.MAX_REFERENCES:
+        raise ValueError("Choose a bounded recent work count.")
+    keys = _work_candidates(db, agent, limit=min(agent_history.MAX_REFERENCES, 2*limit), authored=authored)
+    if not keys:
+        return []
+    found = []
+    # Use the same authorized source and whole-record stamp as record_pin.
+    # Only the answer goes into context. Never split the formatted record
+    # on a label that might also occur in an objective, brief or answer.
+    for key, source, at, order, fields, meta in _sources(db, "", limit, agent,
+            include_observations=False, include_reflections=False, only=keys):
+        if source != "work" or not (answer := _snippet(fields[-1], set())):
+            continue
+        record = _record(key, source, at, fields, meta)
+        pin = _record_stamp(record)
+        record["text"] = answer
+        if answer != fields[-1]:
+            record["excerpt"] = True
+        found.append(((at, order), record, pin))
+    return [(record, pin) for _, record, pin in sorted(found, reverse=True)[:limit]]
+
+
+def work_pin(db, ident, agent=None, memo=None, *, authored=False):
+    """Recheck one answer under the same source rules, even outside the recent window."""
+    if not isinstance(ident, str) or ident not in _work_candidates(db, agent, ident=ident, authored=authored, memo=memo):
+        return None
+    memo = {} if memo is None else memo
+    pin = record_pin(db, ident, agent, memo)
+    return pin if memo.get(("local-record-source", ident)) == "work" else None
+
+
+def context_evidence(db, ident, agent, *, authored=False, origins=None, studio_reads=None):
+    """One exact local pin and all qualified observations the caller must reauthorize."""
+    current = _actor(db)
+    if not isinstance(ident, str) or (agent.identity, agent.actor) != (current.identity, current.actor):
+        return None, ()
+    memo = _ContextMemo()
+    pin = (work_pin(db, ident, agent, memo, authored=True) if authored
+           else record_pin(db, ident, agent, memo))
+    if not pin or memo.over_limit():
+        return None, ()
+    if origins is not None:
+        # Local planning only. Never put private note IDs on a shared read.
+        origins[ident] = memo.references()
+    if studio_reads is not None:
+        studio_reads.update(memo.studio_reads)
+    return pin, tuple(sorted(memo.observations))
+
+
+def context_origins(db, pins):
+    """Keep original, withdrawable inputs without making a chain of recent answers."""
+    from . import agent_history
+    if len(pins) > agent_history.MAX_REFERENCES:
+        return None
+    memo = _ContextMemo()
+    for ident, expected in pins.items():
+        pin = (record_pin(db, ident, memo=memo) if ":" in ident
+               else work_pin(db, ident, memo=memo, authored=True))
+        if not pin or pin != expected or memo.over_limit():
+            return None
+    for key in memo.observations:
+        stamp = record_pin(db, key, memo=memo)
+        if not stamp:
+            return None
+        memo.records[key] = stamp
+    return {k:v for k,v in (("notes", memo.notes), ("local_records", memo.records),
+                             ("studio_reads", memo.studio_reads)) if v}
+
+
+def _page_fits(page):
+    return len(agent_store.encode(page).encode())<=_BUDGET
+
+
+def _open_cursor(binding,index,offset,stamp):
+    raw=agent_store.encode([binding,index,offset,stamp]).encode()
+    return "record1_"+base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _open_before(binding,cursor,count):
+    if not cursor:
+        return 0,0,""
+    try:
+        if not re.fullmatch(r"record1_[A-Za-z0-9_-]+",cursor):
+            raise ValueError
+        raw=cursor[8:]
+        saved,index,offset,stamp=json.loads(base64.b64decode(raw+"="*(-len(raw)%4),altchars=b"-_",validate=True))
+        if (saved!=binding or type(index)is not int or not 0<=index<count
+                or type(offset)is not int or offset<0 or type(stamp)is not str
+                or (not re.fullmatch(r"[0-9a-f]{64}",stamp) if offset else stamp!="")
+                or _open_cursor(binding,index,offset,stamp)!=cursor):
+            raise ValueError
+        return index,offset,stamp
+    except (ValueError,TypeError,binascii.Error,UnicodeError):
+        raise ValueError("Reopen the current memory source before continuing.") from None
+
+
+def _open_binding(db,selector):
+    return agent_store.digest([_history_binding(db,"",""),selector["open"]])
+
+
+def _source_length(record):
+    return len(record.get("text",""))+len(record.get("links",()))
+
+
+def _source_slice(record,start,end):
+    # One ordered source range: Unicode text characters, then complete
+    # association records. Labels and source identity stay on every page.
+    text=record.get("text","")
+    size=len(text)
+    links=record.get("links",())
+    total=size+len(links)
+    if not 0<=start<end<=total:
+        raise ValueError("Check the original memory source range.")
+    result=dict(record,excerpt=True,range=[start,end,total])
+    if "text" in record:
+        result["text"]=text[start:min(end,size)]
+    if "links" in record:
+        result["links"]=links[max(0,start-size):max(0,end-size)]
+    return result
+
+
+def _exact_reader(db,agent,ids):
+    """Batch exact native records within one read; leave nested sources unchanged."""
+    from . import agent_observation_turn as attention
+    native={key for key in ids if key.partition(":")[0] not in {*attention.SOURCES,"reflection"}}
+    records={}
+    if len(native)>1:
+        try:
+            for key,source,at,_,parts,meta in _sources(
+                    db,"",len(native),agent,include_observations=False,include_reflections=False,only=native):
+                # An opaque ID can name both a note and a work result.
+                # Exact scalar opens select the first eligible source.
+                records.setdefault(key,_record(key,source,at,parts,meta))
+        except ValueError:
+            # Preserve each caller's exact-record error handling if an
+            # individual source cannot be interpreted.
+            native.clear()
+    else:
+        native.clear()
+    return lambda key: records.get(key) if key in native else exact_record(db,key,agent)
+
+
+def _open_page(db,agent,selector):
+    ids=selector["open"]
+    binding=_open_binding(db,selector)
+    start,offset,stamp=_open_before(binding,selector["cursor"],len(ids))
+    read=_exact_reader(db,agent,ids[start:])
+    result=dict(items=[],truncated=False)
+    for index in range(start,len(ids)):
+        ident=ids[index]
+        try:
+            record=read(ident)
+        except ValueError:
+            record=None
+        if offset and (not record or _record_stamp(record)!=stamp or offset>=_source_length(record)):
+            raise ValueError("A selected local memory changed.")
+        if not record:
+            continue
+        current=_record_stamp(record)
+        after=_open_cursor(binding,index+1,0,"") if index+1<len(ids) else ""
+        def candidate(item,cursor):
+            page=dict(items=[*result["items"],item],truncated=bool(cursor))
+            if cursor:
+                page["cursor"]=cursor
+            return page
+        length=_source_length(record)
+        # A character or complete association occupies at least one byte.
+        # Never allocate an overlong trial slice merely to discover its size.
+        if length-offset<=_BUDGET:
+            item=_source_slice(record,offset,length) if offset else record
+            full=candidate(item,after)
+            if _page_fits(full):
+                result=full
+                offset=0
+                continue
+        # Fit the same ordered range including escaped JSON and continuation
+        # metadata, rather than guessing from raw byte count.
+        lo,hi=offset+1,min(length-1,offset+_BUDGET)
+        best=None
+        while lo<=hi:
+            end=(lo+hi)//2
+            trial=candidate(_source_slice(record,offset,end),_open_cursor(binding,index,end,current))
+            if _page_fits(trial):
+                best=trial
+                lo=end+1
+            else:
+                hi=end-1
+        if best is not None:
+            return best
+        if result["items"]:
+            return dict(result,truncated=True,cursor=_open_cursor(binding,index,offset,current if offset else ""))
+        raise ValueError("The source metadata exceeds the local memory page.")
+    # Missing later references do not leave a spurious continuation.
+    result.pop("cursor",None)
+    result["truncated"]=False
+    return result
+
+
 def model_page(db,agent,selector):
     """The selected page/open uses the same SDK history and current sources."""
     selector=selection(selector)
     if not selector["open"]:
         return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"])
-    result=dict(items=[],truncated=False)
-    for ident in selector["open"]:
-        try:
-            record=exact_record(db,ident,agent)
-        except ValueError:
-            record=None
-        if record:
-            candidate=dict(result,items=[*result["items"],record])
-            if len(agent_store.encode(candidate).encode())>_BUDGET:
-                result["truncated"]=True
-                break
-            result=candidate
-    return result
+    return _open_page(db,agent,selector)
 
 
-def _page_source_stamp(db,agent,ident):
-    record=exact_record(db,ident,agent)
+def _page_source_stamp(record):
     if record is None:
         raise ValueError("A selected local memory is no longer available.")
     # Retaining an unchanged previously pending observation does not rewrite
@@ -528,18 +945,18 @@ def _page_source_stamp(db,agent,ident):
 
 def capture_page(db,agent,selector):
     found=model_page(db,agent,selector)
-    # Exact opens already returned the full current source. Ranked excerpts
-    # still need their original full-source pin in the same transaction.
+    # Both partial opens and ranked excerpts must pin the full current source.
     view=[_record_stamp(row) for row in found["items"]]
-    stamps=view if selector["open"] else [
-        _page_source_stamp(db,agent,row["id"]) for row in found["items"]]
+    full={row["id"] for row in found["items"] if not selector["open"] or "range" in row}
+    read=_exact_reader(db,agent,full)
+    stamps=[_page_source_stamp(read(row["id"])) if row["id"] in full else stamp
+            for row,stamp in zip(found["items"],view)]
     pin=dict(binding=_history_binding(db,selector["query"],""),rows=[
         [row["id"],stamp] for row,stamp in zip(found["items"],stamps)],
         truncated=found["truncated"],cursor=found.get("cursor",""),
-        view=agent_store.digest(view),
-        labels=sorted({key for row in found["items"] for key in _presentation_fields(row) if key in row}))
+        view=agent_store.digest(view),labels=_page_labels(found,selector))
     # A single page has no next cursor to record its excerpt rules.
-    if any(row.get("excerpt") for row in found["items"]):
+    if not selector["open"] and any(row.get("excerpt") for row in found["items"]):
         pin["ranking"]=_RANKING
     return found,pin
 
@@ -562,22 +979,42 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     if (not isinstance(labels,list) or any(type(k) is not str or k not in _PRESENTATION_LABELS for k in labels)
             or labels!=sorted(set(labels))):
         raise ValueError("Check the original local history presentation.")
-    records={}
+    ids=[]
     for item in pin["rows"]:
         if (not isinstance(item,list) or len(item)!=2 or not isinstance(item[0],str)
-                or item[0] in records):
+                or item[0] in ids):
             raise ValueError("A selected local memory changed.")
-        record=exact_record(db,item[0],agent)
-        if not record or _record_stamp(record)!=item[1]:
+        ids.append(item[0])
+    read=_exact_reader(db,agent,ids)
+    records={}
+    for ident,stamp in pin["rows"]:
+        record=read(ident)
+        if not record or _record_stamp(record)!=stamp:
             raise ValueError("A selected local memory changed.")
-        records[item[0]]=record
-    ids=list(records)
+        records[ident]=record
     if selector["open"]:
-        if [key for key in selector["open"] if key in records]!=ids:
+        opened=selector["open"]
+        binding=_open_binding(db,selector)
+        start,offset,stamp=_open_before(binding,selector["cursor"],len(opened))
+        end,stop,next_stamp=(_open_before(binding,pin["cursor"],len(opened))
+                              if pin["cursor"] else (len(opened),0,""))
+        allowed=opened[start:end+bool(stop)]
+        if [key for key in allowed if key in records]!=ids:
             raise ValueError("Check the original local history selection.")
-        # Exact receipt restoration does not perform a new bounded selection.
-        # Apply the original presentation fields before the final byte bound.
-        by_id=records
+        if ((offset and (not ids or ids[0]!=opened[start] or _record_stamp(records[ids[0]])!=stamp))
+                or (stop and (not ids or ids[-1]!=opened[end] or _record_stamp(records[ids[-1]])!=next_stamp))):
+            raise ValueError("A selected local memory changed.")
+        # Both existing page cursors already identify any original partial
+        # record. Reconstruct that range from the exact pinned source.
+        by_id={}
+        for index in range(start,end+bool(stop)):
+            key=opened[index]
+            if key not in records:
+                continue
+            record=records[key]
+            left=offset if index==start else 0
+            right=stop if index==end else _source_length(record)
+            by_id[key]=_source_slice(record,left,right) if left or index==end else record
     else:
         # This is receipt recovery, not a new ranked search. An unchanged
         # full source needs no current query match, and its original order
@@ -592,7 +1029,12 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
         by_id={}
         for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
             # Version 4 split note sentences only when the first excerpt was empty.
-            parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=pin.get("ranking")==4)
+            if pin.get("ranking")==_RANKING:
+                parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta)
+            else:
+                # Earlier pins selected this exact source, not a fresh query
+                # match. Reconstruct only their original excerpt rules.
+                parts=_snippets(source,fields,terms,identifiers,soft=soft,legacy_excerpt=pin.get("ranking")==4)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
             record=_record(key,source,at,parts,meta)
@@ -606,14 +1048,20 @@ def restore_page(db,agent,selector,pin,*,legacy_offer=False):
     if set(by_id)!=set(ids):
         raise ValueError("A selected local memory changed.")
     def presented(record):
-        return {k:v for k,v in record.items() if k not in _presentation_fields(record) or k in labels}
+        fields=_page_fields(record,selector)
+        return {k:v for k,v in record.items() if k not in fields or k in labels}
     result=dict(items=[presented(by_id[key]) for key in ids],truncated=pin["truncated"])
-    if "labels" in pin and sorted({k for row in result["items"] for k in _presentation_fields(row) if k in row})!=labels:
+    if "labels" in pin and _page_labels(result,selector)!=labels:
         raise ValueError("A selected local history presentation changed.")
     if pin["cursor"]:
-        _before(pin["binding"],pin["cursor"],legacy=True)
+        if not selector["open"]:
+            _before(pin["binding"],pin["cursor"],legacy=True)
         result["cursor"]=pin["cursor"]
-    if len(agent_store.encode(result).encode())>_BUDGET or ("view" in pin and
+    # A pinned observation can become considered between capture and replay.
+    # JSON false costs one byte more than true. Preserve the exact selected
+    # range without relaxing the budget for any new page or source text.
+    growth=sum(row.get("pending") is False for row in result["items"]) if "view" in pin else 0
+    if len(agent_store.encode(result).encode())>_BUDGET+growth or ("view" in pin and
             agent_store.digest([_record_stamp(row) for row in result["items"]])!=pin["view"]):
         raise ValueError("A selected local memory changed.")
     return result
@@ -692,13 +1140,13 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only):
             if key == exclude or only is not None and key not in only:
                 continue
-            attribution=meta.get("claimed_sender","") if query else ""
+            attribution=_attribution(meta) if query else ""
             score=_score(fields,terms,identifiers,soft=soft,attribution=attribution) if query else 0
             if query and not score:
                 continue
-            parts = _snippets(source, fields, terms, identifiers, soft=soft)
-            # Rank only the evidence that actually fits. An indivisible line
-            # cannot consume a slot and hide the next readable result.
+            parts,fallback = _ranked_parts(source,fields,terms,identifiers,soft,meta)
+            # Rank only visible evidence; fallback fragments keep a source
+            # discoverable without displacing an equal complete match.
             if query and parts != fields:
                 score=_score(parts,terms,identifiers,soft=soft,attribution=attribution)
             if not any(parts) or query and not score:
@@ -706,7 +1154,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
                 continue
             # Rows from different tables have unrelated row numbers. At equal
             # relevance and time, prefer a direct note to a prior answer.
-            rank = score, at, source.endswith("note"), order, key, source
+            rank = score-int(bool(query and fallback)), at, source.endswith("note"), order, key, source
             if before is None or rank<before:
                 yield rank, key, source, parts, parts != fields, meta
 

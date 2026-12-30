@@ -83,8 +83,8 @@ def _event(row):
     return result
 
 
-def attach(board, *, opportunities=None, actions=True):
-    """One read for the entire board. The parent already enforced its audience."""
+def attach(board, *, opportunities=None, actions=True, owner_rows=None):
+    """Read all roots together. The parent already enforced their audience."""
     board.task_log, board.outputs = defaultdict(list), defaultdict(list)
     if board.task_receipts is not None:
         # Owner Work needs the order *within* each merged branch. Keep it
@@ -97,7 +97,10 @@ def attach(board, *, opportunities=None, actions=True):
     roots = [key for key in (board.records if opportunities is None else dict.fromkeys(opportunities))
              if key in board.records and board.records[key]["kind"]=="opportunity"]
     rows = ()
-    if roots:
+    if roots and owner_rows is not None:
+        assert board.scope.owner and not actions
+        rows = owner_rows(board, roots)
+    elif roots:
         # The board already established each root's current goal and audience.
         # Seek only those histories, using the installed (target,id) index.
         if len(roots)==1:
@@ -390,13 +393,10 @@ def _project(board,entry,*,actions=True):
         state = "held"
     offers = {} if not actions or closed or entry.get("historical") else _choices(board,entry,work,status)
     recipients = {m:scope.seat(m).key for ids in offers.values() for m in ids if m}
-    # An offered handoff suspends the sender's existing wake, not the
-    # accepted commitment. A refusal restores the same unconsumed marker.
+    # Keep the work event for an in-flight recheck. An offered handoff
+    # suspends new wakes and the assignment stamp until the recipient answers.
     transferring = any(item.get("from_member")==scope.actor and item["state"]=="offered"
                        for item in work.values())
-    if transferring:
-        work.get(scope.actor,{}).pop("start_id",None)
-        work.get(scope.actor,{}).pop("progress_id",None)
     version = [entry["id"],entry["state"],lease,log[-1]["id"] if log else 0,
                [(r["id"],r["state"],r["contested"],r["checks"],r["uses"]) for r in outputs]]
     stamp = digest([scope.grant,version,work,offers,recipients,curation]) if offers else ""

@@ -74,6 +74,70 @@ class Replacement(TestCase):
             card, = tools.discover(self.db, actor, "echo")
             self.assertEqual((card["id"], card["version"]), tool)
 
+    def retained_lineage(self):
+        self.author(echo("a", "b", "c"), "first")
+        shared = self.author(echo("c", "d", "e"), "second")
+        self.assertTrue(self.review(shared, identity("blind", "fresh"), "check-second")["ok"])
+        self.approve(shared)
+        old = self.author(echo("discarded"), "third")
+        self.assertTrue(self.review(old, identity("old", "obsolete"), "check-third")["ok"])
+        self.approve(old)
+        draft = self.author(echo("six", "seven", "a"), "fourth")
+        tools.withdraw(self.db, "maker", *old, now=NOW, reason="Retire this release.")
+        self.open()
+        return draft
+
+    def test_history_keeps_exact_cases_through_a_withdrawn_ancestor(self):
+        tool, version = self.retained_lineage()
+        contract = copy_tool()["contract"]
+        expected = identity("six", "seven", "a", "c", "d", "e", "blind", "fresh", "b")
+        self.assertEqual(tools._history(self.db, tool, version, contract, NOW), expected)
+        self.db.execute("UPDATE agent_tool_holdouts SET cases='[]'")
+        with self.assertRaises(ValueError):
+            tools._history(self.db, tool, version, contract, NOW)
+
+    def test_regression_batches_charge_independently_when_the_compiled_module_changes(self):
+        tool, version = self.retained_lineage()
+        row, manifest = tools._version(self.db, tool, version)
+        digest = json.loads(row["validation"])["module_sha256"]
+        for module_hash, state in ((digest, "completed"), ("0" * 64, "failed")):
+            request = tools._request("checker", "test", state, "review", [tool, version])
+            check = dict(ok=True, module_sha256=module_hash)
+            tools._regress(self.db, "checker", NOW, request, tool, version, manifest, version, check)
+            self.assertTrue(check["fresh_ok"])
+            self.assertEqual(check["ok"], state == "completed")
+            if not check["ok"]:
+                self.assertIn("Compiled tool changed", check["error"])
+            summary = check["regression"]
+            self.assertEqual((summary["total"], summary["passed"]), (9, 9))
+            self.assertEqual(len(summary["usage_refs"]), 2)
+            self.assertNotEqual(*summary["usage_refs"])
+            batches = []
+            for ref in summary["usage_refs"]:
+                result, charge = self.db.execute("""SELECT result,state FROM agent_tool_runs
+                    JOIN org_cost_usage ON usage_ref=ref WHERE ref=? AND phase='regression'""", (ref,)).fetchone()
+                self.assertEqual(charge, state)
+                batches.append(json.loads(result))
+            self.assertEqual([b["total"] for b in batches], [6, 3])
+            self.assertGreater(summary["fuel"], 0)
+            self.assertEqual(summary["fuel"], sum(batch["fuel"] for batch in batches))
+
+    def test_rejected_or_explicitly_empty_history_does_not_run_or_charge(self):
+        tool, version = self.author(echo("first"), "initial")
+        _, manifest = tools._version(self.db, tool, version)
+        request = tools._request("checker", "test", "rejected", "review", [tool, version])
+        before = self.db.execute("SELECT count(*) FROM org_cost_usage").fetchone()[0]
+        self.db.execute("UPDATE agent_tool_versions SET parent=version")
+        with patch.object(agent_wasm, "run", side_effect=AssertionError("Unexpected execution")):
+            for cases, error in ((None, "Invalid tool lineage."), ([], "No previous cases available.")):
+                check = dict(ok=True)
+                tools._regress(self.db, "checker", NOW, request, tool, version, manifest, version, check, cases=cases)
+                self.assertFalse(check["ok"])
+                self.assertEqual(check["error"], error)
+                self.assertEqual(check["regression"]["usage_refs"], [])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM org_cost_usage").fetchone()[0], before)
+        self.assertFalse(self.db.execute("SELECT 1 FROM agent_tool_runs WHERE phase='regression'").fetchone())
+
     def test_prior_blind_alone_catches_a_regression_across_three_releases_and_restarts(self):
         # Only the first review covers a value starting with "Z". The candidate
         # passes the original author tests and everything in the second release.

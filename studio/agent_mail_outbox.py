@@ -50,26 +50,22 @@ def _count(db, turn):
     turn["confirmed"] += 1
 
 
-def _silent_read(db, turn, reference, event, source):
+def _silent_read(db, reference, event, checksum):
     if not _has(db, "arrival_reads") or not _has(db, "arrival_incoming"):
         return
-    row = db.execute("""SELECT r.stamp,r.evidence,p.actor FROM arrival_reads r
-        JOIN arrival_incoming i USING(reference,event), person p
-        WHERE reference=? AND event=? AND i.source=? AND i.started=i.source AND NOT r.blocked""",
-        (reference,event,source)).fetchone()
-    if not row:
-        return
+    row = db.execute("""SELECT r.stamp,r.evidence,p.actor,o.source FROM arrival_reads r
+        JOIN arrival_incoming i USING(reference,event)
+        JOIN arrival_outgoing o USING(reference,event,source), person p
+        WHERE o.reference=? AND o.event=? AND o.checksum=? AND o.reply IS NULL
+          AND i.started=i.source AND NOT r.blocked""", (reference,event,checksum)).fetchone()
+    if not row or checksum != agent_store.digest(dict(event=event, source=row[3], body="")):
+        return False
     from . import agent_inference, agent_mail_context
-    stamp, check, actor = row
+    stamp, check, actor, _ = row
     request = (agent_mail_context._memory_request(stamp,check) if check.startswith("local1|")
                else ("mail-answer:" if check else "mail-choose:")+stamp)
     receipt = agent_inference.receipt(db,actor,request)
-    if receipt and receipt["state"] == "completed" and receipt["proposal"] == {"action":"read"}:
-        # A confirmed silent decision is terminal too. The original turn
-        # must not be reconsidered or counted again by an overlapping worker.
-        if db.execute("UPDATE arrival_reads SET blocked=1 WHERE reference=? AND event=? AND NOT blocked",
-                      (reference,event)).rowcount:
-            _count(db,turn)
+    return receipt and receipt["state"] == "completed" and receipt["proposal"] == {"action":"read"}
 
 
 def confirm(db, reference, action, data, result, *, agent=None):
@@ -89,16 +85,18 @@ def confirm(db, reference, action, data, result, *, agent=None):
             agent_messages.settle_observation(db,reference,event,data.get("source"),reply)
             if turn is not None:
                 turn["direct"] = True
-                if result["state"] == "read":
-                    _silent_read(db,turn,reference,event,data.get("source"))
-        if result["state"]=="read":
+        else:
             return
     elif action == "poll" and set(result) in ({"event"},{"event","observation"}) and "checksum" in data:
         event, checksum = data.get("receipt", data.get("delivered")), data["checksum"]
     else:
         return
-    if type(event) is not int or not 0 < event < reply < 2**63:
+    if type(event) is not int or not 0 < event <= reply < 2**63:
         return
+    if reply == event:
+        if ("observation" in result or action == "poll" and "delivered" not in data
+                or not _has(db,"arrival_outgoing") or not _silent_read(db,reference,event,checksum)):
+            return
     if "observation" in result:
         if action=="deliver" and set(result)!={"state","event","observation"}:
             raise ValueError("Check the original authored reply receipt.")

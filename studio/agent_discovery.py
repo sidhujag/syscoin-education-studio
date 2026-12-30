@@ -10,6 +10,7 @@ from . import agent_relay, agent_synthesis, agent_tools, agent_wasm
 from .agent_store import encode, identifier, task_title, text
 
 
+METHOD_LIMIT = 6
 _UNAVAILABLE = (ValueError, OSError, sqlite3.OperationalError)
 
 
@@ -442,7 +443,7 @@ def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
     if scope is not None:
         from . import source_ref
         value = source_ref.resolve(row["brief"], value, scope)
-    scoped = scope is not None or db is not None and selection(db, row) is not None
+    scoped = scope is not None or (not choosing and db is not None and selection(db, row) is not None)
     learning = row["phase"] == "learn"
     source = row["brief"] if value is None else value
     automatic = row["tool"] in ("", "auto")
@@ -470,6 +471,24 @@ def rank(cards, row, value=None, *, db=None, choosing=False, scope=None):
                  overlap if choosing or learning else 0)
         matches.append((score, card))
     return sorted(matches, key=lambda item: item[0], reverse=True)
+
+
+def offered(row, ranked, value, scope=None):
+    """Count usable methods per input. Passage selection and practice decide the input later."""
+    options = []
+    for _, card in ranked:
+        binding = {}
+        if value is not None and row["phase"] != "learn":
+            try:
+                binding = bind_input(row, card, value, scope)
+            except ValueError:
+                continue
+            if binding is None:
+                continue
+        options.append((card, binding))
+        if len(options) == METHOD_LIMIT:
+            break
+    return options
 
 
 def pin(card):

@@ -127,6 +127,22 @@ class PeerBoard(TestCase):
             owner = org_worklog.View(db, self.p.now, "owner")
             return owner.read(dict(item=f"peer:{self.t.key}"))["commitments"]
 
+    def test_earlier_volunteer_can_supply_the_current_blocker_or_help(self):
+        t = self.t
+        blocked = dict(unknown_progress(), blockers="Waiting for build")
+        help_needed = dict(unknown_progress(), intervention=dict(requested=True, when="By noon"))
+        t.dan.task(**t.request(t.dan, "volunteer"), progress=blocked)
+        t.bob.task(**t.request(t.bob, "volunteer"), progress=help_needed)
+        t.act(t.cam, "volunteer")
+        t.act(t.ada, "volunteer")
+        item = self.one("attention", "blocked")
+        self.assertEqual((item["reporter"], item["blocker"]), (self.dan, "Waiting for build"))
+        t.act(t.dan, "decline")
+        t.act(t.dan, "volunteer")
+        t.act(t.dan, "update")
+        item = self.one("attention", "help_requested")
+        self.assertEqual((item["reporter"], item["help_when"]), (self.bob, "By noon"))
+
     def test_compact_ownership_and_actual_report_clock_with_one_timeline_merge(self):
         t = self.t
         people = {client.sync()["actor"]: client for client in (t.dan, t.cam, t.bob, t.ada)}

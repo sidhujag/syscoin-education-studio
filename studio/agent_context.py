@@ -1,0 +1,336 @@
+"""Select a shared private window from the agent's approved local observations."""
+from collections import Counter
+from typing import NamedTuple
+from unicodedata import category
+
+from . import agent_observation_turn as attention
+from .agent_store import encode
+
+
+HISTORY_HINT = ("This view may be incomplete. If you need more context, "
+                "page back in local history when available. An ellipsis may mark a gap in an earlier passage.")
+CONTINUATION = ("The working context is full. In your private reflection, summarize what matters "
+                "for the next turn across sources, including open questions and constraints. "
+                "Use only what you actually saw. Leave it empty if nothing needs carrying forward.")
+
+
+PRIVATE=("work","reflection")
+SHARED=("studio_chat","studio_callbacks")
+
+
+class LocalPin(NamedTuple):
+    """An actor-local result, its shared observations and its local receipt stamps."""
+    stamp: str
+    parents: tuple
+    studio_reads: tuple = ()
+    retained: tuple = ()
+
+
+def source(ident):
+    # Work uses the existing opaque goal ID. All other automatic entries
+    # use a qualified source prefix.
+    return ident.partition(":")[0] if ":" in ident else "work"
+
+
+def families(pins):
+    kinds=set()
+    for key,pin in pins.items():
+        if not isinstance(pin,LocalPin) or source(key) in PRIVATE:
+            kinds.add(source(key))
+        if isinstance(pin,LocalPin):
+            kinds.update(source(parent) for parent,_ in pin.parents)
+    return kinds
+
+
+def shared(pins):
+    """Fold all shared sources into the same signed read, once per original."""
+    result={}
+    for key,pin in pins.items():
+        if isinstance(pin,LocalPin):
+            result.update((k,v) for k,v in pin.parents if source(k) in SHARED)
+        elif source(key) in SHARED and pin not in (None,"withdrawn"):
+            result[key]=pin
+    return result
+
+
+def visible(key,pin,verified):
+    """Check one result independently, including any shared sources it cites."""
+    return shared({key:pin}).items()<=verified.items()
+
+
+def private_pin(db,agent,approved,ident,*,authored=False,origins=None):
+    """Reopen a local result and its sources in the same private snapshot."""
+    from . import agent_recall
+    reads={}
+    stamp,parents=agent_recall.context_evidence(db,ident,agent,authored=authored,origins=origins,
+                                                studio_reads=reads)
+    if not stamp:
+        return None
+    evidence=attention.open_ids(db,agent,parents) if parents else ()
+    if len(evidence)!=len(parents):
+        return None
+    active=[]
+    retained=[]
+    for row in evidence:
+        if row["body"].get("withheld") or attention.stale(row["body"]):
+            return None
+        proof=(row["id"],row["body_stamp"])
+        # A retained local receipt has the same lifetime whether opened by
+        # its own ID or through a conclusion. Neither opens a connection.
+        if (not row["pending"] and row["source"] not in SHARED
+                and not attention._active(db,agent,row["scope"],row["source"])):
+            retained.append(proof)
+        elif row["source"] in approved:
+            active.append(proof)
+        else:
+            return None
+    return LocalPin(stamp,tuple(active),tuple(sorted(reads.items())),tuple(retained))
+
+
+def recall_pin(db,agent,approved,item):
+    """Direct records keep their exact stamp. A private result or a retained
+    citation outside the active sources must also prove its local evidence.
+    """
+    from . import agent_recall
+    kind=item["source"]
+    if kind not in PRIVATE and kind not in attention.SOURCES:
+        return agent_recall.record_pin(db,item["id"],agent)
+    pin=private_pin(db,agent,approved,item["id"])
+    # A current source of the same kind can belong to a different account.
+    # Keep a retained proof whenever this particular receipt is inactive.
+    if pin and kind in attention.SOURCES and not pin.retained:
+        return pin.stamp
+    return pin
+
+
+def open_ids(db,agent,approved,ids):
+    """Only revalidate prior private results. Never attach the original brief or inputs."""
+    ordinary=[key for key in ids if source(key) not in PRIVATE]
+    rows=attention.open_ids(db,agent,ordinary) if ordinary else []
+    for key in ids:
+        kind=source(key)
+        if kind in PRIVATE and kind in approved:
+            if pin:=private_pin(db,agent,approved,key,authored=kind=="work"):
+                rows.append(dict(id=key,source=kind,body_stamp=pin))
+    return rows
+
+
+def _personal(db,agent,approved,exclude,origins):
+    from . import agent_memory, agent_recall
+    if "work" in approved:
+        for record,stamp in agent_recall.recent_work(db,agent,authored=True):
+            key=record["id"]
+            if key not in exclude:
+                pin=private_pin(db,agent,approved,key,authored=True,origins=origins)
+                if pin and pin.stamp==stamp:
+                    yield record,pin
+    if "reflection" in approved:
+        for card in agent_memory.recent_reflections(db):
+            view=card["view"]
+            key=view["source_id"]
+            if key not in exclude and (pin:=private_pin(db,agent,approved,key,origins=origins)):
+                yield dict(id=key,source="reflection",audience=view["audience"],at=view["at"],
+                           text=view["topic"]+"\n"+view["thought"],tentative=True,
+                           provenance=view["provenance"]),pin
+
+
+def projected_ids(cards, *, complete_only=False):
+    """A reminder excerpt still leaves room for the current original."""
+    return {key for card in cards for view in (card["view"], *card["view"].get("sources", ()))
+            if (key := view.get("source_id") or view.get("id"))
+            and not (complete_only and view.get("excerpt"))}
+
+
+def payload(item):
+    """Keep the original source labels and evidence, without reply controls."""
+    return {k:v for k,v in item["body"].items() if k not in ("reply_allowed","reply_purpose")}
+
+
+def _excerpt(text):
+    """Keep both ends of long prose with a visible gap. Never cut a word or a byte."""
+    from . import client_terms
+    if not isinstance(text,str) or len(text.encode())<=512:
+        return None
+    def edge(part,first):
+        lines=list(client_terms._sentences(part))
+        if len(lines)>1:
+            return part.removesuffix(lines[-1]).rstrip() if first else part.removeprefix(lines[0]).lstrip()
+        words=part.rsplit(None,1) if first else part.split(None,1)
+        if len(words)==2:
+            return words[0] if first else words[1]
+        # Some writing systems separate sentences with punctuation alone.
+        cuts=[i+1 for i,c in enumerate(part) if category(c)=="Po" and not c.isascii()]
+        return (part[:cuts[-1]] if first else part[cuts[0]:]) if cuts else ""
+    raw=text.encode()
+    start=edge(raw[:256].decode(errors="ignore"),True)
+    end=edge(raw[-256:].decode(errors="ignore"),False)
+    if start and end:
+        return start+" … "+end
+
+
+def _short(value):
+    if isinstance(value,dict):
+        # Keep sender, audience, timing and the exact reference together.
+        if excerpt:=_excerpt(value.get("text")):
+            return dict(value,text=excerpt,excerpt=True)
+    elif isinstance(value,(tuple,list)) and len(value)==1:
+        row=value[0]
+        # History exchanges are atomic. No tool inputs, private results,
+        # screen frames or pending direct messages become ordinary prose.
+        if (isinstance(row,dict) and row.keys()=={"role","content"} and row["role"] in ("user","assistant")
+                and (excerpt:=_excerpt(row["content"]))):
+            return [dict(row,content=excerpt)]
+
+
+def _cost(value):
+    # Call history groups are flattened into the same input array. Count
+    # one separator per row, without charging for their internal brackets.
+    size=len(encode(value).encode())
+    if isinstance(value,(tuple,list)):
+        return size-1 if value else 0
+    return size+1
+
+
+def pack(entries,*,budget=3600,limit=None,keep_first=False):
+    """Pack model views in priority order, keeping original handles for replay."""
+    entries=list(entries)
+    sizes=[_cost(value) for _,value in entries]
+    # The first byte and the per-entry separators cover both array brackets.
+    if sum(sizes)+1<=budget and (limit is None or len(entries)<=limit):
+        return entries,False
+    available=budget-1
+    selected={}
+    for index,(_,value) in enumerate(entries):
+        if limit is not None and len(selected)>=limit:
+            break
+        if index==0 and keep_first:
+            selected[index]=value
+            available-=sizes[index]
+            continue
+        size=sizes[index]
+        short=_short(value)
+        if short and (short_size:=_cost(short))<size:
+            value,size=short,short_size
+        if size<=available:
+            selected[index]=value
+            available-=size
+    # Restore full passages where they fit. Skipped records do not take a
+    # slot and excerpts never replace the originals in the agent's history.
+    result=[]
+    for index,value in selected.items():
+        handle,original=entries[index]
+        if value is not original:
+            extra=sizes[index]-_cost(value)
+            if extra<=available:
+                value=original
+                available-=extra
+        result.append((handle,value))
+    return result,True
+
+
+def _fit_reminders(db, reminders, fresh):
+    """Keep explicit inputs and fit whole ranked lessons around current observations."""
+    from . import agent_history, agent_memory, agent_recall
+    used = set(fresh)
+    ranked = {}
+    for i, card in enumerate(reminders):
+        evidence = agent_recall._ContextMemo(reminders=True)
+        current = agent_memory._valid(db, card["origins"], evidence)
+        if card.get("key"):
+            ranked[i] = evidence.references() if current else None
+        else:
+            # An explicit history page or pinned note is part of the request.
+            used.update(evidence.references())
+    keep = []
+    for i, card in enumerate(reminders):
+        if i in ranked:
+            needed = ranked[i]
+            if needed is None or len(used.union(needed)) > agent_history.MAX_REFERENCES:
+                continue
+            used.update(needed)
+        keep.append(card)
+    return keep, used
+
+
+def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),
+           prompt_ids=(), reminders=None):
+    """Return original rows in packing priority and whether this view may be incomplete.
+
+    Look back one extra page per source so a busy thread cannot consume the
+    whole candidate window. Older records outside that page require explicit
+    recall. Callers pack the combined view and present rows chronologically.
+    Narrow any draft reminders before numbering cards and binding the receipt.
+    """
+    if type(limit) is not int or not 1<=limit<=128:
+        raise ValueError("Choose a bounded history count.")
+    # Reserve space for bounded evidence already in the prompt. A live
+    # session's seen IDs may grow throughout the call and only filter rows.
+    depth=min(128,2*limit+len(exclude_events)+len(prompt_ids))
+    ordinary=[kind for kind in approved if kind in attention.SOURCES]
+    rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
+    origins={}
+    for record,pin in _personal(db,agent,approved,set(prompt_ids).union(exclude or ()),origins):
+        rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],
+                         observed=record["at"],body=record,body_stamp=pin))
+    # Each adapter reads its own bounded page. A full page can hide older
+    # observations even when none of its rows can enter the current prompt.
+    counts=Counter(item["source"] for item in rows)
+    omitted=any(count>=depth for count in counts.values())
+    seen=set()
+    latest=[]
+    rest=[]
+    for item in sorted(rows,key=attention._chronological,reverse=True):
+        if item["id"] in prompt_ids or (exclude is not None and item["id"] in exclude) or (
+                item["source"] in ("studio_chat","studio_callbacks") and item["source_id"] in exclude_events):
+            continue
+        body=item["body"]
+        if body.get("withheld") or attention.stale(body):
+            continue
+        # Records already put away by the agent age out with the ordinary
+        # window. Personal results have no inbox disposition.
+        if len(latest)+len(rest)>=limit and item.get('pending') is False:
+            omitted=True
+            continue
+        # A record that cannot fit even alone, including its labels and any
+        # safe excerpt, must not consume a thread slot or receipt budget.
+        if not pack([(item,payload(item))])[0]:
+            omitted=True
+            continue
+        # Adapters without a stable thread key are represented by source.
+        key=(item["source"],body.get("thread"))
+        if key in seen:
+            rest.append(item)
+        else:
+            seen.add(key)
+            latest.append(item)
+    # A short summary may need many original records to be reopened.
+    # Budget distinct inputs before inference, while a skipped item can
+    # still be offered through ordinary history. Never trim its evidence.
+    from . import agent_history
+    ordered = latest + rest
+    selected, used = [], set()
+    # Leave space for the observations themselves. In a busy second a
+    # previous summary can sort before the new messages it never saw.
+    for item in ordered[:limit]:
+        if item["id"] not in origins and len(used) < agent_history.MAX_REFERENCES:
+            used.add(item["id"])
+    projected = set()
+    if reminders:
+        kept, used = _fit_reminders(db, reminders, used)
+        omitted |= len(kept) < len(reminders)
+        reminders[:] = kept
+        projected = projected_ids(kept, complete_only=True)
+    for item in ordered:
+        if item["id"] in projected:
+            continue
+        if len(selected) == limit:
+            omitted = True
+            break
+        key = item["id"]
+        needed = origins.get(key, (key,))
+        if len(used.union(needed)) > agent_history.MAX_REFERENCES:
+            omitted = True
+            continue
+        selected.append(item)
+        used.update(needed)
+    return selected, omitted

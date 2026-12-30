@@ -16250,7 +16250,7 @@ test("Independent CPU · host or member revision requires a fresh choice",async 
 
 test("Independent CPU · fresh owner only and no controls on unsupported teams",async t=>{
   const {p,box,team,posts}=await independentCPU(t,{fresh:-1,existing:true});
-  assert.ok(await box.getByRole("button",{name:"Revoke",exact:true}).isDisabled()&&await box.getByText("Inspect #41").isDisabled());
+  assert.ok(await box.getByRole("button",{name:"Revoke CPU access #24 for Ren",exact:true}).isDisabled()&&await box.getByText("Inspect #41").isDisabled());
   delete team.compute;await p.click("#hosting-refresh");await box.waitFor({state:"detached"});
   assert.deepEqual(posts,[]);
 });
@@ -16354,7 +16354,7 @@ test("Independent CPU · lost grant response never retries automatically",async 
   await pick();p.once("dialog",d=>d.accept());await box.getByText("Grant CPU access").click();
   await p.locator("#assembly-message").filter({hasText:/No confirmation received\. Refresh(?: hosting)? before trying again\./}).waitFor();
   await p.clock.fastForward(16000);await p.click("#hosting-refresh");await box.waitFor();
-  await box.locator(":scope > summary").click();await box.getByRole("button",{name:"Revoke",exact:true}).waitFor();
+  await box.locator(":scope > summary").click();await box.getByRole("button",{name:"Revoke CPU access #24 for Ren",exact:true}).waitFor();
   assert.equal(posts.filter(x=>x.op==="assembly").length,1);
 });
 
@@ -18816,7 +18816,7 @@ async function inspectDuringPulse(t,width=390){
 
 for(const width of [320,1280])test("Independent CPU · preserve an expanded receipt across an invitation check at "+width,async t=>{
   const {p,box,detail,team,posts,complete}=await inspectDuringPulse(t,width);
-  const inspect=box.getByText("Inspect #41"),revoke=box.getByRole("button",{name:"Revoke",exact:true});
+  const inspect=box.getByText("Inspect #41"),revoke=box.getByRole("button",{name:"Revoke CPU access #24 for Ren",exact:true});
   const expanded=async()=>{
     assert.equal(await detail.locator("details[open]").count(),2);
     assert.match(await detail.innerText(),/worker-signature/);
@@ -56000,7 +56000,7 @@ test("CPU passive historical reader · "+width+" "+kind+" "+mode,async t=>{
  await p.locator("#hosting-refresh").click();await box.getByText(grant.reason,{exact:true}).waitFor();
  await p.waitForSelector("#hosting-refresh:enabled");
  const originalText=kind==="permission"?grant.reason:job.name+" · "+job.purpose+" · "+job.state;
- const reader=box.getByText(originalText,{exact:true}),inspect=box.getByRole("button",{name:"Inspect #41"}),revoke=box.getByRole("button",{name:"Revoke",exact:true});
+ const reader=box.getByText(originalText,{exact:true}),inspect=box.getByRole("button",{name:"Inspect #41"}),revoke=box.getByRole("button",{name:"Revoke CPU access #25 for Ren",exact:true});
  await reader.scrollIntoViewIfNeeded();
  const point=await reader.evaluate(el=>{const n=el.firstChild,m=/fictional/i.exec(n.data),r=new Range();r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const g=r.getBoundingClientRect();return {x:g.x+g.width/2,y:g.y+g.height/2};});
  await p.mouse.dblclick(point.x,point.y);
@@ -56960,4 +56960,28 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  else assert.ok(after.full&&after.hit,JSON.stringify(after));
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("Independent CPU · contextual permission controls at "+width,async t=>{
+  const f=await independentCPU(t,{width,existing:true}),{p,box,team,compute,grant,posts}=f;
+  const other={actor:"external-two",name:grant.name,scope:"d".repeat(64)};
+  const otherGrant={...grant,...other,id:25,used:0,completed:0};
+  compute.actors.push(other);compute.grants.push(otherGrant);
+  await p.click("#hosting-refresh");await p.waitForSelector("#hosting-refresh:enabled");
+  const expected=["Revoke CPU access #24 for Ren","Revoke CPU access #25 for Ren"];
+  await box.getByText("#25 · Ren · active",{exact:true}).waitFor();
+  const rows=box.locator(".buttons").filter({has:p.getByRole("button",{name:/^Revoke/})});
+  assert.equal(await rows.count(),2);
+  const names=await rows.evaluateAll(els=>els.map(row=>({heading:row.querySelector("strong")?.textContent,text:row.querySelector("button")?.textContent,label:row.querySelector("button")?.getAttribute("aria-label")})));
+  const ax=await box.ariaSnapshot();
+  console.log("CPU_PERMISSION_NAMES",width,JSON.stringify({names,ax:ax.split("\n").filter(s=>s.includes("Revoke"))}));
+  assert.deepEqual(names.map(x=>x.heading),["#24 · Ren · active","#25 · Ren · active"]);
+  assert.deepEqual(names.map(x=>x.text),["Revoke","Revoke"]);
+  assert.deepEqual(names.map(x=>x.label),expected);
+  for(const name of expected){
+    const control=box.getByRole("button",{name,exact:true});
+    assert.equal(await control.count(),1);await control.focus();
+    assert.ok(await control.evaluate(el=>el===document.activeElement));
+  }
+  assert.deepEqual(posts,[]);
 });

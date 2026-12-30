@@ -18244,6 +18244,46 @@ for(const width of [320,1180])test("Shared goal overview · keyboard reads long 
  assert.deepEqual(posts,[]);
 });
 
+for(const [width,height,dir] of [[320,180,"ltr"],[568,240,"rtl"]])
+test("Shared goal overview · End and Home expose the actual text on a short screen "+dir,async t=>{
+ const goal=(dir==="rtl"?"تحقق من الدليل قبل النشر. ":"Review the guide before publishing. ").repeat(30).trim();
+ const access={...accessView,enabled:true,explicit:true,goal};
+ const {p,posts}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});
+ await p.setViewportSize({width,height});
+ const reader=p.locator("#shared-overview");
+ await reader.evaluate((el,dir)=>{
+   el.dir=dir;
+   (dir==="rtl"?document.documentElement:el).style.fontSize="30px";
+ },dir);
+ await p.locator("#shared-overview[tabindex='0']").waitFor();
+ await p.locator("#jump-goal").focus();await nextAction(p,true);
+ assert.ok(await reader.evaluate(el=>document.activeElement===el));
+ for(const key of ["End","Home"]){
+   // The final offset can arrive before the browser accepts another scroll key.
+   const motion=await reader.evaluateHandle(el=>{
+     const state={done:!("onscrollend" in el)};
+     if(!state.done)el.addEventListener("scrollend",()=>{state.done=true;},{once:true});
+     return state;
+   });
+   await p.keyboard.press(key,{delay:100});
+   await p.waitForFunction(({key,motion})=>{
+     const el=document.getElementById("shared-overview");
+     return motion.done&&(key==="End"?el.scrollHeight-el.clientHeight-el.scrollTop:el.scrollTop)<=2;
+   },{key,motion});
+   await motion.dispose();
+   const edge=await reader.evaluate((el,key)=>{
+     const text=document.createTreeWalker(el,NodeFilter.SHOW_TEXT).nextNode(),at=key==="Home"?0:text.length-1;
+     const range=document.createRange();range.setStart(text,at);range.setEnd(text,at+1);
+     const r=range.getBoundingClientRect();
+     return {focused:document.activeElement===el,top:r.top,bottom:r.bottom,
+       hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+   },key);
+   assert.ok(edge.focused&&edge.hit&&edge.top>=0&&edge.bottom<=height,JSON.stringify({key,edge}));
+ }
+ await nextAction(p);assert.ok(await p.locator("#jump-goal").evaluate(el=>document.activeElement===el));
+ assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Shared goal overview · intrinsic text growth updates the reader without outer resize at "+width,async t=>{
  const goal=Array.from({length:8},(_,i)=>"Check evidence "+(i+1)).join("\n"),access={...accessView,enabled:true,explicit:true,goal};
  const {p,posts}=await assemblyPage(t,{width,status:{...activeAssembly,access},configuration:{shared_work:access}});

@@ -2515,7 +2515,7 @@ function historyOpen(){return $("chat-history").open&&historyAllowed();}
 function closeHistory(refocus=true){
   const dialog=$("chat-history");
   if(!dialog.open)return;
-  dialog.close();$("conversations").replaceChildren();focusHistory=null;
+  dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
   if(briefing)briefing={...briefing,threads:[]};
   revealChats=false;
   version++;
@@ -2531,7 +2531,37 @@ function closeHistory(refocus=true){
 function historyNotice(reason){
   text("history-notice",reason||"");$("history-notice").hidden=!reason;
 }
+function historyStale(value){
+  const notice=$("history-stale"),dialog=$("chat-history"),hidden=!value;
+  if(notice.hidden===hidden)return;
+  const active=document.activeElement,prior=dialog.contains(active)&&elementPlacement(active);
+  const wasVisible=prior?.full;
+  // Preserve the current reading position only while the same dialog is
+  // showing these rows. At the top, expose the new status immediately.
+  const marker=dialog.open&&dialog.scrollTop>0&&[...$("conversations").querySelectorAll("button[data-thread]")].find(row=>{
+    const {rect:r,clip}=elementPlacement(row)||{};
+    if(!r)return false;
+    const top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
+      left=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
+    return top<bottom&&left<right&&row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));
+  });
+  const top=marker&&marker.getBoundingClientRect().top;
+  notice.hidden=hidden;
+  if(!dialog.open||document.activeElement!==active)return;
+  if(marker?.isConnected){
+    const delta=marker.getBoundingClientRect().top-top;
+    if(Math.abs(delta)>1)dialog.scrollTop+=delta;
+  }
+  // A visible keyboard target can be pushed below the resized reader.
+  // Do not reveal an intentionally clipped or offscreen selection.
+  if(wasVisible){
+    const at=elementPlacement(active);
+    if(at&&!at.full&&at.rect.height<=at.clip.bottom-at.clip.top)
+      active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+}
 function historyLoading(){
+  $("history-stale").hidden=true;
   historyProjection=undefined;
   const focused=document.activeElement;
   if($("conversations").contains(focused)||focused===$("chat-back")||focused===$("chat-more")){
@@ -2554,7 +2584,8 @@ function captureHistoryFocus(){
   return {dialog,focused,rect,bounds,visible,restoreHistoryFocus};
 }
 function historyFailed(){
-  if(!historyOpen()||briefing)return;
+  if(!historyOpen())return;
+  if(briefing){historyStale(true);return;}
   const {focused,restoreHistoryFocus}=captureHistoryFocus();
   const replaceFocus=focused===$("work-history-title")||$("conversations").contains(focused);
   const retry=node("button","quiet","Retry history");
@@ -3726,7 +3757,7 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
-    if(brief)drawBriefing(brief);
+    if(brief){historyStale(false);drawBriefing(brief);}
     if(view==="activity"&&($("briefing").hidden||briefing)){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");

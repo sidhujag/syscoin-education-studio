@@ -2444,3 +2444,43 @@ test("Find submit · a closed search cannot claim a new directory visit",async t
    assert.deepEqual(calls.filter(d=>d.action==="discover").map(d=>d.query),["release","method:2"]);
  }finally{held.resolve();nextPage.resolve();}
 });
+
+for(const [width,height] of [[320,760],[1180,820]])test("Find submit · Enter joins a parked first-page Retry at "+width,async t=>{
+ const {p,panel,directory,search,pick,button,state,calls}=await mount(t,width,height,false,false,15000);
+ const retry=Promise.withResolvers(),duplicate=Promise.withResolvers(),started=Promise.withResolvers();
+ let observed=0;
+ t.after(()=>{retry.resolve();duplicate.resolve();});
+ state.hook=async data=>{
+   if(data.action!=="discover"||data.query!=="release")return;
+   observed++;
+   if(observed===1)return {syntheticReadFailure:true};
+   if(observed===2){started.resolve();await retry.promise;}
+   else await duplicate.promise;
+ };
+ await directory();await pick("Release calendar").waitFor();
+ await search.fill("release");
+ const again=button("Try again");await again.waitFor();
+ try{
+   await again.press("Enter");await started.promise;
+   assert.ok(await panel.getByRole("status").filter({hasText:"Loading…"}).evaluate(e=>e===document.activeElement),"Retry owns the actual pending reader");
+   // Leave the parked reader deliberately using native reverse traversal,
+   // without changing the query or resetting the retry's source identity.
+   for(let n=0;n<5&&!await search.evaluate(e=>e===document.activeElement);n++)await p.keyboard.press("Shift+Tab");
+   assert.ok(await search.evaluate(e=>e===document.activeElement));
+   await p.keyboard.press("Home");await p.keyboard.press("ArrowRight");
+   const caret=await search.evaluate(e=>[e.selectionStart,e.selectionEnd]);
+   assert.deepEqual(caret,[1,1]);assert.equal(await search.inputValue(),"release");
+   await p.keyboard.press("Enter");
+   const response=p.waitForResponse(r=>r.url().includes("op=apps")&&r.request().postDataJSON()?.action==="discover");
+   retry.resolve();await (await response).finished();
+   if(observed===2)await pick("Sam Ray").waitFor({timeout:2500});
+   const actual={observed,visible:await pick("Sam Ray").isVisible(),
+     focus:await search.evaluate(e=>e===document.activeElement),
+     caret:await search.evaluate(e=>[e.selectionStart,e.selectionEnd])};
+   console.log("FIND_PARKED_RETRY_SUBMIT",JSON.stringify({width,...actual}));
+   assert.deepEqual(actual,{observed:2,visible:true,focus:true,caret});
+   assert.deepEqual(calls.filter(d=>d.action==="discover"),[
+     {action:"discover",query:"release",cursor:0},{action:"discover",query:"release",cursor:0}
+   ]);
+ }finally{retry.resolve();duplicate.resolve();}
+});

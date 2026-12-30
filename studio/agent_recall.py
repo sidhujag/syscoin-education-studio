@@ -609,14 +609,26 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
             return
 
 
-def previous_words(db,agent,*requests):
-    """Use the newest still-recallable words from the exact earlier steps of this turn."""
+def previous_words(db,agent,*requests,packet):
+    """Return the newest eligible prior view and whether any of it did not fit."""
+    from . import agent_context
     ids=["model:"+key for key in requests]
     words={key:fields[-1] for key,_,_,_,fields,_ in _model_observations(db,agent,only=ids)}
     for key in reversed(ids):
-        if key in words:
-            return dict(previous_action_text=dict(speaker="you",basis="your past words only",text=words[key],source_id=key))
-    return {}
+        if key not in words:
+            continue
+        view=dict(speaker="you",basis="your past words only",text=words[key],source_id=key)
+        def fits(value):
+            return len(agent_store.encode(dict(packet,previous_action_text=value)).encode())<=63000
+        if fits(view):
+            return dict(previous_action_text=view),False
+        short=agent_context._short(view)
+        if short and fits(short):
+            return dict(previous_action_text=short),True
+        # An unexcerptable passage still has its exact local handle if it fits.
+        omitted=dict(view,text="",excerpt=True)
+        return (dict(previous_action_text=omitted) if fits(omitted) else {}),True
+    return {},False
 
 
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):

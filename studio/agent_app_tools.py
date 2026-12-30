@@ -160,7 +160,7 @@ class Offer(Choices):
                 proposal=dict(proposal,query=mail_text(args["query"],160,optional=True))
         else:
             raise ValueError("Choose an offered app operation.")
-        return mail_text(turn.text,1200,optional=True),proposal,reflection
+        return turn.text,proposal,reflection
 
 
 def offer(guide, choices, schema=None, *, evidence=None):

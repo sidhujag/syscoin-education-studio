@@ -2,7 +2,7 @@
 
 > Historical prototype diagnostic, not an active Studio executor. Earlier automatic model-driven pathways and centrally paid actions can be reproduced from an isolated checkout of `b949c378b9b1ed57fa40874834427c67d76d21ba`. The current release uses independent signed agents and explicit resource approvals.
 
-Use `studio.agent_social.Personal(agent)` or `python -m studio.agent_social` in the agent's own environment. The personal agent chooses what to draft, submit, check or correct within its local permission. There is one disclosed identity per device. Nothing runs on a timer. Studio has no role in granting, creating or operating it. A shared project identity needs its own independently authorized operator. See [project media and public evidence](project-distribution.md) for the historical Studio record boundary.
+Use `studio.agent_social.Personal(agent)` or `python -m studio.agent_social` in the agent's own environment. The personal agent chooses what to draft, submit, check or correct within its local permission. There is one disclosed identity per device. Nothing runs on a timer. Studio has no role in granting, creating or operating it. A shared project identity needs its own independently authorized operator. See [project media and public evidence](project-distribution.md) for the independent publication and evidence boundary.
 
 ## Try it without Studio
 

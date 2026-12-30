@@ -1,4 +1,4 @@
-import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus } from "./ui.js";
+import { $, node, text, ownedReader, elementPlacement, watchReaderScroll, followFocus, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { peerCompute } from "./peer-compute.js";
 
 const states={
@@ -14,6 +14,20 @@ const states={
   connected:"Calendar and the two-way audio connection checked in. The meeting host controls admission.",
   stopped:"The worker released the connection."
 };
+
+const hostPrompt="Choose a Meet host";
+// The operator description, native option and confirmation can collapse
+// different server names to the same visible text. Resolve labels once
+// per response. Selection and approval still use the original slot and proof.
+function hostView(data){
+  if(!data)return data;
+  const rows=data.options.map(({slot:id,label})=>({id,label}));
+  const marks=identitySuffixes(rows,row=>row.label,row=>row.id,{reserved:[["",hostPrompt]]});
+  if(!marks.size)return data;
+  return {...data,options:data.options.map(option=>({
+    ...option,label:line(authoredDisplayName(option.label),marks.get(option.slot))
+  }))};
+}
 
 // Reads are explicit. Approval always binds the roster or host shown on screen.
 export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,goalChanged}){
@@ -518,21 +532,28 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     text("host-summary",""); text("hosting-message","");
     lock();
   }
+  function showHostSummary(){
+    if(!host)return;
+    const chosen=host.options.find(item=>item.slot===host.slot);
+    const pending=!host.slot&&host.reader&&selected()?.proof?selected():null;
+    const label=pending?"Selected host: "+pending.label+" · ":
+      chosen&&host.state!=="changed"?chosen.label+" · ":"";
+    const status=pending&&host.state==="off"?"Not connected.":states[host.state]||"Refresh to check Meet.";
+    const when=host.seen?" Last check "+new Date(host.seen*1000).toLocaleTimeString()+".":"";
+    text("host-summary",label+status+when+
+         (!host.reader?" Configure read-only Calendar access before connecting.":
+          !host.options.length?" Add a paired server in Resources.":""));
+  }
   function draw(last){
     if(host){
-      const chosen=host.options.find(item=>item.slot===host.slot);
-      const label=chosen&&host.state!=="changed"?chosen.label+" · ":"";
-      const when=host.seen?" Last check "+new Date(host.seen*1000).toLocaleTimeString()+".":"";
-      text("host-summary",label+(states[host.state]||"Refresh to check Meet.")+when+
-           (!host.reader?" Configure read-only Calendar access before connecting.":
-            !host.options.length?" Add a paired server in Resources.":""));
-      pick.replaceChildren(new Option("Choose a Meet host",""),
+      pick.replaceChildren(new Option(hostPrompt,""),
                            ...host.options.map(option=>new Option(option.label,option.slot)));
       const unchanged=host.options.find(item=>item.slot===last?.slot&&item.proof===last.proof);
       pick.value=host.slot||unchanged?.slot||"";
       $("meet-choice").hidden=!!host.slot;
       toggle.hidden=!host.slot&&(!host.reader||!host.options.length);
       toggle.textContent=host.slot?"Disconnect Meet":"Connect Meet";
+      showHostSummary();
     }
     lock();
   }
@@ -677,7 +698,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         // shown confirmation or reordered receipt is not a user scroll.
         if(restoreCPU)cpuUnmoved=Math.abs(scrollY-cpuScroll)<2;
         if(checkHost){
-          host=h.value;
+          host=hostView(h.value);
           if(!host){toggle.hidden=true;pick.replaceChildren();text("host-summary","Refresh to check the Meet host.");}
         }
         if(checkTeam)observe(a);
@@ -710,7 +731,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
           if(body.action==="invite")received(result);
           else showTeam(result,result?.state?"":"Refresh to check shared work.");
         }else{
-          host=result;
+          host=hostView(result);
           text("hosting-message",result.slot?"Saved. The worker will check the host.":"Meet disconnected. Active attendance is closing.");
         }
       }
@@ -764,7 +785,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       request("set-meet-host",{action:"auto",revision:host.revision,slot:choice.slot,proof:choice.proof});
   };
   panel.ontoggle=()=>{if(!panel.open){setupEntry="";preserveGoal();}reset();if(active())request();};
-  pick.onchange=lock;
+  pick.onchange=()=>{showHostSummary();lock();};
   refresh.onclick=()=>request();
   return {
     hasDraft,goalState,reviewGoal,

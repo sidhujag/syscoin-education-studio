@@ -777,6 +777,33 @@ class Updates(TestCase):
         caller.knowledge(grant=caller.catalog()["resources"]["knowledge"],purpose="Review",query="Compiler")
         self.check()
 
+    def test_bulk_arrival_hints_use_final_states_and_bounded_reads(self):
+        from tests.native_pg_metrics import trace_statements
+
+        def measure(count, *, member_change=False, rollback=False):
+            with self.p.db() as db, db.transaction(force_rollback=True):
+                db.execute("""INSERT INTO org_arrivals(batch,state,reference,invite_hash,expires)
+                    SELECT %s,'invited','bulk-'||i,'unused',77 FROM generate_series(1,%s) i""",
+                    (self.p.batch,count))
+                with db.transaction(force_rollback=rollback):
+                    db.execute("UPDATE org_arrivals SET state='submitted' WHERE starts_with(reference,'bulk-')")
+                if member_change:
+                    db.execute("UPDATE org_members SET role='Updated role' WHERE id=%s",(self.b,))
+                with trace_statements() as reads:
+                    result=org_updates.collect(db,True)
+                return result,len(reads)
+
+        # A rolled-back submission leaves only an invitation.
+        for opts,targets in (({},["coordinator"]),({"rollback":True},[]),
+                             ({"member_change":True},["coordinator",self.a,self.b,self.c,self.d])):
+            with self.subTest(options=opts):
+                small,budget=measure(1,**opts)
+                large,reads=measure(128,**opts)
+                self.assertEqual(small,("work",dict.fromkeys(targets,"work")))
+                self.assertEqual(large,small)
+                self.assertLessEqual(reads,budget)
+        self.publish.assert_not_called()
+
     def test_only_submitted_and_placed_applicants_need_a_coordinator(self):
         def unchanged(packet):
             placements = list(current(packet).values())

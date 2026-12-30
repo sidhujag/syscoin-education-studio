@@ -206,7 +206,15 @@ export function workspacePortraits({api,refresh,owner,state,member}){
   setup.append(button("Choose your portrait",()=>picker.open("owner")),
     node("small","","Your coordinator’s appearance is set when they join. You can choose your own in Settings."));
   $("welcome").append(setup);
-  const caption=node("div"),change=button("Change portrait",()=>picker.open(profile.dataset.id));
+  let currentProfile;
+  const caption=node("div"),change=button("Change portrait",()=>{
+    const id=profile.dataset.id;
+    picker.open(id,{opener:change,restore(){
+      const reader=$("person-more");
+      if(!owner()||currentProfile!==id||!reader.getClientRects().length)return;
+      reader.focus({preventScroll:true});
+    }});
+  });
   caption.append(name,agent);
   profile.append(avatar,caption,change);
   $("description").before(profile);
@@ -251,6 +259,7 @@ export function workspacePortraits({api,refresh,owner,state,member}){
     }
   }
   function show(p){
+    currentProfile=p?.id;
     profile.hidden=!(p?.appearance_managed||portraitImage(p?.portrait));
     if(profile.hidden){
       delete profile.dataset.id;

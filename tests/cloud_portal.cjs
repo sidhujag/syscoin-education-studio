@@ -54833,6 +54833,32 @@ for(const [width,dir,len] of [[320,"ltr",39],[561,"rtl",38],[568,"ltr",39],[1180
  assert.equal(await draft.inputValue(),dir==="rtl"?"BMz":"BzM");assert.deepEqual(posts,[]);
  assert.ok(settled.full&&settled.focus==="draft"&&nav.full,JSON.stringify({settled,nav}));
 });
+for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[1180,340,1,"ltr"],[320,180,2,"ltr"],[320,180,2,"rtl"],[1180,240,2,"ltr"],[1180,240,2,"rtl"]])for(const mode of scale===1?["failure","update and removal"]:["update and removal"])
+test("Calendar manual tag keyboard selection · "+width+"x"+height+" "+scale+"x "+dir+" "+mode,async t=>{
+ const {p,user,handlers,open,posts}=await portal(t,{width});user.voice=true;handlers.snapshot().members[1].independent=true;
+ const first="[Studio:Fictional-12345678901234567890]",second="[Studio:Replacement-abcdefghijklmnopqrstuvwxyz]";let tag=first;
+ handlers.messages=member=>({member,items:[],voice:false,voice_transport:"worker_relay",calendar_tag:tag});
+ await p.addInitScript(()=>{window.manualCopies=[];Object.defineProperty(navigator,"clipboard",{value:{writeText:async v=>{manualCopies.push(v);throw Error("Unavailable");}}});});
+ await p.setViewportSize({width,height});await open();await p.click("#branches button");await p.click("#profile-toggle");await p.waitForSelector("#copy-calendar-tag");await pauseAfterSetup(p);
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const els=[...document.querySelectorAll("#person-more,#person-more *")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));if(scale!==1)els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+ const copy=p.locator("#copy-calendar-tag"),code=p.locator("#calendar-tag");
+ const selected=()=>code.evaluate(e=>{const s=getSelection();return {text:s.toString(),local:e.contains(s.anchorNode)&&e.contains(s.focusNode),active:e===document.activeElement};});
+ await copy.focus();await p.keyboard.press("Enter");await p.waitForSelector("#calendar-copy-status:has-text('manually')");
+ assert.ok(await copy.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");
+ assert.ok((await selected()).active&&await code.evaluate(e=>e.matches(":focus-visible")),"manual recovery must be reachable by ordinary Tab after Copy fails");
+ await p.keyboard.press("Control+Enter");assert.equal((await selected()).text,"");
+ await p.keyboard.press("Enter");assert.deepEqual(await selected(),{text:first,local:true,active:true});
+ if(scale>1){const reach=await code.evaluate(e=>{const port=e.closest("#person-more"),n=e.firstChild,r=new Range(),miss=[];for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);let q=r.getBoundingClientRect(),b=port.getBoundingClientRect();port.scrollTop+=q.y+q.height/2-(b.y+port.clientTop+port.clientHeight/2);q=r.getBoundingClientRect();b=port.getBoundingClientRect();const l=b.left+port.clientLeft,t=b.top+port.clientTop,x=q.x+q.width/2,y=q.y+q.height/2;if(!(q.width>0&&q.height>0&&q.left>=l-1&&q.right<=l+port.clientWidth+1&&q.top>=t-1&&q.bottom<=t+port.clientHeight+1&&x>=0&&x<innerWidth&&y>=0&&y<innerHeight&&e.contains(document.elementFromPoint(x,y))))miss.push(n.data[i]);}return{miss,overflow:port.scrollWidth-port.clientWidth};});assert.ok(!reach.miss.length&&reach.overflow<=1,JSON.stringify(reach));}
+ assert.deepEqual(await p.evaluate(()=>manualCopies),[first],"manual local selection never writes clipboard");
+ if(mode==="update and removal"){
+   tag=second;await p.clock.fastForward(4100);await p.waitForFunction(want=>document.querySelector("#calendar-tag").textContent===want,tag);
+   assert.deepEqual(await selected(),{text:"",local:false,active:true});
+   await p.keyboard.press("Enter");assert.deepEqual(await selected(),{text:second,local:true,active:true});
+   tag=undefined;await p.clock.fastForward(4100);await p.waitForSelector("#calendar-invite",{state:"hidden"});
+   assert.equal((await selected()).text,"");assert.ok(await p.locator("#side-close").evaluate(e=>e===document.activeElement));
+ }
+ assert.deepEqual(await p.evaluate(()=>manualCopies),[first]);assert.deepEqual(posts,[]);
+});
 
 for(const width of [320,1180])test("Community selected distinct cohort · keyboard, failed refresh and exact retry at "+width,async t=>{
  const {p,open,user,handlers,posts}=await portal(t,{width});user.community=true;
@@ -54870,4 +54896,27 @@ for(const width of [320,1180])test("Community selected distinct cohort · keyboa
  projects=projects.filter(row=>row.id!==ids[1]);const retired=await select.elementHandle();await refresh.focus();await p.keyboard.press("Enter");
  await p.waitForFunction(el=>!el.isConnected,retired);await state("");
  assert.equal(await draft.inputValue(),"Fictional unsent draft");assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["unchanged","managed","removed"])for(const method of ["Escape","Cancel"])test("Agent1 Profile portrait picker return "+width+" "+mode+" "+method,async t=>{
+ const f=await portal(t,{width}),{p,open,handlers,posts}=f;let changed=false;const retired=mode!=="unchanged";
+ const snapshot=handlers.snapshot();
+ handlers.snapshot=()=>({...snapshot,owner_portrait:"p01",members:snapshot.members.map(m=>({...m,portrait:changed&&mode==="removed"?"":"p02",appearance_managed:changed&&mode==="managed"}))});
+ await open();await p.locator("#branches button").first().press("Enter");await p.waitForSelector("#messages article");
+ await p.fill("#draft","Keep this unrelated draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const pane=p.locator("#person-more"),opener=pane.locator(".portrait-profile button");
+ await opener.waitFor();await p.setViewportSize({width,height:340});await opener.press("Enter");
+ const dialog=p.locator(".portrait-picker");await dialog.waitFor();assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p02");
+ await p.keyboard.press("ArrowRight");assert.equal(await dialog.locator("input:checked").getAttribute("value"),"p03");
+ if(retired){changed=true;await p.clock.fastForward(16500);await opener.waitFor({state:"hidden"});}
+ assert.ok(await dialog.isVisible());
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const state=await p.evaluate(async()=>{const e=document.activeElement,g=(await import("/ui.js")).elementPlacement(e);return {tag:e.tagName,id:e.id,cls:e.className,aria:e.getAttribute("aria-label"),full:g?.full,text:e.textContent.slice(0,80),pane:document.querySelector("#person-more").hidden};});
+ console.log("PROFILE_PORTRAIT_RETURN",JSON.stringify({width,mode,method,state}));
+ assert.ok(!state.pane);
+ assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");assert.deepEqual(posts,[]);
+ if(retired)assert.ok(await pane.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+ else assert.ok(await opener.evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
 });

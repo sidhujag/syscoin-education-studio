@@ -53629,3 +53629,83 @@ for(const width of [320,568,1180])for(const scale of [1,2,3])for(const dir of ["
  const s=await b.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),p=document.getElementById("person-more").getBoundingClientRect();const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];while(walker.nextNode()){const t=walker.currentNode,r=document.createRange();r.selectNodeContents(t);if(t.parentElement.getClientRects().length)glyphs.push(...[...r.getClientRects()].map(a=>a.toJSON()));}return {focus:document.activeElement.id,visible:pos.full,rect:r.toJSON(),clip:pos.clip,pane:p.toJSON(),glyphs,label:e.innerText,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  console.log("MARKER_CAL",JSON.stringify({width,scale,dir,s}));assert.ok(s.visible&&s.hit&&s.glyphs.length&&s.glyphs.every(r=>r.width>0&&r.height>0&&r.top>=s.clip.top-1&&r.bottom<=s.clip.bottom+1&&r.left>=s.clip.left-1&&r.right<=s.clip.right+1),JSON.stringify(s));assert.equal(await p.getByRole("button",{name:"Copy Calendar tag",exact:true}).count(),1);assert.ok("Copy Calendar tag".startsWith(s.label));if(scale===1)assert.equal(s.label,"Copy Calendar tag");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Independent History reader · current saved rows disclose reconnect "+width,async t=>{
+ const {p,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:340});await enterHistory(p);
+ const row=p.locator('#conversations [data-thread="dm:eng"]'),dialog=p.locator("#chat-history"),notice=p.locator("#history-notice");
+ await row.waitFor();await row.focus();const exact=await row.elementHandle();
+ const before=await dialog.ariaSnapshot();assert.match(before,/Release notes/);
+ const base=handlers.briefing;handlers.briefing=()=>({status:503,error:"Synthetic history unavailable"});
+ await passiveBriefingTick(p);await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline==="true");
+ const after=await dialog.ariaSnapshot(),body=await p.locator("body").ariaSnapshot(),feedback=await dialog.evaluate(d=>{
+   const a=document.getElementById("alert"),notice=document.getElementById("history-notice"),r=a.getBoundingClientRect(),p={x:r.x+r.width/2,y:r.y+r.height/2};
+   return {global:a.textContent,globalHit:a.contains(document.elementFromPoint(p.x,p.y)),dialog:d.open,notice:notice.hidden?null:notice.textContent,noticeVisible:notice.getClientRects().length>0,localStatus:[...d.querySelectorAll('[role=status],[role=alert]')].filter(e=>e.getClientRects().length>0).map(e=>e.innerText)};
+ });
+ console.log("PASS25_HISTORY_RECONNECT",JSON.stringify({width,feedback,after,bodyReconnect:/last update may be stale|reconnecting/i.test(body)}));
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement));assert.ok(feedback.dialog&&!feedback.globalHit);
+ assert.match(feedback.global,/last update may be stale/i);
+ assert.ok(feedback.localStatus.some(s=>/reconnecting|may have changed|stale|unavailable/i.test(s)),JSON.stringify(feedback));
+ assert.match(after,/reconnecting|may have changed|stale|unavailable/i);
+ handlers.briefing=base;await passiveBriefingTick(p);await p.waitForFunction(()=>!document.querySelector("#alert").dataset.offline);
+ assert.ok(await exact.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.doesNotMatch(await dialog.ariaSnapshot(),/reconnecting|may have changed|stale|unavailable/i);
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
+for(const width of [320,1180])test("Independent History reconnect · actual reader wheel and repeated failure "+width,async t=>{
+ const {p,handlers,posts,reads,threads}=await passiveCurrentBriefing(t,width,{wheel:true});
+ threads.splice(0,threads.length,...Array.from({length:30},(_,i)=>({thread:"group:"+(i+1),title:"Fictional review "+(i+1),preview:"Reading context",created_at:now-i})));
+ await p.setViewportSize({width,height:340});await enterHistory(p);
+ const dialog=p.locator("#chat-history"),close=p.locator("#history-close"),stale=p.locator("#history-stale"),more=p.locator("#chat-more");
+ await more.waitFor();await more.press("Enter");await p.locator("#conversations button").nth(17).waitFor();
+ await close.focus();
+ const wheel=async delta=>{
+   const point=await dialog.evaluate(d=>{const r=d.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,scroll:d.scrollTop};});
+   await dialog.evaluate((e,{prior,delta})=>{window.pass25Wheel=false;window.pass25End=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted&&Math.sign(ev.deltaY)===Math.sign(delta))pass25Wheel=true;},{once:true,capture:true,passive:true});function end(ev){if(ev.isTrusted&&pass25Wheel&&Math.abs(e.scrollTop-prior)>100){pass25End=true;e.removeEventListener("scrollend",end)}}e.addEventListener("scrollend",end);},{prior:point.scroll,delta});
+   await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>pass25End);
+ };
+ const mark=()=>dialog.evaluate(e=>{const r=e.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2,n=document.elementFromPoint(x,y)?.closest("#conversations [data-thread]");return {x,y,thread:n?.dataset.thread,top:n?.getBoundingClientRect().top,scroll:e.scrollTop};});
+ const check=async b=>{const row=dialog.locator('[data-thread="'+b.thread+'"]'),a=await row.evaluate((e,b)=>({top:e.getBoundingClientRect().top,hit:e.contains(document.elementFromPoint(b.x,b.y)),active:document.activeElement.id}),b);assert.ok(a.hit&&Math.abs(a.top-b.top)<=1&&a.active==="history-close",JSON.stringify({b,a}));};
+ await wheel(480);const base=handlers.briefing,pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve());
+ handlers.briefing=async()=>{started.resolve();await pending.promise;return {status:503,error:"Synthetic unavailable"};};
+ const tick=p.clock.fastForward(16000);await started.promise;await wheel(180);const before=await mark();assert.ok(before.thread&&before.scroll>100,JSON.stringify(before));
+ const old=await dialog.locator('[data-thread="'+before.thread+'"]').elementHandle();
+ pending.resolve();await tick;await p.waitForFunction(()=>!document.querySelector("#history-stale").hidden);await check(before);assert.ok(await old.evaluate(e=>e.isConnected));
+ const y=await dialog.evaluate(e=>e.scrollTop);await passiveBriefingTick(p);assert.equal(await dialog.evaluate(e=>e.scrollTop),y);
+ await wheel(180);const chosen=await mark();assert.ok(chosen.thread,JSON.stringify(chosen));handlers.briefing=base;await passiveBriefingTick(p);
+ await p.waitForFunction(()=>document.querySelector("#history-stale").hidden);await check(chosen);
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+ console.log("PASS25_HISTORY_MARKER",JSON.stringify({width,before,chosen}));
+});
+
+for(const width of [320,1180])test("Independent History reconnect · local reason and filter remain separate "+width,async t=>{
+ const {p,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:440});await enterHistory(p);
+ const dialog=p.locator("#chat-history"),notice=p.locator("#history-notice"),stale=p.locator("#history-stale");
+ await dialog.locator("#conversations button").first().waitFor();
+ // Independent existing notice slot is a supplied fictional display value,
+ // not a simulated send or channel creation. Never overwrite it on reconnect.
+ await notice.evaluate(e=>{e.textContent="Finish the current draft first.";e.hidden=false;});
+ const base=handlers.briefing;handlers.briefing=()=>({status:503,error:"Synthetic unavailable"});
+ await passiveBriefingTick(p);await stale.waitFor();assert.equal(await notice.textContent(),"Finish the current draft first.");assert.ok(await notice.isVisible());
+ const all=dialog.getByRole("button",{name:"All",exact:true}),direct=dialog.getByRole("button",{name:"Direct",exact:true});
+ await direct.press("Enter");assert.equal(await direct.getAttribute("aria-pressed"),"true");assert.ok(await stale.isVisible());assert.ok(await notice.isVisible());
+ await all.press("Enter");assert.ok(await stale.isVisible());assert.ok(await notice.isVisible());
+ handlers.briefing=base;await passiveBriefingTick(p);await stale.waitFor({state:"hidden"});
+ assert.equal(await notice.textContent(),"Finish the current draft first.");assert.ok(await notice.isVisible());assert.ok(await all.evaluate(e=>e===document.activeElement));
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
+for(const width of [320,1180])test("Independent History reconnect · closed reader releases held failure "+width,async t=>{
+ const {p,handlers,posts,reads}=await passiveCurrentBriefing(t,width);
+ await p.setViewportSize({width,height:340});await enterHistory(p);await p.locator("#conversations button").first().waitFor();
+ const base=handlers.briefing,pending=Promise.withResolvers(),started=Promise.withResolvers(),settled=Promise.withResolvers();t.after(()=>pending.resolve());
+ handlers.briefing=async()=>{started.resolve();await pending.promise;settled.resolve();return {status:503,error:"Synthetic obsolete history read"};};
+ const tick=p.clock.fastForward(16000);await started.promise;await p.locator("#history-close").press("Enter");await p.locator("#chat-history").waitFor({state:"hidden"});
+ const outside=p.locator("#work-back");await outside.focus();const y=await p.evaluate(()=>scrollY);
+ pending.resolve();await settled.promise;await tick;await p.waitForTimeout(100);
+ assert.ok(await p.locator("#history-stale").isHidden());assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>scrollY),y);
+ handlers.briefing=base;await enterHistory(p);await p.locator("#conversations button").first().waitFor();assert.ok(await p.locator("#history-stale").isHidden());assert.ok(await p.locator("#history-close").evaluate(e=>e===document.activeElement));
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});

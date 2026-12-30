@@ -53784,3 +53784,28 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])for(const outcome of ["refused","unconfirmed"])
+test("Channel delivery · late notice keeps exact original channel "+outcome+" "+width,async t=>{
+ const {p,open,handlers,posts,channel,aster,rail}=await chatDesk(t,width);
+ const gate=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>gate.resolve({status:409,error:"Refused."}));
+ handlers["group-message"]=()=>{started.resolve();return gate.promise;};
+ await open();await p.locator("#show-chats").press("Enter",{timeout:15000});
+ await p.locator(channel).waitFor({timeout:15000});await p.locator(channel).press("Enter",{timeout:15000});
+ await p.waitForSelector("#post:enabled");await p.fill("#draft","Original channel-only question.");await p.press("#draft","Enter");await started.promise;
+ await p.fill("#draft","");await rail();await p.locator(aster).press("Enter");
+ await p.waitForSelector("#messages:has-text('Hello from coordinator')");
+ await p.fill("#draft","Keep this newer private question.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,12,"backward"));
+ gate.resolve(outcome==="refused"?{status:409,error:"Membership changed."}:"drop");
+ await p.waitForSelector("#post:enabled");
+ const current=await p.locator("#draft").evaluate(e=>({value:e.value,caret:[e.selectionStart,e.selectionEnd,e.selectionDirection]}));
+ assert.deepEqual(current,{value:"Keep this newer private question.",caret:[5,12,"backward"]});
+ assert.equal(await p.textContent("#receipt"),"");
+ const sent=posts.filter(r=>r.op==="group-message");assert.equal(sent.length,1);assert.equal(sent[0].body.group_id,7);assert.equal(sent[0].body.body,"Original channel-only question.");
+ assert.equal(posts.filter(r=>r.op==="message").length,0);
+ await p.fill("#draft","");await p.locator("#close").press("Enter");const notice=p.locator("#alert .delivery-notice");await notice.waitFor();
+ const text=await notice.innerText();console.log("CHANNEL_LATE_DELIVERY",JSON.stringify({width,outcome,text,original:{group:sent[0].body.group_id,revision:sent[0].body.revision}}));
+ assert.match(text,/#Wallet beta.*Channel #7/);
+ assert.match(text,outcome==="refused"?/was not sent/:/Could not confirm.*Check that conversation/);
+ assert.ok(!text.includes("previous conversation"));
+});

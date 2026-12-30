@@ -949,9 +949,28 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       restoreHeading();watchInfoReaders();
       return;
     }
+    // An open task can gain members before a parked reader's current
+    // passage. Preserve matching visible rows only when the exact old
+    // focused member still survives unchanged in this task.
+    const anchors=new Map();
+    if(type==="task"&&focusedRow&&!revealRow&&offset>0&&activeBefore.matches(".ph-member")){
+      const nextRows=new Map([...content.children].map(row=>[row.dataset.anchor,row]));
+      if(nextRows.get(focusedRow)?.isEqualNode(activeBefore)){
+        const bounds=visibleBounds(previousContent);
+        for(const old of previousContent.children){
+          const rect=old.getBoundingClientRect(),next=nextRows.get(old.dataset.anchor);
+          if(rect.top>=bounds.bottom)break;
+          if(old.dataset.anchor&&rect.bottom>bounds.top&&next?.isEqualNode(old))anchors.set(next,rect.top);
+        }
+      }
+    }
     el.replaceChildren(head,content);
     if(nextPager)el.append(nextPager);
     content.scrollTop=offset||0;
+    if(anchors.size&&[activeBefore,document.body].includes(document.activeElement)){
+      const moves=[...anchors].map(([row,top])=>row.getBoundingClientRect().top-top).sort((a,b)=>a-b);
+      content.scrollTop+=moves[Math.floor(moves.length/2)];
+    }
     if(focusedReader&&[activeBefore,document.body].includes(document.activeElement)){
       // A passive update may replace the exact reader with a shorter
       // record or new actions. Preserve its focus, not a neighboring action.

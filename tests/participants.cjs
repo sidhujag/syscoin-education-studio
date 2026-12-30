@@ -6803,3 +6803,45 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const mode of ["closed","open","parked","newer","changed metadata"])test("Participant preview focus survives exact message update "+width+" "+mode,async t=>{
+ const p=await mount(t,width,undefined,{height:760,mouse:mode==="parked"});await visualPost(p);
+ const main=p.locator(".ph-main"),row=main.locator("[data-message='39']"),toggle=button(row,"Image preview 1 of 4"),draft=main.locator("textarea").first();
+ await toggle.focus();await toggle.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const first=await toggle.elementHandle();
+ const placement=locator=>locator.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:elementPlacement(e)?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom};});
+ assert.ok((await placement(toggle)).focus&&(await placement(toggle)).full);
+ let src;
+ if(mode==="open"||mode==="parked"||mode==="newer"){
+   await p.keyboard.press("Enter");const picture=row.getByRole("img",{name:"Image preview 1 of 4"});await picture.waitFor();src=await picture.getAttribute("src");
+   await toggle.evaluate(e=>e.scrollIntoView({block:"nearest",behavior:"instant"}));assert.ok((await placement(toggle)).focus);
+ }
+ if(mode==="parked"){
+   const feed=main.locator(".ph-feed");const before=await feed.evaluate(e=>e.scrollTop);
+   await feed.evaluate(e=>{window.previewWheel=false;window.previewEnd=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted)previewWheel=true;},{once:true,passive:true});function end(){if(previewWheel){previewEnd=true;e.removeEventListener("scrollend",end);}}e.addEventListener("scrollend",end);});
+   const box=await feed.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-600);
+   await p.waitForFunction(()=>window.previewEnd);assert.ok(await feed.evaluate((e,y)=>e.scrollTop<y,before));
+   const parked=await placement(toggle);assert.ok(parked.focus&&!parked.full&&!parked.hit,JSON.stringify(parked));
+ }
+ if(mode==="newer"){await draft.fill("Retain my private draft.");await draft.focus();await draft.evaluate(e=>e.setSelectionRange(3,9,"backward"));}
+ const beforeCalls=await previewCalls(p);
+ await p.evaluate(async mode=>{
+   if(mode==="changed metadata")fixture.owner.previews[0]={...fixture.owner.previews[0],preview:"a".repeat(64)};
+   fixture.add(1,43,"kai","Fictional new reply about the image",39);await home.refresh("chat");
+ },mode);
+ await row.getByRole("button",{name:/View thread/}).waitFor();
+ const active=await p.evaluate(()=>({tag:document.activeElement.tagName,cls:document.activeElement.className,label:document.activeElement.getAttribute("aria-label")}));
+ const after=await placement(toggle);
+ console.log("PARTICIPANT_PREVIEW_VISIT",JSON.stringify({width,mode,active,after,retained:await first.evaluate(e=>e.isConnected)}));
+ if(mode==="newer"){
+   assert.ok(await draft.evaluate(e=>e===document.activeElement));assert.equal(await draft.inputValue(),"Retain my private draft.");
+   assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[3,9,"backward"]);
+ }else if(mode==="changed metadata"){
+   assert.equal(active.label,"Channel messages","A different preview must not inherit the old action's focus");
+ }else if(mode==="parked")assert.ok(after.focus&&!after.full&&!after.hit,JSON.stringify({after,active}));
+ else assert.ok(after.focus&&after.full&&after.hit,JSON.stringify({after,active}));
+ if(src){assert.equal(await row.getByRole("img",{name:"Image preview 1 of 4"}).getAttribute("src"),src);assert.equal(await urls(p),1);}
+ else assert.equal(await urls(p),0);
+ assert.deepEqual(await previewCalls(p),beforeCalls);
+ assert.equal(await p.evaluate(()=>fixture.calls.filter(x=>x.op==="channel-post").length),0);
+});

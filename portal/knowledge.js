@@ -303,12 +303,15 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
       return;
     }
     target.focus({preventScroll:true});
-    if(Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0)
-      scroll.scrollTop+=y-anchor;
+    const anchored=Number.isFinite(anchor)&&anchor<scroll.clientHeight&&anchor+target.offsetHeight>0;
+    if(anchored)scroll.scrollTop+=y-anchor;
     else target.scrollIntoView({block:"nearest"});
-    // Retain a deliberate partial reader anchor. Only an explicitly
-    // keyboard-opened, fully visible desktop card owns a fresh reveal.
-    if(reveal&&!elementPlacement(target)?.full)resultFocus.focus(target);
+    // A native focus reveal can land after resize. Keep a deliberately
+    // partial reading position through first paint, until fresh input.
+    if(!elementPlacement(target)?.full){
+      if(reveal)resultFocus.focus(target);
+      else if(anchored)ownedReader(target,{port:scroll,current:valid,revealOrigin:false})?.follow();
+    }
   }
   function position(from=target){
     // Never replay a long pagination trail on Back. Keep just the page

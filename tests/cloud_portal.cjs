@@ -53784,3 +53784,50 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])test("Knowledge disputed count retains originating category and search "+width,async t=>{
+ const {p,handlers,posts,item}=await libraryDesk(t,width),terms=[];
+ const rows=[{...item,title:"Release note",status:"contested"},{...item,key:"tool:1",kind:"tool",title:"Release checker",status:"contested"},{...item,key:"tool:2",kind:"tool",title:"Release helper",status:"contested"}];
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   const kind=q.get("kind")||"",term=q.get("search")||"";terms.push([kind,term]);
+   const visible=rows.filter(r=>(!kind||kind==="contested"||kind==="writing"&&r.kind==="method"||kind==="tool"&&r.kind==="tool")&&(!term||r.title.toLowerCase().includes(term.toLowerCase())));
+   return {items:visible,before:"",total:visible.length,disputed:visible.filter(r=>r.status==="contested").length};
+ };
+ await p.fill("#draft","Keep this unrelated note.");await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,15,"backward"));await p.click("#top-knowledge");
+ const issues=p.locator("#knowledge-issues"),search=p.locator("#knowledge-search"),notes=p.locator('#knowledge-filters button[data-kind="writing"]'),cards=p.locator("#knowledge-list [data-item]");
+ await cards.nth(2).waitFor();await notes.press("Enter");await cards.nth(1).waitFor({state:"detached"});await cards.first().waitFor();
+ const filtered=p.waitForResponse(r=>{const q=new URL(r.url()).searchParams;return q.get("op")==="knowledge"&&q.get("kind")==="writing"&&q.get("search")==="Release";});
+ await search.fill("Release");await p.clock.fastForward(220);await (await filtered).finished();await cards.first().waitFor();await issues.waitFor();
+ const measure=()=>issues.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js"),place=elementPlacement(e),r=e.getBoundingClientRect();
+   return {full:place?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),focus:e===document.activeElement};
+ });
+ await issues.evaluate(e=>e.scrollIntoView({block:"nearest",behavior:"instant"}));
+ const before={label:await issues.innerText(),summary:await p.textContent("#knowledge-summary"),rows:await cards.evaluateAll(es=>es.map(e=>e.dataset.item)),geometry:await measure()};
+ await issues.press("Enter");await cards.nth(2).waitFor();
+ const during={label:await issues.innerText(),summary:await p.textContent("#knowledge-summary"),rows:await cards.evaluateAll(es=>es.map(e=>e.dataset.item)),geometry:await measure()};
+ await issues.press("Enter");await cards.first().waitFor();await issues.waitFor();
+ const after={query:await search.inputValue(),notes:await notes.getAttribute("aria-pressed"),rows:await cards.evaluateAll(es=>es.map(e=>e.dataset.item))};
+ console.log("KNOWLEDGE_DISPUTE_SCOPE",JSON.stringify({width,before,during,after,terms}));
+ assert.match(before.label,/1 disputed here.*View all disputes/i);
+ assert.equal(during.label,"Back to Notes");
+ assert.deepEqual(during.rows,rows.map(r=>r.key));
+ assert.equal(after.notes,"true");assert.equal(after.query,"Release");assert.deepEqual(after.rows,[item.key]);
+ assert.ok(before.geometry.full&&before.geometry.hit&&during.geometry.full&&during.geometry.hit&&during.geometry.focus);
+ // A new search within the global drill-in must not erase the exact origin.
+ await issues.press("Enter");await cards.nth(2).waitFor();
+ const checker=p.locator('[data-item="tool:1"]');
+ await search.fill("checker");await p.clock.fastForward(220);await checker.waitFor();await cards.nth(1).waitFor({state:"detached"});
+ assert.equal(await issues.innerText(),"Back to Notes");
+ await issues.press("Enter");await p.locator('[data-item="method:2"]').waitFor();
+ assert.equal(await search.inputValue(),"Release");assert.equal(await notes.getAttribute("aria-pressed"),"true");
+ // Explicit category navigation discards the old transient origin.
+ await issues.press("Enter");await cards.nth(2).waitFor();
+ const all=p.locator('#knowledge-filters button[data-kind=""]');
+ await all.press("Enter");await cards.nth(2).waitFor();assert.equal(await issues.innerText(),"3 disputed");
+ await issues.press("Enter");await cards.nth(2).waitFor();assert.equal(await issues.innerText(),"Show all");
+ await issues.press("Enter");await cards.nth(2).waitFor();assert.equal(await all.getAttribute("aria-pressed"),"true");
+ await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this unrelated note.");
+ assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd,e.selectionDirection]),[5,15,"backward"]);
+ assert.deepEqual(posts,[]);
+});

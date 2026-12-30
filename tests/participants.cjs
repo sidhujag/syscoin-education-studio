@@ -6803,3 +6803,58 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  assert.equal(after.state.scroll,expected,JSON.stringify({ideal,expected,after,beforeWheel,away,returned}));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>c.op)),Array(18).fill("channel-list"));await noParticipantWrites(p);
 });
+
+// Reopening a local passive directory must re-arm its actual reader-motion
+// lifetime. All names and current list snapshots are fictional.
+for(const width of [320,1180])for(const mode of ["fresh wheel","remount wheel","twice wheel","remount stationary"])
+test("Participant directory remount · owned reader "+width+" "+mode,async t=>{
+ const {wheelReader}=require("./support/draft_reader.cjs");
+ const names=Array.from({length:50},(_,i)=>"Fictional reader "+i);
+ const p=await mount(t,width,"UTC",{height:480,passiveDirectory:names,mouse:true});
+ const times=mode.startsWith("twice")?2:mode.startsWith("remount")?1:0;
+ for(let i=0;i<times;i++)await p.evaluate(async()=>{home.clear();await home.refresh();});
+ await menu(p,width);
+ await p.waitForFunction(()=>{
+   const root=document.querySelector("#participant-home"),pane=document.querySelector(".ph-list");
+   const header=document.querySelector("body > header"),r=pane.getBoundingClientRect(),top=Math.ceil(root.getBoundingClientRect().top+scrollY);
+   const mark=JSON.stringify([top,r.top,r.bottom,pane.clientHeight,header.getBoundingClientRect().height]);
+   const prev=window.remountDirectoryLayout;window.remountDirectoryLayout={mark,frames:prev?.mark===mark?prev.frames+1:1};
+   return root.style.getPropertyValue("--ph-top")===top+"px"&&r.height>0&&window.remountDirectoryLayout.frames>=3;
+ });
+ const pane=p.locator(".ph-list"),key="member:reader-20",selected=pane.locator('[data-anchor="'+key+'"]');
+ await selected.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ const geometry=selector=>pane.locator(selector).evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),b=el.getBoundingClientRect(),pane=el.closest(".ph-list");
+   return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),scroll:pane.scrollTop,top:b.top,bottom:b.bottom};
+ });
+ const selector='[data-anchor="'+key+'"]',initial=await geometry(selector);
+ assert.ok(initial.focus&&initial.keyboard&&initial.full&&initial.hit&&initial.scroll>0,JSON.stringify(initial));
+ if(mode.endsWith("wheel")){
+   await wheelReader(p,pane,24);
+   const moved=await geometry(selector);assert.ok(moved.scroll>=initial.scroll+23,JSON.stringify({initial,moved}));
+ }
+ const before=await geometry(selector);
+ assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ const marker=await pane.evaluate((el,key)=>{
+   const b=el.getBoundingClientRect(),top=Math.max(0,b.top+el.clientTop),bottom=Math.min(innerHeight,b.top+el.clientTop+el.clientHeight),mid=(top+bottom)/2;
+   const rows=[...el.querySelectorAll("[data-anchor]")].filter(e=>e.dataset.anchor==="member:reader-19").map(e=>({e,r:e.getBoundingClientRect()})).filter(({e,r})=>r.top>=top&&r.bottom<=bottom&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   rows.sort((a,b)=>Math.abs((a.r.top+a.r.bottom)/2-mid)-Math.abs((b.r.top+b.r.bottom)/2-mid));
+   const m=rows[0];return m&&{key:m.e.dataset.anchor,top:m.r.top,text:m.e.textContent};
+ },key);
+ assert.ok(marker&&marker.key!==key,JSON.stringify(marker));
+ await p.evaluate(async()=>{
+   fixture.calls.length=0;const members=fixture.info.members,idx=members.findIndex(m=>m.id==="reader-20");
+   members.push(...members.splice(idx,1));await home.refresh();
+ });
+ const after=await geometry(selector),current=await pane.locator('[data-anchor="'+marker.key+'"]').evaluate(e=>{
+   const r=e.getBoundingClientRect();return {text:e.textContent,top:r.top,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ console.log("DIRECTORY_REMOUNT_READER",JSON.stringify({width,mode,initial,before,after,marker,current}));
+ assert.ok(after.focus&&after.keyboard);
+ if(mode.endsWith("wheel"))assert.ok(!after.full&&after.scroll===before.scroll&&current.hit&&current.text===marker.text&&Math.abs(current.top-marker.top)<=1,JSON.stringify({before,after,marker,current}));
+ else assert.ok(after.full&&after.hit&&after.scroll>initial.scroll,JSON.stringify({initial,after}));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+ await noParticipantWrites(p);
+});

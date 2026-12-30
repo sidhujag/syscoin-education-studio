@@ -930,6 +930,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       const editor=form.closest("[data-attempt]");
       if(editor)drafts.set(editor.dataset.attempt,editor);
     }
+    const previousStudies=board?.studies;
     board=data;
     const people=roster(data);
     team=signature(people);offset=data.now*1000-Date.now();
@@ -937,11 +938,20 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const mailOpen=body.querySelector("#correspondence")?.open;
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
-    const reading=!saved&&box.id==="experiments";
+    const reading=!saved&&box.id==="experiments",focused=document.activeElement;
+    const reader=studyDisclosure(focused);
+    // A save must retire its editor and any changed evidence. The reader
+    // may meanwhile have chosen another, exactly unchanged study summary.
+    const savedReader=(()=>{
+      if(!saved||box.id!=="experiments"||!reader||focused.parentElement!==reader)return false;
+      const id=Number(reader.dataset.studyId);
+      if(saved.id===id)return false;
+      const before=previousStudies?.filter(item=>item.id===id),after=data.studies.filter(item=>item.id===id);
+      return before?.length===1&&after.length===1&&JSON.stringify(before[0])===JSON.stringify(after[0]);
+    })();
     const openStudies=reading?new Set([...body.querySelectorAll(":scope > details[data-study-id][open]")]
-      .map(item=>item.dataset.studyId)):null;
-    const focused=document.activeElement;
-    const focusedStudyRow=reading?studyDisclosure(focused):null;
+      .map(item=>item.dataset.studyId)):savedReader?new Set(reader.open?[reader.dataset.studyId]:[]):null;
+    const focusedStudyRow=reading||savedReader?reader:null;
     const focusedStudy=focusedStudyRow?.dataset.studyId;
     const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
@@ -985,6 +995,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         const target=studySummary||box.querySelector(":scope > summary");
         target.focus({preventScroll:true});
         if(reveal&&document.activeElement===target){
+          if(savedReader)scrollBy({top:target.getBoundingClientRect().top-previous.top,behavior:"instant"});
           target.scrollIntoView({block:"nearest",behavior:"instant"});
           const r=target.getBoundingClientRect();
           const delta=r.top<0?Math.floor(r.top):r.bottom>innerHeight?Math.ceil(r.bottom-innerHeight):0;

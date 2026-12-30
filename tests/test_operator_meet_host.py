@@ -56,13 +56,14 @@ class OperatorMeet(TestCase):
     def calendar(self):
         return self.row("SELECT deployment,ok FROM studio_calendar_check")
 
-    def pair(self, label="Faucet"):
-        profile = dict(label=label, private="synthetic-only", host="server.invalid", username="tester",
+    def pair(self, label="Faucet", slot="server-1111111111111111"):
+        profile = dict(label=cloud_servers.label(label), private="synthetic-only", host=slot+".invalid", username="tester",
                        unit="", fingerprint="synthetic-pin", host_key="pin", jobs=False)
         with vault._database(self.service) as (pg, cipher):
-            nonce, sealed = vault._seal(cipher, "server-1111111111111111", 1, 100, org_store.compact(profile).encode())
-            pg.execute("INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed) VALUES('server-1111111111111111',1,100,%s,%s)",
-                       (nonce, sealed))
+            cloud_servers._check_unique(pg, cipher, slot, profile)
+            nonce, sealed = vault._seal(cipher, slot, 1, 100, org_store.compact(profile).encode())
+            pg.execute("INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed) VALUES(%s,1,100,%s,%s)",
+                       (slot, nonce, sealed))
 
     def test_flag_is_not_consent_and_enrollment_is_not_server_access(self):
         view = json.loads(self.handle().body)
@@ -131,6 +132,32 @@ class OperatorMeet(TestCase):
                          ["Agent operator · Paired server","Agent operator"])
         with patch.dict(os.environ,STUDIO_OPERATOR_MEET=""):
             self.assertEqual(meet.status(self.service)["options"][0]["label"],"Agent operator")
+
+    def test_generated_host_labels_cannot_shadow_another_paired_server(self):
+        first, second = "server-000000000000abcd", "server-000000000001abcd"
+        self.pair("Agent operator", first)
+        self.pair("Agent operator · Paired server", second)
+        view = meet.status(self.service)
+        choices = {row["slot"]: row["label"] for row in view["options"]}
+        self.assertEqual(choices["operator"], "Agent operator")
+        self.assertNotEqual(choices[first], choices[second])
+        self.assertEqual(choices, {row["slot"]: row["label"] for row in meet.status(self.service)["options"]})
+        # Neither display nor ordering determines authorization.
+        request = self.choose(second)
+        self.assertRaises(cloud_vault.Conflict, self.handle, dict(request, slot=first))
+        self.assertIsNone(meet.current(self.service))
+        reply = json.loads(self.handle(request).body)
+        self.assertEqual(reply["slot"], second)
+        self.assertEqual(next(row["label"] for row in reply["options"] if row["slot"] == second), choices[second])
+
+    def test_paired_names_stay_distinct_when_whitespace_collapses_without_operator(self):
+        self.pair("East coast")
+        self.pair("East  coast", "server-2222222222222222")
+        self.pair("West coast", "server-3333333333333333")
+        with patch.dict(os.environ, STUDIO_OPERATOR_MEET=""):
+            names = [" ".join(row["label"].split()) for row in meet.status(self.service)["options"]]
+        self.assertEqual(len(set(names)), 3)
+        self.assertIn("West coast", names)
 
     def test_operator_rotation_while_confirming_aborts(self):
         def rotate():

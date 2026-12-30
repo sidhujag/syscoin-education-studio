@@ -53784,3 +53784,54 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])for(const long of [true,false])test("Pass30 Shared Links · exact same-host choices "+width+" "+(long?"long":"ordinary"),async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const external=[],popups=[];
+ p.context().on("request",r=>{if(new URL(r.url()).hostname==="example.invalid")external.push(r.url());});
+ p.context().on("page",page=>popups.push(page));
+ const prefix="https://example.invalid/"+(long?"reference-segment/".repeat(12):"");
+ const expected=[prefix+"north",prefix+"south"],body=expected.join(" ");
+ const item={id:15,member_id:"owner",created_at:now,body};
+ handlers.messages=member=>({member,items:[item]});
+ handlers.thread_files=(thread,before,job,q)=>({thread,category:q.get("category"),before:0,
+   items:q.get("category")==="links"?[{id:item.id,member_id:item.member_id,created_at:item.created_at,links:expected}]:[]});
+ await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="15"]');
+ await p.fill("#draft","Keep this draft.");await p.click("#open-shared");
+ const tab=p.getByRole("tab",{name:"Links",exact:true});await tab.focus();await p.keyboard.press("Enter");
+ const links=p.locator(".shelf-link");await links.last().waitFor();assert.equal(await links.count(),2);
+ assert.deepEqual(await links.evaluateAll(rows=>rows.map(a=>a.getAttribute("href"))),expected);
+ const stats=[],{rasterChange}=require("./support/static_raster.cjs");
+ await pauseAfterSetup(p);const priorPage=p.url();
+ for(let i=0;i<2;i++){
+   const link=links.nth(i),text=link.locator("small");
+   assert.equal(await text.textContent(),expected[i]);
+   assert.equal(await link.locator("strong").textContent(),"example.invalid ↗");
+   assert.deepEqual(await link.evaluate(e=>[e.target,e.rel.includes("noopener")]),["_blank",true]);
+   assert.equal(await p.getByRole("link",{name:"example.invalid ↗ "+expected[i],exact:true}).count(),1);
+   // Navigate only the existing reader, never the link. Settle each row before
+   // measuring the end of the actual visible URL and its painted pixels.
+   await text.evaluate(e=>e.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"}));
+   await p.clock.runFor(48);
+   const geometry=()=>text.evaluate(e=>{
+     const n=e.firstChild,b=e.getBoundingClientRect(),pane=e.closest("#side-shared"),pb=pane.getBoundingClientRect(),r=new Range();
+     const clip={top:Math.max(0,pb.top+pane.clientTop,b.top),bottom:Math.min(innerHeight,pb.top+pane.clientTop+pane.clientHeight,b.bottom),left:Math.max(0,pb.left+pane.clientLeft,b.left),right:Math.min(innerWidth,pb.left+pane.clientLeft+pane.clientWidth,b.right)};
+     const glyphs=[];
+     for(let j=n.length-5;j<n.length;j++){r.setStart(n,j);r.setEnd(n,j+1);const g=r.getBoundingClientRect();glyphs.push({positive:g.width>0&&g.height>0,full:g.top>=clip.top-.5&&g.bottom<=clip.bottom+.5&&g.left>=clip.left-.5&&g.right<=clip.right+.5,hit:e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),top:g.top,bottom:g.bottom,left:g.left,right:g.right});}
+     return {width:b.width,height:b.height,clip,glyphs};
+   });
+   const g=await geometry();
+   const shot=await text.screenshot({animations:"disabled",scale:"css"}),source=expected[i];
+   // Substitute only the final five fictional characters with an equal
+   // length alternative, leaving all prefix bytes and anchor href unchanged.
+   await text.evaluate((e,s)=>e.firstChild.data=s,source.slice(0,-5)+(i?"north":"south"));
+   const alternate=await text.screenshot({animations:"disabled",scale:"css"});
+   await text.evaluate((e,s)=>e.firstChild.data=s,source);
+   const raster=await rasterChange(p,shot,alternate);
+   stats.push({g,raster});
+ }
+ console.log("SHARED_LINK_DISTINCTION",JSON.stringify({width,long,stats}));
+ assert.ok(stats.every(({g,raster})=>g.glyphs.every(x=>x.positive&&x.full&&x.hit)&&raster.sameSize&&raster.changed>10&&raster.maxRGB>10),JSON.stringify(stats));
+ assert.deepEqual(await links.evaluateAll(rows=>rows.map(a=>[a.getAttribute("href"),a.querySelector("small").textContent])),expected.map(s=>[s,s]));
+ assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(external,[]);assert.deepEqual(popups,[]);assert.equal(p.url(),priorPage);assert.deepEqual(posts,[]);
+});

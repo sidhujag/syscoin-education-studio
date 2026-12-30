@@ -313,6 +313,12 @@ def _transferring(task, actor):
                for item in task.get("commitments",()))
 
 
+def _reviewable(options):
+    recipients = options.get("changes",())
+    # Reuse exact signed recipient membership; leave malformed values to the existing path.
+    return set(recipients) if isinstance(recipients,(list,tuple)) and all(isinstance(i,str) for i in recipients) else recipients
+
+
 def _notices(row, actor, settled=(), *, oversee=False):
     """An addressed offer or review can matter even after a newer update.
 
@@ -320,6 +326,7 @@ def _notices(row, actor, settled=(), *, oversee=False):
     """
     task = row.get("task",{})
     options = task.get("offers",{})
+    reviewers = None
     for item in task.get("commitments",()):
         if item["member"]==actor:
             if _transferring(task,actor):
@@ -338,7 +345,9 @@ def _notices(row, actor, settled=(), *, oversee=False):
                 yield item.get("help_id",0)
             if "useful" in options or "offer" in options:
                 yield item.get("interest",0)
-            if item["member"] in options.get("changes",()):
+            if reviewers is None:
+                reviewers = _reviewable(options)
+            if item["member"] in reviewers:
                 yield item.get("submission",0)
     note = task.get("curation")
     if note and note["actor"]!=actor and (row["actor"]==actor or
@@ -398,7 +407,11 @@ def _pending_help(row, seen, *, team, oversee):
 def _pending_reviews(row, seen, *, team, after=0):
     """Only unconsidered submissions with a current signed review action."""
     task=row["task"]
-    return {i["member"] for i in task["commitments"] if i["member"] in task["offers"].get("changes",())
+    commitments=task["commitments"]
+    if isinstance(commitments,(list,tuple)) and not commitments:
+        return set()
+    reviewers=_reviewable(task["offers"])
+    return {i["member"] for i in commitments if i["member"] in reviewers
             and ((i.get("submission",0)>after and digest(
                 ["team",("activity",i["submission"])] if team else ["public",i["submission"]]) not in seen)
                 or (team and i["output"] and digest(["team",("delivery",i["output"])]) not in seen))}

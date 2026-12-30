@@ -56452,3 +56452,109 @@ test("Knowledge · exact selected "+passage+" during "+mode+" evidence refresh a
   assert.ok(await detail.evaluate(el=>document.activeElement===el));
   assert.deepEqual(reads,[note.key,note.key]);assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])test("Community authored Unicode drafts preserve valid text "+width+" "+role,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width,role});
+ user.community=true;
+ const person={id:9,revision:1,state:"active",posts:[]},project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"general",
+    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+ handlers.community=()=>({owner:role==="owner",can_invite:role==="owner",now,projects:role==="owner"?[]:[project]});
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel");
+ if(role==="owner")await panel.getByText("Start an opt-in project").click();
+ const specs=role==="owner"?[["label",80,50," exact cohort"],["brief",600,350," exact invitation"]]:[["body",800,430," exact contribution"]];
+ const results=[];
+ for(const [name,limit,count,suffix] of specs){
+   const field=panel.locator('[name="'+name+'"]'),requested=String.fromCodePoint(0x20000).repeat(count)+suffix;
+   assert.ok([...requested].length<=limit&&requested.length>limit);
+   await field.focus();await p.keyboard.insertText(requested);
+   const actual=await field.inputValue();
+   results.push({name,requested,actual,limit});
+   console.log("COMMUNITY_UNICODE_FIELD",JSON.stringify({width,role,name,limit,requestedPoints:[...requested].length,requestedUnits:requested.length,actualPoints:[...actual].length,actualUnits:actual.length,actualSuffix:actual.endsWith(suffix)}));
+ }
+ await panel.getByText("Refresh projects").click();await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ for(const r of results)assert.equal(await panel.locator('[name="'+r.name+'"]').inputValue(),r.actual);
+ assert.deepEqual(posts,[]);assert.deepEqual(results.map(r=>r.actual),results.map(r=>r.requested));
+});
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])test("Community authored Unicode validation retains invalid text and exact corrected submission "+width+" "+role,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width,role});
+ user.community=true;
+ const person={id:9,revision:1,state:"active",posts:[]},project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"general",
+    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+ handlers.community=()=>({owner:role==="owner",can_invite:role==="owner",now,projects:role==="owner"?[]:[project]});
+ handlers.contribute=()=>handlers.community();
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),owner=role==="owner",name=owner?"label":"body",limit=owner?80:800;
+ if(owner){
+   await panel.getByText("Start an opt-in project").click();
+   await panel.locator('[name="brief"]').fill("Invitation text.");
+   await panel.locator('[name="email"]').fill("viewer@example.invalid");
+ }
+ const field=panel.locator('[name="'+name+'"]'),submit=panel.getByRole("button",{name:owner?"Invite in Studio":"Share with the owner",exact:true});
+ const blocked=[],blockedDialog=async d=>{blocked.push(d.message());await d.dismiss();};
+ p.on("dialog",blockedDialog);
+ const prefix=String.fromCodePoint(0x20000).repeat(limit-1),exact=prefix+"A",over=exact+"B",boundary="\u00a0"+exact+"\u0085";
+ const actual=async value=>{await field.fill("");await field.focus();await p.keyboard.insertText(value);assert.equal(await field.inputValue(),value);};
+ const validity=async(error)=>{
+   const result=await field.evaluate(el=>({valid:el.validity.valid,message:el.validationMessage,aria:el.getAttribute("aria-invalid")}));
+   assert.equal(result.valid,!error);assert.equal(result.aria,error?"true":null);
+   if(error)assert.equal(result.message,error);
+ };
+ const reject=async()=>{
+   await field.evaluate(el=>{window.invalidCommunity=[];el.addEventListener("invalid",e=>invalidCommunity.push(e.isTrusted),{once:true});});
+   await submit.click();assert.deepEqual(await p.evaluate(()=>invalidCommunity),[true]);
+   assert.deepEqual(blocked,[]);assert.deepEqual(posts,[]);
+ };
+ await actual(boundary);await validity("");
+ await field.fill("");await field.focus();
+ const cdp=await p.context().newCDPSession(p);t.after(()=>cdp.detach().catch(()=>{}));
+ await cdp.send("Input.imeSetComposition",{text:over,selectionStart:over.length,selectionEnd:over.length});
+ await cdp.send("Input.insertText",{text:over});
+ assert.equal(await field.inputValue(),over);
+ await validity("Use up to "+limit+" characters.");await reject();
+ const old=await field.elementHandle();
+ await panel.getByText("Refresh projects").click();await p.waitForFunction(()=>!document.querySelector("#community-panel").inert);
+ assert.equal(await old.evaluate(el=>el.isConnected),false);
+ assert.equal(await field.inputValue(),over);await validity("Use up to "+limit+" characters.");await reject();
+ for(const value of ["\u000b"+exact,exact+"\u000c"]){
+   await actual(value);await validity("Use plain text.");await reject();
+ }
+ await actual("\u00a0\u0085");await validity("Enter text.");await reject();
+ await actual("\ufeff"+prefix);await validity("");
+ await actual(boundary);await validity("");
+ if(!owner){
+   const source=panel.locator('[name="source"]');await source.fill("\u00a0\u0085");
+   assert.equal(await source.evaluate(el=>el.validationMessage),"Enter text.");
+   await submit.click();assert.deepEqual(posts,[]);await source.fill("");
+   assert.equal(await source.evaluate(el=>el.validity.valid),true);
+ }
+ p.off("dialog",blockedDialog);
+ if(owner)p.once("dialog",d=>d.accept());
+ const response=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
+ await submit.click();assert.equal((await response).status(),200);
+ assert.equal(posts.length,1);
+ assert.equal(posts[0].body.action,owner?"invite":"question");
+ assert.equal(posts[0].body[name],boundary);
+});
+
+for(const width of [320,1180])test("Community authored optional credit retains blank and rejects overlength "+width,async t=>{
+ const {p,open,user,handlers,posts}=await portal(t,{width,role:"viewer"});
+ user.community=true;
+ const person={id:9,revision:1,state:"invited",posts:[]},project={id:"trial",label:"Prueba",brief:"Usa la guía.",kind:"general",
+    start:now-5,initial_end:now+604795,end:now+1209595,members:[person]};
+ handlers.community=()=>({owner:false,can_invite:false,now,projects:[project]});
+ handlers.contribute=()=>handlers.community();
+ await open("/#activity");await p.click("#community > summary");
+ const panel=p.locator("#community-panel"),credit=panel.locator('[name="credit"]'),submit=panel.getByRole("button",{name:"Join voluntarily"});
+ const exact=String.fromCodePoint(0x20000).repeat(59)+"A",over=exact+"B";
+ await credit.focus();await p.keyboard.insertText(exact);
+ assert.equal(await credit.inputValue(),exact);assert.equal(await credit.evaluate(el=>el.validity.valid),true);
+ await p.keyboard.insertText("B");assert.equal(await credit.inputValue(),over);
+ assert.equal(await credit.evaluate(el=>el.validationMessage),"Use up to 60 characters.");
+ await submit.click();assert.deepEqual(posts,[]);
+ const blank="\u00a0\u0085";await credit.fill(blank);assert.equal(await credit.evaluate(el=>el.validity.valid),true);
+ const response=p.waitForResponse(r=>r.url().endsWith("op=contribute"));
+ await submit.click();assert.equal((await response).status(),200);
+ assert.equal(posts.length,1);assert.equal(posts[0].body.action,"join");assert.equal(posts[0].body.credit,blank);
+});

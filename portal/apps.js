@@ -139,7 +139,7 @@ function series(values,list){
   list.role="list";list.ariaLabel=values.length+" values in order";
   return div("series",plot,list);
 }
-function resultBody(result,choose){
+function resultBody(result,choose,restoreDetails=false){
   const data=result.data;
   // Native Knowledge's status codes describe evidence, not absolute proof.
   // Other apps own their own status meanings, even with similar row shapes.
@@ -175,6 +175,20 @@ function resultBody(result,choose){
   // Bound the native preview even for many tiny or deeply nested values.
   // The original structured result remains available without another call.
   let remaining=200;
+  // Only restore a keyed disclosure when uniqueness can be established
+  // within the bounded result, including rows outside the visible preview.
+  const readerKeys=new Map();
+  let keyBudget=remaining;
+  function countReaderKeys(value){
+    if(!value||typeof value!=="object")return true;
+    if(typeof value.key==="string"&&value.key.trim())
+      readerKeys.set(value.key,(readerKeys.get(value.key)||0)+1);
+    for(const key in value)if(Object.hasOwn(value,key)){
+      if(--keyBudget<0||!countReaderKeys(value[key]))return false;
+    }
+    return true;
+  }
+  const keyedDetails=restoreDetails&&countReaderKeys(data);
   // A list of titled summaries reads as a single column. Use only the
   // record shape, with the same authorized choices and exact field values.
   const titled=item=>item&&typeof item.title==="string"&&visibleName(item.title)&&
@@ -279,6 +293,9 @@ function resultBody(result,choose){
       const extra=node("details","ap-info"),toggle=node("summary","","Details");
       const key=typeof item.key==="string"&&item.key.trim();
       toggle.ariaLabel=line("Details",title,duplicate&&(key||"Result "+duplicate));
+      // Only an exact keyed record in a freshly read stored receipt can
+      // identify the same disclosure; ambiguous keys never restore focus.
+      if(keyedDetails&&readerKeys.get(item.key)===1)toggle.dataset.returnKey="result-details:"+item.key;
       extra.append(toggle,render(details,depth,true));row.append(extra);
     }
   }
@@ -861,13 +878,18 @@ export function createApps(host){
     if(previous){stack.push(...previous,view);paint(true);}
     else push(view);
   }
+  const waitingReaders=new WeakMap();
   function remember(){
     const v=current();
     if(!v)return;
+    // A newer authorization can replace an earlier one while the heading
+    // still owns focus. Keep the saved reader instead of saving the spinner.
+    if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
+    v.detailsOpen=!!v.focus&&focus.matches(".ap-info > summary")&&focus.parentElement.open;
     v.focusVisible=!!v.focus&&!!elementPlacement(focus)?.full;
     v.caret=v.focus&&focus.selectionStart!=null?[focus.selectionStart,focus.selectionEnd,focus.selectionDirection]:null;
   }
@@ -1370,6 +1392,7 @@ export function createApps(host){
     // or a real scroll (even back to the top) supersedes the saved view.
     const returnReader=returning&&document.activeElement?
       watchFocusedReader(document.activeElement,{port:body,current:()=>live(token),relocating:el=>el===movingFocus}):null;
+    if(returnReader&&document.activeElement===title)waitingReaders.set(loading,returnReader);
     const render={directory:directory,shared:directory,updates:directory,match:matchPage,app:()=>appPage(v,token,refusal,loading),
       tool:()=>toolPage(v,token,inlineArgs,loading),
       results:history,result:receipt,preview:preview,card:detail,provider:providerPage,managed,install};
@@ -1399,6 +1422,7 @@ export function createApps(host){
           Array.from(frame.querySelectorAll("[data-return-key]")).find(b=>b.dataset.returnKey===v.focus):null;
         const section=control?.closest(".ap-settings");
         if(section)section.open=true;
+        if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
         body.scrollTop=v.scroll||0;
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
@@ -2675,7 +2699,7 @@ export function createApps(host){
       return;
     }
     offerProvider(main,app,r,{source});
-    main.append(resultBody(r));
+    main.append(resultBody(r,null,!app.native&&!r.native&&r.request_id===source&&r.app===app.id&&r.revision===app.revision));
     const actions=div("actions");
     if(r.present&&app.permissions.present&&origin.destination&&!origin.readOnly&&!lostDigits(r)){
       const share=button("Share…",()=>push({kind:"preview",title:"Review sharing",app,source}),"ap-primary");

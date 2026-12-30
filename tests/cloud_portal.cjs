@@ -33347,7 +33347,7 @@ for(const width of [320,1180])test("Shared download · exact keyboard failure an
  await p.keyboard.press("Enter");await started.promise;
  assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),"true");assert.match(await save.getAttribute("aria-label"),/^Downloading photo/);
  await p.keyboard.press("Enter");await p.keyboard.press("Space");assert.equal(count(),1);
- hold.resolve({status:503,error:"Synthetic file read unavailable."});await p.getByRole("button",{name:"Retry download",exact:true}).waitFor();
+ hold.resolve({status:503,error:"Synthetic file read unavailable."});await p.getByRole("button",{name:/^Retry download photo · \d+ KiB$/}).waitFor();
  assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),null);assert.equal(count(),1);
  handlers.media=body=>({data:body.part===-1?data.preview:data.original});
  const downloaded=p.waitForEvent("download");await p.keyboard.press("Enter");await syntheticDownload(await downloaded,Buffer.from(data.original,"base64"),"attachment-81-1.png");
@@ -33355,6 +33355,19 @@ for(const width of [320,1180])test("Shared download · exact keyboard failure an
  assert.ok(await active());assert.match(await save.getAttribute("aria-label"),/^Download photo/);
  assert.equal(count(),2);assert.ok(posts.every(r=>r.op==="media"));assert.ok(await photo.isHidden());
  const hit=await save.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return h===el||el.contains(h);});assert.ok(hit);
+});
+for(const width of [320,1180])test("Shared download · distinct failed attachments retain their retry context at "+width,async t=>{
+ const {p,handlers,data,posts,save,count}=await sharedDownloadFixture(t,width,340,page=>page.items.push({id:82,member_id:"owner",body:"Fictional audio attachment",created_at:now,media:[{id:"fixture-audio",mime:"audio/wav",size:12000}]}));
+ await save.nth(1).waitFor();assert.equal(await save.count(),2);
+ const before=await save.evaluateAll(rows=>rows.map(el=>({name:el.ariaLabel,title:el.title})));
+ assert.notEqual(before[0].name,before[1].name);assert.ok(before.some(x=>x.name.startsWith("Download photo"))&&before.some(x=>x.name.startsWith("Download audio")));
+ handlers.media=body=>body.part===-1?{data:data.preview}:{status:503,error:"Synthetic attachment unavailable."};
+ const downloads=[];p.on("download",d=>downloads.push(d));
+ for(let i=0;i<2;i++){const button=save.nth(i);await button.focus();await p.keyboard.press("Enter");await p.waitForFunction(i=>{const el=document.querySelectorAll("#side-shared .shelf-save")[i];return el?.ariaLabel.startsWith("Retry download")&&!el.hasAttribute("aria-disabled");},i);assert.ok(await button.evaluate(e=>e===document.activeElement));}
+ const after=await save.evaluateAll(rows=>rows.map(el=>({name:el.ariaLabel,title:el.title,focus:el===document.activeElement,visible:el.getBoundingClientRect().height>0})));
+ const ax=await p.locator("#side-shared").ariaSnapshot();console.log("SHARED_RETRY_CONTEXT",JSON.stringify({width,before,after,ax}));
+ for(let i=0;i<2;i++){const expected=before[i].name.replace(/^Download /,"Retry download ");assert.equal(after[i].name,expected);assert.equal(after[i].title,expected);assert.ok(after[i].visible&&ax.includes(expected));}
+ assert.ok(after[1].focus);assert.equal(count(),2);assert.deepEqual(posts.filter(r=>r.op==="media"&&r.body.part===0).map(r=>r.body.id),["fixture-audio","fixture-photo"]);assert.deepEqual(downloads,[]);
 });
 for(const width of [320,1180])for(const mode of ["newer focus success","newer focus failure","retired category"])test("Shared download · "+mode+" at "+width,async t=>{
  const {p,data,handlers,posts,save,count,active,photo}=await sharedDownloadFixture(t,width);
@@ -53009,6 +53022,46 @@ for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[320,180,2,"ltr"],[1180
  const dismiss=p.locator("#meet-dismiss");await dismiss.focus();assert.ok(await dismiss.evaluate(e=>e===document.activeElement));await dismiss.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});
  const result=await p.locator("#close").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,active:document.activeElement?.id||document.activeElement?.tagName,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),draft:document.getElementById("draft").value}});
  console.log("MEET_FORMER_RETURN",JSON.stringify({width,height,scale,dir,result}));assert.ok(result.focused&&result.full&&result.hit,JSON.stringify(result));assert.equal(result.draft,"Keep this private.");assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"dev-1",reference:"first"}]);
+});
+
+for(const width of [320,1180])for(const mode of ["adjacent card","reordered","separate report","current changed","withdrawn"])
+test("Work exact open Case brief reader · "+mode+" at "+width,async t=>{
+  const {p,user,handlers,open,posts}=await portal(t,{width});user.briefing=true;
+  await p.setViewportSize({width,height:420});await pauseBeforeOpen(p,2);
+  const item={id:7,category:"Case",lead_id:"eng",title:"Open review",status:"active",updated_at:now,revision:3};
+  const adjacent={id:8,category:"Case",lead_id:"dev-1",title:"Adjacent release progress",status:"active",updated_at:now,revision:4};
+  let source="Distinct active review evidence stays readable.",detailLoads=0,boardLoads=0,heldGate;
+  const owner_wait={open:0,oldest_at:null,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,
+    history:[{id:9,status:"answered",route:"direct",title:"Earlier decision",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+  handlers.briefing=(_a,_b,_c,q)=>{
+    if(q.has("item")){assert.equal(q.get("item"),"case:7");detailLoads++;return {...item,criteria:source,next_action:"An independent update.",evidence:"Still waiting on layout."};}
+    boardLoads++;return heldGate?heldGate():{items:[item,adjacent],threads:[],retired:[],owner_wait};
+  };
+  await open("/#activity");const card=p.locator('#initiatives [data-key="Case-7"]'),detail=card.locator("details");
+  await detail.locator("summary").press("Enter");const passage=detail.getByText(source,{exact:true});await passage.waitFor();assert.equal(detailLoads,1);
+  const initialBoard=boardLoads,start=Promise.withResolvers(),held=Promise.withResolvers();
+  heldGate=()=>{start.resolve();return held.promise;};t.after(()=>held.resolve({items:[item,adjacent],threads:[],retired:[],owner_wait}));
+  await p.clock.fastForward(31000);await start.promise;
+  await passage.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+  const word=await passage.evaluate(e=>{const r=document.createRange();r.setStart(e.firstChild,0);r.setEnd(e.firstChild,8);return r.getBoundingClientRect().toJSON();});
+  assert.ok(word.width>0&&word.top>=0&&word.bottom<=420,JSON.stringify(word));await p.mouse.dblclick(word.left+word.width/2,word.top+word.height/2);
+  const selected=await passage.evaluate(e=>{const s=getSelection();window.casePassage=e;window.caseDetail=e.closest("details");return {text:s.toString(),owns:e.contains(s.anchorNode)&&e.contains(s.focusNode),scrollY};});
+  assert.ok(selected.owns&&selected.text.includes("Distinct"),JSON.stringify(selected));
+  let current={items:[item,adjacent],threads:[],retired:[],owner_wait};
+  if(mode==="adjacent card"||mode==="reordered"){adjacent.title="Updated adjacent release progress";adjacent.revision++;if(mode==="reordered")current={...current,items:[adjacent,item]};}
+  else if(mode==="current changed"){item.revision++;item.title="Updated current notes";source="Current replacement evidence.";}
+  else if(mode==="withdrawn"){item.held_fields=["criteria"];source="";}
+  else{owner_wait.answered_30d=2;owner_wait.history[0].title="Updated independent decision";}
+  held.resolve(current);heldGate=null;
+  if(mode==="adjacent card"||mode==="reordered")await p.getByText("Updated adjacent release progress",{exact:true}).waitFor();
+  else if(mode==="current changed")await card.getByText(source,{exact:true}).waitFor();
+  else if(mode==="withdrawn"){await passage.waitFor({state:"detached"});await detail.getByText("An independent update.",{exact:true}).waitFor();}
+  else await p.waitForFunction(()=>document.querySelector("#owner-wait").textContent.includes("2 answered"));
+  const after=await detail.getByText(source||"An independent update.",{exact:true}).evaluate(el=>{const s=getSelection();return {same:el===window.casePassage,detailSame:el.closest("details")===window.caseDetail,open:el.closest("details").open,selected:s.toString(),owns:el.contains(s.anchorNode)&&el.contains(s.focusNode),scrollY,text:el.textContent};});
+  console.log("WORK_CASE_BRIEF",JSON.stringify({width,mode,selected,after,detailLoads,boardLoads:boardLoads-initialBoard}));
+  assert.equal(boardLoads-initialBoard,1);assert.deepEqual(posts,[]);
+  if(mode==="current changed"||mode==="withdrawn"){assert.equal(detailLoads,2);assert.ok(!after.same&&!after.detailSame&&after.open&&!after.selected.includes("Distinct"));}
+  else{assert.equal(detailLoads,1);assert.ok(after.same&&after.detailSame&&after.open);assert.ok(after.owns&&after.selected===selected.text,"Unchanged, selected Case must retain native text selection");if(mode==="reordered")assert.deepEqual(await p.locator("#initiatives > article").evaluateAll(rows=>rows.map(row=>row.dataset.key)),["Case-8","Case-7"]);}
 });
 
 for(const [width,height,scale,dir] of [[320,180,3,"ltr"],[568,180,3,"rtl"],[1180,180,3,"ltr"],[1180,180,3,"rtl"],[1180,200,3,"ltr"],[1180,220,3,"rtl"],[1180,180,2,"ltr"],[1180,760,1,"ltr"]])test("Chat direct no-rail · short enlarged draft reach "+[width,height,scale,dir].join(" "),async t=>{

@@ -1,0 +1,146 @@
+// Mounted offline Learning reader with fictional report amounts and names.
+// No real charges, service operations, editor submits or external requests.
+const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");
+const {before,after,test}=require("node:test"),{chromium}=require("playwright-core");
+const portal=path.resolve(__dirname,"../portal"),site="https://report.example.invalid";
+let browser;
+before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));
+after(()=>browser?.close());
+async function fixture(t,count,width){
+  const p=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block"});
+  t.after(()=>p.close());
+  const errors=[],blocked=[];
+  p.on("pageerror",error=>errors.push(error.message));
+  await p.route("**/*",route=>{
+    const u=new URL(route.request().url());
+    if(u.origin===site&&u.pathname==="/")return route.fulfill({contentType:"text/html",body:
+      fs.readFileSync(path.join(portal,"index.html"),"utf8").replace('<script type="module" src="/app.js"></script>',"")});
+    if(u.origin===site&&/^\/(learning|ui)\.js$|^\/[a-z-]+\.css$|^\/syscoin\.svg$/.test(u.pathname))
+      return route.fulfill({path:path.join(portal,u.pathname)});
+    blocked.push(u.href);return route.abort();
+  });
+  await p.goto(site+"/");
+  await p.evaluate(count=>{
+    const roster=Array.from({length:count},(_,i)=>({id:"fiction-"+i,name:"Example "+i,simulated:false,role:"Member"}));
+    const line={attempts:3,outcomes:1,failed:0,pending:0,unknown:0,reported_micros:100000,
+      charges:3,inputs:20,outputs:30,per_outcome_micros:100000};
+    const costs=Object.fromEntries(["tasks","ordinary","helper"].map(key=>[key,{...line,attempts:count*3,
+      outcomes:count,reported_micros:count*100000,members:roster.map(x=>({...line,member:x.id}))}]));
+    window.board={now:1800000000,scope:"fictional-scope",studies:[],grants:[],actions:[],targets:[],roster,costs,outcomes:[],objectives:[]};
+    window.reads=0;window.detailCreates=0;window.hold=false;
+    const native=document.createElement;
+    document.createElement=function(tag,...args){
+      if(tag==="details")detailCreates++;
+      return native.call(this,tag,...args);
+    };
+  },count);
+  await p.evaluate(async()=>{
+    const {learningPanel}=await import("/learning.js");
+    window.panel=learningPanel({
+      api:async(op,body)=>{
+        if(op!=="learning"||body)throw Error("Unexpected operation");
+        ++reads;if(hold)await new Promise(resolve=>window.release=resolve);
+        return structuredClone({...board,now:board.now+reads});
+      },
+      expires:()=>Date.now()+120000,members:()=>new Map(board.roster.map(x=>[x.id,x])),owner:()=>true,
+      ask:()=>{},reviewSharing:()=>{},sharingState:()=>null
+    });
+    panel.update("activity");document.getElementById("workspace").hidden=false;document.getElementById("team").hidden=true;document.getElementById("activity").hidden=false;document.getElementById("work-tools").hidden=false;document.getElementById("experiments").open=true;
+  });
+  const scope=p.locator("#experiments"),refresh=scope.getByRole("button",{name:"Refresh",exact:true});
+  const cost=scope.getByText("Cost per outcome",{exact:true}).locator("xpath=../..");
+  await cost.waitFor({timeout:8000});
+  const update=async change=>{
+    if(change)await p.evaluate(change);
+    const seen=await p.evaluate(()=>reads);
+    await refresh.evaluate(e=>e.click()); // real section read, no focus stealing
+    await p.waitForFunction(n=>reads===n,seen+1,{timeout:8000});
+    await p.waitForFunction(()=>!Array.from(document.querySelectorAll("#experiments button")).find(b=>b.textContent==="Refresh").disabled);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  };
+  t.after(()=>{assert.deepEqual(errors,[]);assert.deepEqual(blocked,[]);});
+  return {p,scope,refresh,cost,update};
+}
+for(const count of [20,100,300])test("Unchanged cost report avoids detached rendering for "+count+" members",async t=>{
+  const {p,cost,update}=await fixture(t,count,1180);
+  const initial=await cost.evaluate(row=>{
+    window.oldReport=row;row.open=true;
+    const category=row.querySelector("details");category.open=true;
+    const member=category.querySelector("details");member.open=true;
+    const summary=member.querySelector("summary");summary.focus({preventScroll:true});
+    window.memberFocus=summary;
+    const word=member.querySelector("dt").firstChild,range=new Range();range.selectNodeContents(word);
+    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
+    return {count:row.querySelectorAll("details").length,markup:row.innerHTML,created:detailCreates,selected:selection.toString()};
+  });
+  assert.equal(initial.count,3+count*3);assert.ok(initial.selected.length);
+  for(let i=0;i<3;i++)await update();
+  const actual=await cost.evaluate(row=>({same:row===oldReport&&row.isConnected,markup:row.innerHTML,created:detailCreates,
+    selection:getSelection().toString(),focus:document.activeElement===memberFocus,reads}));
+  assert.equal(actual.created,initial.created,"Unchanged fresh reads must not construct detached report details");
+  assert.deepEqual(actual,{same:true,markup:initial.markup,created:initial.created,selection:initial.selected,focus:true,reads:4},
+    "Every unchanged fresh read must keep exact native report/selection/focus");
+});
+test("Cost report reuse invalidates changed inputs and keeps connected reader through adjacent changes",async t=>{
+  const {p,scope,refresh,cost,update}=await fixture(t,20,320);
+  const settle=async()=>{
+    await p.waitForFunction(()=>!Array.from(document.querySelectorAll("#experiments button")).find(b=>b.textContent==="Refresh").disabled);
+    await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  };
+  const keep=()=>cost.evaluate(row=>{
+    window.oldReport=row;row.open=true;
+    const category=row.querySelector("details");category.open=true;
+    const member=category.querySelector("details");member.open=true;
+    const summary=member.querySelector("summary");summary.focus({preventScroll:true});
+    window.memberFocus=summary;
+    const word=member.querySelector("dt").firstChild,range=new Range();range.selectNodeContents(word);
+    getSelection().removeAllRanges();getSelection().addRange(range);
+    return {text:row.textContent,creates:detailCreates,selection:getSelection().toString()};
+  });
+  const current=()=>cost.evaluate(row=>({same:row===oldReport&&row.isConnected,oldConnected:oldReport.isConnected,
+    text:row.textContent,creates:detailCreates,focused:memberFocus===document.activeElement,selection:getSelection().toString()}));
+  let before=await keep();
+  // Trusted Refresh starts a held read. A later reader can open and focus an
+  // exact report member before completion, and remains attached afterward.
+  await p.evaluate(()=>hold=true);
+  await refresh.press("Enter");await p.waitForFunction(()=>typeof release==="function");
+  before=await keep();await p.evaluate(()=>{hold=false;release();delete window.release;});await settle();
+  assert.deepEqual(await current(),{same:true,oldConnected:true,text:before.text,creates:before.creates,
+    focused:true,selection:before.selection});
+  // Currency formatting is deliberately ASCII and local timezone-independent.
+  // Real OS time zone and Intl locale changes must not change this report.
+  const cdp=await p.context().newCDPSession(p);
+  await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+  await cdp.send("Emulation.setLocaleOverride",{locale:""});await cdp.send("Emulation.setLocaleOverride",{locale:"fr-FR"});
+  assert.deepEqual(await p.evaluate(()=>{const x=Intl.DateTimeFormat().resolvedOptions();return [x.locale,x.timeZone];}),["fr-FR","America/Los_Angeles"]);
+  await p.evaluate(()=>{document.documentElement.lang="fr";document.documentElement.dir="rtl";});
+  await update();
+  assert.deepEqual(await current(),{same:true,oldConnected:true,text:before.text,creates:before.creates,
+    focused:true,selection:before.selection});
+  // A scope change is a fresh input even if complete rendered text is equal.
+  await update(()=>board.scope="different-fictional-scope");
+  const scoped=await current();assert.ok(scoped.same&&scoped.creates>before.creates&&scoped.text===before.text);
+  await update();assert.equal((await current()).creates,scoped.creates);
+  // Changed adjacent outcome uses the existing detached draw and reconciler.
+  // The old report must never be moved to that intermediate container.
+  await p.evaluate(()=>{
+    window.detachedReport=false;
+    window.reportObserver=new MutationObserver(records=>{
+      for(const r of records)for(const n of r.removedNodes)if(n===oldReport||n.contains?.(oldReport))detachedReport=true;
+    });
+    reportObserver.observe(document.getElementById("experiments"),{childList:true,subtree:true});
+  });
+  await update(()=>board.outcomes=[{title:"Fictional adjacent result",status:"verified",source:"receipt",detail:"Changed neighboring read"}]);
+  await scope.getByText("Fictional adjacent result",{exact:true}).waitFor();
+  const adjacent=await current();assert.ok(adjacent.same&&adjacent.focused&&adjacent.selection===before.selection);
+  assert.equal(await p.evaluate(()=>{reportObserver.disconnect();return detachedReport;}),false);
+  // A changed reported amount and a renamed member must rebuild the current
+  // presentation, not preserve an obsolete row or its prior selection.
+  await update(()=>{board.costs.tasks.reported_micros+=123456;board.costs.tasks.members[0].reported_micros=223456;});
+  const changed=await current();assert.ok(!changed.oldConnected&&!changed.same&&changed.text.includes("$0.223456"));
+  await keep();await update(()=>board.roster[0].name="Fictional replacement");
+  const renamed=await current();assert.ok(!renamed.oldConnected&&!renamed.same&&renamed.text.includes("Fictional replacement (fiction-0)"));
+  await keep();await update(()=>{window.savedCosts=board.costs;board.costs={};});
+  assert.equal(await cost.count(),0);assert.equal(await p.evaluate(()=>oldReport.isConnected),false);
+  await update(()=>board.costs=savedCosts);await cost.waitFor();assert.notEqual(await cost.evaluate(row=>row===oldReport),true);
+});

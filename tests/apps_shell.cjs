@@ -946,7 +946,7 @@ test("Composer · a phone without Apps keeps the direct mention action",async t=
   const main=p.locator(".ph-main"),draft=main.locator("textarea");
   await draft.fill("Ask");assert.equal(await main.locator(".apps-add").count(),0);
   assert.ok(await touchTarget(p,'.ph-main .ph-box [aria-label="Mention an agent"]'));
-  await button(main,"Mention an agent").tap();await button(main,"@Sam").tap();
+  await button(main,"Mention an agent").tap();await main.getByRole("option",{name:"@Sam",exact:true}).tap();
   assert.equal(await draft.inputValue(),"Ask @Sam ");
   assert.deepEqual(requests,[]);assert.deepEqual(writes,[]);
 });

@@ -34249,6 +34249,61 @@ for(const width of [320,1180])test("Chats rail · same-name current colleagues a
  await rowB.click();await p.waitForSelector("#messages:has-text('Hello from dev-1')");assert.deepEqual(posts,[]);
 });
 
+// Local filtering must not rebuild identities for the whole roster on
+// each keystroke. The current overview already projected these labels.
+for(const width of [320,1180])test("Chats rail · local filters reuse the current display labels at "+width,async t=>{
+ const {p,start,handlers,reads,posts}=await chatDesk(t,width);
+ const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
+ Object.assign(eng,{name:"Local Label Sample",role:"Reviewer",sector:"education",portrait:null});
+ Object.assign(dev,{name:eng.name,role:"Planner",sector:eng.sector,portrait:null});
+ roster.push(...Array.from({length:96},(_,i)=>({id:"label-sample-"+i,name:(i<60?"Other sample ":"Outside page sample ")+i,role:"Reviewer",sector:"education"})));
+ await start();await pauseAfterSetup(p);
+ const query=p.locator("#rail-search"),rows=p.locator("#rail-dms [data-thread]");
+ const rowA=p.locator('#rail-dms [data-thread="dm:eng"]'),rowB=p.locator('#rail-dms [data-thread="dm:dev-1"]');
+ const ids=()=>rows.evaluateAll(els=>els.map(e=>e.dataset.thread));
+ const labels=()=>Promise.all([rowA,rowB].map(row=>row.locator(".rail-contact-detail").innerText()));
+ assert.deepEqual(await labels(),["Reviewer · education","Planner · education"]);
+ const before=reads.length;
+ await p.evaluate(()=>{
+  const normalize=String.prototype.normalize;let count=0;
+  String.prototype.normalize=function(form){
+   if(form==="NFC"&&String(this).startsWith("Outside page sample "))count++;
+   return normalize.call(this,form);
+  };
+  window.stopOffpageLabelCount=()=>{String.prototype.normalize=normalize;return count;};
+ });
+ let count;
+ try{
+  // These names are never on this local page, even after clearing the query.
+  for(const term of ["Local Label","local label sample","dev-1","no matching sample",""]){
+   await query.fill(term);
+   if(term==="Local Label"||term==="local label sample"){
+    assert.deepEqual(await ids(),["dm:eng","dm:dev-1"]);
+    assert.deepEqual(await labels(),["Reviewer · education","Planner · education"]);
+   }else if(term==="dev-1"){
+    assert.deepEqual(await ids(),["dm:dev-1"]);
+    assert.equal(await rowB.getAttribute("aria-label"),"Local Label Sample, Planner · education");
+   }else if(term==="no matching sample")assert.deepEqual(await ids(),[]);
+   else assert.equal((await ids()).length,40);
+  }
+ }finally{count=await p.evaluate(()=>stopOffpageLabelCount());}
+ console.log("RAIL_LABEL_WORK",JSON.stringify({width,offpageNormalizations:count,localReads:reads.length-before}));
+ assert.equal(reads.length,before);assert.equal(count,0,"Do not reproject offpage display names while filtering");
+ // A new overview, unlike local filtering, supplies a new display map.
+ await rowA.scrollIntoViewIfNeeded();await rowA.focus();dev.role=eng.role;
+ await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector('#rail-dms [data-thread="dm:eng"] .rail-contact-detail')?.textContent==="Reviewer · education · eng");
+ assert.deepEqual(await labels(),["Reviewer · education · eng","Reviewer · education · dev-1"]);
+ assert.ok(await rowA.evaluate(e=>e===document.activeElement));
+ await query.fill("dev-1");assert.deepEqual(await ids(),["dm:dev-1"]);
+ assert.equal(await rowB.getAttribute("aria-label"),"Local Label Sample, Reviewer · education · dev-1");
+ await query.fill("");dev.name="Second Local Label";
+ await p.clock.fastForward(5200);await rowA.locator(".rail-contact-detail").waitFor({state:"detached"});
+ assert.equal(await rowB.locator(".rail-name").innerText(),dev.name);
+ assert.equal(await rowB.locator(".rail-contact-detail").count(),0);
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Chats rail · same-role collision follows current roster and preserves exact focused unread identity at "+width,async t=>{
  const {p,start,handlers,reads,posts}=await chatDesk(t,width);
  const roster=handlers.snapshot().members,eng=roster.find(m=>m.id==="eng"),dev=roster.find(m=>m.id==="dev-1");
@@ -53071,4 +53126,40 @@ for(const width of [568,1180])test("Chat maximize has an unambiguous dynamic act
  await control.press("Space");await check(false);
  assert.ok(await control.evaluate(e=>e===document.activeElement));
  await kept();assert.deepEqual(posts,[]);
+});
+
+for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[320,568,300,1],[1180,1180,420,1]])test("Work passive · direct initiative touch targets "+width+"x"+height+" text="+scale,async t=>{
+ const {p,project,items,posts,reads}=await passiveCurrentBriefing(t,initial);
+ await p.setViewportSize({width,height});
+ const coarse=await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches);
+ assert.equal(coarse,initial<500);
+ const observed=[];
+ const inspect=async card=>{
+  const buttons=card.locator(":scope > .buttons > button");
+  await buttons.first().waitFor();
+  if(scale===2)await card.evaluate(d=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  const count=await buttons.count(),summary=card.locator("details > summary").first(),hasSummary=await summary.count()>0;
+  if(hasSummary)await summary.focus();else await buttons.first().focus();
+  for(let i=0;i<count;i++){
+   const target=buttons.nth(i);if(i||hasSummary)await p.keyboard.press("Tab");
+   const geom=await initiativeActionGeometry(target);
+   const size=await target.evaluate(e=>{const s=getComputedStyle(e),r=e.getBoundingClientRect();return {width:r.width,height:r.height,minHeight:s.minHeight,minWidth:s.minWidth}});
+   console.log("INITIATIVE_TARGET",JSON.stringify({width,height,scale,coarse,geom,size}));
+   assert.ok(geom.focus&&geom.hit&&geom.top>=-.5&&geom.left>=-.5&&geom.bottom<=geom.h+.5&&geom.right<=geom.w+.5,JSON.stringify(geom));
+   observed.push({label:geom.label,...size});
+  }
+ };
+ const before=reads.filter(op=>["messages","conversation","channel-read"].includes(op));
+ await inspect(project);
+ items[0]={...items[0],revision:7,category:"Decision",status:"needs_decision",work_id:5,work_version:1,question:"Fixture review?",route:"direct"};
+ await passiveBriefingTick(p);
+ const decision=p.locator('#initiatives [data-key="Decision-17"]');await decision.waitFor();
+ assert.equal(await decision.locator(":scope > .buttons button").first().innerText(),"Answer");
+ await inspect(decision);
+ for(const size of observed){
+  if(coarse)assert.ok(size.width>=43.9&&size.height>=43.9,"Actual coarse actionable target: "+JSON.stringify(size));
+  else assert.ok(["auto","0px"].includes(size.minHeight)&&["auto","0px"].includes(size.minWidth),JSON.stringify(size));
+ }
+ assert.deepEqual(reads.filter(op=>["messages","conversation","channel-read"].includes(op)),before);
+ assert.deepEqual(posts,[]);
 });

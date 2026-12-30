@@ -25,12 +25,29 @@ test("Stage wraps unspaced Unicode at actual grapheme boundaries",async t=>{
     for(const text of ordinary)for(const width of [400,550,1100])for(const start of [34,54]){
       parity.push({native:native(ctx,text,width,341.04,start,400),fallback:fallback(ctx,text,width,341.04,start,400)});
     }
-    return {affected,parity};
+    const oversized=[];
+    for(const glyph of ["👩","🧑","🐱","😀","🦄","🦖","🏰"])for(const [n,start,height,weight] of [[32,54,165,650],[120,34,341.04,400]]){
+      const text=Array(n).fill(glyph).join("\u200d"),width=550;
+      const actualFit=native(ctx,text,width,height,start,weight);
+      let expectedSize=12;
+      for(let size=start;size>=12;size-=2){
+        ctx.font=weight+" "+size+"px "+'"Helvetica Neue", system-ui, sans-serif';
+        if(ctx.measureText(text).width<=width){expectedSize=size;break;}
+      }
+      ctx.font=actualFit.font;
+      oversized.push({text,lines:actualFit.lines,spacing:actualFit.spacing,size:parseFloat(actualFit.font.match(/([\d.]+)px/)[1]),expectedSize});
+    }
+    return {affected,parity,oversized};
   },{helper,cases,ordinary});
   assert.ok(result.affected.some(row=>row.lines>1),"At least one long token must exercise emergency wrapping");
   for(const [i,row] of result.affected.entries()){
     assert.equal(row.text,cases[i]);assert.ok(row.lines>0&&row.fit,JSON.stringify(row));assert.deepEqual(row.split,[],cases[i]);
   }
   for(const sample of result.parity)assert.deepEqual(sample.native,sample.fallback);
+  for(const control of result.oversized){
+    assert.deepEqual(control.lines,[control.text]);
+    assert.equal(control.size,control.expectedSize);
+    assert.equal(control.spacing,control.size*1.24);
+  }
   assert.deepEqual(requests,[]);
 });

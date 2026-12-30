@@ -142,24 +142,29 @@ class Progress(TestCase):
         self.assertNotIn(FIELD, str(self.w.packet()["page"]))
         self.assertEqual(self.model.call_count, 2)
 
-    def test_history_lookup_keeps_progress_private_and_only_if_initially_offered(self):
+    def _history_lookup(self, existing):
         self.w.ask()
         self.model.return_value = mail.offer()
         self.w.wake()
-        for existing in (False, True):
-            with self.subTest(existing=existing):
-                self.w.ask("Find the compiler decision.")
-                self.model.side_effect = [mail.offer("Magnolia",action="history"),
-                                          decision("answer","The target was Magnolia.")]
-                self.w.wake("ready")
-                first = self.w.packet()["your_memory"].get(FIELD)
-                self.assertEqual(bool(first), existing)
-                if not existing:
-                    finish(self, self.a)
-                self.w.wake()
-                self.assertEqual(self.w.packet()["your_memory"].get(FIELD), first)
-                self.assertNotIn(FIELD, str(self.w.packet()["page"]))
-                self.assertNotIn(FIELD, str(self.w.p.sent))
+        self.w.ask("Find the compiler decision.")
+        self.model.side_effect = [mail.offer("Magnolia",action="history"),
+                                  decision("answer","The target was Magnolia.")]
+        self.w.wake("ready")
+        first = self.w.packet()["your_memory"].get(FIELD)
+        self.assertEqual(bool(first), existing)
+        if not existing:
+            finish(self, self.a)
+        self.w.wake()
+        self.assertEqual(self.w.packet()["your_memory"].get(FIELD), first)
+        self.assertNotIn(FIELD, str(self.w.packet()["page"]))
+        self.assertNotIn(FIELD, str(self.w.p.sent))
+
+    def test_history_lookup_keeps_private_progress(self):
+        finish(self, self.a)
+        self._history_lookup(existing=True)
+
+    def test_history_lookup_cannot_introduce_unoffered_progress(self):
+        self._history_lookup(existing=False)
 
     def test_local_change_while_model_is_running_cannot_publish_or_become_an_insight(self):
         finish(self, self.a)

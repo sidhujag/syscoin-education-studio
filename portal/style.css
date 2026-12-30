@@ -128,7 +128,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 @media(any-pointer:coarse){
  #directory #filters button{min-width:44px;min-height:44px}
  header .mast :is(.brand,#nav button,#logout){min-width:44px;min-height:44px}
- .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a{min-height:44px}
+ .roster-mode button,.directory-results button,.team-chat button,#workspace-work,#work-back,.workspace-goal a,#assembly-team{min-height:44px}
  #work-tools>details.learn-item>summary,#community>summary,#community-panel>[data-project]>summary,#peer-uses>summary,#report-help>summary,#hosting>summary,#succession>summary,#meet-connection>summary,#retired-mail>summary,:is(#experiments,#permissions) .learn-item>summary{min-height:44px;align-content:center}
  #copy-calendar-tag{min-width:44px;min-height:44px}
  /* Reuse the existing closed disclosure spacing as part of its native target. */
@@ -138,7 +138,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
  #work-tools>details[data-work-tool]:not([open])>summary,:is(#experiments,#permissions) .learn-item:not([open])>summary{padding-block-end:13px}
  :is(#experiments,#permissions) .learn-item:last-child:not([open])>summary{padding-block-end:3px}
  .workspace-goal{align-items:center}
- .workspace-goal a{display:inline-flex;align-items:center}
+ .workspace-goal a,#assembly-team{display:inline-flex;align-items:center}
 }
 .map .person{border-radius:10px;padding:8px 12px;min-width:0;width:100%;gap:12px;text-align:left}
 .map :is(.person.leader,.directory-contact:has(.leader)){border-color:#618e78;background:#1e3930;box-shadow:0 6px 24px #0b151340}

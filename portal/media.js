@@ -430,7 +430,9 @@ export function mediaViewer(api,refresh,{root=$("messages"),readOnly=false,remov
     image.alt=video?"Video preview":"Image preview";
     button.type="button";if(audio)button.classList.add("audio-file");else button.append(image);button.append(label);
     const remove=node("button","delete-file");
-    remove.type="button";remove.title=remove.ariaLabel="Remove attachment";
+    remove.type="button";
+    const ordinal=item.media?.indexOf(file);
+    remove.title=remove.ariaLabel=ordinal>=0&&item.id?"Remove attachment "+(ordinal+1)+" from message #"+item.id:"Remove attachment";
     frame.append(button);
     if(!readOnly){
       const bin=pathIcon("M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7");

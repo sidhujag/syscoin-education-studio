@@ -57554,7 +57554,19 @@ for(const width of [320,1180])for(const mode of ["decline","resolve","reopen","w
    };
    await move(20);
    if(mode==="wheel rebound")await move(-20);
-   if(mode==="wheel refocus"){await p.keyboard.press("Shift+Tab");assert.ok(await prior.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");}
+   if(mode==="wheel refocus"){
+     await p.keyboard.press("Shift+Tab");assert.ok(await prior.evaluate(e=>e===document.activeElement));await p.keyboard.press("Tab");
+     const immediate=await measure();
+     // Native Tab placement can complete after the key event. Observe it;
+     // never move, focus or reveal the target for the browser.
+     try{
+       await p.waitForFunction(el=>{
+         const r=el.getBoundingClientRect();
+         return el===document.activeElement&&el.matches(":focus-visible")&&r.width>0&&r.height>0&&
+           el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+       },old);
+     }finally{console.log("COMMUNITY_NATIVE_REFOCUS",JSON.stringify({width,immediate,settled:await measure()}));}
+   }
    before=await measure();assert.equal(before.project,"first");assert.equal(before.text,label);assert.ok(before.hit&&before.focusVisible);
    if(mode==="wheel rebound")assert.equal(before.y,initial);
  }

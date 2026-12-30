@@ -25669,6 +25669,36 @@ for(const width of [390,1220])test("Knowledge · edit after a citation at "+widt
   assert.deepEqual(posts[0].body.citations,[{key:item.key,status:item.status}]);
 });
 
+for(const width of [320,1180])test("Knowledge disputed command exposes its current plain action at "+width,async t=>{
+  const {p,item,row,terms,posts}=await libraryDesk(t,width);
+  item.status="contested";
+  await p.fill("#draft","Keep this unrelated draft.");await p.click("#top-knowledge");
+  const issues=p.locator("#knowledge-issues"),all=p.locator('#knowledge-filters button[data-kind=""]');
+  const check=async name=>{
+    const button=p.getByRole("button",{name,exact:true});await button.waitFor();
+    assert.equal(await button.getAttribute("id"),"knowledge-issues");
+    assert.equal(await issues.getAttribute("aria-pressed"),null);
+    assert.doesNotMatch(await issues.ariaSnapshot(),/\[pressed(?:=[^\]]+)?\]/);
+    assert.ok(await issues.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  };
+  await row.waitFor();await check("1 disputed");assert.equal(await all.getAttribute("aria-pressed"),"true");
+  await issues.press("Enter");await check("Show all");await row.waitFor();
+  assert.equal(terms.at(-1).kind,"contested");assert.equal(await all.getAttribute("aria-pressed"),"false");
+  await issues.press("Space");await check("1 disputed");await row.waitFor();
+  assert.ok(!terms.at(-1).kind);assert.equal(await all.getAttribute("aria-pressed"),"true");
+  await issues.press("Enter");await check("Show all");await row.waitFor();
+  item.status="proven";
+  await row.getByRole("button",{name:"Evidence",exact:true}).click();
+  await p.waitForSelector("#knowledge-status:has-text('No disputed')");
+  assert.equal(await row.count(),0);await check("Show all");
+  await issues.press("Enter");await row.waitFor();assert.ok(await issues.isHidden());
+  assert.equal(await all.getAttribute("aria-pressed"),"true");
+  const searches=terms.filter(q=>!q.item).map(q=>q.kind||"");
+  assert.deepEqual(searches,["","contested","","contested",""]);
+  await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this unrelated draft.");
+  assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1320]){
   test("Knowledge · reviewing a resolved dispute removes the row and preserves the draft at "+width,async t=>{
     const {p,item,row,terms,posts}=await libraryDesk(t,width);
@@ -53157,4 +53187,39 @@ for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[320,
  }
  assert.deepEqual(reads.filter(op=>["messages","conversation","channel-read"].includes(op)),before);
  assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale,coarse] of [[320,180,1,true],[568,220,1,true],[320,180,2,true],[568,220,2,true],[1180,760,1,false]])
+test(`Knowledge · detail actions retain touch targets ${width}x${height} ${scale}x`,async t=>{
+  const {p,item,posts,terms}=await libraryDesk(t,coarse?320:width,false,{nativeClock:true});
+  await p.fill("#draft","Keep this draft.");
+  await p.locator("#top-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),detail=box.locator("#knowledge-detail"),actions=detail.locator(".kb-actions");
+  await box.locator('[data-item="method:2"]').press("Enter");
+  await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+  if(coarse)await resizeViewport(p,width,height);
+  if(scale===2)await box.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches),coarse);
+  assert.deepEqual(await p.evaluate(()=>[innerWidth,innerHeight]),[width,height]);
+  await detail.evaluate(el=>el.focus({preventScroll:true}));
+  const observed=[];
+  for(const label of ["Open task","Cite in draft","Copy reference"]){
+    await nextAction(p);
+    const control=actions.getByRole("button",{name:label,exact:true});
+    assert.ok(await control.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),label);
+    observed.push(await control.evaluate(async e=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const {elementPlacement}=await import("/ui.js"),{full,rect}=elementPlacement(e);
+      const {left,right,top,bottom,width,height}=rect,x=left+width/2,y=top+height/2;
+      const hit=[[x,y],[left+1,y],[right-1,y],[x,top+1],[x,bottom-1]].every(([x,y])=>e.contains(document.elementFromPoint(x,y)));
+      return {label:e.textContent,width,height,full,hit,focus:e===document.activeElement};
+    }));
+  }
+  assert.deepEqual(terms.map(q=>[q.item||"",q.before||""]),[["",""],[item.key,""]]);
+  assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.equal(await detail.locator("h3").textContent(),item.title);
+  console.log("KNOWLEDGE_DETAIL_ACTION_TARGETS",JSON.stringify({width,height,scale,coarse,observed}));
+  assert.ok(observed.every(o=>o.full&&o.hit&&o.focus&&o.width>=44&&o.height>=(coarse?44:38)),JSON.stringify(observed));
 });

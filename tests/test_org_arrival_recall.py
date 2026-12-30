@@ -350,14 +350,26 @@ class Recall(TestCase):
             db.execute("UPDATE org_chat_log SET thread='trash:old' WHERE event_id=%s", (sent,))
         self.assertEqual(self.receipt(reply), 0)
 
-    def test_receipt_confirms_only_the_exact_current_authored_group_reply_not_peer_mail(self):
+    def test_receipt_confirms_only_the_exact_current_authored_peer_reply(self):
         f = self.f
         peer = mail.post(f.ada.agent, f.b, "Check this.", self.p.exchange,
                          operation="question", needs_reply=True)["result"]["event"]
         reply = dict(f.request(self.bob, peer), body="Looking into that.")
-        self.assertGreater(self.deliver(reply), peer)
-        self.assertEqual(self.receipt(reply), 0)
+        delivered = f.call(self.bob, "deliver", reply)
+        data = dict(receipt=peer, checksum=digest(reply))
+        result = f.call(self.bob, "poll", data)
+        self.assertEqual(set(result), {"event", "observation"})
+        self.assertGreater(result["event"], peer)
+        self.assertEqual(result["event"], delivered["event"])
+        item = result["observation"]
+        self.assertEqual(item, delivered["observation"])
+        self.assertEqual((item["id"], item["reply_to"], item["thread"], item["sender"], item["kind"], item["text"]),
+                         (result["event"], peer, org_chat.pair(f.b, f.ada.sync()["actor"]), f.b, "handoff", reply["body"]))
+        self.assertEqual(f.call(self.bob, "poll", dict(data, checksum="0"*64)), {"event":0})
+        self.assertEqual(f.call(f.ada, "poll", data), {"event":0})
 
+    def test_receipt_confirms_only_the_exact_current_authored_group_reply(self):
+        f = self.f
         room = f.owner("create_group", title="Build", members=[f.b, f.d])["group_id"]
         group = f.owner("group_message", group_id=room, revision=1, body="@Bob Please check.")["event_id"]
         reply = dict(f.request(self.bob, group), body="Looking into that.")

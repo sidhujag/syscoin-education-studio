@@ -980,6 +980,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
     const reading=!saved&&box.id==="experiments",focused=document.activeElement;
+    const outerReader=reading&&focused===box.querySelector(":scope > summary");
     const reader=studyDisclosure(focused);
     // A save must retire its editor and changed evidence. Preserve only the
     // exact unchanged study summary the reader currently owns.
@@ -1002,7 +1003,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     // read. Preserve that in-view passage, not the retired editor or a
     // summary the reader scrolled away from.
     const savedPassage=savedReader&&reader.open&&!reveal?visibleStudyPassage(reader):null;
-    const studyViewport=reading&&previous&&!reveal?(()=>{
+    const studyViewport=reading&&(previous&&!reveal||outerReader)?(()=>{
       const rows=[...body.querySelectorAll(":scope > details[data-study-id]")];
       const marker=rows.find(row=>{
         const summary=row.querySelector(":scope > summary"),r=summary?.getBoundingClientRect();
@@ -1030,6 +1031,22 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         draw(body,data,people,commit,now,ask,report?.rows,report?.cost,report?.objective);
       }
     }
+    function restoreStudyViewport(){
+      // Keeping an unrelated report row attached can change the browser's
+      // scroll anchor when the surrounding Study rows are replaced.
+      // Do not reveal a clipped/offscreen summary or reclaim newer focus.
+      if(!retained||!studyViewport)return;
+      const {top,left,height,marker}=studyViewport;
+      if(Math.abs(body.getBoundingClientRect().height-height)<1){
+        if(scrollY!==top||scrollX!==left)scrollTo({top,left,behavior:"instant"});
+      }else if(marker){
+        const matches=[...body.querySelectorAll(":scope > details[data-study-id]")].filter(row=>row.dataset.studyId===marker.id);
+        if(matches.length===1&&matches[0].textContent===marker.text&&matches[0].open===marker.open){
+          const r=matches[0].querySelector(":scope > summary").getBoundingClientRect();
+          if(Math.abs(r.top-marker.top)>1)scrollBy({top:r.top-marker.top,behavior:"instant"});
+        }
+      }
+    }
     if(openStudies){
       let studySummary=null;
       for(const item of body.querySelectorAll(":scope > details[data-study-id]")){
@@ -1049,23 +1066,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           const anchor=studyPassages(studySummary.parentElement)[savedPassage.index];
           if(anchor?.tagName===savedPassage.tag&&anchor.textContent===savedPassage.text&&anchor.getClientRects().length)
             scrollBy({top:anchor.getBoundingClientRect().top-savedPassage.top,behavior:"instant"});
-        }else if(retained&&studyViewport&&document.activeElement===target){
-          // Keeping an unrelated report row attached can change the browser's
-          // scroll anchor when the surrounding Study rows are replaced.
-          // An already clipped/offscreen Study never requests auto-reveal.
-          const {top,left,height,marker}=studyViewport;
-          if(Math.abs(body.getBoundingClientRect().height-height)<1){
-            scrollTo({top,left,behavior:"instant"});
-          }else if(marker){
-            const matches=[...body.querySelectorAll(":scope > details[data-study-id]")].filter(row=>row.dataset.studyId===marker.id);
-            if(matches.length===1&&matches[0].textContent===marker.text&&matches[0].open===marker.open){
-              const r=matches[0].querySelector(":scope > summary").getBoundingClientRect();
-              scrollBy({top:r.top-marker.top,behavior:"instant"});
-            }
-          }
-        }
+        }else if(document.activeElement===target)restoreStudyViewport();
       }
     }
+    // The outer disclosure can remain focused while the reader wheels into
+    // the Studies. Preserve its visible Study passage, not the old focus.
+    if(outerReader&&studyViewport?.marker&&document.activeElement===focused)restoreStudyViewport();
     if(focusedReport&&(document.activeElement===document.body||document.activeElement===focused)){
       const target=focusedReport.isConnected?focusedReport:box.querySelector(":scope > summary");
       if(document.activeElement!==target)target.focus({preventScroll:true});

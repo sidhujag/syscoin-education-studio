@@ -192,7 +192,7 @@ function measureDraft(value,style,visit){
 }
 
 export function draftReader(input,reveal){
-  let layout,reading,top,tabEntry,scrollPending=false;
+  let layout,reading,top,tabEntry,editScroll=false;
   // A page key can keep scrolling past the next edit. The edit can
   // itself emit scrollend before the keyboard animation finishes.
   let pageKey,following,navigation;
@@ -250,7 +250,7 @@ export function draftReader(input,reveal){
   }
   // Ignore native clamping during reflow and our own scroll restoration.
   function scrolled(){
-    scrollPending=false;
+    editScroll=false;
     if(top===input.scrollTop||!input.value||changed())return;
     top=input.scrollTop;
     reading={end:activeEnd(),length:input.value.length,top};
@@ -294,17 +294,16 @@ export function draftReader(input,reveal){
     }else if(y<pad+line)input.scrollTop=0;
     else if(y>total-bottom-line)input.scrollTop=total-height;
     else if(y-line/2<top||y+line/2>top+height)input.scrollTop=Math.round(y-height/2);
-    if(top!==input.scrollTop)scrollPending=true;
     top=input.scrollTop;
   }
-  function reset(){stopFollowing();reading=layout=tabEntry=null;scrollPending=false;}
+  function reset(){stopFollowing();reading=layout=tabEntry=null;editScroll=false;}
   // Rapid reflow can restore the dimensions between observer samples
   // but leave a different scroll offset. An intentional scroll updates top.
   function resize(){
-    // The browser may coalesce our write with a newer reader scroll.
-    // Wait for its actual position before treating an unchanged layout
-    // as a resize clamp. A real size change still takes effect immediately.
-    if(!layout||!changed()&&(top===input.scrollTop||scrollPending))return;
+    // A delayed viewport notification can precede the edit's scroll
+    // event. Don't undo a newer reading position in the same layout.
+    if(!layout||!changed()&&(top===input.scrollTop||editScroll))return;
+    editScroll=false;
     const clamped=input.scrollTop<Math.min(top,input.scrollHeight-input.clientHeight);
     fit();
     return clamped;
@@ -318,7 +317,11 @@ export function draftReader(input,reveal){
     // Native scrolling can precede the scroll event during an edit.
     const follow=reading||changed()||top!==input.scrollTop;
     reading=null;
-    if(follow&&document.activeElement===input)fit();
+    if(follow&&document.activeElement===input){
+      const before=input.scrollTop;
+      fit();
+      if(before!==input.scrollTop)editScroll=true;
+    }
   }
   // The caller restores only the same authorized draft. Keep the old
   // wrapping too, in case the window changes while access is checked.

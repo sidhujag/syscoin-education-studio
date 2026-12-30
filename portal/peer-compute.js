@@ -92,7 +92,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
       fallback(target,reveal);
     };
   }
-  let data,batch,serial=0,expiry,shown;
+  let data,batch,serial=0,expiry,shown,readouts=new Map();
   const scope=()=>JSON.stringify([batch,settings()?.version,settings()?.key?.revision,freshUntil(),data?.enabled,agent.value,machine.value,
     data?.actors.map(a=>[a.actor,a.scope]),data?.hosts.map(h=>[h.slot,h.revision]),
     data?.grants.map(g=>[g.id,g.state,g.actor,g.slot,g.revision,g.expires,g.limit]),settings()?.shared_work?.revision]);
@@ -202,7 +202,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
        !data.enabled&&!data.grants.length&&!data.jobs.length){
       const active=document.activeElement,focused=box.contains(active),reveal=focused&&inView(active.getBoundingClientRect());
       data=null;
-      clear(false);box.open=false;box.remove();list.replaceChildren();agent.replaceChildren();machine.replaceChildren();
+      clear(false);box.open=false;box.remove();list.replaceChildren();readouts.clear();agent.replaceChildren();machine.replaceChildren();
       if(focused)fallback($("hosting-refresh"),reveal);
       return;
     }
@@ -226,35 +226,54 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
       "No eligible independent agents.":form.hidden?"No approved CPU host is available. Check Resources.":
       "Each isolated job gets one core, "+data.cpu_seconds+" CPU seconds and "+data.memory_mib+
       " MiB. Requires shared-work approval. You and the agent’s managers can revoke access and inspect the signed request, program and numeric result. No server login is granted.";
-    list.replaceChildren();
+    // Preserve exact passive text through an unrelated invitation poll.
+    // Actions are still created from the current authoritative objects.
+    const rows=[],nextReadouts=new Map(),policy=settings();
+    const reuse=!!previous&&!!canView();
+    const view=JSON.stringify([batch,data.enabled,freshUntil(),policy?.version,policy?.key?.revision,policy?.shared_work?.revision]);
+    function retain(key,caption,make){
+      const id=JSON.stringify([view,key]),old=reuse&&!nextReadouts.has(id)?readouts.get(id):null;
+      const row=old?.caption===caption?old.row:make(caption);
+      nextReadouts.set(id,{caption,row});rows.push(row);return row;
+    }
+    const text=(key,tag,caption)=>retain(key,caption,label=>node(tag,"",label));
+    function actionRow(key,tag,caption,control){
+      const row=retain(key,caption,label=>{
+        const el=node("div","buttons");el.append(node(tag,"",label));return el;
+      });
+      row.querySelector(":scope > button")?.remove();
+      if(control)row.append(control);
+    }
     function action(title,key,run){
       const button=node("button","",title);
       actions.set(button,key);button.type="button";
       button.onclick=()=>{if(allowed()&&list.contains(button))run();};
       return button;
     }
-    if(data.grants.length)list.append(node("h3","","CPU permissions"));
+    if(data.grants.length)text("permissions","h3","CPU permissions");
     for(const g of data.grants){
-      const server=data.hosts.find(h=>h.slot===g.slot&&h.revision===g.revision);
-      const row=node("div","buttons");
-      row.append(node("strong","","#"+g.id+" · "+g.name+" · "+g.state));
-      if(positive(g.id)&&current(g))row.append(action("Revoke",actionKey("revoke",g),()=>{
+      const server=data.hosts.find(h=>h.slot===g.slot&&h.revision===g.revision),key=actionKey("revoke",g);
+      const revoke=positive(g.id)&&current(g)?action("Revoke",key,()=>{
         if(confirm("Revoke CPU access #"+g.id+" for "+g.name+"? This blocks new jobs and further result retrieval. Jobs already running may finish.")&&
            allowed()&&data.grants.includes(g))
           send({action:"compute_revoke",id:g.id,operation:crypto.randomUUID()});
-      }));
-      list.append(row,node("p","",[server?.label||"Previous host",g.used+" of "+g.limit+" accepted",
-        ...states.filter(k=>g[k]).map(k=>g[k]+" "+k),"Expiry "+stamp(g.expires)].join(" · ")));
-      if(g.state==="revoked"&&g.reason)list.append(node("small","",g.reason));
-      if(current(g)&&capacity(server))list.append(node("small","",capacity(server)));
+      }):null;
+      actionRow(key+":permission","strong","#"+g.id+" · "+g.name+" · "+g.state,revoke);
+      text(key+":usage","p",[server?.label||"Previous host",g.used+" of "+g.limit+" accepted",
+        ...states.filter(k=>g[k]).map(k=>g[k]+" "+k),"Expiry "+stamp(g.expires)].join(" · "));
+      if(g.state==="revoked"&&g.reason)text(key+":reason","small",g.reason);
+      if(current(g)&&capacity(server))text(key+":capacity","small",capacity(server));
     }
-    if(data.jobs.length)list.append(node("h3","","Recent CPU jobs"));
+    if(data.jobs.length)text("jobs","h3","Recent CPU jobs");
     for(const job of data.jobs){
-      const row=node("div","buttons");
-      row.append(node("span","",job.name+" · "+job.purpose+" · "+job.state),
-        action("Inspect #"+job.id,actionKey("inspect",job),()=>inspect(job)));
-      list.append(row);
+      const key=actionKey("inspect",job);
+      actionRow(key+":job","span",job.name+" · "+job.purpose+" · "+job.state,
+        action("Inspect #"+job.id,key,()=>inspect(job)));
     }
+    const kept=new Set(rows);
+    for(const row of [...list.children])if(!kept.has(row))row.remove();
+    for(const [i,row] of rows.entries())if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);
+    readouts=canView()?nextReadouts:new Map();
     lock();
   }
   return {draw,lock,clear,captureFocus};

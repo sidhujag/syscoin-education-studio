@@ -55925,3 +55925,57 @@ test("Delayed Work discussion refusal preserves current focus · "+width+" "+mod
  assert.equal(posts.filter(r=>r.op==="group-message").length,1);
  assert.equal(posts.filter(r=>r.op==="group-message")[0].body.body,value);
 });
+
+for(const width of [320,1180])for(const kind of ["permission","job"])for(const mode of ["unchanged","changed","authority","removed","newer focus","expiry"])
+test("CPU passive historical reader · "+width+" "+kind+" "+mode,async t=>{
+ const f=await independentCPU(t,{width,existing:true,fresh:mode==="expiry"?25:300}),{p,box,team,actor,grant,job,compute,handlers,posts,reads}=f;
+ grant.state="revoked";grant.reason="Revoked by owner for fictional review";
+ compute.grants.push({...grant,id:25,state:"active",reason:""});
+ job.purpose="Fictional build review";
+ team.email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[]};
+ await p.locator("#hosting-refresh").click();await box.getByText(grant.reason,{exact:true}).waitFor();
+ await p.waitForSelector("#hosting-refresh:enabled");
+ const originalText=kind==="permission"?grant.reason:job.name+" · "+job.purpose+" · "+job.state;
+ const reader=box.getByText(originalText,{exact:true}),inspect=box.getByRole("button",{name:"Inspect #41"}),revoke=box.getByRole("button",{name:"Revoke",exact:true});
+ await reader.scrollIntoViewIfNeeded();
+ const point=await reader.evaluate(el=>{const n=el.firstChild,m=/fictional/i.exec(n.data),r=new Range();r.setStart(n,m.index);r.setEnd(n,m.index+m[0].length);const g=r.getBoundingClientRect();return {x:g.x+g.width/2,y:g.y+g.height/2};});
+ await p.mouse.dblclick(point.x,point.y);
+ const original=await reader.elementHandle(),oldInspect=await inspect.elementHandle(),oldRevoke=await revoke.elementHandle();
+ const selected=()=>p.evaluate(()=>({text:getSelection().toString(),anchor:getSelection().anchorNode?.parentElement?.textContent}));
+ const before=await selected();assert.match(before.text,/fictional/i);assert.equal(before.anchor,originalText);
+ const count=reads.filter(n=>n==="assembly").length;
+ const pending=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>pending.resolve(team));
+ handlers.assembly=body=>{assert.equal(body,null);started.resolve();return pending.promise;};
+ const read=p.waitForResponse(r=>r.url().endsWith("op=assembly")&&r.request().method()==="GET");
+ await p.clock.fastForward(16100);await started.promise;
+ const held=await selected();assert.equal(held.text,before.text);
+ assert.ok(await inspect.isDisabled()&&await revoke.isDisabled());
+ let newer;
+ if(mode==="newer focus"){
+   await p.locator("#hosting > summary").focus();await p.keyboard.press("Shift+Tab");
+   newer=await p.evaluateHandle(()=>document.activeElement);
+   assert.ok(await newer.evaluate(e=>e!==document.body&&!document.getElementById("peer-compute").contains(e)));
+ }
+ if(mode==="changed"){
+   if(kind==="permission")grant.reason="Updated reviewed permission reason";else job.purpose="Updated reviewed job purpose";
+ }else if(mode==="authority")actor.scope="d".repeat(64);
+ else if(mode==="removed"){
+   if(kind==="permission")compute.grants=compute.grants.filter(g=>g.id!==grant.id);else compute.jobs=[];
+ }
+ if(mode==="expiry")await p.clock.setSystemTime(new Date((now+30)*1000));
+ team.email.invites[0].delivery="sent";pending.resolve(team);await (await read).finished();await p.waitForSelector("#hosting-refresh:enabled");
+ const after=await selected(),attached=await original.evaluate(e=>e.isConnected);
+ console.log('CPU_PASSIVE_SELECTION',JSON.stringify({width,kind,mode,before,held,after,attached}));
+ if(mode==="unchanged")assert.ok(attached&&after.text===before.text&&after.anchor===originalText,JSON.stringify({before,after,attached}));
+ else if(mode==="newer focus")assert.ok(attached&&await newer.evaluate(e=>e===document.activeElement));
+ else{
+   assert.ok(!attached);assert.notEqual(after.text,before.text);
+   if(mode==="changed")await box.getByText(kind==="permission"?grant.reason:job.name+" · "+job.purpose+" · "+job.state,{exact:true}).waitFor();
+   if(mode==="removed")assert.equal(await reader.count(),0);
+ }
+ assert.ok(!await oldInspect.evaluate(e=>e.isConnected)&&!await oldRevoke.evaluate(e=>e.isConnected));
+ await oldInspect.evaluate(e=>e.click());await oldRevoke.evaluate(e=>e.click());
+ if(mode==="expiry"){assert.ok(await inspect.isDisabled()&&await revoke.isDisabled());await p.locator("#hosting-confirm a").waitFor();}
+ else{if(!(kind==="job"&&mode==="removed"))assert.ok(await inspect.isEnabled());assert.ok(await revoke.isEnabled());}
+ assert.equal(reads.filter(n=>n==="assembly").length,count+1);assert.deepEqual(posts,[]);
+});

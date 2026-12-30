@@ -53015,15 +53015,26 @@ for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"
  else assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));
 });
 
-for(const [width,height,scale,dir,nextMeet] of [[320,180,2,"ltr",false],[320,180,3,"rtl",false],[568,180,3,"ltr",false],[1180,180,3,"rtl",false],[320,340,1,"ltr",false],[1180,760,1,"ltr",false],[320,240,2,"rtl",true],[1180,220,3,"ltr",true],[320,180,1,"ltr",false]])test("Meet warning · enlarged short reader reach "+[width,height,scale,dir,nextMeet].join(" "),async t=>{
+for(const [width,height,scale,dir,nextMeet] of [
+ [320,180,2,"ltr"],[320,180,3,"rtl"],[568,180,3,"ltr"],[1180,180,3,"rtl"],
+ [320,340,1,"ltr"],[1180,760,1,"ltr"],[320,180,1,"ltr"],
+ [320,240,2,"rtl","staying out"],[1180,220,3,"ltr","staying out"],
+ [320,180,2,"ltr","connected"],[1180,220,3,"ltr","connected"]
+])test("Meet warning · enlarged short reader reach "+[width,height,scale,dir,nextMeet||"ended"].join(" "),async t=>{
+ const connected=nextMeet==="connected",draft=connected?"":"Keep this private.";
  const {p,user,handlers,posts,open}=await portal(t,{width:width<=568?320:1180,wheel:true});
  user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
  let meet={reference:"first",state:"connected",actions:["leave","rejoin"],ends:now+300};
  handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
  handlers.voice=()=>{meet=null;return "drop";};
- await open();await p.click('[data-member="coordinator"]');await p.fill("#draft","Keep this private.");await p.click("#meet-leave");
+ await open();await p.click('[data-member="coordinator"]');if(draft)await p.fill("#draft",draft);await p.click("#meet-leave");
  const warning=p.locator("#meet-warning");await warning.waitFor();assert.equal(await warning.textContent(),"Earlier Meet Leave unconfirmed. Check Meet.");assert.ok(await p.isHidden("#meet-bar"));
- if(nextMeet){meet={reference:"different",state:"staying out",actions:["join"],ends:now+600};await p.clock.fastForward(5000);await p.waitForSelector('#meet-return:text-is("Join")');assert.ok(await warning.isVisible());}
+ if(nextMeet){
+  meet={reference:"b".repeat(20),state:nextMeet,actions:connected?["leave","rejoin"]:["join"],ends:now+600};
+  await p.clock.fastForward(5000);
+  await p.waitForSelector(connected?"#meet-leave:enabled":'#meet-return:text-is("Join")');
+  assert.ok(await warning.isVisible());assert.ok(await p.isHidden("#meet-guidance"));
+ }
  await p.setViewportSize({width,height});await p.evaluate(dir=>document.documentElement.dir=dir,dir);
  await p.evaluate(scale=>{const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement),sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));d.scrollTop=0;},scale);
  const observe=()=>warning.evaluate(el=>{const d=el.closest("dialog"),dr=d.getBoundingClientRect(),er=el.getBoundingClientRect(),n=el.firstChild,r=new Range(),chars=[];const c={left:Math.max(0,dr.left+d.clientLeft),right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth),top:Math.max(0,dr.top+d.clientTop),bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight)};
@@ -53041,9 +53052,18 @@ for(const [width,height,scale,dir,nextMeet] of [[320,180,2,"ltr",false],[320,180
  const close=p.locator("#meet-dismiss");await close.focus();const dismiss=await close.evaluate(el=>{const d=el.closest("dialog"),r=el.getBoundingClientRect(),s=d.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {focused:el===document.activeElement,full:r.top>=s.top+d.clientTop-.5&&r.bottom<=s.top+d.clientTop+d.clientHeight+.5&&r.left>=s.left&&r.right<=s.right,hit:el.contains(document.elementFromPoint(x,y)),h:r.height,w:r.width,coarse:matchMedia("(any-pointer:coarse)").matches,rect:r.toJSON(),dialog:s.toJSON(),scroll:d.scrollTop};});
  console.log("MEET_WARNING_REACH",JSON.stringify({width,height,scale,dir,first,state,seen:seen.size,dismiss}));
  assert.equal(seen.size,state.count,JSON.stringify({first,state,seen:seen.size}));assert.ok(dismiss.focused&&dismiss.full&&dismiss.hit,JSON.stringify(dismiss));if(dismiss.coarse)assert.ok(dismiss.h>=44&&dismiss.w>=44,JSON.stringify(dismiss));
- await close.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});assert.equal(await p.inputValue("#draft"),"Keep this private.");
+ await close.press("Enter");await p.waitForSelector("#meet-notice",{state:"hidden"});assert.equal(await p.inputValue("#draft"),draft);
+ assert.equal(await p.getAttribute("#draft","aria-describedby"),connected?"meet-guidance":null);
  const returned=await p.evaluate(()=>{const d=document.getElementById("detail"),a=document.activeElement,edit=document.getElementById("draft"),r=edit.getBoundingClientRect();return {focus:a?.id||a?.tagName,outer:d.scrollTop,draft:r.toJSON(),hit:edit.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)),overflow:getComputedStyle(d).overflowY}});
- console.log("MEET_WARNING_RETURN",JSON.stringify({width,height,scale,dir,nextMeet,returned}));assert.equal(returned.focus,"draft");assert.ok(returned.hit&&returned.overflow==="hidden",JSON.stringify(returned));
+ console.log("MEET_WARNING_RETURN",JSON.stringify({width,height,scale,dir,nextMeet,returned}));assert.equal(returned.focus,"draft");assert.ok(returned.hit&&returned.overflow===(nextMeet?"auto":"hidden"),JSON.stringify(returned));
+ if(connected){
+  const visible=()=>p.locator("#draft").evaluate(el=>{
+   const d=el.closest("dialog"),r=el.getBoundingClientRect(),top=d.getBoundingClientRect().top+d.clientTop;
+   return el===document.activeElement&&r.top>=top-.5&&r.bottom<=top+d.clientHeight+.5&&el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
+  });
+  assert.ok(await visible());await p.clock.runFor(370);assert.ok(await visible());
+  await p.keyboard.type("q");assert.equal(await p.inputValue("#draft"),"q");assert.ok(await visible());
+ }
  if(nextMeet){
   const reached=new Map();
   for(let i=0;i<26&&(!reached.has("meet-return")||!reached.has("close"));i++){
@@ -53056,6 +53076,39 @@ for(const [width,height,scale,dir,nextMeet] of [[320,180,2,"ltr",false],[320,180
  }
  await p.setViewportSize({width:1180,height:760});await p.locator("#draft").focus();assert.ok(await p.isVisible("#draft:focus"));
  assert.deepEqual(posts.map(r=>r.body),[{action:"meet",intent:"leave",member:"coordinator",reference:"first"}]);
+});
+
+for(const [width,height,dir,draft] of [[320,180,"ltr",""],[1180,220,"rtl","Private draft"]])
+test("Meet arrival · focused DM survives incoming status at "+width,async t=>{
+ const {p,user,handlers,posts,open}=await portal(t,{width,wheel:true});
+ user.voice=true;handlers.snapshot().members.forEach(m=>m.independent=true);
+ let meet=null;
+ handlers.messages=member=>({member,voice:true,voice_transport:"worker_relay",meet_voice:true,items:[],meet});
+ await open();await p.click('[data-member="coordinator"]');await p.waitForSelector("#draft");
+ await p.setViewportSize({width,height});
+ await p.evaluate(dir=>{
+  document.documentElement.dir=dir;
+  const d=document.getElementById("detail"),els=[d,...d.querySelectorAll("*")].filter(e=>e instanceof HTMLElement);
+  const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+  els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ },dir);
+ const input=p.locator("#draft");
+ await input.focus();if(draft)await p.keyboard.type(draft);
+ const read=()=>input.evaluate(e=>{
+  const r=e.getBoundingClientRect(),d=e.closest("dialog"),top=d.getBoundingClientRect().top+d.clientTop;
+  return {focused:e===document.activeElement,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+   full:r.top>=top-.5&&r.bottom<=top+d.clientHeight+.5,scroll:d.scrollTop,caret:e.selectionStart,value:e.value};
+ });
+ await p.clock.runFor(370);const before=await read();assert.ok(before.focused&&before.hit,JSON.stringify(before));
+ meet={reference:"c".repeat(20),state:"connected",actions:["leave","rejoin"],ends:now+600};
+ await p.clock.fastForward(5000);await p.waitForSelector("#meet-leave:enabled");
+ await p.clock.runFor(370);const after=await read();
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(after.caret,before.caret);assert.equal(after.value,draft);
+ assert.equal(await input.getAttribute("aria-describedby"),draft?null:"meet-guidance");
+ await p.keyboard.type("q");await p.clock.runFor(260);
+ const edited=await read();assert.ok(edited.focused&&edited.full&&edited.hit,JSON.stringify(edited));assert.equal(edited.value,draft+"q");
+ assert.deepEqual(posts,[]);
 });
 
 for(const [width,height,scale,dir] of [[320,340,1,"ltr"],[320,180,2,"ltr"],[1180,180,3,"rtl"]])test("Meet warning · former recipient Dismiss returns to Close "+[width,height,scale,dir].join(" "),async t=>{

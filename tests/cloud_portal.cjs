@@ -56961,3 +56961,46 @@ test("Email suggestion · passive Dismiss focus "+mode+" at "+width,async t=>{
  if(mode==="newer"){assert.equal(await draft.inputValue(),"Keep this fictional note");assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);}
  assert.equal(reads.filter(op=>op==="assembly").length,n+1);assert.deepEqual(posts,[]);
 });
+
+// A passive shared-work pause disables only the existing draft controls.
+// Retire their keyboard focus to the same editor's neutral disclosure.
+for(const width of [320,1180])for(const mode of ["paused","wheel","newer","same"])
+test("Paused permission draft · passive field focus "+width+" "+mode,async t=>{
+ const page=await learningPage(t,width,"settings",()=>{},{wheel:mode==="wheel"}),{p,handlers,config,inspect,posts,reads}=page;
+ await p.setViewportSize({width,height:340});await inspect("New permission");await pauseAfterSetup(p);
+ const field=p.locator('#service-permission [name="evidence"]'),summary=p.locator("#service-permission > summary"),outside=p.locator("#permissions > summary");
+ await field.fill("Keep this fictional permission draft.");
+ await field.focus();await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ await field.evaluate(el=>{el.setSelectionRange(3,12,"backward");el.scrollIntoView({block:"center",behavior:"instant"});});
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY,disabled:el.matches(":disabled")};});
+ const before=await measure(field);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit&&!before.disabled,JSON.stringify(before));
+ const prior=await field.elementHandle();
+ if(mode==="wheel"){
+   const target=before.y-12;
+   await p.evaluate(()=>{window.permissionFieldWheel=[];window.permissionFieldEnd=[];window.addEventListener("wheel",e=>permissionFieldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true});
+     window.addEventListener("scrollend",e=>permissionFieldEnd.push([e.isTrusted,scrollY]),{once:true});});
+   await p.mouse.move(5,170);await p.mouse.wheel(0,-12);
+   await p.waitForFunction(y=>scrollY===y&&permissionFieldEnd.some(([trusted,at])=>trusted&&at===y),target);
+   assert.deepEqual(await p.evaluate(()=>permissionFieldWheel),[[true,-12]]);
+ }
+ const chosen=await measure(field);assert.ok(chosen.focus&&chosen.full&&chosen.hit,JSON.stringify(chosen));
+ if(mode==="wheel")assert.equal(chosen.y,before.y-12);
+ if(mode==="newer"){await outside.focus();assert.ok((await measure(outside)).focus);}
+ const shared=config.shared_work,{host}=hostingFixture(handlers);
+ host.slot="faucet";host.state="waiting";
+ handlers.assembly=()=>({...activeAssembly,independent:true,founder_pending:false,placed:3,invite:true,
+   access:{...accessView,explicit:true,enabled:shared.enabled,goal:"Review the release."}});
+ const count=reads.filter(r=>r==="learning").length,assemblyCount=reads.filter(r=>r==="assembly").length;
+ if(mode!=="same")shared.enabled=false;
+ await p.clock.runFor(5100);
+ if(mode!=="same"){await p.getByRole("button",{name:"Review shared work",exact:true}).waitFor();await p.waitForFunction(()=>document.querySelector('#service-permission [name="evidence"]').matches(":disabled"));}
+ else assert.equal(await field.isEnabled(),true);
+ const after=await measure(mode==="same"?field:mode==="newer"?outside:summary);
+ console.log("PAUSED_PERMISSION_DRAFT_FOCUS",JSON.stringify({width,mode,before,chosen,after,active:await p.evaluate(()=>document.activeElement.tagName)}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="wheel")assert.equal(after.y,chosen.y);else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.ok(await prior.evaluate(el=>el.isConnected));assert.equal(await field.inputValue(),"Keep this fictional permission draft.");
+ assert.deepEqual(await field.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[3,12,"backward"]);
+ assert.equal(reads.filter(r=>r==="learning").length,count);assert.ok(reads.filter(r=>r==="assembly").length>=assemblyCount);assert.deepEqual(posts,[]);
+});

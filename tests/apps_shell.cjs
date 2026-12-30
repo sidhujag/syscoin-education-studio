@@ -5906,7 +5906,9 @@ test("Apps dock · edit a selected value in a long form · "+role+(read?" after 
   await panel.locator(".ap-settings summary").press("Enter");await tabTo(field);
   await p.keyboard.type("245");await p.keyboard.press("Shift+ArrowLeft");await check(false);
   if(read){
-    const box=await pane.boundingBox();await p.mouse.move(box.x+24,box.y+18);await p.mouse.wheel(0,-1800);
+    // The dock can begin above the viewport. Aim at the visible part of the reader.
+    const {wheelReader}=require("./support/draft_reader.cjs");
+    await wheelReader(p,pane,-1800);
     await p.waitForFunction(()=>document.querySelector(".apps-host .ap-scroll").scrollTop===0);
     await check(true);
   }
@@ -6550,4 +6552,137 @@ test("Participant docked Apps close respects a newer draft focus",async t=>{
  assert.ok(await draft.evaluate(e=>e===document.activeElement));
  assert.deepEqual(await draft.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Newer unsent reader draft.",1,8,"backward"]);
  assert.ok(requests.every(r=>["catalog","shared"].includes(r.action)));assert.deepEqual(writes,[]);
+});
+
+for(const [width,height,scale,dir,mode,from] of [
+ [320,180,3,"ltr","run"],[320,180,3,"rtl","run"],[568,153,3,"ltr","run"],[568,153,3,"rtl","run"],
+ [320,180,2,"ltr","run"],[568,153,1,"rtl","run"],[320,180,3,"ltr","newer"],[568,153,2,"rtl","newer"],
+ [320,180,3,"ltr","parked"],[320,180,3,"ltr","parked",1180],[1180,180,3,"ltr","parked",320],
+])
+test("App form · focused footer on shortening "+[width,height,scale,dir,mode].join(" ")+(from?" from "+from:""),async t=>{
+ const {p,dm,requests,writes}=await mount(t,{role:"owner",width:from||width,height:760});
+ const panel=p.locator(".apps-host");
+ const draft=p.locator("#draft");
+ if(from){
+   // Cross the dock boundary first, then shorten the already moved panel.
+   await dm();await draft.fill("Local draft");
+   await p.locator("#send .apps-add").press("Enter");await p.locator(".apps-result").first().press("Enter");
+ }else{
+   await button(p,"Find & apps").press("Enter");
+   await panel.locator(".ap-row").first().press("Enter");
+ }
+ const run=button(panel,"Run privately");await run.waitFor();
+ const build=panel.locator(".ap-form input").first();await build.fill("908");
+ await p.evaluate(({scale,dir})=>{
+   document.documentElement.dir=dir;
+   const els=[...document.querySelectorAll(".ap-panel,.ap-panel *")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+ },{scale,dir});
+ const target=mode==="newer"?build:run;
+ if(mode!=="newer"){
+   await build.focus();
+   for(let i=0;i<18&&!await target.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
+ }else await target.focus();
+ assert.ok(await target.evaluate(e=>e===document.activeElement));
+ const sample=async()=>target.evaluate(async e=>{
+   const {elementPlacement}=await import("/ui.js");
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const p=elementPlacement(e),r=p.rect,bar=document.querySelector(".ap-bar"),pane=document.querySelector(".ap-scroll"),box=bar.getBoundingClientRect();
+   const glyphs=[];
+   const n=e.firstChild;
+   if(n?.nodeType===3)for(const m of n.textContent.matchAll(/\S/gu)){
+     const range=new Range();range.setStart(n,m.index);range.setEnd(n,m.index+m[0].length);
+     const g=range.getBoundingClientRect();glyphs.push({full:g.width>0&&g.height>0&&g.top>=p.clip.top-.5&&g.bottom<=p.clip.bottom+.5&&g.left>=p.clip.left-.5&&g.right<=p.clip.right+.5,
+       hit:e.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)),top:g.top,bottom:g.bottom});
+   }
+   return {focus:e===document.activeElement,full:p.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),flow:bar.parentElement===pane,
+     rect:r.toJSON(),bar:box.toJSON(),barScroll:bar.scrollTop,paneHeight:pane.clientHeight,paneScroll:pane.scrollTop,count:glyphs.length,glyphs:glyphs.filter(g=>g.full&&g.hit).length,details:glyphs,clip:p.clip,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight};
+ });
+ const pane=panel.locator(".ap-scroll");
+ if(mode==="parked"){
+   const {wheelReader}=require("./support/draft_reader.cjs");
+   assert.ok((await sample()).paneScroll>0);
+   await wheelReader(p,pane,-10000);
+ }
+ const before=await sample(),count=requests.length;
+ if(mode==="parked")assert.equal(before.paneScroll,0);
+ assert.ok(before.focus&&before.full&&before.hit&&!before.flow,JSON.stringify(before));
+ if(from){
+   await resizeViewport(p,width,760);await p.clock.runFor(240);
+   const moved=await sample();
+   assert.ok(moved.focus);assert.equal(moved.paneScroll,0);
+ }
+ await resizeViewport(p,width,height);await p.clock.runFor(200);
+ const after=await sample();
+ if(from)assert.equal(await draft.inputValue(),"Local draft");
+ console.log("APP_FORM_FOCUSED_FOOTER",JSON.stringify({width,height,scale,dir,mode,before,after}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="parked")assert.equal(after.paneScroll,before.paneScroll);
+ else if(mode==="run"){
+   assert.ok(after.count>0,JSON.stringify(after));
+   if(after.glyphs!==after.count){
+     // At extreme text size the button itself is taller than the pane.
+     // It must be a normal reader item with the first line exposed; native
+     // wheel scrolling to each remaining line must leave exact focus and
+     // show every glyph, not just the button's compressed hit rectangle.
+     assert.ok(after.flow&&after.glyphs>0,JSON.stringify(after));
+     const {wheelReader}=require("./support/draft_reader.cjs");
+     let measured=after,seen=measured.details.map(g=>g.full&&g.hit);
+     for(let i=0;i<seen.length;i++)if(!seen[i]){
+       const g=measured.details[i],delta=Math.round((g.top+g.bottom-measured.clip.top-measured.clip.bottom)/2);
+       if(delta)await wheelReader(p,pane,delta);
+       measured=await sample();assert.ok(measured.focus);
+       seen=seen.map((prior,j)=>prior||measured.details[j].full&&measured.details[j].hit);
+     }
+     assert.ok(seen.every(Boolean),JSON.stringify({seen,measured}));
+   }else assert.ok(after.hit,JSON.stringify(after));
+ }else assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await build.inputValue(),"908");assert.equal(requests.length,count);
+ assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));assert.deepEqual(writes,[]);
+});
+
+for(const width of [320,568])for(const press of ["space","pointer","activate"])test("App form · held action during shortening "+width+" "+press,async t=>{
+ const {p,requests,writes}=await mount(t,{role:"owner",width,height:760});
+ const panel=p.locator(".apps-host");
+ await button(p,"Find & apps").press("Enter");await panel.locator(".ap-row").first().press("Enter");
+ const run=button(panel,"Run privately"),build=panel.locator(".ap-form input").first();await run.waitFor();await build.fill("908");
+ await p.evaluate(()=>{
+   const els=[...document.querySelectorAll(".ap-panel,.ap-panel *")],sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));
+   els.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*3+"px","important"));
+ });
+ await build.focus();for(let i=0;i<18&&!await run.evaluate(e=>e===document.activeElement);i++)await nextAction(p);
+ assert.ok(await run.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const exact=await run.elementHandle(),count=requests.length;
+ const events=()=>exact.evaluate(e=>window.footerPressEvents);
+ await exact.evaluate(e=>{
+   window.footerPressEvents=[];
+   for(const type of ["keydown","keyup","pointerdown","pointerup","click"])e.addEventListener(type,event=>window.footerPressEvents.push([type,event.isTrusted,event.key||event.pointerType||"",event.detail]));
+ });
+ // Count native activation on the original control, without running the App.
+ if(press==="activate")await exact.evaluate(el=>el.addEventListener("click",event=>{
+   window.footerPressEvents.push(["click",event.isTrusted]);
+   event.preventDefault();event.stopImmediatePropagation();
+ },true));
+ if(press!=="pointer")await p.keyboard.down(" ");
+ else{
+   const b=await exact.boundingBox();await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.down();
+ }
+ const started=await events();assert.ok(started.some(e=>e[0]===(press==="pointer"?"pointerdown":"keydown")&&e[1]));
+ await resizeViewport(p,width,width===320?180:153);await p.clock.runFor(200);
+ const during=await exact.evaluate(e=>({connected:e.isConnected,focus:e===document.activeElement,active:e.matches(":active"),flow:e.closest(".ap-bar").parentElement.matches(".ap-scroll"),focusVisible:e.matches(":focus-visible")}));
+ assert.ok(during.connected&&during.focus,JSON.stringify(during));
+ if(press==="activate"){
+   assert.ok(!(await events()).some(e=>e[0]==="click"));
+   await p.keyboard.up(" ");await p.clock.runFor(220);
+ }else if(press==="space"){
+   // Deliberately move keyboard focus before releasing the held action.
+   await build.focus();await p.keyboard.up(" ");assert.ok(await build.evaluate(e=>e===document.activeElement));
+ }else{
+   // Release outside the originally pressed action; do not click anything.
+   const head=await panel.locator(".ap-top h2").boundingBox();
+   await p.mouse.move(head.x+head.width/2,head.y+head.height/2);await p.mouse.up();
+ }
+ const final=await events();console.log("APP_FORM_HELD_FOOTER",JSON.stringify({width,press,started,during,final,requests:requests.slice(count)}));
+ assert.deepEqual(final.filter(e=>e[0]==="click"),press==="activate"?[["click",true]]:[],JSON.stringify(final));
+ assert.equal(requests.length,count);assert.equal(await build.inputValue(),"908");assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));assert.deepEqual(writes,[]);
 });

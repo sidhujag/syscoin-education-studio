@@ -63,6 +63,7 @@ def bind_progress(db, goal):
     if settings(db) and (scope := owner(db)):
         db.execute("""CREATE TABLE IF NOT EXISTS agent_goal_scope(
             goal TEXT PRIMARY KEY REFERENCES goals(id),scope TEXT NOT NULL)""")
+        db.execute("CREATE INDEX IF NOT EXISTS agent_goal_scope_current ON agent_goal_scope(scope,goal)")
         db.execute("INSERT INTO agent_goal_scope VALUES(?,?)", (goal, scope))
 
 
@@ -1045,6 +1046,8 @@ def _ranked(db, scope, query, now, *, explicit=False, subject="", auxiliary=""):
     literal = db.execute("PRAGMA user_version").fetchone()[0] >= 1
     rows = [(r, json.loads(r["terms"]) if literal else _literal_tags(db,r,json.loads(r["terms"])))
             for r in _insights(db, scope, views)]
+    if not rows:
+        return
     # At most 128 lessons, already loaded locally for ranking.
     frequency = Counter(t for _, tags in rows for t in tags if t.startswith("#")) if identifiers else {}
     hidden=_retired_reflections(db)

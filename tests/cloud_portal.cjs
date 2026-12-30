@@ -56820,7 +56820,19 @@ test(`Community passive viewport · retired reader exact surviving marker ${widt
  assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
  let marker;
  if(mode!=="stationary retirement"){
-  await p.evaluate(()=>{window.communityRetireWheel=false;window.communityRetireEnd=false;window.addEventListener("wheel",e=>{if(e.isTrusted)communityRetireWheel=true;},{once:true,capture:true,passive:true});function end(e){if(e.isTrusted&&communityRetireWheel){communityRetireEnd=true;window.removeEventListener("scrollend",end);}}document.addEventListener("scrollend",end,{once:true});});
+  await p.evaluate(y=>{
+    window.communityRetireWheel=false;window.communityRetireEnd=false;
+    window.addEventListener("wheel",e=>{
+      if(e.isTrusted&&e.deltaY>0)window.communityRetireWheel=true;
+    },{once:true,capture:true,passive:true});
+    // The initial scrollIntoView can finish after this listener is armed.
+    // Only consume the completion of the reader's actual downward scroll.
+    document.addEventListener("scrollend",function end(e){
+      if(!e.isTrusted||e.target!==document||!window.communityRetireWheel||scrollY<=y)return;
+      document.removeEventListener("scrollend",end);
+      window.communityRetireEnd=true;
+    });
+  },initial.y);
   await p.mouse.move(width/2,170);await p.mouse.wheel(0,220);
   await p.waitForFunction(y=>window.communityRetireWheel&&window.communityRetireEnd&&scrollY>y,initial.y);
   const chosen=await passiveProjectGeometry(target);assert.ok(chosen.focus&&chosen.bottom<0&&chosen.y>initial.y,JSON.stringify(chosen));

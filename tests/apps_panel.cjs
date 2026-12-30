@@ -1697,3 +1697,31 @@ for(const width of [320,1180])for(const shape of ["root allOf","root ref","root 
    assert.deepEqual(await calls(p,"call"),[]);
  }
 });
+
+for(const width of [320,1180])for(const mode of ["same","reordered","rekeyed","ambiguous","withheld","closed","budget ambiguity","budget changed"])
+test("Stored result Details reauthorization "+width+" "+mode,async t=>{
+ const p=await mount(t,width,568);
+ await p.evaluate(mode=>{fx.app.view_stamp="original";fx.records.set("fixture-result",{app:fx.app.id,revision:fx.app.revision,tool:fx.tool.name,version:fx.tool.version,request_id:"fixture-result",state:"succeeded",summary:"Fictional saved result",updated:1800000000,present:false,data:{entries:[{title:"Fictional reading",summary:"Synthetic note.",key:"fixture-key"},{title:"Other reading",summary:"Another note.",key:"other-key"}]}});if(mode==="budget ambiguity"){const entries=fx.records.get("fixture-result").data.entries;entries[0].values=Array(193).fill(0);entries[1].values=Array(193).fill(0);entries[1].key="fixture-key";}fx.open();},mode);
+ await click(p,"My results");await p.locator(".ap-row").filter({hasText:"Fictional saved result"}).press("Enter");
+ const summary=p.getByRole("button",{name:"Details · Fictional reading",exact:true}).or(p.locator('.ap-info summary[aria-label="Details · Fictional reading"]')).first();
+ if(mode==="closed")await summary.focus();else await summary.press("Enter");
+ assert.ok(await summary.evaluate((e,opened)=>e.parentElement.open===opened&&document.activeElement===e,mode!=="closed"));
+ const original=await summary.elementHandle();
+ await p.evaluate(mode=>{
+  const r=fx.records.get("fixture-result");fx.app.view_stamp="renewed";
+  if(mode==="budget changed"){r.data.entries[0].values=Array(193).fill(0);r.data.entries[1].values=Array(193).fill(0);r.data.entries[1].key="fixture-key";r.data.entries.reverse();}
+  else if(mode==="reordered"||mode==="budget ambiguity")r.data.entries.reverse();
+  else if(mode==="rekeyed")r.data.entries[0].key="new-key";
+  else if(mode==="ambiguous")r.data.entries[1].key="fixture-key";
+  else if(mode==="withheld")r.state="withheld";
+  return fx.panel.refresh("changed grant");
+ },mode);
+ await p.waitForFunction(el=>!el.isConnected,original);
+ if(mode==="withheld")await p.getByText("The result isn’t available. Check the original receipt before taking another action.",{exact:true}).waitFor();else if(mode==="budget ambiguity"||mode==="budget changed")await p.locator('.ap-info summary[aria-label="Details · Other reading"]').waitFor();else await summary.waitFor();
+ assert.deepEqual((await calls(p,"receipt")).map(d=>d.request_id),["fixture-result","fixture-result"]);assert.deepEqual(await calls(p,"call"),[]);
+ if(["same","reordered","closed"].includes(mode)){
+  assert.ok(await summary.evaluate((e,opened)=>e.parentElement.open===opened&&document.activeElement===e,mode!=="closed"));
+ }else{
+  assert.equal(await p.locator(".ap-info[open]").count(),0);assert.ok(await p.locator(".ap-heading").evaluate(e=>document.activeElement===e));
+ }
+});

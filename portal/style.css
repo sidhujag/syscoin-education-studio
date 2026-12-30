@@ -2902,6 +2902,15 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
+/* Conversation age is secondary; give the current title and preview room
+   when the History list is narrow relative to the reader's text size. */
+#chat-history #conversations{container:history-rows / inline-size}
+#chat-history .lineitem .copy{min-width:0;text-align:start}
+#chat-history .lineitem .copy>small{unicode-bidi:plaintext;text-align:start}
+@container history-rows (max-width:14em){
+  #chat-history .lineitem{display:grid;grid-template-columns:minmax(0,1fr);gap:4px 13px;align-items:start}
+  #chat-history .lineitem>small{justify-self:start}
+}
 @media(any-pointer:coarse){#chat-history #history-close,#chat-history #new-group,#chat-history #chat-filter button,#chat-history #chat-back,#chat-history #chat-more{min-width:44px;min-height:44px}}
 #briefing{grid-template-columns:1fr}
 

@@ -1656,7 +1656,7 @@ export function createApps(host){
     const out=div("list"),notice=status(),more=button("Show more",event=>retryRead(true,event),"ap-more");
     const search=node("form","ap-search"),input=node("input");
     input.type="search";input.placeholder=input.ariaLabel=name;input.value=v.query||"";
-    input.autocomplete="off";input.maxLength=160;input.dataset.returnKey="search";
+    input.autocomplete="off";if(local)input.maxLength=160;input.dataset.returnKey="search";
     search.append(icon("search"),input);
     const filter=filters&&node("select");
     if(filter){
@@ -1899,7 +1899,8 @@ export function createApps(host){
       filter.value=v.filter;
       filter.ariaLabel=discovery?"Filter results":"Filter apps";
       input.placeholder=input.ariaLabel=v.author?"Search published references":discovery?"Find in Studio":"Search apps";
-      if(discovery)input.removeAttribute("maxlength");else input.maxLength=160;
+      // Catalog and discovery both validate Unicode code points in load().
+      input.removeAttribute("maxlength");
     }
     // Returning to discovery can skip the catalog read that grants Manage.
     if(host.owner&&discovery&&(v.query||findKinds[v.filter]))catalog().catch(()=>{});

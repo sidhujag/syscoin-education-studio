@@ -224,7 +224,7 @@
 @container marked-copy (width < 8em){
   .ap-row:has(>.ap-mark) .ap-copy strong{-webkit-line-clamp:unset}
 }
-.ap-person-result .ap-row .ap-copy strong,.ap-row[data-return-key^='["person",'] .ap-copy strong{-webkit-line-clamp:unset;overflow-wrap:anywhere}
+.ap-person-result .ap-row .ap-copy strong,.ap-row[data-return-key^='["person",'] .ap-copy strong,.ap-row[data-return-key^='["tool",'] .ap-copy strong{-webkit-line-clamp:unset;overflow-wrap:anywhere}
 /* Exact lesson and guide titles distinguish otherwise similar educational
    results. Relax their preview cap only when the actual text column is narrow. */
 .ap-row:is([data-return-key^='["solution",'],[data-return-key^='["guide",']) .ap-copy{container:educational-match / inline-size}

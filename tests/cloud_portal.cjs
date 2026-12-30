@@ -59037,6 +59037,93 @@ for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"rtl"]])tes
   assert.ok(queries.slice(n).every(q=>q===""),"Unsubmitted draft starts no search");assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const surface of ["Shared Files","inline chat"])test("Work revision refusal retains its live feedback · "+surface+" · "+width,async t=>{
+ let f,summary,detail,success,work,id;
+ if(surface==="Shared Files"){
+   f=await passiveHandoutIndex(t,width,"ready",{height:440});
+   const row=f.p.locator('.shelf-entry[data-event="81"]');summary=row.locator("summary");detail=row.locator("details");
+   success=detail.locator(".shelf-document");work=f.state.rows[0].work;id=81;
+ }else{
+   f=await portal(t,{width});const {p,open,handlers}=f;
+   work={id:4,version:2,title:"Fictional revised notes"};id=15;
+   handlers.messages=member=>({member,items:[{id,member_id:member,kind:"progress",body:"A fictional revision.",created_at:now,work}]});
+   await open();await p.click("#branches button");detail=p.locator("#messages details.trace");summary=detail.locator("summary");success=detail.locator(".answer");
+ }
+ const {p,handlers,reads,posts}=f,errorText=surface==="Shared Files"?"File unavailable. Reopen to try again.":"Fictional revision read refused.";
+ const query=[];let pending=Promise.withResolvers(),started=Promise.withResolvers();
+ handlers.briefing=(_m,_b,_j,q)=>{query.push(q.get("item"));started.resolve();return pending.promise;};
+ await summary.focus();await p.keyboard.press("Enter");await started.promise;
+ const status=detail.getByRole("status");await status.waitFor();
+ const initial=await status.elementHandle();assert.match(await status.textContent(),/Loading/);
+ assert.equal(await status.count(),1);assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ pending.resolve({status:503,error:"Fictional revision read refused."});
+ await detail.getByText(errorText,{exact:true}).waitFor();
+ const feedback=await detail.evaluate((e,message)=>[...e.querySelectorAll('[role=status]')].filter(n=>n.textContent===message).length,errorText);
+ const retained=await initial.evaluate(e=>e.isConnected&&e.getAttribute("role")==="status"&&e.textContent.length>0);
+ console.log("REVISION_LIVE_FEEDBACK",JSON.stringify({width,surface,feedback,retained}));
+ assert.equal(feedback,1,"the asynchronous refusal remains in a live status region");
+ assert.ok(retained,"loading and refusal use exactly the same attached live region");
+ assert.equal(await status.textContent(),errorText);assert.equal(await status.count(),1);
+ assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ // The delayed slow-progress timer must not overwrite real refusal.
+ await p.clock.fastForward(2500);assert.equal(await status.textContent(),errorText);
+ await p.keyboard.press("Enter");await status.waitFor({state:"detached"});
+ pending=Promise.withResolvers();started=Promise.withResolvers();
+ await p.keyboard.press("Enter");await started.promise;await status.waitFor();
+ assert.equal(await status.count(),1);assert.match(await status.textContent(),/Loading/);
+ pending.resolve({message_id:id,work:{...work,body:"Fictional recovered revision."}});
+ await success.waitFor();assert.equal(await success.textContent(),"Fictional recovered revision.");
+ assert.equal(await status.count(),0);assert.ok(await summary.evaluate(e=>e===document.activeElement));
+ // Closing during another delayed read must not resurrect an obsolete error.
+ await p.keyboard.press("Enter");await success.waitFor({state:"detached"});
+ pending=Promise.withResolvers();started=Promise.withResolvers();
+ await p.keyboard.press("Enter");await started.promise;await status.waitFor();
+ await p.keyboard.press("Enter");await status.waitFor({state:"detached"});
+ pending.resolve({status:503,error:"Obsolete fictional refusal."});await p.clock.fastForward(2500);
+ assert.equal(await status.count(),0);assert.equal(await detail.getByText("Obsolete fictional refusal.").count(),0);
+ assert.equal(await detail.evaluate(e=>e.open),false);
+ assert.deepEqual(query,["update:"+id,"update:"+id,"update:"+id]);assert.equal(reads.filter(x=>x==="briefing").length,3);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const role of ["owner","viewer"])test("Community repeated proposal exact identity "+width+" "+role,async t=>{
+ const {p,user,open,handlers,posts,reads}=await portal(t,{role,width});user.community=true;
+ const proposal=id=>({id,ticket:null,kind:"proposal",state:"pending",body:"Fictional same proposal",reply:"",source:"",created:now-30});
+ const question={id:100,ticket:51,kind:"question",state:"pending",body:"Fictional separate question",reply:"",source:"",created:now-40};
+ const member={id:8,revision:3,state:"active",credit:"Fictional reader",first_action:now-120,returned:0,posts:[proposal(101),question]};
+ const project={id:"proposal-cohort",label:"Fictional project",kind:"general",brief:"Fictional notes",start:now-200,initial_end:now+604600,end:now+1209400,members:[member],evidence:[]};
+ handlers.community=()=>({owner:role==="owner",can_invite:false,now,projects:[project]});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#community > summary");
+ const box=p.locator('[data-project="proposal-cohort"]');if(role==="owner")await box.locator(":scope > summary").click();
+ const rows=box.locator("article > div.initiative"),headings=()=>rows.locator(":scope > strong").allTextContents();assert.equal(await rows.count(),2);
+ assert.deepEqual(await headings(),["Proposal","Question · #51"]);
+ if(role==="owner"){
+   const original=rows.nth(0);assert.equal(await original.getByRole("button",{name:"Share reply",exact:true}).count(),1);
+   await original.getByRole("textbox",{name:"Reply visible to this contributor",exact:true}).fill("Fictional distinct first reply draft");
+ }
+ const before=reads.filter(x=>x==="community").length;
+ member.posts.unshift({...proposal(102),created:now-1});member.revision++;
+ await passiveCommunityPulse(p);await p.waitForFunction(()=>document.querySelectorAll('#community-panel [data-project="proposal-cohort"] article > div.initiative').length===3);
+ assert.deepEqual(await headings(),["Proposal · #102","Proposal · #101","Question · #51"]);
+ const exact=await rows.evaluateAll(es=>es.map(row=>({text:row.innerText,key:row.querySelector("form")?.dataset.key,label:row.querySelector("strong")?.textContent})));
+ assert.ok(exact[1].text.includes("Fictional same proposal")&&exact[0].text.includes("Fictional same proposal"));
+ const ax=await Promise.all([rows.nth(1).ariaSnapshot(),rows.nth(0).ariaSnapshot()]);
+ assert.notEqual(ax[0],ax[1]);assert.match(ax[0],/Proposal · #101/);assert.match(ax[1],/Proposal · #102/);
+ if(role==="owner"){
+   assert.deepEqual(exact.map(x=>x.key),["reply-102-pending","reply-101-pending","reply-100-pending"]);
+   assert.equal(await rows.nth(2).getByRole("button",{name:"Share reply",exact:true}).count(),1);
+   const first=box.getByRole("textbox",{name:"Reply visible to this contributor · Proposal · #101",exact:true}),second=box.getByRole("textbox",{name:"Reply visible to this contributor · Proposal · #102",exact:true});
+   assert.equal(await first.inputValue(),"Fictional distinct first reply draft");
+   await second.fill("Fictional independent second reply draft");
+   const submit=box.getByRole("button",{name:"Share reply · Proposal · #102",exact:true});
+   assert.equal(await submit.evaluate(el=>el.form.dataset.key),"reply-102-pending");
+   const dialog=Promise.withResolvers();p.once("dialog",async d=>{dialog.resolve(d.message());await d.dismiss();});
+   await submit.click();assert.match(await dialog.promise,/only with this contributor/);
+   assert.equal(await first.inputValue(),"Fictional distinct first reply draft");assert.equal(await second.inputValue(),"Fictional independent second reply draft");
+   assert.match(ax[0],/button "Share reply · Proposal · #101"/);assert.match(ax[1],/button "Share reply · Proposal · #102"/);
+ }else{assert.equal(await rows.getByRole("button",{name:/Share reply/}).count(),0);}
+ assert.equal(reads.filter(x=>x==="community").length,before+1);assert.deepEqual(posts,[]);
+});
+
 // Losing the Inbox projection on a successful same-owner Work snapshot
 // retires the dialog and its original launcher, not a newer focus.
 for(const width of [320,1180])for(const mode of ["open reader","launcher","same","newer"])

@@ -3541,6 +3541,7 @@ for(const width of [320,1280])test("Pass17 diagnostic · filtered passive partic
  const before=await p.evaluate(()=>fixture.calls.length);
  await p.evaluate(()=>home.refresh());await p.waitForTimeout(30);
  const same=await p.evaluate(()=>removedDirectoryNodes);assert.equal(same,0);
+ const mid=await p.evaluate(()=>fixture.calls.length);assert.equal(await p.evaluate(([a,b])=>fixture.calls.slice(a,b).filter(r=>r.op==="channel-list").length,[before,mid]),1);
  await p.evaluate(async()=>{fixture.info.members.at(-1).name="Other member changed";await home.refresh();});
  await p.waitForTimeout(30);
  const removed=await p.evaluate(()=>removedDirectoryNodes),retained=await original.evaluate(el=>el.isConnected&&el===document.activeElement);
@@ -3548,6 +3549,9 @@ for(const width of [320,1280])test("Pass17 diagnostic · filtered passive partic
  console.log(JSON.stringify({width,same,removed,retained,ops}));
  assert.equal(await row.count(),1);assert.ok(ops.every(op=>["channel-list","channel-read"].includes(op)));
  assert.equal(removed,0);assert.ok(retained);
+ assert.equal(await p.evaluate(n=>fixture.calls.slice(n).filter(r=>r.op==="channel-list").length,mid),1);
+ await p.locator(".ph-search input").fill("Other member changed");
+ assert.equal(await row.count(),1);assert.equal(await row.getAttribute("data-anchor"),"member:other-25");assert.equal(await row.locator("strong").innerText(),"Other member changed");
 });
 
 for(const width of [320,1280])test("Pass17 diagnostic · filtered directory updates visible fields without stealing newer focus at "+width,async t=>{
@@ -5728,4 +5732,28 @@ for(const width of [320,1180])for(const mode of ["same","reordered","removed"])t
    assert.ok(await side.locator('[data-anchor="task:peer:'+next+'"]:focus').count());
  }
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),mode==="same"?[]:[["channel-list",null]]);
+});
+for(const status of [401,403])test("Participant terminal authorization notice is readable at 320x180 · "+status,async t=>{
+ const p=await mount(t,320,undefined,{height:180,passiveDirectory:true});
+ await p.evaluate(async status=>{fixture.calls.length=0;fixture.directoryError=status;await home.refresh();},status);
+ const notice=p.locator("#participant-home > .ph-notice");await notice.waitFor();
+ assert.equal(await notice.innerText(),"This workspace is unavailable.");
+ assert.equal(await notice.getAttribute("role"),"status");
+ assert.equal(await p.locator("#participant-home > *").count(),1);
+ const result=await notice.evaluate(el=>{
+  el.style.setProperty("font-size",parseFloat(getComputedStyle(el).fontSize)*3+"px","important");
+  scrollTo(0,0);const n=el.firstChild,q=new Range();let total=0,full=0,hit=0,positive=0;
+  for(let i=0;i<n.length;i++){if(/\s/.test(n.data[i]))continue;total++;
+   q.setStart(n,i);q.setEnd(n,i+1);let b=q.getBoundingClientRect();positive+=Number(b.width>0&&b.height>0);
+   scrollBy({top:b.top+b.height/2-innerHeight/2,behavior:"instant"});b=q.getBoundingClientRect();const r=el.getBoundingClientRect();
+   full+=Number(b.left>=Math.max(0,r.left)-.6&&b.right<=Math.min(innerWidth,r.right)+.6&&b.top>=Math.max(0,r.top)-.6&&b.bottom<=Math.min(innerHeight,r.bottom)+.6);
+   hit+=Number(el.contains(document.elementFromPoint(b.left+b.width/2,b.top+b.height/2)));
+  }
+  return {total,positive,full,hit,client:el.clientHeight,scroll:el.scrollHeight,inner:el.scrollTop,doc:document.documentElement.scrollWidth};
+ });
+ console.log("TERMINAL_WORKSPACE_NOTICE",JSON.stringify({status,result}));
+ assert.equal(result.total,27);
+ assert.ok(result.positive===27&&result.full===27&&result.hit===27&&result.inner===0&&result.scroll<=result.client+1&&result.doc<=320,JSON.stringify(result));
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
+ assert.equal(await p.locator("#participant-home button").count(),0);
 });

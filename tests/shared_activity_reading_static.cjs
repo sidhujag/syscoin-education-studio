@@ -2,6 +2,7 @@
 const {before,after,test}=require('node:test');
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium}=require('playwright-core');
+const {rasterChange,restoredRaster}=require('./support/static_raster.cjs');
 const css=fs.readFileSync(path.resolve(__dirname,'../portal/style.css'),'utf8');
 const sample=(avatar,age)=>'<div class="lineitem">'+(avatar?'<span class="avatar" aria-hidden="true">F</span>':'')+
   '<div class="copy"><strong>Fictional reading update</strong><small>Sample reference note</small></div><small>'+age+'</small></div>';
@@ -38,11 +39,29 @@ test('Shared reading row '+width+'px '+scale+'× '+dir,async t=>{
     return {rows,doc:document.documentElement.scrollWidth,viewport:innerWidth};
   },scale);
   assert.equal(result.rows.length,2);
-  for(const row of result.rows){
-    assert.deepEqual(row.readings.slice(0,2).map(r=>r.text),['Fictional reading update','Sample reference note']);
+  for(const [i,row] of result.rows.entries()){
+    assert.deepEqual(row.readings.map(r=>r.text),['Fictional reading update','Sample reference note',['12m ago','12 min ago'][i]]);
     for(const label of row.readings)assert.ok(label.chars>0&&label.full===label.chars&&label.hit===label.chars,JSON.stringify({row,label}));
     // A short title must not degenerate into one or two characters per line.
     assert.ok(row.readings[0].lines<=8,JSON.stringify(row));
   }
-  assert.ok(result.doc<=result.viewport+1,JSON.stringify(result));assert.deepEqual(requests,[]);
+  assert.ok(result.doc<=result.viewport+1,JSON.stringify(result));
+  for(const [i,age] of (await page.locator('.lineitem>small').all()).entries()){
+    await age.scrollIntoViewIfNeeded();
+    const shot=()=>age.screenshot({animations:'disabled',scale:'css'});
+    const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>3&&c.maxRGB>32;
+    const ink=async()=>{
+      const before=await shot(),prior=await age.evaluate(e=>{const old=e.style.cssText;e.style.setProperty('opacity','0','important');return old;});
+      try{return await rasterChange(page,before,await shot());}
+      finally{await age.evaluate((e,old)=>e.style.cssText=old,prior);}
+    };
+    const before=await shot(),change=await ink();assert.ok(painted(change),JSON.stringify({i,change}));
+    restoredRaster(await rasterChange(page,before,await shot()));
+    if(width===390&&scale===1&&dir==='ltr'&&i===0){
+      await age.evaluate(e=>e.style.setProperty('opacity','0','important'));
+      const absent=await ink();assert.ok(!painted(absent),'Invisible age must fail paint oracle');restoredRaster(absent);
+      await age.evaluate(e=>e.style.removeProperty('opacity'));restoredRaster(await rasterChange(page,before,await shot()));
+    }
+  }
+  assert.deepEqual(requests,[]);
 });

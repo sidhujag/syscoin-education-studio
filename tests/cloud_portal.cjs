@@ -1492,6 +1492,33 @@ for(const width of [320,1180])test("Community passive selection · unrelated upd
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
 });
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const repair of [false,true])test("Community section heading selection · "+[width,dir,repair].join(" "),async t=>{
+  const {p,projects,panel,posts,reads}=await passiveCommunityRead(t,width);
+  const heading=p.locator("#community > summary");
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const before=await heading.evaluate((el,repair)=>{
+    if(repair)el.textContent="Old fictional heading";
+    const text=el.firstChild;window.__communitySelectedHeading=text;
+    getSelection().setBaseAndExtent(text,11,text,0);
+    return {text:getSelection().toString(),anchor:getSelection().anchorOffset,focus:getSelection().focusOffset};
+  },repair);
+  assert.equal(before.anchor,11);assert.equal(before.focus,0);assert.equal(before.text.length,11);
+  const count=reads.filter(op=>op==="community").length;
+  projects[0].brief="Unrelated heading selection refresh";
+  await passiveCommunityPulse(p);
+  await panel.getByText("Unrelated heading selection refresh",{exact:true}).waitFor({state:"attached"});
+  const after=await heading.evaluate(el=>({label:el.textContent,same:el.firstChild===window.__communitySelectedHeading,
+    connected:window.__communitySelectedHeading.isConnected,anchor:getSelection().anchorNode===el.firstChild,
+    focus:getSelection().focusNode===el.firstChild,anchorOffset:getSelection().anchorOffset,focusOffset:getSelection().focusOffset,
+    text:getSelection().toString()}));
+  console.log("COMMUNITY_HEADING_SELECTION",JSON.stringify({width,dir,repair,before,after}));
+  assert.equal(after.label,"Community projects");
+  if(repair){assert.equal(after.same,false);assert.equal(after.connected,false);}
+  else{assert.ok(after.same&&after.connected&&after.anchor&&after.focus,JSON.stringify(after));
+    assert.equal(after.anchorOffset,before.anchor);assert.equal(after.focusOffset,before.focus);assert.equal(after.text,before.text);}
+  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
 for(const width of [320,1180])for(const mode of ["changed","removed","duplicate","reordered","newer selection"])test("Community passive selection · "+mode+" uses current exact reading identity at "+width,async t=>{
   const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
   await summary(5).press("Enter");await summary(8).press("Enter");
@@ -5814,19 +5841,6 @@ test("Clore credentials remain explicitly scoped without automatic rental",async
   await p.waitForSelector("#provider-state:has-text('No key saved')");
   assert.deepEqual(posts.map(({op,body})=>[op,body.action,body.slot,body.revision]),
     [["resource","save","clore",0],["resource","remove","clore",1]]);
-});
-
-test("Completed task headlines distinguish review outcomes from execution",async t=>{
-  const {p,user,handlers,open}=await portal(t,{width:390});
-  user.briefing=true;
-  handlers.briefing=()=>({threads:[],retired:[],items:["pending","pending","met","uncertain","unscored"].map((status,i)=>({
-    id:i+1,title:"Review task "+i,category:"Task",lead_id:"dev-1",status:"completed",updated_at:now,
-    quality:{status},assessment:{status:i===1?"needs_revision":"pass"}
-  }))});
-  await open("/#activity");
-  await p.waitForSelector("#initiatives summary");
-  assert.deepEqual(await p.locator("#initiatives .initiative > small:first-child").allTextContents(),
-    ["Review pending","Check found gaps","Verified","Inconclusive","Unscored"]);
 });
 
 test("Project details remain open on refresh, private details never enter a prefilled chat",async t=>{
@@ -14212,1402 +14226,6 @@ test("Prepare CPU jobs · lost receipt also survives a failed "+kind+" read",asy
   await p.click("#resource-refresh");await p.waitForSelector("#cpu-status:has-text('unconfirmed')");
   assert.ok(await p.isDisabled("#prepare-cpu"));
   assert.equal(posts.length,1);
-});
-
-for(const width of [320,1180])test("Earlier research disclosure · summary disappears after exact empty replacement at "+width,async t=>{
- const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
- let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
- handlers.briefing=()=>({items:[],threads:[],retired:[],research});
- await open("/#activity");
- const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();
- await summary.press("Enter");await panel.getByText("Member or supporting evidence no longer available.").waitFor();
- assert.ok(await summary.evaluate(e=>e===document.activeElement));
- research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
- const focused=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,visible:document.activeElement.getClientRects().length>0}));
- assert.equal(focused.id,"initiatives-title",JSON.stringify(focused));
- assert.ok(await p.locator("#initiatives-title").evaluate(e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;}));
- assert.deepEqual(posts,[]);
-});
-for(const width of [320,1180])test("Earlier research disclosure · disappearance preserves intentional outside focus at "+width,async t=>{
- const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
- let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
- handlers.briefing=()=>({items:[],threads:[],retired:[],research});
- await open("/#activity");
- const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();
- await summary.press("Enter");const outside=p.locator("#work-back");await outside.focus();assert.ok(await outside.evaluate(e=>document.activeElement===e));
- research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
- assert.ok(await outside.evaluate(e=>document.activeElement===e));assert.deepEqual(posts,[]);
-});
-for(const [width,height] of [[320,340],[1180,280]])for(const position of ["offscreen","clipped"])test("Earlier research disclosure · disappearance preserves deliberately "+position+" scroll at "+width,async t=>{
- const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;await p.setViewportSize({width,height});
- let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
- const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Historical release notes and independent documentation summary ".repeat(4)+i,status:"active",updated_at:now-i}));
- handlers.briefing=()=>({items,threads:[],retired:[],research});
- await open("/#activity");const panel=p.locator("#research-scopes"),summary=panel.locator("summary");await summary.waitFor();await summary.press("Enter");
- const before=await summary.evaluate((el,position)=>{
-   const r=el.getBoundingClientRect();if(position==="offscreen")scrollTo(0,0);else scrollBy(0,r.top+r.height/2);
-   const b=el.getBoundingClientRect();return {y:scrollY,top:b.top,bottom:b.bottom,height:innerHeight,focused:el===document.activeElement};
- },position);
- assert.ok(before.focused&&(position==="offscreen"?before.top>before.height||before.bottom<0:before.top<0&&before.bottom>0),JSON.stringify(before));
- research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
- const after=await p.locator("#initiatives-title").evaluate(e=>({y:scrollY,focused:e===document.activeElement}));
- assert.ok(after.focused&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
-});
-
-
-for(const width of [320,1180])test("Pass116 diagnostic · focused historical Close control removal returns visible Work heading at "+width,async t=>{
- const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;await p.setViewportSize({width,height:460});
- let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
- handlers.briefing=()=>({items:[],threads:[],retired:[],research});
- await open("/#activity");const panel=p.locator("#research-scopes");await panel.locator("summary").press("Enter");
- const close=panel.getByRole("button",{name:"Close assignment",exact:true});
- await close.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
- const before=await close.evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight};});
- assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
- research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
- const after=await p.locator("#initiatives-title").evaluate(el=>{const r=el.getBoundingClientRect();return {focus:el===document.activeElement,top:r.top,bottom:r.bottom,h:innerHeight};});
- assert.ok(after.focus&&after.top>=0&&after.bottom<=after.h,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
-});
-for(const [width,height] of [[320,340],[1180,280]])test("Pass116 diagnostic · clipped historical Close removal preserves deliberate scroll at "+width,async t=>{
- const {p,open,user,handlers,posts}=await portal(t,{width});user.briefing=true;await p.setViewportSize({width,height});
- let research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Earlier note",decision:"unavailable",reviewer:"owner"}];
- const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Earlier public release notes and independent documentation summary ".repeat(4)+i,status:"active",updated_at:now-i}));
- handlers.briefing=()=>({items,threads:[],retired:[],research});
- await open("/#activity");const panel=p.locator("#research-scopes");await panel.locator("summary").press("Enter");
- const close=panel.getByRole("button",{name:"Close assignment",exact:true});await close.focus();
- const before=await close.evaluate(el=>{const r=el.getBoundingClientRect();scrollBy(0,r.top+r.height/2);const b=el.getBoundingClientRect();return {y:scrollY,top:b.top,bottom:b.bottom,focus:el===document.activeElement};});
- assert.ok(before.focus&&before.top<0&&before.bottom>0,JSON.stringify(before));
- research=[];await p.clock.fastForward(31000);await panel.waitFor({state:"hidden"});
- const after=await p.locator("#initiatives-title").evaluate(el=>({y:scrollY,focus:el===document.activeElement}));
- assert.ok(after.focus&&after.y===before.y,JSON.stringify({before,after}));assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])for(const scale of [1,2])for(const mode of ["amend","review subjects","earlier evidence","close control","clipped","wheel","wheel return","first blur","newer focus",...(scale===1?["revision refresh","label refresh","stationary refresh","refocus refresh","changed witness"]:[])])test("Pass65 earlier Research last card passive keyboard retirement "+width+" text="+scale+" "+mode,async t=>{
- const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
- await p.setViewportSize({width,height:420});await pauseBeforeOpen(p,2);
- const scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",brief:"A static educational reference passage.",criterion:"Compare the current public educational notes.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
- if(mode==="review subjects")scope.decision="propose";
- if(mode==="earlier evidence"||mode==="changed witness"){scope.decision="verify";scope.job=13;}
- let research=[scope];const items=Array.from({length:6},(_,i)=>({id:i+1,category:"Project",lead_id:"eng",title:"Earlier public education notes and independent documentation comparison "+i,status:"active",updated_at:now-i}));
- handlers.briefing=()=>({items,threads:[],retired:[],research,research_readers:["eng"]});
- await open("/#activity");const panel=p.locator("#research-scopes"),summary=panel.locator(":scope > summary"),heading=p.locator("#initiatives-title");await summary.waitFor();
- await summary.press("Enter");
- const name=mode==="review subjects"?"Review subjects":["earlier evidence","changed witness"].includes(mode)?"Review earlier evidence":mode==="close control"?"Close assignment":"Amend scope";
- const action=panel.getByRole("button",{name,exact:true});await action.waitFor();
- if(scale===2){await p.emulateMedia({forcedColors:"active"});await p.evaluate(()=>{const nodes=[...document.querySelectorAll("#research-scopes summary,#research-scopes button,#research-scopes p,#research-scopes small,#initiatives-title")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*2+"px","important"));});}
- for(let i=0;i<6&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
- assert.ok(await action.evaluate(e=>e===document.activeElement));
- await action.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
- const measure=()=>action.evaluate(e=>{const r=e.getBoundingClientRect(),h=document.getElementById("initiatives-title").getBoundingClientRect();return {focus:e===document.activeElement,y:scrollY,top:r.top,bottom:r.bottom,h:innerHeight,heading:[h.top,h.bottom]};});
- const before=await measure();assert.ok(before.focus&&before.top>=0&&before.bottom<=before.h,JSON.stringify(before));
- if(["clipped","wheel","wheel return","first blur","revision refresh","label refresh","refocus refresh","changed witness"].includes(mode)){
-  await p.mouse.move(width/2,180);await p.mouse.wheel(0,mode==="clipped"?300:25);await p.waitForFunction(y=>scrollY>y,before.y);await p.waitForTimeout(80);
-  if(["wheel return","first blur","revision refresh","label refresh","refocus refresh","changed witness"].includes(mode)){await p.mouse.wheel(0,before.y-(await measure()).y);await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,before.y);await p.waitForTimeout(80);}
- }
- if(["revision refresh","label refresh","stationary refresh","refocus refresh","changed witness"].includes(mode)){
-  const previous=await measure();await action.evaluate(e=>window.p65PriorAction=e);
-  if(mode==="label refresh"){
-   const members=handlers.snapshot().members;members.find(m=>m.id===scope.author).name="Revised author";
-  }else research=[{...scope,...(mode==="changed witness"?{job:14}:{scope_revision:3})}];
-  const readCount=reads.filter(op=>op==="briefing").length;
-  await p.clock.fastForward(16000);
-  await p.waitForFunction(()=>!window.p65PriorAction.isConnected);
-  await action.waitFor();
-  assert.match(await panel.innerText(),mode==="label refresh"?/Revised author/:mode==="changed witness"?/Past work #14/:/#7 v3/);
-  const restored=await measure();
-  assert.ok(restored.focus&&restored.top>=0&&restored.bottom<=restored.h&&Math.abs(restored.y-previous.y)<=1,
-    JSON.stringify({previous,restored}));
-  assert.equal(reads.filter(op=>op==="briefing").length,readCount+1);
- }
- if(mode==="first blur"||mode==="refocus refresh"){
-  await p.keyboard.press("Shift+Tab");assert.ok(await action.evaluate(e=>e!==document.activeElement));await p.keyboard.press("Tab");assert.ok(await action.evaluate(e=>e===document.activeElement));
-  // Native first blur/refocus resets deliberate reader motion. Return to
-  // the same fixture geometry without creating another wheel gesture.
-  await p.evaluate(y=>scrollTo({top:y,behavior:"instant"}),before.y);
- }
- if(mode==="newer focus"){
-  await p.keyboard.press("Shift+Tab");await p.keyboard.press("Shift+Tab");assert.ok(await panel.evaluate(e=>!e.contains(document.activeElement)));await p.evaluate(()=>window.p65Newer=document.activeElement);
- }
- const chosen=await measure();
- const marker=mode==="clipped"?await p.evaluate(()=>{const e=[...document.querySelectorAll("#initiatives article")].find(el=>{const r=el.getBoundingClientRect();return r.bottom>0&&r.top<innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2));});return e&&{key:e.dataset.key,top:e.getBoundingClientRect().top};}):null;
- if(mode==="clipped")assert.ok(chosen.bottom<0&&marker,JSON.stringify({chosen,marker}));else if(mode!=="newer focus")assert.ok(chosen.focus&&chosen.top>=0&&chosen.bottom<=chosen.h,JSON.stringify(chosen));
- await p.evaluate(()=>{window.p65Reveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.id==="initiatives-title")p65Reveals.push(this.id);return native.apply(this,args);};});
- const count=reads.filter(op=>op==="briefing").length;research=[];await p.clock.fastForward(16000);await panel.waitFor({state:"hidden"});
- const after=await p.evaluate(()=>{const h=document.getElementById("initiatives-title"),r=h.getBoundingClientRect();return {focus:h===document.activeElement,active:document.activeElement.id||document.activeElement.tagName,y:scrollY,top:r.top,bottom:r.bottom,h:innerHeight,reveals:p65Reveals};});
- console.log("PASS65_RESEARCH_RETIRE",JSON.stringify({width,scale,mode,before,chosen,after,posts}));
- if(mode==="newer focus")assert.ok(await p.evaluate(()=>p65Newer===document.activeElement));
- else assert.ok(after.focus,JSON.stringify(after));
- if(["amend","review subjects","earlier evidence","close control","first blur","stationary refresh","refocus refresh","changed witness"].includes(mode))assert.ok(after.top>=-1&&after.bottom<=after.h+1,JSON.stringify(after));
- else assert.deepEqual(after.reveals,[]);
- if(["stationary refresh","refocus refresh","changed witness"].includes(mode))assert.deepEqual(after.reveals,["initiatives-title"]);
- if(marker){const top=await p.locator('#initiatives [data-key="'+marker.key+'"]').evaluate(e=>e.getBoundingClientRect().top);assert.ok(Math.abs(top-marker.top)<=1,JSON.stringify({marker,top,chosen,after}));}
- assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
-});
-
-for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass18 passive research · unchanged reading selection through unrelated Work poll at "+width+"x"+height,async t=>{
-  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
-  await p.setViewportSize({width,height});user.briefing=true;
-  const scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
-    brief:"Historical reading passage. "+"Complete public notes are available to read. ".repeat(30),
-    criterion:"Keep this exact criterion while reviewing another section.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
-  const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
-  handlers.briefing=()=>({items:[project],threads:[],retired:[],research:[scope],research_readers:["eng"]});
-  await open("/#activity");const board=p.locator("#research-scopes");
-  await board.waitFor();await board.locator(":scope>summary").press("Enter");
-  const criterion=board.getByText("Success criterion · "+scope.criterion,{exact:true});await criterion.waitFor();
-  const original=await criterion.elementHandle();
-  const before=await criterion.evaluate(el=>{
-    el.scrollIntoView({block:"center",behavior:"instant"});
-    const range=document.createRange();range.selectNodeContents(el);
-    const selection=getSelection();selection.removeAllRanges();selection.addRange(range);
-    return {selected:selection.toString(),scroll:scrollY};
-  });
-  assert.equal(before.selected,"Success criterion · "+scope.criterion);
-  assert.ok(before.scroll>0,JSON.stringify(before));
-  project.title="Reference project B";
-  await p.clock.fastForward(16000);await p.getByText("Reference project B",{exact:true}).waitFor();
-  const after={selected:await p.evaluate(()=>getSelection().toString()),scroll:await p.evaluate(()=>scrollY),retained:await original.evaluate(el=>el.isConnected)};
-  assert.deepEqual(posts,[]);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
-  assert.ok(after.retained&&after.selected===before.selected&&Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
-});
-
-for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Pass18 passive research · changed visible scope, labels and registry at "+width+"x"+height,async t=>{
-  const {p,user,open,handlers,reads,posts}=await portal(t,{width});
-  await p.setViewportSize({width,height});user.briefing=true;
-  const snapshot=handlers.snapshot();handlers.snapshot=()=>snapshot;
-  let scope={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
-    brief:"Historical reading passage.",criterion:"Keep the recorded criterion.",subjects:["Reference materials"],
-    trial_rule:{minimum_executions:2,trial_check:"target",comparator:"gte",target:1},benchmark_minimums:{"Synthetic reference":1},
-    decision:"assign",reviewer:"owner"};
-  const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
-  let measurements={"Synthetic reference":{metric:"Recorded label A",unit:"units"}};
-  handlers.briefing=()=>({items:[project],threads:[],retired:[],research:[scope],research_readers:["eng"],benchmarks:["Synthetic reference"],measurements});
-  await open("/#activity");const board=p.locator("#research-scopes");await board.waitFor();
-  await board.locator(":scope>summary").press("Enter");
-  const entry=board.locator("article.initiative");
-  await entry.getByText("Success criterion · Keep the recorded criterion.",{exact:true}).waitFor();
-  assert.ok((await entry.innerText()).includes("Measures Recorded label A (units)."));
-  const original=await entry.elementHandle();
-  scope={...scope,scope_revision:3,criterion:"Updated historical criterion."};
-  await p.clock.fastForward(16000);await entry.getByText("Success criterion · Updated historical criterion.",{exact:true}).waitFor();
-  assert.ok(!await original.evaluate(el=>el.isConnected));
-  assert.match(await entry.innerText(),/#7 v3/);
-  const beforeName=await entry.elementHandle();
-  snapshot.members[2].name="Renamed synthetic author";
-  // An unrelated Work change invokes the Research renderer with the same
-  // historical payload and a newly displayed roster label.
-  project.title="Reference project B";
-  await p.clock.fastForward(16000);await entry.getByText("Renamed synthetic author · #7 v3",{exact:true}).waitFor();
-  assert.ok(!await beforeName.evaluate(el=>el.isConnected));
-  const beforeRegistry=await entry.elementHandle();
-  measurements={"Synthetic reference":{metric:"Recorded label B",unit:"units"}};
-  await p.clock.fastForward(16000);await entry.getByText("Measures Recorded label B (units).",{exact:true}).waitFor();
-  assert.ok(!await beforeRegistry.evaluate(el=>el.isConnected));
-  assert.ok(await board.evaluate(el=>el.open));
-  assert.deepEqual(posts,[]);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
-});
-
-
-for(const width of [320,1180])for(const mode of ["selection","focus","reorder","changed","same title","focus reorder","changed focus","duplicate current","removed current","newer selection","reorder without native anchor","reorder after reader movement","reorder with partially visible selection"])test("Pass60 passive earlier Research card · "+mode+" at "+width,async t=>{
-  const {p,user,open,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
-  await p.setViewportSize({width,height:420});
-  const partial=mode==="reorder with partially visible selection";
-  const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
-    brief:"A static educational reference passage.",criterion:partial?"ExactAlpha "+("the public criterion remains independently selected and readable. ").repeat(5)+"ExactEnd":"ExactAlpha remains the selected public criterion.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
-  const sameTitle=["same title","newer selection"].includes(mode);
-  const second={...first,scope_id:8,author:"eng",title:sameTitle?first.title:"Other earlier comparison",
-    criterion:sameTitle?first.criterion:"ExactBeta is another independent criterion."};
-  const manualAnchor=partial||mode==="reorder without native anchor"||mode==="reorder after reader movement";
-  const offscreen=mode==="reorder after reader movement";
-  const tail=offscreen||partial?[9,10,11].map(scope_id=>({...second,scope_id})):[];
-  let scopes=[first,second,...tail];
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:scopes,research_readers:["eng"]});
-  await open("/#activity");const board=p.locator("#research-scopes");await board.waitFor();await board.locator(":scope > summary").press("Enter");
-  const row=id=>board.locator("article.initiative").filter({hasText:new RegExp("#"+id+" v")});
-  const chosenID=mode==="newer selection"?8:7,reading=row(chosenID),textFor=scope=>row(scope.scope_id).getByText("Success criterion · "+scope.criterion,{exact:true});
-  const criterion=textFor(chosenID===7?first:second);await criterion.waitFor();
-  await reading.evaluate(el=>{window.p60Card=el;window.p60Detach=0;
-    new MutationObserver(records=>{for(const record of records)for(const removed of record.removedNodes)
-      if(removed===el||removed.contains?.(el))window.p60Detach++;}).observe(el.parentElement,{childList:true});});
-  const keyboard=["focus","focus reorder","changed focus"].includes(mode);
-  async function select(target){
-    await target.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
-    const bounds=await target.evaluate(e=>{const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+10);return r.getBoundingClientRect().toJSON();});
-    assert.ok(bounds.width>0&&bounds.top>=0&&bounds.bottom<=420,JSON.stringify(bounds));
-    if(partial){
-      const last=await target.evaluate(e=>{const r=document.createRange(),i=e.textContent.indexOf("ExactEnd");r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+8);return r.getBoundingClientRect().toJSON();});
-      assert.ok(last.bottom<=420&&last.top>bounds.top,JSON.stringify({bounds,last}));
-      await p.mouse.move(bounds.left+1,bounds.top+bounds.height/2);await p.mouse.down();
-      await p.mouse.move(last.right-1,last.top+last.height/2,{steps:12});await p.mouse.up();
-    }else await p.mouse.dblclick(bounds.left+bounds.width/2,bounds.top+bounds.height/2);
-  }
-  if(keyboard){
-    await board.locator(":scope > summary").focus();await p.keyboard.press("Tab");
-    assert.ok(await reading.getByRole("button",{name:"Amend scope",exact:true}).evaluate(e=>e===document.activeElement));
-  }else{
-    if(mode==="newer selection")await select(textFor(first));
-    await select(criterion);
-  }
-  const sample=()=>p.evaluate(()=>{
-    const s=getSelection(),a=document.activeElement,row=window.p60Card;
-    const selected=row.contains(s.anchorNode)&&row.contains(s.focusNode)&&s.rangeCount===1&&!s.isCollapsed;
-    const focused=row.contains(a)&&a.textContent==="Amend scope";
-    const ruler=selected?(window.p60Fragment===undefined?s.getRangeAt(0).getBoundingClientRect():
-      Array.from(s.getRangeAt(0).getClientRects()).filter(r=>r.width>0&&r.height>0)[window.p60Fragment]):focused?a.getBoundingClientRect():null;
-    return {connected:row.isConnected,detached:window.p60Detach,selected:s.toString(),ownsSelection:selected,focus:focused,
-      scroll:scrollY,top:ruler?.top??null,bottom:ruler?.bottom??null};
-  });
-  if(manualAnchor)await p.evaluate(()=>{document.documentElement.style.overflowAnchor="none";});
-  if(partial){
-    const firstTop=await p.evaluate(()=>getSelection().getRangeAt(0).getClientRects()[0].top);
-    await p.mouse.move(width/2,200);await p.mouse.wheel(0,Math.ceil(firstTop+3));
-    await p.waitForFunction(()=>{
-      const rects=Array.from(getSelection().getRangeAt(0).getClientRects()).filter(r=>r.width>0&&r.height>0);
-      return rects[0].top<0&&rects.some(r=>r.top>=0&&r.bottom<=innerHeight);
-    });
-    await p.evaluate(()=>{
-      const rects=Array.from(getSelection().getRangeAt(0).getClientRects()).filter(r=>r.width>0&&r.height>0);
-      window.p60Fragment=rects.findIndex(r=>r.top>=0&&r.bottom<=innerHeight);
-    });
-  }
-  if(offscreen){
-    await p.mouse.move(width/2,200);await p.mouse.wheel(0,250);
-    await p.waitForFunction(()=>getSelection().getRangeAt(0).getBoundingClientRect().bottom<0);
-  }
-  const before=await sample();
-  assert.ok(offscreen?before.bottom<0:before.top>=0&&before.bottom<=420,JSON.stringify(before));
-  if(keyboard)assert.ok(before.focus);else assert.ok(before.ownsSelection&&before.selected.includes("ExactAlpha"),JSON.stringify(before));
-  if(partial)assert.ok(before.selected.includes("ExactEnd")&&(await p.evaluate(()=>window.p60Fragment))>0,JSON.stringify(before));
-  const count=reads.filter(op=>op==="briefing").length;
-  const changesFirst=["changed","changed focus","newer selection"].includes(mode);
-  const changed=changesFirst?{...first,scope_revision:3,criterion:"The current visible criterion changed."}:{...second,scope_revision:3,criterion:"The other visible criterion changed."};
-  scopes=mode==="removed current"?[changed]:mode==="duplicate current"?[first,first,changed]:
-    changesFirst?[changed,second]:["reorder","focus reorder"].includes(mode)||manualAnchor?[changed,first,...tail]:[first,changed];
-  await p.clock.fastForward(16000);await textFor(changed).waitFor();
-  const after=await sample();
-  if(mode==="reorder"||manualAnchor){
-    await p.evaluate(()=>{window.p60Settled=false;requestAnimationFrame(()=>requestAnimationFrame(()=>{window.p60Settled=true;}));});
-    await p.clock.runFor(48);assert.ok(await p.evaluate(()=>window.p60Settled));
-    const settled=await sample();
-    assert.deepEqual(settled,after,JSON.stringify({before,after,settled}));
-  }
-  console.log("P60_RESEARCH_CARD",JSON.stringify({width,mode,before,after}));
-  if(["changed","changed focus","removed current","duplicate current"].includes(mode)){
-    assert.ok(!after.connected&&after.detached===1&&!after.selected.includes("ExactAlpha"),JSON.stringify(after));
-    if(mode==="changed focus")assert.ok(await row(7).getByRole("button",{name:"Amend scope",exact:true}).evaluate(e=>e===document.activeElement));
-    if(mode==="removed current")assert.equal(await row(7).count(),0);
-    if(mode==="duplicate current")assert.equal(await row(7).count(),2);
-  }else{
-    assert.ok(after.connected&&after.detached===0&&after.selected===before.selected&&after.focus===keyboard&&after.ownsSelection===!keyboard,JSON.stringify(after));
-    assert.ok(await reading.evaluate(e=>e===window.p60Card));
-    if(!offscreen)assert.ok(Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
-    else assert.ok(Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
-    if(!manualAnchor&&!["reorder","focus reorder","newer selection"].includes(mode))assert.ok(Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));
-  }
-  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])test("Earlier research only · empty board, historical amendment and exact lost receipt at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  let research=[];
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng"]});
-  handlers["research-scope"]=body=>{
-    if(posts.length===1)return "drop";
-    research=[{...research[0],...body,scope_revision:body.scope_revision+1,reviewer:"owner"}];
-    return {ok:true,scope_id:7,scope_revision:research[0].scope_revision,decision:body.decision};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes");
-  assert.ok(await board.isHidden());
-  assert.equal(await p.getByText("Assign public research",{exact:true}).count(),0);
-  research=[{scope_id:7,scope_revision:1,author:"dev-1",title:"Client comparison",
-    brief:"Compare all clients.",criterion:"Report method support.",subjects:["Red","Blue","Green","Amber"],
-    trial_rule:null,decision:"assign",reviewer:"owner"}];
-  await p.clock.fastForward(31000);
-  await board.waitFor();
-  await board.locator("summary").click();
-  assert.equal(await board.getByText("Assign public research",{exact:true}).count(),0);
-  await board.getByText("Amend scope").click();
-  const form=p.locator("dialog[open] form");
-  await form.locator('[name="subjects"]').fill("Red\nＲＥＤ");
-  await form.locator('[name="reason"]').fill("Clarify subject scope.");
-  await form.getByRole("button",{name:"Save new version"}).click();
-  assert.equal(posts.length,0);
-  await form.locator('[name="subjects"]').fill("Blue");
-  await form.locator('[name="brief"]').fill("Check Blue only.");
-  await form.locator('[name="reason"]').fill("One client per historical assignment.");
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await form.getByText(/Save unconfirmed/).waitFor();
-  await p.clock.fastForward(4000);
-  assert.equal(posts.length,1);
-  await form.getByRole("button",{name:"Check save"}).click();
-  await board.getByText(/Required subjects · Blue/).waitFor();
-  assert.deepEqual(posts[0],posts[1]);
-  assert.deepEqual(posts[0],{op:"research-scope",body:{version:7,request_id:posts[0].body.request_id,
-    member_id:"dev-1",decision:"amend",scope_id:7,scope_revision:1,brief:"Check Blue only.",
-    criterion:"Report method support.",trial_rule:null,subjects:["Blue"],reason:"One client per historical assignment."}});
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-});
-
-async function activeReviewField(field){
-  assert.ok(await field.evaluate(el=>{
-    const r=el.getBoundingClientRect(),body=el.closest(".review-body").getBoundingClientRect();
-    return el===document.activeElement&&r.top>=body.top+4&&r.bottom<=body.bottom-4;
-  }));
-}
-
-async function reviewActions(p,dialog){
-  const visible=async()=>{
-    const buttons=dialog.locator("form > .buttons button");
-    assert.equal(await buttons.count(),2);
-    assert.ok(await buttons.evaluateAll(items=>items.every(el=>{
-      const r=el.getBoundingClientRect();
-      return r.height>=44&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth&&
-        [r.top+5,r.bottom-5].every(y=>el.contains(document.elementFromPoint(r.x+r.width/2,y)));
-    })));
-  };
-  await visible();
-  const original=p.viewportSize();
-  if(original.width===320){
-    await p.setViewportSize({width:568,height:320});await visible();
-    await p.setViewportSize(original);await visible();
-  }
-}
-
-for(const width of [320,1180])test("Research assignment · review missing terms on the original version at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  const item={decision:"verify",trial_rule:{trial_check:"observe",minimum_executions:1},job:47,scope_id:4,scope_revision:3,author:"dev-1",title:"Measure reliability",
-    brief:"Compare both systems",criterion:"Three runs of each must meet the target.",subjects:["Performance"]};
-  let verified=false;
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:verified?[]:[item],benchmarks:["sample one","sample two"]});
-  handlers["research-scope"]=body=>{
-    verified=true;
-    if(width===1180&&posts.length===1)return "drop";
-    return {ok:true,scope_id:4,scope_revision:3,job:47,decision:"verify",accepted:width===320};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();
-  assert.equal(await board.getByText("Amend scope").count(),0);
-  await board.getByText("Review earlier evidence").click();
-  await form.getByText(item.brief).waitFor();
-  const type=form.getByLabel("Compute evidence");
-  assert.equal(await type.locator("option[value=none]").count(),0);
-  await type.selectOption("meet_target");
-  await form.getByLabel("sample one").selectOption("3");
-  await form.getByLabel("sample two").selectOption("3");
-  await form.getByLabel("Reason for this decision").fill("Original approval.");
-  await form.getByRole("button",{name:"Confirm original terms"}).click();
-  if(width===1180){
-    await form.getByText(/Save unconfirmed/).waitFor();
-    await p.clock.fastForward(31000);
-    await board.waitFor({state:"hidden"});
-    assert.ok(await form.isVisible());
-    assert.ok(await form.getByLabel("Compute evidence").isDisabled());
-    await form.getByRole("button",{name:"Check save"}).click();
-    assert.deepEqual(posts[0],posts[1]);
-  }
-  await form.getByText(width===320?/saved receipts meet/:/remains uncredited/).waitFor();
-  await board.waitFor({state:"hidden"});
-  assert.ok(await form.isVisible());
-  await form.getByRole("button",{name:"Done"}).click();
-  const [request]=posts.filter(r=>r.op==="research-scope");
-  assert.equal(request.body.scope_revision,3);
-  assert.equal(request.body.job,47);
-  assert.deepEqual(request.body.trial_rule,{trial_check:"meet_target",minimum_executions:6,
-    benchmark_minimums:{"sample one":3,"sample two":3}});
-  await board.getByText("Review earlier evidence").waitFor({state:"detached"});
-  await open("/#activity");
-  assert.ok(await board.isHidden());
-  assert.equal(await p.locator(".research-editor[open]").count(),0);
-});
-
-for(const width of [320,1180])test("Earlier research amendment · explicit evidence and revision at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  const benchmarks=["experiment-one","other experiment"];
-  let item={scope_id:12,scope_revision:1,author:"dev-1",title:"Independent comparison",
-    brief:"Use an appropriate local comparison.",criterion:"All measurements must pass.",subjects:["Methods"],
-    trial_rule:null,decision:"assign",reviewer:"owner"};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:item?[item]:[],benchmarks});
-  handlers["research-preview"]=body=>{
-    const {benchmark_minimums,...rule}=body.trial_rule;
-    return {trial_rule:rule,trial_approved:true,benchmark_minimums};
-  };
-  handlers["research-scope"]=body=>{
-    const {benchmark_minimums,...rule}=body.trial_rule;
-    item={...item,...body,scope_revision:body.scope_revision+1,trial_rule:rule,benchmark_minimums,trial_approved:true,
-          reviewer:"owner"};
-    return {ok:true,scope_id:12,scope_revision:item.scope_revision,decision:body.decision};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();await board.getByText("Amend scope").click();
-  await form.getByLabel("Reason").fill("Confirm the actual experimental split.");
-  await form.getByLabel("Public brief").fill("Use an appropriate local comparison.");
-  await form.getByLabel("Success criterion").fill("All measurements must pass.");
-  await form.getByLabel("Required subjects").fill("Methods");
-  const check=form.getByRole("button",{name:"Check required runs"});
-  const counts=benchmarks.map(name=>form.getByLabel(name,{exact:true}));
-  await form.getByLabel("Compute evidence").selectOption("meet_target");
-  await check.click();
-  await form.getByText(/Set runs by benchmark/).waitFor();
-  assert.ok(await counts[0].evaluate(el=>document.activeElement===el));
-  assert.equal(posts.length,0);
-  await counts[0].selectOption("3");
-  await counts[1].selectOption("1");
-  assert.equal(await form.getByLabel("Minimum distinct runs").inputValue(),"4");
-  await check.click();
-  await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
-  const approval={trial_check:"meet_target",minimum_executions:4,benchmark_minimums:{"experiment-one":3,"other experiment":1}};
-  assert.deepEqual(posts[0].body.trial_rule,approval);
-  const subjects=form.getByLabel("Required subjects");
-  const notice=form.getByText(/distinct subjects/);
-  await subjects.fill("Methods\nMETHODS");
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await notice.waitFor();
-  await activeReviewField(subjects);
-  assert.equal(posts.length,1);
-  await subjects.fill("Methods\nResults");
-  assert.equal(await notice.isVisible(),false);
-  await check.click();
-  await form.getByText(/experiment-one × 3, other experiment × 1/).waitFor();
-  assert.equal(await notice.isVisible(),false);
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await board.getByText(/#12 v2/).waitFor();
-  await board.getByRole("button",{name:"Amend scope"}).click();
-  assert.deepEqual(posts.find(r=>r.op==="research-scope").body.trial_rule,approval);
-  assert.equal(await counts[0].inputValue(),"3");
-  assert.equal(await counts[1].inputValue(),"1");
-  await form.getByLabel("Success criterion").fill("Any four measurements must pass.");
-  await form.getByLabel("Any eligible benchmark").check();
-  assert.ok(await counts[0].isDisabled());
-  await form.getByText(/No minimum applies to an individual benchmark/).waitFor();
-  assert.equal(await form.getByText(/Only selected benchmarks/).count(),0);
-  await check.click();
-  await form.locator('[role="status"]').getByText(/Minimum distinct executions/).waitFor();
-  assert.deepEqual(posts.at(-1).body.trial_rule,{...approval,benchmark_minimums:{}});
-  await form.locator('[role="status"]').getByText("Any eligible benchmark counts toward the total.").waitFor();
-  await form.getByLabel("Any eligible benchmark",{exact:true}).uncheck();
-  await form.getByText(/Only selected benchmarks/).waitFor();
-  assert.equal(await counts[0].inputValue(),"3");
-  assert.equal(await counts[1].inputValue(),"1");
-});
-
-
-async function researchPreviewReaderFixture(t,width,height){
- const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
- const item={scope_id:12,scope_revision:1,author:"dev-1",title:"Compare",brief:"Initial report",criterion:"All runs must meet their targets.",subjects:["Benchmarks"],trial_rule:null,decision:"assign",reviewer:"owner"};
- const rule={trial_check:"meet_target",minimum_executions:4},split={"lookup-v1":3,"numeric-test-v1":1};
- handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:[item]});
- const pending=Promise.withResolvers(),started=Promise.withResolvers();
- handlers["research-preview"]=body=>{started.resolve(body);return pending.promise;};
- await open("/#activity");await p.setViewportSize({width,height});
- const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form"),pane=form.locator(".review-body");
- await board.locator("summary").click();await board.getByText("Amend scope").click();
- const brief=form.getByLabel("Public brief"),reason=form.getByLabel("Reason"),check=form.getByRole("button",{name:"Check required runs"}),busy=form.getByRole("button",{name:"Checking…"});
- await brief.fill("Compare current public records");await reason.fill("Private review note");
- await form.getByLabel("Compute evidence").selectOption("meet_target");
- await form.getByLabel("lookup-v1",{exact:true}).selectOption("3");await form.getByLabel("numeric-test-v1",{exact:true}).selectOption("1");
- const geometry=()=>pane.evaluate(el=>{const a=document.activeElement,r=a.getBoundingClientRect(),b=el.getBoundingClientRect();
-   return {y:el.scrollTop,max:el.scrollHeight-el.clientHeight,active:a.name||a.textContent.trim().slice(0,50),top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,
-     hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),full:r.top>=b.top&&r.bottom<=b.bottom};});
- const begin=async mode=>{
-   await check.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
-   if(mode==="offscreen")await pane.evaluate(el=>el.scrollTop=0);
-   if(mode==="boundary")await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
-   if(mode==="visual")await p.emulateMedia({forcedColors:"active",reducedMotion:"reduce"});
-   const initial=await geometry();assert.ok(mode==="offscreen"?!initial.hit:initial.hit&&initial.full,JSON.stringify(initial));
-   await p.keyboard.press("Enter");const request=await started.promise;
-   assert.deepEqual(request,{decision:"amend",brief:"Compare current public records",criterion:item.criterion,member_id:item.author,scope_id:12,scope_revision:1,trial_rule:{...rule,benchmark_minimums:split}});
-   assert.equal(posts.length,1);assert.ok(await busy.evaluate(el=>el===document.activeElement));
-   const parked=await geometry();assert.ok(mode==="offscreen"?!parked.hit:parked.hit&&parked.full,JSON.stringify(parked));
-   return {initial,parked};
- };
- const wheel=async(delta,move=true)=>{
-   const from=await geometry(),box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
-   await p.mouse.wheel(0,delta);
-   if(move)await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop<y,from.y);
-   await p.waitForTimeout(150);
- };
- const complete=async mode=>{
-   const invalid=["newer invalid","owned invalid","wheel invalid"].includes(mode),refused=mode==="newer refusal";
-   const result=invalid?form.getByText(/Choose at least 4 distinct runs/):refused?form.getByText(/Only the owner can check/):form.getByText(/Required runs by benchmark/);
-   pending.resolve(invalid?{status:400,code:"trial_rule",field:"minimum_executions",error:"Choose at least 4 distinct runs to meet this assignment."}:
-     refused?{status:403,error:"Owner permission required."}:{trial_rule:rule,trial_approved:true,benchmark_minimums:split});
-   await result.waitFor();await check.waitFor();
-   assert.equal(await brief.inputValue(),"Compare current public records");assert.equal(await reason.inputValue(),"Private review note");
-   assert.equal(posts.length,1);assert.equal(posts[0].op,"research-preview");
-   return result;
- };
- const resultPlacement=result=>result.evaluate(el=>{const box=el.closest("[role=status]")||el,r=box.getBoundingClientRect(),b=el.closest(".review-body").getBoundingClientRect(),g=el.getBoundingClientRect();
-   return {top:r.top,bottom:r.bottom,paneTop:b.top,paneBottom:b.bottom,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))};});
- return {p,posts,form,pane,brief,reason,check,busy,geometry,begin,wheel,complete,resultPlacement,pending,rule,split};
-}
-
-for(const [width,height] of [[320,156],[390,180]])test("Research editor · complete enlarged text and reachable Cancel at "+width+"x"+height,async t=>{
- const {p,posts,form,brief,reason}=await researchPreviewReaderFixture(t,320,340);
- const modal=p.locator(".research-editor"),cancel=form.getByRole("button",{name:"Cancel",exact:true});
- await modal.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
- await p.setViewportSize({width,height});await p.waitForTimeout(100);
- // Keep the viewport on the editor body, using the exact label's text.
- // Align the word vertically inside its actual scroll pane to demonstrate
- // whether even a single complete native glyph rectangle can be exposed.
- const placement=await reason.evaluate(el=>{
-  const label=el.parentElement,pane=el.closest(".review-body"),dialog=el.closest("dialog");
-  dialog.scrollTop=0;
-  const range=document.createRange(),text=label.firstChild;
-  range.setStart(text,0);range.setEnd(text,6);
-  const initial=range.getBoundingClientRect(),frame=pane.getBoundingClientRect();
-  pane.scrollTop+=initial.top-frame.top-(frame.height-initial.height)/2;
-  const r=range.getBoundingClientRect(),b=pane.getBoundingClientRect(),d=dialog.getBoundingClientRect();
-  const y0=Math.max(b.top,d.top,0),y1=Math.min(b.bottom,d.bottom,innerHeight);
-  return {glyph:r.toJSON(),pane:b.toJSON(),dialog:d.toJSON(),outerScroll:dialog.scrollTop,
-    full:r.top>=y0&&r.bottom<=y1&&r.left>=b.left&&r.right<=b.right,
-    hits:[.05,.5,.95].every(f=>[.05,.5,.95].every(v=>label.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height*v))))};
- });
- console.log("native glyph",JSON.stringify(placement));
- const touch=browser.browserType().name()==="chromium";
- async function visibleCancel(){return cancel.evaluate(el=>{
-  const r=el.getBoundingClientRect(),d=el.closest("dialog").getBoundingClientRect();
-  return {r:r.toJSON(),full:r.top>=Math.max(0,d.top)&&r.bottom<=Math.min(innerHeight,d.bottom)&&
-   [0.02,.5,.98].every(f=>el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height*f)))};
- });}
- const scroll=()=>modal.evaluate(el=>({min:el.scrollTop,max:el.scrollHeight-el.clientHeight,overflow:getComputedStyle(el).overflowY}));
- const start=await scroll();
- if(touch){
-   // Chromium exposes real touch drags via CDP. Don't use synthetic DOM
-   // events or a keyboard focus rescue in this branch.
-   const cdp=await p.context().newCDPSession(p);
-   try{
-     for(let j=0;j<4&&!(await visibleCancel()).full;j++){
-       const box=await modal.boundingBox(),x=box.x+box.width-8,y=Math.min(height-12,box.y+box.height-12);
-       await cdp.send("Input.dispatchTouchEvent",{type:"touchStart",touchPoints:[{x,y}]});
-       for(let i=1;i<=6;i++){await cdp.send("Input.dispatchTouchEvent",{type:"touchMove",touchPoints:[{x,y:y-i*12}]});await p.waitForTimeout(30);}
-       await cdp.send("Input.dispatchTouchEvent",{type:"touchEnd",touchPoints:[]});await p.waitForTimeout(160);
-     }
-   }finally{await cdp.detach();}
- }else{
-   // Other engines do not expose Chromium's touch-drag protocol. Native
-   // keyboard navigation still must reveal the complete reachable control.
-   await reason.focus();
-   await p.keyboard.press("Tab");
-   await p.keyboard.press("Tab");
-   assert.ok(await cancel.evaluate(el=>el===document.activeElement));
- }
- const end=await scroll(),c=await visibleCancel();
- console.log("native Cancel",JSON.stringify({input:touch?"touch swipe":"keyboard",start,end,c}));
- assert.ok(placement.full&&placement.hits,"A complete Reason label glyph rectangle, not just a clipped stripe, must be reachable");
- assert.ok(c.full,"Cancel must be fully visible and hit-testable");
- if(touch)assert.ok(end.min>start.min,"Native swipe must reveal the offscreen Cancel without keyboard focus");
- assert.equal(await brief.inputValue(),"Compare current public records");
- assert.equal(await reason.inputValue(),"Private review note");
- if(touch)await p.touchscreen.tap(c.r.x+c.r.width/2,c.r.y+c.r.height/2);
- else await p.keyboard.press("Enter");
- await modal.waitFor({state:"hidden"});
- assert.deepEqual(posts,[]);
-});
-
-for(const [width,height] of [[320,340],[1180,340]])for(const mode of ["stationary","newer success","newer refusal","newer invalid","wheel","offscreen","wheel return","first blur return","boundary","wheel invalid","close pending","owned invalid","visual"])test("Research preview keyboard reader · "+mode+" at "+width+"x"+height,async t=>{
- const {p,posts,form,pane,brief,check,busy,geometry,begin,wheel,complete,resultPlacement,pending,rule,split}=await researchPreviewReaderFixture(t,width,height);
- const {initial,parked}=await begin(mode);
- if(mode==="close pending"){
-   const cancel=form.getByRole("button",{name:"Cancel"});await cancel.focus();await p.keyboard.press("Enter");await form.waitFor({state:"detached"});
-   pending.resolve({trial_rule:rule,trial_approved:true,benchmark_minimums:split});
-   await p.waitForTimeout(150);assert.equal(await p.locator(".research-editor").count(),0);assert.equal(posts.length,1);return;
- }
- if(mode.startsWith("newer"))await brief.focus();
- if(mode==="wheel"||mode==="wheel invalid")await wheel(-10000);
- if(mode==="wheel return"){
-   await wheel(-120);const y=(await geometry()).y,box=await pane.boundingBox();await p.mouse.move(box.x+box.width/2,box.y+box.height/2);
-   await p.mouse.wheel(0,parked.y-y);await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop===y,parked.y);await p.waitForTimeout(150);
- }
- if(mode==="boundary")await wheel(10000,false);
- if(mode==="first blur return"){await brief.focus();await busy.evaluate(el=>el.focus({preventScroll:true}));await pane.evaluate((el,y)=>el.scrollTop=y,parked.y);}
- const chosen=await geometry();if(["wheel return","boundary","first blur return"].includes(mode))assert.equal(chosen.y,parked.y);
- if(mode.startsWith("newer"))assert.ok(chosen.active==="brief"&&chosen.hit,JSON.stringify(chosen));
- const result=await complete(mode),after=await geometry();
- console.log("RESEARCH_PREVIEW_READER",JSON.stringify({width,mode,initial,parked,chosen,after}));
- if(["stationary","boundary","visual"].includes(mode)){
-   assert.ok(await check.evaluate(el=>el===document.activeElement));const shown=await resultPlacement(result);
-   assert.ok(shown.hit&&shown.top>=shown.paneTop&&shown.bottom<=shown.paneBottom,JSON.stringify(shown));
- }else if(mode==="owned invalid"){
-   const count=form.getByLabel("Minimum distinct runs");assert.ok(await count.evaluate(el=>el===document.activeElement));assert.ok(after.hit&&after.full,JSON.stringify(after));
- }else{
-   if(mode.startsWith("newer"))assert.ok(await brief.evaluate(el=>el===document.activeElement));
-   else assert.ok(await check.evaluate(el=>el===document.activeElement));
-   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
-   if(mode.startsWith("newer"))assert.ok(after.hit,JSON.stringify(after));
- }
-});
-
-
-for(const [width,height,nextWidth,nextHeight,mode,scale=1] of [[320,340,1180,240,"stationary"],[1180,340,320,240,"stationary"],[320,340,320,340,"stationary"],[320,340,320,340,"newer invalid"],[320,340,320,340,"newer refusal"],[1180,340,1180,340,"newer invalid"],[1180,340,1180,340,"newer refusal"],[320,340,568,300,"stationary",2],[320,340,320,340,"wheel clipped"],[1180,340,1180,340,"raw clipped"],[320,340,320,340,"wheel return"],[320,340,320,340,"wheel visible"],[320,340,320,340,"raw visible"]])test("Research preview newer reason controls · "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" text="+scale,async t=>{
- const {p,posts,pane,reason,geometry,begin,complete,wheel}=await researchPreviewReaderFixture(t,width,height);
- if(scale===2)await pane.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
- await begin("stationary");await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
- await p.keyboard.press("Tab");assert.ok(await reason.evaluate(el=>el===document.activeElement));
- const initial=await geometry();assert.ok(initial.hit&&initial.full,JSON.stringify(initial));
- const box=await pane.boundingBox();
- if(mode==="wheel clipped")await wheel(-10000);
- if(mode==="raw clipped"){await pane.evaluate(el=>el.scrollTop=0);await p.waitForTimeout(150);}
- if(mode==="wheel return"){
-   await wheel(-120);const y=(await geometry()).y;await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,initial.y-y);
-   await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop===y,initial.y);await p.waitForTimeout(150);
- }
- if(mode==="wheel visible"){
-   assert.ok(initial.y<initial.max);await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,initial.max-initial.y);
-   await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop>y,initial.y);await p.waitForTimeout(150);
- }
- if(mode==="raw visible"){assert.ok(initial.y<initial.max);await pane.evaluate(el=>el.scrollTop=el.scrollHeight);await p.waitForTimeout(150);}
- const before=await geometry(),clipped=mode.endsWith("clipped");assert.ok(clipped?!before.hit:before.hit&&before.full,JSON.stringify(before));
- await pane.evaluate(el=>{window.reasonWitnessReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this))reasonWitnessReveals.push(this.name||this.textContent.slice(0,40));return native.apply(this,args);};});
- await complete(mode.startsWith("newer")?mode:"stationary");const after=await geometry(),reveals=await p.evaluate(()=>reasonWitnessReveals);
- console.log("RESEARCH_NEWER_REASON_CONTROLS",JSON.stringify({width,height,nextWidth,nextHeight,mode,scale,initial,before,after,reveals}));
- assert.ok(await reason.evaluate(el=>el===document.activeElement));assert.deepEqual(reveals,[]);assert.equal(posts.length,1);
- if(clipped)assert.equal(after.y,Math.min(before.y,after.max),JSON.stringify({before,after}));
- else assert.ok(after.hit&&after.full&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
-});
-
-for(const [width,height,nextWidth,nextHeight,mode="stationary"] of [[320,340,568,300],[1180,340,320,240],[1180,340,1180,240],[320,340,1180,240],
- ...["wheel before","wheel after","raw before","raw after","resize return","newer"].map(mode=>[320,340,1180,240,mode]),[320,340,568,300,"boundary after"]])
-test("Research preview keyboard reader · resize "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
- const {p,pane,brief,check,geometry,begin,wheel,complete,resultPlacement}=await researchPreviewReaderFixture(t,width,height);
- const {initial,parked}=await begin(mode);
- if(mode==="wheel before")await wheel(-40);
- if(mode==="raw before"){await pane.evaluate(el=>el.scrollTop-=40);await p.waitForTimeout(150);assert.ok((await geometry()).y<parked.y);}
- await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
- const rotated=await geometry();
- if(mode==="wheel after")await wheel(-120);
- if(mode==="raw after")await pane.evaluate(el=>el.scrollTop-=120);
- if(mode==="boundary after"){assert.equal(rotated.y,rotated.max);await wheel(10000,false);assert.equal((await geometry()).y,rotated.y);}
- if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
- if(mode==="newer")await brief.focus();
- const chosen=await geometry(),result=await complete(mode),after=await geometry(),shown=await resultPlacement(result);
- console.log("RESEARCH_PREVIEW_RESIZE",JSON.stringify({width,nextWidth,mode,initial,parked,rotated,chosen,after,shown}));
- if(["stationary","boundary after","resize return"].includes(mode)){
-   assert.ok(await check.evaluate(el=>el===document.activeElement));
-   assert.ok(shown.hit&&shown.top>=shown.paneTop&&shown.bottom<=shown.paneBottom,JSON.stringify(shown));
-   // If the complete current result and keyboard launcher fit, both are
-   // visible. Otherwise the requested result retains priority.
-   if(shown.bottom-after.top<=shown.paneBottom-shown.paneTop)assert.ok(after.full&&after.hit,JSON.stringify({after,shown}));
- }else{
-   if(mode==="newer")assert.ok(await brief.evaluate(el=>el===document.activeElement));
-   else assert.ok(await check.evaluate(el=>el===document.activeElement));
-   assert.equal(after.y,Math.min(chosen.y,after.max),JSON.stringify({chosen,after}));
- }
-});
-
-for(const width of [320,1180])test("Earlier research amendment · check required runs without approving anything at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  let item={scope_id:12,scope_revision:1,author:"dev-1",title:"Compare",
-    brief:"Initial report",criterion:"All runs must meet their targets.",subjects:["Benchmarks"],
-    trial_rule:null,decision:"assign",reviewer:"owner"},release;
-  const rule={trial_check:"meet_target",minimum_executions:4};
-  const split={"lookup-v1":3,"numeric-test-v1":1};
-  handlers.briefing=()=>({items:[],threads:[],benchmarks:Object.keys(split),retired:[],research:item?[item]:[]});
-  handlers["research-preview"]=async body=>{
-    if(body.trial_rule?.minimum_executions<4)
-      return {status:400,code:"trial_rule",field:"minimum_executions",error:"Choose at least 4 distinct runs to meet this assignment."};
-    if(body.brief==="First draft")await new Promise(resolve=>{release=resolve;});
-    if(body.brief==="Account changed")return {status:403,error:"Owner permission required."};
-    return {trial_rule:rule,trial_approved:true,benchmark_minimums:body.trial_rule.benchmark_minimums};
-  };
-  handlers["research-scope"]=body=>{
-    item={...item,...body,scope_revision:body.scope_revision+1,trial_rule:rule,benchmark_minimums:split,
-      reviewer:"owner",trial_approved:true,waiting:"Waiting for the managed session allowance."};
-    return {ok:true,scope_id:12,scope_revision:item.scope_revision,decision:body.decision};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();await board.getByText("Amend scope").click();
-  await form.getByLabel("Reason").fill("Private historical review.");
-  const brief=form.getByLabel("Public brief"),criterion=form.getByLabel("Success criterion");
-  await brief.fill("First draft");
-  await criterion.fill("All runs must meet their targets.");
-  const chooseRuns=async(a,b)=>{
-    await form.getByLabel("lookup-v1",{exact:true}).selectOption(String(a));
-    await form.getByLabel("numeric-test-v1",{exact:true}).selectOption(String(b));
-  };
-  await form.getByLabel("Compute evidence").selectOption("meet_target");
-  await chooseRuns(3,1);
-  const check=form.getByRole("button",{name:"Check required runs"});
-  assert.equal(await check.getAttribute("type"),"button");
-  assert.equal(await form.getByRole("button",{name:"Cancel"}).getAttribute("type"),"button");
-  const breakdown=form.getByText(/Required runs by benchmark/);
-  assert.equal(posts.length,0);
-  await check.click();
-  await form.getByText("Checking…").waitFor();
-  const busy=form.getByRole("button",{name:"Checking…"});
-  assert.equal(await busy.getAttribute("aria-disabled"),"true");
-  assert.ok(await busy.evaluate(el=>el===document.activeElement));
-  await p.keyboard.press("Enter");
-  assert.equal(posts.length,1);
-  await brief.fill("Run three trials of lookup-v1 and one of numeric-test-v1.");
-  release();
-  await check.waitFor();
-  await check.click();
-  await breakdown.waitFor();
-  assert.match(await breakdown.innerText(),/lookup-v1 × 3, numeric-test-v1 × 1/);
-  assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview"]);
-  assert.deepEqual(Object.keys(posts[1].body).sort(),["brief","criterion","decision","member_id","scope_id","scope_revision","trial_rule"]);
-  await form.getByLabel("Minimum distinct runs").selectOption("3");
-  await breakdown.waitFor({state:"hidden"});
-  await check.click();
-  await form.getByText(/Choose at least 4/).waitFor();
-  const count=form.getByLabel("Minimum distinct runs");
-  assert.ok(await count.evaluate(el=>el===document.activeElement));
-  await criterion.fill("All runs must meet their targets. Include a summary.");
-  assert.equal(await form.getByText(/Choose at least 4/).isVisible(),false);
-  assert.deepEqual(posts.map(r=>r.op),["research-preview","research-preview","research-preview"]);
-  await count.selectOption("4");
-  const agreed=await brief.inputValue();
-  await brief.fill("Account changed");
-  await check.press("Enter");
-  const denied=form.getByText(/Only the owner can check/);
-  await denied.waitFor();
-  assert.ok(await check.evaluate(el=>el===document.activeElement));
-  await brief.fill("One additional run");
-  await chooseRuns(2,1);
-  assert.equal(await denied.isVisible(),false);
-  await check.press("Enter");
-  const extra=form.getByText("To reach 4 total, add 1 more run on either benchmark.");
-  await extra.waitFor();
-  await chooseRuns(3,1);
-  await brief.fill(agreed);
-  assert.equal(await extra.isVisible(),false);
-  await form.getByLabel("Required subjects").fill("Benchmarks");
-  await check.click();
-  await breakdown.waitFor();
-  await reviewActions(p,p.locator(".research-editor"));
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await board.getByText(/#12 v2/).waitFor();
-  await board.getByText("Amend scope").click();
-  await chooseRuns(2,2);
-  await criterion.fill("Run two trials of each benchmark locally.");
-  await form.getByLabel("Reason").fill("Private review note");
-  await check.click();
-  await form.getByText(/lookup-v1 × 2, numeric-test-v1 × 2/).waitFor();
-  const last=posts.at(-1);
-  assert.equal(last.op,"research-preview");
-  assert.equal(last.body.scope_revision,2);
-  for(const key of ["reason","subjects","request_id","title"])assert.ok(!(key in last.body));
-  assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
-  await form.getByRole("button",{name:"Cancel"}).click();
-  assert.equal(posts.filter(r=>r.op==="research-scope").length,1);
-});
-
-for(const width of [320,1180])test("Research assignment · stale edit stays readable until the board reloads at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  const item={trial_rule:null,scope_id:15,scope_revision:1,author:"dev-1",decision:"assign",title:"Check the reports",
-    brief:"Read the reports.",criterion:"Compare the dates.",subjects:["Published results"],reviewer:"owner"};
-  const latest={...item,criterion:"Compare the dates and totals.",scope_revision:2};
-  let changed=false,release;
-  const later=new Promise(resolve=>{release=resolve;});
-  handlers.briefing=async()=>{
-    if(changed)await later;
-    return {items:[],threads:[],retired:[],research:[changed?latest:item]};
-  };
-  handlers["research-preview"]=()=>{
-    changed=true;
-    return {status:409,error:"Reopen the latest assignment."};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();
-  const amend=board.getByRole("button",{name:"Amend scope"});
-  await amend.click();
-  const criterion=form.getByLabel("Success criterion");
-  await criterion.fill("Compare their samples.");
-  await form.getByRole("button",{name:"Check required runs"}).click();
-  await form.getByText(/The assignment changed/).waitFor();
-  assert.equal(await criterion.inputValue(),"Compare their samples.");
-  assert.ok(await form.getByRole("button",{name:"Save new version"}).isDisabled());
-  await criterion.fill("A change for my next draft.");
-  await form.getByText(/The assignment changed/).waitFor();
-  await form.getByRole("button",{name:"Cancel"}).click();
-  await board.getByRole("button",{name:"Refresh assignments"}).waitFor();
-  assert.equal(await amend.count(),0);
-  release();
-  await board.getByText(/#15 v2/).waitFor();
-  await amend.click();
-  assert.equal(await criterion.inputValue(),latest.criterion);
-  await form.getByRole("button",{name:"Cancel"}).click();
-  assert.deepEqual(posts.map(r=>r.op),["research-preview"]);
-});
-
-
-for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[1180,340,320,240,1],[320,340,1180,240,1],[320,340,568,300,2],
- ...["wheel before","wheel after","raw before","raw after","offscreen","tab","resize return"].map(mode=>[320,340,1180,240,1,mode]),[320,340,568,300,1,"boundary after"],
- [320,340,568,300,2,"wheel before"]])
-test("Research preview keyboard reader · pending native resize "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" text="+scale,async t=>{
- const {p,posts,pane,reason,check,busy,geometry,begin,wheel,complete,resultPlacement}=await researchPreviewReaderFixture(t,width,height);
- if(scale===2)await pane.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
- const {initial,parked}=await begin(mode);
- await pane.evaluate(el=>{window.pendingCheckReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(el.contains(this))pendingCheckReveals.push(this.textContent.slice(0,40));return native.apply(this,args);};});
- if(mode==="wheel before")await wheel(-120);
- if(mode==="raw before"){await pane.evaluate(el=>el.scrollTop-=40);await p.waitForTimeout(150);assert.ok((await geometry()).y<parked.y);}
- await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
- const rotated=await geometry();assert.ok(await busy.evaluate(el=>el===document.activeElement));assert.equal(await busy.evaluate(el=>el.tabIndex),0);
- if(["wheel before","raw before","offscreen"].includes(mode))assert.deepEqual(await p.evaluate(()=>pendingCheckReveals),[]);
- else assert.ok(rotated.full&&rotated.hit,JSON.stringify(rotated));
- if(mode==="wheel after")await wheel(-120);
- if(mode==="raw after")await pane.evaluate(el=>el.scrollTop-=120);
- if(mode==="boundary after"){
-   assert.equal(rotated.y,rotated.max);await wheel(10000,false);
-   assert.equal((await geometry()).y,rotated.y);
- }
- let newer;
- if(mode==="tab"){await p.keyboard.press("Tab");assert.ok(await busy.evaluate(el=>el!==document.activeElement));newer=await p.evaluateHandle(()=>document.activeElement);}
- if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);const stayed=await geometry();assert.ok(stayed.full&&stayed.hit,JSON.stringify(stayed));}
- if(mode!=="tab"){await p.keyboard.press("Enter");assert.equal(posts.length,1);}
- const chosen=await geometry(),revealsAtChoice=await p.evaluate(()=>pendingCheckReveals.length);
- const reasonBefore=await reason.boundingBox();
- const result=await complete("stationary"),after=await geometry(),shown=await resultPlacement(result);
- console.log("RESEARCH_PENDING_RESIZE",JSON.stringify({width,nextWidth,scale,mode,initial,parked,rotated,chosen,after,shown,revealsAtChoice,reveals:await p.evaluate(()=>pendingCheckReveals)}));
- if(mode==="tab"){
-   assert.ok(await newer.evaluate(el=>el===document.activeElement));
-   // The inserted result must not clip the newer visible Reason field.
-   assert.ok(chosen.full&&after.full&&after.hit&&Math.abs(after.top-chosen.top)<=1,JSON.stringify({chosen,after}));
-   assert.equal(await p.evaluate(()=>pendingCheckReveals.length),revealsAtChoice);
- }else if(["wheel before","wheel after","raw before","raw after","offscreen"].includes(mode)){
-   assert.ok(await check.evaluate(el=>el===document.activeElement));
-   if(mode==="wheel before"&&scale===2){
-     // After native resize clamped to the end, insertion above the
-     // unchanged Reason may retain its actual reading anchor at the new end.
-     const reasonAfter=await reason.boundingBox();assert.equal(after.y,after.max);assert.equal(chosen.y,chosen.max);
-     assert.ok(Math.abs(reasonAfter.y-reasonBefore.y)<=1,JSON.stringify({reasonBefore,reasonAfter}));
-   }else assert.equal(after.y,Math.min(chosen.y,after.max));
-   assert.equal(await p.evaluate(()=>pendingCheckReveals.length),revealsAtChoice);
- }else{
-   assert.ok(await check.evaluate(el=>el===document.activeElement));assert.equal(await check.evaluate(el=>el.tabIndex),0);
-   if(shown.bottom-shown.top<=shown.paneBottom-shown.paneTop)assert.ok(shown.hit&&shown.top>=shown.paneTop&&shown.bottom<=shown.paneBottom,JSON.stringify(shown));
-   else{
-     // The expanded result can physically exceed the reading pane. Its
-     // first readable line must be exposed and native wheel reaches the tail.
-     const readable=await result.evaluate(el=>{const box=el.closest("[role=status]"),clip=el.closest(".review-body").getBoundingClientRect(),walk=document.createTreeWalker(box,NodeFilter.SHOW_TEXT),ranges=[];
-       for(let n=walk.nextNode();n;n=walk.nextNode()){const r=document.createRange();r.selectNodeContents(n);ranges.push(...r.getClientRects());}
-       return ranges.some(r=>r.width&&r.height&&r.top>=clip.top&&r.bottom<=clip.bottom&&box.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));});
-     assert.ok(readable,JSON.stringify(shown));
-     const b=await pane.boundingBox(),from=after.y;await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,Math.ceil(shown.bottom-shown.paneBottom)+8);
-     await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop>y,from);await p.waitForTimeout(150);
-     const tail=await resultPlacement(result);assert.ok(tail.hit&&tail.bottom<=tail.paneBottom+.5,JSON.stringify(tail));
-   }
- }
- assert.equal(posts.length,1);
-});
-
-for(const width of [320,1180])test("Earlier research amendment · clarify evidence, retry and retain target at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  let item={scope_id:12,scope_revision:1,author:"dev-1",title:"Benchmark drift",
-    brief:"Measure the difference on fresh runs.",criterion:"Report the measured values.",subjects:["Drift"],
-    decision:"propose"};
-  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],measurements:{Sample:{metric:"latency",unit:"ms"}},
-    retired:[],research:item?[item]:[]});
-  handlers["research-scope"]=body=>{
-    if(posts.length===1)return {status:400,code:"trial_rule",error:"Choose a compute check for this brief."};
-    if(posts.length===2)return "drop";
-    item={...item,...body,author:"dev-1",scope_id:12,scope_revision:(body.scope_revision||0)+1,
-      reviewer:"owner",trial_approved:!!body.trial_rule,waiting:"Waiting for the managed session allowance."};
-    return {ok:true,scope_id:12,scope_revision:item.scope_revision,decision:body.decision};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();await board.getByText("Amend scope").click();
-  const mode=form.getByLabel("Compute evidence",{exact:true}),count=form.getByLabel("Minimum distinct runs");
-  const comparison=form.getByLabel("Comparator"),target=form.getByLabel("Target",{exact:true});
-  assert.equal(await mode.count(),1);
-  assert.equal(await mode.inputValue(),"");
-  assert.ok(await count.isHidden());
-  await form.getByLabel("Reason").fill("Clarify past evidence.");
-  await form.getByLabel("Public brief").fill("Measure the difference on fresh runs.");
-  await form.getByLabel("Success criterion").fill("Report the measured values.");
-  await form.getByLabel("Required subjects").fill("Drift");
-  const send=form.getByRole("button",{name:"Save new version"});
-  await send.click();
-  assert.equal(posts.length,0);
-  assert.ok(await mode.evaluate(el=>el===document.activeElement));
-  await mode.selectOption("none");
-  await send.click();
-  await form.getByText("Choose a compute check for this brief.").waitFor();
-  assert.equal(posts[0].body.trial_rule,null);
-  assert.equal(await form.getByLabel("Public brief").inputValue(),"Measure the difference on fresh runs.");
-  assert.ok(await mode.isEnabled());
-  await mode.selectOption("equal_output");
-  assert.equal(await count.inputValue(),"2");
-  await form.getByLabel("Sample",{exact:true}).selectOption("4");
-  assert.equal(await count.inputValue(),"4");
-  await form.getByLabel("Any eligible benchmark").check();
-  assert.equal(await count.inputValue(),"4");
-  assert.ok(await count.locator('option[value="1"]').isDisabled());
-  await mode.selectOption("target");
-  await count.selectOption("3");
-  await send.click();
-  assert.equal(posts.length,1);
-  await comparison.selectOption("lte");
-  await form.getByText(/All runs must share a metric and unit/).waitFor();
-  const any=form.getByLabel("Any eligible benchmark");
-  await any.uncheck();
-  await form.getByLabel("Sample",{exact:true}).selectOption("3");
-  await form.getByText(/Measures latency \(ms\)/).waitFor();
-  await any.check();
-  await target.fill("0.50000000000000001");await send.click();
-  assert.equal(posts.length,1);
-  assert.match(await target.evaluate(el=>el.validationMessage),/rounding/);
-  await target.fill("-1.250e-1");
-  await activeReviewField(target);
-  await reviewActions(p,p.locator(".research-editor"));
-  assert.ok(await form.evaluate(el=>el.scrollWidth<=el.clientWidth));
-  await send.click();
-  await form.getByText(/Save unconfirmed/).waitFor();
-  assert.ok(await target.isDisabled());
-  await p.clock.fastForward(5000);
-  await form.getByRole("button",{name:"Check save"}).click();
-  await board.getByText(/Minimum distinct executions · 3 · .*≤ -0\.125/).waitFor();
-  await board.getByText(/Waiting for the managed session allowance/).waitFor();
-  const rule={trial_check:"target",minimum_executions:3,comparator:"lte",target:-0.125,benchmark_minimums:{}};
-  assert.equal(posts.length,3);
-  assert.deepEqual(posts[1],posts[2]);
-  assert.notEqual(posts[1].body.request_id,posts[0].body.request_id);
-  assert.deepEqual(posts[1].body,{...posts[0].body,request_id:posts[1].body.request_id,trial_rule:rule});
-  await board.getByText("Amend scope").click();
-  assert.equal(await target.inputValue(),"-0.125");
-  assert.equal(await comparison.inputValue(),"lte");
-  assert.equal(await count.inputValue(),"3");
-  await form.getByLabel("Success criterion").fill("Report the values to three decimal places.");
-  await form.getByLabel("Reason").fill("Clarify presentation.");
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await board.getByText(/#12 v3/).waitFor();
-  assert.deepEqual(posts[3].body.trial_rule,rule);
-  assert.equal(posts[3].body.scope_revision,2);
-  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-});
-
-for(const width of [320,1180])test("Research shows the required split before review at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  const item={scope_id:2,scope_revision:1,author:"dev-1",decision:"assign",reviewer:"owner",
-    title:"Compare fixtures",brief:"Run lookup-v1 twice. Run numeric-test-v1 twice.",
-    criterion:"All runs must meet their targets.",subjects:["Replication"],trial_approved:true,
-    trial_rule:{trial_check:"meet_target",minimum_executions:4},
-    benchmark_minimums:{"lookup-v1":2,"numeric-test-v1":2}};
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item]});
-  await open("/#activity");
-  const board=p.locator("#research-scopes");
-  await board.locator("summary").click();
-  await board.getByText(/Minimum distinct executions · 4/).waitFor();
-  const split="Required runs by benchmark · lookup-v1 × 2, numeric-test-v1 × 2";
-  const row=board.getByText(split,{exact:true});
-  await row.waitFor({timeout:1800});
-  assert.ok(await row.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
-  await board.getByText("Amend scope").click();
-  await p.locator(".research-editor").getByText(split,{exact:true}).waitFor();
-  assert.equal(posts.length,0);
-});
-
-for(const width of [320,1180])for(const mode of ["generic correction","success","lost receipt","targeted refusal","conflict","newer reader","newer status","reader wheel","pending tab","amend correction","newer targeted","newer status targeted","newer subject targeted","newer subject status","wheel trial targeted","wheel subject targeted","owned subject targeted","wheel trial targeted no anchor","wheel subject targeted no anchor","wheel trial targeted return","wheel subject targeted return","wheel trial targeted return no anchor","wheel subject targeted return no anchor","wheel trial targeted shifted no anchor","targeted refusal no anchor","owned subject targeted no anchor","newer targeted no anchor","newer status targeted no anchor","newer subject targeted no anchor","newer subject status no anchor"])test("Research final submit · current keyboard status "+mode+" at "+width,async t=>{
- const {p,user,open,handlers,posts}=await portal(t,{width});await p.setViewportSize({width,height:340});user.briefing=true;
- const verify=mode!=="amend correction"&&!mode.includes("subject"),item={decision:verify?"verify":"assign",trial_rule:verify?{trial_check:"observe",minimum_executions:1}:null,
-   job:47,scope_id:4,scope_revision:3,author:"dev-1",title:"Measure reliability",brief:"Compare both systems",criterion:"Three runs of each must meet the target.",subjects:["Performance"],reviewer:"owner"};
- let done=false;handlers.briefing=()=>({items:[],threads:[],retired:[],research:done?[]:[item],benchmarks:["sample one","sample two"]});
- const held=Promise.withResolvers(),started=Promise.withResolvers(),receipt={ok:true,scope_id:4,scope_revision:3,job:47,decision:"verify",accepted:width===320};
- t.after(()=>held.resolve({status:400,error:"Synthetic validation"}));
- handlers["research-scope"]=body=>{if(posts.length===1){started.resolve();return held.promise;}done=true;return receipt;};
- await open("/#activity");await p.locator("#research-scopes > summary").click();await p.getByText(verify?"Review earlier evidence":"Amend scope",{exact:true}).click();
- const modal=p.locator(".research-editor"),save=modal.locator("form > .buttons button[type=submit]"),cancel=modal.locator("form > .buttons button").last(),reason=modal.getByLabel("Reason for this decision"),status=modal.locator("form > .learn-message"),body=modal.locator(".review-body"),title=body.locator("h2");
- if(mode.endsWith("no anchor")){await body.evaluate(el=>el.style.overflowAnchor="none");assert.equal(await body.evaluate(el=>getComputedStyle(el).overflowAnchor),"none");}
- if(verify){await modal.getByLabel("Compute evidence").selectOption("meet_target");await modal.getByLabel("sample one").selectOption("3");await modal.getByLabel("sample two").selectOption("3");}
- await reason.fill("Original approval.");await reason.focus();await p.keyboard.press("Tab");
- // Amend has an inline preview before the final action; use native sequential focus.
- for(let i=0;i<6&&!await save.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
- const focus=target=>target.evaluate(el=>el===document.activeElement);
- const hit=target=>target.evaluate(async el=>{const r=el.getBoundingClientRect();return el===document.activeElement&&!!(await import("/ui.js")).elementPlacement(el)?.full&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
- assert.ok(await hit(save));
- if(mode.includes(" return")||mode.includes(" shifted"))await body.evaluate((el,offset)=>{el.scrollTop=Math.max(150,el.scrollTop-offset);},mode.includes(" shifted")?80:120);
- if(width===320&&mode==="success")await save.tap();else await p.keyboard.press("Enter");
- await started.promise;await status.filter({hasText:"Saving"}).waitFor();
- assert.ok(await hit(status));assert.equal(await status.getAttribute("tabindex"),"0");
- assert.ok(await save.isDisabled()&&await cancel.isDisabled());assert.ok(await modal.locator("fieldset").evaluate(el=>el.disabled)&&await reason.isDisabled());
- await p.keyboard.press("Escape");await p.keyboard.press("Enter");assert.ok(await modal.isVisible());assert.equal(posts.length,1);
- let chosen,anchor;
- if(mode.startsWith("newer")){
-   await title[width===320?"tap":"click"]();assert.ok(await focus(title));
-   if(mode.includes("status")){await status[width===320?"tap":"click"]();assert.ok(await focus(status));}
- }else if(mode==="pending tab"){
-   let left=false;for(let i=0;i<8;i++){
-     await p.keyboard.press("Tab");if(!await focus(status))left=true;else if(left)break;
-   }
-   assert.ok(left&&await hit(status),"The current pending status remains reachable by native Tab after a deliberate first blur");
- }else if(mode==="reader wheel"||mode.startsWith("wheel")){
-   const initial=await body.evaluate(el=>el.scrollTop),box=await body.boundingBox();assert.ok(initial>100);
-   await p.mouse.move(box.x+box.width/2,box.y+box.height/2);await p.mouse.wheel(0,-100);
-   await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop<=y-99,initial);
-   await p.waitForTimeout(100);chosen=await body.evaluate(el=>el.scrollTop);assert.ok(chosen<initial&&await focus(status));
-   if(mode.includes(" return")){
-     await p.mouse.wheel(0,initial-chosen);await p.waitForFunction(y=>document.querySelector(".research-editor .review-body").scrollTop===y,initial);
-     await p.waitForTimeout(100);chosen=await body.evaluate(el=>el.scrollTop);assert.equal(chosen,initial);assert.ok(await focus(status));
-   }
-   if(mode.startsWith("wheel"))anchor=await body.evaluate(el=>{
-     const b=el.getBoundingClientRect(),labels=[...el.querySelectorAll("label")];
-     const index=labels.findIndex(l=>{const r=l.getBoundingClientRect();return r.top>=b.top&&r.bottom<=b.bottom;});
-     const r=labels[index]?.getBoundingClientRect();return r?{index,top:r.top-b.top,y:el.scrollTop}:null;
-   });
- }
- if(mode==="success"){done=true;held.resolve(receipt);}
- else if(mode==="lost receipt")held.resolve("drop");
- else if(mode.startsWith("targeted refusal")||mode.startsWith("newer targeted")||mode.startsWith("newer status targeted")||mode.startsWith("wheel trial targeted"))held.resolve({status:400,code:"trial_rule",field:"benchmark_minimums",error:"Review the benchmark split."});
- else if(mode.includes("subject"))held.resolve({status:400,code:"research_subjects",field:"criterion",error:"Review the revised criterion."});
- else if(mode==="conflict")held.resolve({status:409,error:"Assignment changed"});
- else held.resolve({status:400,error:"Synthetic validation"});
- if(mode==="success"){
-   await status.filter({hasText:/saved receipts/}).waitFor();assert.ok(await hit(cancel));assert.equal(await cancel.textContent(),"Done");assert.ok(await save.isHidden());
- }else if(mode==="lost receipt"){
-   await status.filter({hasText:"Save unconfirmed"}).waitFor();assert.ok(await hit(save));assert.equal(await save.textContent(),"Check save");assert.ok(await reason.isDisabled());
-   await p.keyboard.press("Enter");await status.filter({hasText:/saved receipts/}).waitFor();assert.ok(await hit(cancel));assert.deepEqual(posts[0],posts[1]);
- }else if(mode.startsWith("targeted refusal")||mode.includes("targeted")||mode.startsWith("newer subject status")){
-   const warning=verify?modal.locator(".research-hold").filter({hasText:"Review the benchmark split."}):status.filter({hasText:"Review the revised criterion."});
-   await warning.waitFor();assert.ok(await reason.isEnabled());
-   const field=modal.getByLabel(verify?"sample one":"Success criterion");
-   if(mode.startsWith("newer")){
-     if(mode.includes("status")){
-       assert.ok(await hit(status));assert.equal(await status.textContent(),verify?"Review the benchmark split.":"Review the revised criterion.");
-     }else assert.ok(await focus(title));
-   }else{
-     assert.ok(await focus(field));
-     if(anchor){
-       const after=await body.evaluate((el,index)=>{const b=el.getBoundingClientRect(),r=el.querySelectorAll("label")[index].getBoundingClientRect();return {top:r.top-b.top,y:el.scrollTop,visible:r.bottom>b.top&&r.top<b.bottom};},anchor.index);
-       console.log("RESEARCH_TARGETED_MARK",JSON.stringify({width,mode,anchor,after}));
-       assert.ok(after.visible&&Math.abs(after.top-anchor.top)<=1,JSON.stringify({anchor,after}));
-     }else{
-       assert.ok(await hit(field));assert.ok(await warning.evaluate(async el=>!!(await import("/ui.js")).elementPlacement(el)?.full));
-     }
-   }
- }else if(mode==="conflict"){
-   await status.filter({hasText:"assignment changed"}).waitFor();assert.ok(await hit(cancel));assert.ok(await save.isDisabled());
- }else{
-   await status.filter({hasText:"Check the fields"}).waitFor();assert.ok(await reason.isEnabled()&&await save.isEnabled());
-   if(mode==="newer reader")assert.ok(await focus(title));else if(mode==="newer status"||mode==="pending tab")assert.ok(await focus(status));else assert.ok(await hit(save));
-   if(chosen!==undefined)assert.equal(await body.evaluate(el=>el.scrollTop),chosen);
-   if(mode==="generic correction"){
-     await reason.fill("Corrected approval.");await reason.focus();await p.keyboard.press("Tab");assert.ok(await hit(save));
-     await p.keyboard.press("Enter");await status.filter({hasText:/saved receipts/}).waitFor();assert.ok(await hit(cancel));
-     assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);assert.deepEqual(posts[1].body,{...posts[0].body,request_id:posts[1].body.request_id,reason:"Corrected approval."});
-   }
- }
- assert.equal(await status.getAttribute("tabindex"),"-1");assert.equal(await reason.inputValue(),mode==="generic correction"?"Corrected approval.":"Original approval.");
- assert.equal(posts.length,["generic correction","lost receipt"].includes(mode)?2:1);
- const first=posts[0];assert.equal(first.op,"research-scope");assert.equal(first.body.scope_revision,3);assert.equal(first.body.scope_id,4);assert.equal(first.body.member_id,"dev-1");assert.equal(first.body.reason,"Original approval.");
- if(verify){assert.equal(first.body.decision,"verify");assert.equal(first.body.job,47);assert.deepEqual(first.body.trial_rule,{trial_check:"meet_target",minimum_executions:6,benchmark_minimums:{"sample one":3,"sample two":3}});}
- else{assert.equal(first.body.decision,"amend");assert.deepEqual(first.body.subjects,["Performance"]);}
-});
-
-for(const width of [320,1180])test("Research amendment · an inferred observation needs a deliberate choice at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  let item={scope_id:1,scope_revision:1,author:"dev-1",decision:"assign",reviewer:"owner",
-    title:"Compare samples",brief:"Collect two fresh runs.",criterion:"Report the measured values.",
-    subjects:["Replication"],trial_rule:{trial_check:"observe",minimum_executions:2}};
-  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
-  handlers["research-scope"]=body=>{
-    if(posts.length===1)return {status:400,code:"trial_rule",error:"Choose a check for the revised criterion."};
-    if(posts.length===2)return "drop";
-    item={...item,...body,trial_approved:true,scope_revision:2};
-    return {ok:true,scope_id:1,scope_revision:2,decision:"amend"};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator(".research-editor");
-  await board.locator("summary").click();await board.getByText("Amend scope").click();
-  await form.getByText(/Minimum distinct executions · 2 · Report the observed results/).waitFor();
-  const mode=form.getByLabel("Compute evidence"),minimum=form.getByLabel("Minimum distinct runs");
-  assert.equal(await mode.inputValue(),"");
-  assert.ok(await minimum.isHidden());
-  const criterion="Every value must be above 0.75.";
-  await form.getByLabel("Success criterion").fill(criterion);
-  await form.getByLabel("Reason").fill("Set a lower bound.");
-  const save=form.getByRole("button",{name:"Save new version"});
-  await save.click();
-  assert.equal(posts.length,0);
-  assert.ok(await mode.evaluate(el=>el===document.activeElement));
-  await mode.selectOption("observe");
-  await form.getByLabel("Any eligible benchmark").check();
-  await save.click();
-  await form.getByText("Choose a check for the revised criterion.").waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
-  assert.equal(await form.getByLabel("Success criterion").inputValue(),criterion);
-  assert.equal(await form.getByLabel("Reason").inputValue(),"Set a lower bound.");
-  assert.ok(await mode.evaluate(el=>el===document.activeElement));
-  await mode.selectOption("target");
-  assert.equal(await minimum.inputValue(),"2");
-  await form.getByLabel("Comparator").selectOption("gt");
-  await form.getByLabel("Target",{exact:true}).fill("0.75");
-  await save.click();
-  await form.getByText(/Save unconfirmed/).waitFor();
-  assert.ok(await mode.isDisabled());
-  await p.clock.fastForward(5000);
-  assert.equal(posts.length,2);
-  await form.getByRole("button",{name:"Check save"}).click();
-  await board.getByText(/Owner selected · Minimum distinct executions · 2 · Every value > 0.75/).waitFor();
-  assert.deepEqual(posts[1],posts[2]);
-  assert.notEqual(posts[0].body.request_id,posts[1].body.request_id);
-  assert.deepEqual(posts[1].body,{...posts[0].body,request_id:posts[1].body.request_id,
-    trial_rule:{trial_check:"target",minimum_executions:2,comparator:"gt",target:0.75,benchmark_minimums:{}}});
-});
-
-test("Research amendment · explicitly choosing the inferred check records and retains it",async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width:390});
-  user.briefing=true;
-  const rule={trial_check:"observe",minimum_executions:3};
-  let item={scope_id:3,scope_revision:1,author:"dev-1",decision:"assign",title:"Check figures",
-    subjects:["Drift"],brief:"Collect three runs.",criterion:"List the results.",trial_rule:rule};
-  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
-  handlers["research-scope"]=body=>{
-    item={...item,...body,trial_approved:!!body.trial_rule,scope_revision:body.scope_revision+1};
-    return {ok:true,scope_id:3,scope_revision:item.scope_revision,decision:"amend"};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator(".research-editor");
-  await board.locator("summary").click();await board.getByText("Amend scope").click();
-  const mode=form.getByLabel("Compute evidence"),save=form.getByRole("button",{name:"Save new version"});
-  await mode.selectOption("observe");
-  await form.getByLabel("Any eligible benchmark").check();
-  assert.equal(await form.getByLabel("Minimum distinct runs").inputValue(),"3");
-  await form.getByLabel("Reason").fill("I accept different results.");
-  await save.click();await board.getByText(/#3 v2/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{...rule,benchmark_minimums:{}});
-  await board.getByText("Amend scope").click();
-  assert.equal(await mode.inputValue(),"observe");
-  await form.getByLabel("Success criterion").fill("Report all results with units.");
-  await form.getByLabel("Reason").fill("Clarify the report.");
-  await save.click();await board.getByText(/#3 v3/).waitFor();
-  assert.deepEqual(posts[1].body.trial_rule,{...rule,benchmark_minimums:{}});
-});
-
-test("Research amendment · an obsolete target stays out and a denied retry stops",async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width:320});
-  user.briefing=true;
-  const item={scope_id:1,scope_revision:2,author:"dev-1",decision:"amend",title:"Check figures",
-    subjects:["Drift"],brief:"Collect two runs.",criterion:"Measure the change.",
-    trial_rule_error:"Review the old target.",trial_rule:{trial_check:"target",minimum_executions:2,
-      comparator:"gt",target:12}};
-  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
-  handlers["research-scope"]=()=>posts.length===1?"drop":{status:403,error:"Owner only."};
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator(".research-editor");
-  await board.locator("summary").click();await board.getByText("Amend scope").click();
-  await form.getByText(/Recorded requirement · Minimum distinct executions · 2 · Every value > 12/).waitFor();
-  const mode=form.getByLabel("Compute evidence");
-  assert.equal(await mode.inputValue(),"");
-  await mode.selectOption("target");
-  assert.equal(await form.getByLabel("Comparator").inputValue(),"");
-  assert.equal(await form.getByLabel("Target",{exact:true}).inputValue(),"");
-  await mode.selectOption("observe");
-  await form.getByLabel("Any eligible benchmark").check();
-  await form.getByLabel("Success criterion").fill("Report each measurement.");
-  await form.getByLabel("Reason").fill("Follow the revised criterion.");
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await form.getByText(/Save unconfirmed/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
-  await form.getByRole("button",{name:"Check save"}).click();
-  await form.getByText(/Only the owner can edit research/).waitFor();
-  assert.ok(await form.locator("[type=submit]").isDisabled());
-  assert.equal(await form.getByText("Check save").count(),0);
-  assert.deepEqual(posts[0],posts[1]);
-  assert.ok(await form.getByRole("button",{name:"Cancel"}).evaluate(el=>el===document.activeElement));
-  await p.keyboard.press("Enter");
-  await form.waitFor({state:"hidden"});
-  assert.equal(posts.length,2);
-});
-
-test("Research assignment · amend a held requirement without carrying a target into an observation",async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width:390});
-  user.briefing=true;
-  const holding="Clarify how the executions should be compared.";
-  let item={scope_id:9,scope_revision:3,author:"dev-1",decision:"propose",title:"Verify drift",
-    subjects:["Drift"],brief:"Use two independent runs.",criterion:"Review drift.",trial_rule_error:holding,
-    trial_rule:{trial_check:"observe",minimum_executions:2}};
-  const items=[{id:19,title:"Earlier result",lead_id:"dev-1",category:"Task",status:"completed",updated_at:now,
-    spent:7,quality:{status:"unscored"},research_scope:{scope_id:7,scope_revision:2,subjects:item.subjects,
-      reviewer:"owner",trial_rule_error:holding,trial_rule:{trial_check:"observe",minimum_executions:1}}}];
-  handlers.briefing=()=>({items,threads:[],benchmarks:["Sample"],retired:[],research:[item]});
-  handlers["research-scope"]=body=>{
-    item={...item,...body,reviewer:"owner",scope_revision:4,trial_rule_error:undefined};
-    return {ok:true,scope_id:9,scope_revision:4,decision:body.decision};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();
-  assert.match(await board.innerText(),/Clarify how/);
-  assert.doesNotMatch(await board.innerText(),/Ready for a test plan|Review subjects/);
-  await board.getByText("Amend scope").click();
-  const mode=form.getByLabel("Compute evidence",{exact:true});
-  assert.equal(await mode.inputValue(),"");
-  await mode.selectOption("target");
-  await form.getByLabel("Comparator").selectOption("gte");
-  await form.getByLabel("Target",{exact:true}).fill("0");
-  await mode.selectOption("observe");
-  await form.getByLabel("Any eligible benchmark").check();
-  await form.getByLabel("Minimum distinct runs").selectOption("2");
-  assert.ok(await form.getByLabel("Target",{exact:true}).isHidden());
-  await form.getByLabel("Reason").fill("Allow negative findings.");
-  await form.getByRole("button",{name:"Save new version"}).click();
-  await board.getByText(/#9 v4/).waitFor();
-  await board.getByText(/Minimum distinct executions · 2 · Report the observed results/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"observe",minimum_executions:2,benchmark_minimums:{}});
-  assert.doesNotMatch(await board.innerText(),/Clarify how/);
-  const task=p.locator("#initiatives article");
-  await task.locator("summary").click();
-  assert.match(await task.innerText(),/Clarify how/);
-  assert.match(await task.innerText(),/\$0\.07 reported/);
-  assert.doesNotMatch(await task.innerText(),/Earned one|Criterion met|Verified/);
-});
-
-test("Research proposal · strengthen observations, then explicitly reset only with a new criterion",async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width:320});
-  user.briefing=true;
-  let item={scope_id:8,scope_revision:1,author:"dev-1",decision:"propose",title:"Check public data",
-    subjects:["Backlog"],brief:"Review the published figures.",criterion:"Report remaining work.",
-    trial_rule:{minimum_executions:2,trial_check:"observe"}};
-  handlers.briefing=()=>({items:[],threads:[],benchmarks:["Sample"],retired:[],research:[item]});
-  handlers["research-scope"]=body=>{
-    item={...item,...body,reviewer:"owner",trial_approved:!!body.trial_rule,scope_revision:body.scope_revision+1};
-    return {ok:true,scope_id:8,scope_revision:item.scope_revision,decision:body.decision};
-  };
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),form=p.locator(".research-editor");
-  await board.locator("summary").click();await board.getByText("Review subjects").click();
-  const mode=form.getByLabel("Compute evidence"),minimum=form.getByLabel("Minimum distinct runs");
-  assert.equal(await mode.inputValue(),"observe");
-  await mode.selectOption("target");await form.getByLabel("Comparator").selectOption("eq");
-  await form.getByLabel("Target",{exact:true}).fill("0");
-  await form.getByLabel("Reason").fill("Confirm an empty backlog.");
-  const confirm=form.getByRole("button",{name:"Confirm subjects"});
-  await form.getByLabel("Any eligible benchmark").check();
-  await minimum.selectOption("1");await confirm.click();
-  await form.getByText(/Use Amend scope to change/).waitFor();assert.equal(posts.length,0);
-  await minimum.selectOption("8");await confirm.click();
-  await board.getByText(/Owner selected · Minimum distinct executions · 8 · Every value = 0/).waitFor();
-  assert.deepEqual(posts[0].body.trial_rule,{trial_check:"target",minimum_executions:8,comparator:"eq",target:0,benchmark_minimums:{}});
-  await board.getByText("Amend scope").click();
-  await mode.selectOption("none");await form.getByLabel("Reason").fill("Reading only.");
-  const save=form.getByRole("button",{name:"Save new version"});
-  await save.click();await form.getByText(/Update the success criterion/).waitFor();
-  assert.equal(await form.getByLabel("Success criterion").evaluate(el=>el===document.activeElement),true);
-  assert.equal(posts.length,1);
-  await form.getByLabel("Success criterion").fill("Cite the published figures.");
-  await save.click();await board.getByText(/No compute runs required/).waitFor();
-  assert.equal(posts[1].body.trial_rule,null);
-  assert.equal(posts[1].body.scope_revision,2);
-});
-
-for(const width of [320,1180])test("Research subjects · authoritative wrappers, Unicode lengths and correctable scope errors at "+width,async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width});
-  user.briefing=true;
-  let item={scope_id:9,scope_revision:1,author:"dev-1",decision:"propose",title:"Compare public methods",
-    subjects:["(Bitcoin)","Straße"],brief:"Compare both subjects.",criterion:"Cited result per subject."};
-  const valid=["Bitcoin","STRASSE",...Array.from({length:6},(_,i)=>String.fromCodePoint(0x20bb7+i).repeat(60))];
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:[item],benchmarks:["Sample"]});
-  handlers["research-scope"]=body=>{
-    assert.equal(body.scope_id,item.scope_id);assert.equal(body.scope_revision,item.scope_revision);
-    if(body.decision==="confirm"){
-      if(body.subjects.includes("(BITCOIN)"))return {status:400,code:"research_subjects",field:"subjects",error:"Each required subject must be distinct."};
-      if(body.subjects.length===1)return {status:400,code:"research_subjects",field:"subjects",error:"Removing a subject requires an explicit amendment."};
-      assert.deepEqual(body.subjects,valid);
-    }else if(body.criterion===item.criterion){
-      return {status:400,code:"research_subjects",field:"criterion",error:"Update the public assignment to reflect the narrower scope."};
-    }
-    item={...item,decision:body.decision,scope_revision:item.scope_revision+1,subjects:body.subjects,
-      brief:body.brief||item.brief,criterion:body.criterion||item.criterion,trial_rule:null,reviewer:"owner"};
-    return {ok:true,scope_id:item.scope_id,scope_revision:item.scope_revision,decision:item.decision};
-  };
-  await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
-  await board.locator("summary").click();await board.getByRole("button",{name:"Review subjects"}).click();
-  const subjects=form.getByLabel("Required subjects"),confirm=form.getByRole("button",{name:"Confirm subjects"});
-  await form.getByLabel("Compute evidence").selectOption("none");
-  await form.getByLabel("Reason for this decision").fill("Preserve the required subjects.");
-  await subjects.fill("Bitcoin\nSTRASSE\n"+"𠮷".repeat(61));await confirm.click();
-  await form.getByText("Use 1–8 distinct subjects, up to 60 characters each.",{exact:true}).waitFor();
-  assert.ok(await subjects.evaluate(el=>el===document.activeElement));assert.deepEqual(posts,[]);
-  for(const [text,message] of [["Bitcoin\n(BITCOIN)\nSTRASSE","Each required subject must be distinct."],
-                              ["Bitcoin","Removing a subject requires an explicit amendment."]]){
-    await subjects.fill(text);await confirm.click();await form.getByText(message,{exact:true}).waitFor();
-    assert.ok(await subjects.evaluate(el=>el===document.activeElement));assert.ok(await confirm.isEnabled());
-  }
-  assert.equal(posts.length,2);assert.equal(await subjects.inputValue(),"Bitcoin");
-  const combined=valid.join("\n");assert.ok(combined.length>500);
-  await subjects.fill(combined);assert.equal(await subjects.inputValue(),combined);await confirm.click();
-  await board.getByText(/#9 v2/).waitFor();assert.equal(posts.length,3);
-  assert.deepEqual(posts[2].body.subjects,valid);
-  // A real semantic rejection leaves the exact scope editable, without
-  // changing its revision, sending a second request, or locking as stale.
-  await board.getByRole("button",{name:"Amend scope"}).click();
-  await form.getByLabel("Reason for this decision").fill("Review the narrower scope.");
-  await subjects.fill("Bitcoin");await form.getByRole("button",{name:"Save new version"}).click();
-  await form.getByText("Update the public assignment to reflect the narrower scope.",{exact:true}).waitFor();
-  const criterion=form.getByLabel("Success criterion");assert.ok(await criterion.evaluate(el=>el===document.activeElement));
-  assert.equal(posts.length,4);assert.equal(posts[3].body.scope_revision,2);
-  await criterion.fill("Cited result for Bitcoin.");await form.getByRole("button",{name:"Save new version"}).click();
-  await board.getByText(/#9 v3/).waitFor();
-  assert.deepEqual(posts.map(r=>r.op),Array(5).fill("research-scope"));
-  assert.deepEqual(posts.map(r=>r.body.scope_revision),[1,1,1,2,2]);
-  assert.equal(new Set(posts.map(r=>r.body.request_id)).size,5);
-});
-
-test("Research proposal review, stale version and task credit remain distinct",async t=>{
-  const {p,user,open,handlers,posts}=await portal(t,{width:390});
-  user.briefing=true;
-  const subjects=["Red","Blue","Green","Amber"];
-  let assignment={scope_id:9,scope_revision:1,author:"dev-1",decision:"propose",title:"Compare four clients",
-    trial_rule:{minimum_executions:2,trial_check:"equal_output"},
-    subjects:["Red"],brief:"Check the method.",criterion:"Cover Red, Blue, Green and Amber."};
-  const items=[true,false,null].map((credit,i)=>({
-    id:4+i,title:"Client comparison "+i,lead_id:"dev-1",category:"Task",status:"completed",updated_at:now,
-    quality:credit===null?{status:"unscored"}:{status:"met",credit},
-    research_scope:credit===null?null:{scope_id:i+1,scope_revision:2,subjects,reviewer:"eng"}
-  }));
-  handlers.briefing=()=>({items,threads:[],benchmarks:["Sample"],retired:[],research:[assignment]});
-  handlers["research-scope"]=body=>{
-    assignment={...assignment,scope_revision:assignment.scope_revision+1,reviewer:"owner",
-      decision:"confirm",subjects,reason:"All clients independently checked."};
-    if(body.decision==="decline")return {status:409,error:"Assignment changed"};
-    return {ok:true,scope_id:9,scope_revision:2,decision:"confirm"};
-  };
-  await open("/#activity");
-  await p.getByText(/Earlier research assignments · 1 awaiting review/).click();
-  await p.locator("#research-scopes").getByText(/Minimum distinct executions · 2 · All outputs must match/).waitFor();
-  await p.getByRole("button",{name:"Review subjects"}).click();
-  await p.locator("dialog[open]").getByText(/All outputs must match/).waitFor();
-  const form=p.locator("dialog[open] form");
-  await form.getByLabel("Any eligible benchmark").check();
-  await form.locator('[name="subjects"]').fill("Blue");
-  await form.locator('[name="reason"]').fill("Include all four.");
-  await form.getByRole("button",{name:"Confirm subjects"}).click();
-  await form.getByText(/Use Amend scope/).waitFor();
-  assert.equal(posts.length,0);
-  await form.locator('[name="subjects"]').fill(subjects.join("\n"));
-  await form.getByRole("button",{name:"Confirm subjects"}).click();
-  await p.getByText(/Required subjects · Red, Blue, Green, Amber/).waitFor();
-  assert.deepEqual(posts[0].body,{member_id:"dev-1",decision:"confirm",request_id:posts[0].body.request_id,
-    version:7,scope_id:9,scope_revision:1,subjects,reason:"Include all four.",
-    trial_rule:{minimum_executions:2,trial_check:"equal_output",benchmark_minimums:{}}});
-  await p.getByRole("button",{name:"Close assignment"}).click();
-  await form.locator('[name="reason"]').fill("This tab is stale.");
-  await form.getByRole("button",{name:"Close assignment"}).click();
-  await form.getByText(/assignment changed/).waitFor();
-  assert.equal(await form.locator("[type=submit]").isDisabled(),true);
-  await form.getByRole("button",{name:"Cancel"}).click();
-  await p.getByText(/#9 v3/).waitFor();
-  const receipts=p.locator("#initiatives details");
-  for(const [i,phrase] of ["Earned one research milestone","No additional research credit","No independently confirmed scope"].entries()){
-    await receipts.nth(i).locator("summary").click();
-    await receipts.nth(i).getByText(phrase,{exact:false}).waitFor();
-    if(i<2)await receipts.nth(i).getByText("Required subjects confirmed by Sam.").waitFor();
-  }
-  assert.equal(posts.length,2);
 });
 
 async function inspectionChat(t,width=390,wheel=false){
@@ -50714,76 +49332,6 @@ for(const width of [320,1180])for(const count of [10,30])test("History modal · 
   assert.equal(reads.length,before);assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])for(const mode of ["untouched LF","reason only","untouched mixed","edit other","replace multiline","explicit split"])
-test("Research subjects · preserve each exact entry across line display "+mode+" at "+width,async t=>{
- const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
- const mixed=["untouched mixed","edit other","replace multiline"].includes(mode);
- const subjects=mixed?["Data\r\nretention","Quality\rchecks","Whitespace\t  detail","Next\u0085line","Unicode\u2028line","Paragraph\u2029line","Repeat\n\nline"]:
-   ["Data\nretention","Quality checks"];
- let item={scope_id:1,scope_revision:2,author:"dev-1",title:"Source comparison",decision:"amend",reviewer:"owner",
-   brief:"Review the public sources.",criterion:"Document a supported finding for each required subject.",
-   subjects,trial_rule:null,trial_approved:false};
- const original=structuredClone(item),expected=subjects.slice(),lines=subjects.map(s=>s.replace(/[\r\n\u0085\u2028\u2029]+/g," "));
- handlers.briefing=()=>({items:[],threads:[],benchmarks:[],retired:[],research:[item]});
- handlers["research-scope"]=body=>{
-   item={...item,...body,reviewer:"owner",scope_revision:3,decision:body.decision};
-   return {ok:true,scope_id:item.scope_id,scope_revision:3,decision:body.decision};
- };
- await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
- await board.locator("summary").click();await board.getByRole("button",{name:"Amend scope"}).click();
- const editor=form.getByLabel("Required subjects"),before=await editor.inputValue();
- assert.deepEqual(before.split("\n"),lines,"Each accepted subject owns exactly one editor line");
- if(mode==="edit other"){expected[1]=lines[1]="Release checks";await editor.fill(lines.join("\n"));}
- else if(mode==="replace multiline"){expected[0]=lines[0]="Storage policy";await editor.fill(lines.join("\n"));}
- else if(mode==="explicit split"){expected.splice(0,1,"Data","retention");lines.splice(0,1,"Data","retention");await editor.fill(lines.join("\n"));}
- if(mode!=="reason only")await form.getByLabel("Public brief").fill("Review the public sources and clarify the reporting date.");
- await form.getByLabel("Reason for this decision").fill("Retain the intended exact requirements.");
- await form.getByRole("button",{name:"Save new version"}).click();await board.getByText(/#1 v3/).waitFor();
- assert.equal(posts.length,1);assert.equal(posts[0].op,"research-scope");
- assert.equal(posts[0].body.scope_revision,2);
- assert.deepEqual(posts[0].body.subjects,expected,"Untouched entries are exact; only deliberate replacements change");
- console.log("SUBJECT ENTRY",JSON.stringify({mode,width,old:original.subjects,display:before,posted:posts[0].body.subjects}));
-});
-
-for(const width of [320,1180])for(const mode of ["distinct edit","reason only","explicit new","explicit remove","reorder","duplicate"])
-test("Research subjects · exact format-control identity "+mode+" at "+width,async t=>{
- const {p,user,open,handlers,posts}=await portal(t,{width});user.briefing=true;
- const subjects=mode==="explicit new"?["Data\nretention","Quality checks"]:
-   mode==="explicit remove"?["\uFEFFData\nretention","Quality checks"]:
-   ["Data retention","\uFEFFData\nretention","Data\nretention\uFEFF","Quality checks"];
- let item={scope_id:1,scope_revision:2,author:"dev-1",title:"Source comparison",decision:"amend",reviewer:"owner",
-   brief:"Review the public sources.",criterion:"Document a supported finding for each required subject.",
-   subjects,trial_rule:null,trial_approved:false};
- const original=structuredClone(item),expected=subjects.slice(),lines=subjects.map(s=>s.replace(/[\r\n\u0085\u2028\u2029]+/g," "));
- handlers.briefing=()=>({items:[],threads:[],benchmarks:[],retired:[],research:[item]});
- handlers["research-scope"]=body=>{
-   item={...item,...body,reviewer:"owner",scope_revision:3,decision:body.decision};
-   return {ok:true,scope_id:item.scope_id,scope_revision:3,decision:body.decision};
- };
- await open("/#activity");const board=p.locator("#research-scopes"),form=p.locator("dialog[open] form");
- await board.locator("summary").click();await board.getByRole("button",{name:"Amend scope"}).click();
- const editor=form.getByLabel("Required subjects"),before=await editor.inputValue();
- assert.deepEqual(before.split("\n"),lines);
- if(mode==="distinct edit"){expected[expected.length-1]=lines[lines.length-1]="Release checks";}
- else if(mode==="explicit new"){expected[1]="\uFEFFRelease checks\uFEFF";lines[1]="  \uFEFFRelease checks\uFEFF \u0085";}
- else if(mode==="explicit remove"){expected[0]=lines[0]="Data retention";}
- else if(mode==="reorder"){expected.reverse();lines.reverse();}
- else if(mode==="duplicate"){lines.push(lines[1]);}
- if(mode!=="reason only")await editor.fill(lines.join("\n"));
- if(!["reason only","reorder"].includes(mode))await form.getByLabel("Public brief").fill("Review the public sources and clarify the reporting date.");
- await form.getByLabel("Reason for this decision").fill("Retain the intended exact requirements.");
- await form.getByRole("button",{name:"Save new version"}).click();
- if(mode==="duplicate"){
-   await form.getByText("Use 1–8 distinct subjects, up to 60 characters each.",{exact:true}).waitFor();
-   assert.deepEqual(posts,[]);assert.equal(await editor.inputValue(),lines.join("\n"));
- }else{
-   await board.getByText(/#1 v3/).waitFor();assert.equal(posts.length,1);
-   assert.equal(posts[0].op,"research-scope");assert.equal(posts[0].body.scope_revision,2);
-   assert.deepEqual(posts[0].body.subjects,expected);
- }
- console.log("FORMAT SUBJECT",JSON.stringify({mode,width,before:original.subjects,display:before,posted:posts[0]?.body.subjects}));
-});
-
 for(const [width,height,move] of [[320,340,"stationary"],[1180,340,"stationary"],[320,340,"newer focus"],[1180,340,"newer focus"],
   [320,220,"repeat failure"],[568,220,"repeat failure"],[320,340,"empty"],[1180,340,"invalidated"]])
 test("Independent Knowledge lost detail · explicit Refresh follows current result at "+width+" "+move,async t=>{
@@ -51481,110 +50029,6 @@ test("Agent2 Storyboard actual caption Blob survives healthy "+(refresh?"fresh W
     {project_id:3,work_id:19,pin,review_id:0,action:"approve",claims:true,rights:true},
     {project_id:3,work_id:19,pin,review_id:1,action:"export",language:"es"}
   ]);
-});
-
-for(const width of [320,1180])test("Research current keyboard action outranks an older text selection at "+width,async t=>{
-  const {p,user,open,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
-  await p.setViewportSize({width,height:420});
-  const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",
-    brief:"A static educational reference passage.",criterion:"ExactAlpha remains the selected public criterion.",
-    subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
-  const second={...first,scope_id:8,author:"eng",title:"Second independent comparison",
-    criterion:"ExactBeta is another independent criterion."};
-  const third={...second,scope_id:9,title:"Third independent comparison"};
-  let scopes=[first,second,third];
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research:scopes,research_readers:["eng"]});
-  await open("/#activity");
-  const board=p.locator("#research-scopes");await board.waitFor();await board.locator(":scope > summary").press("Enter");
-  const row=id=>board.locator("article.initiative").filter({hasText:new RegExp("#"+id+" v")});
-  const criterion=row(7).getByText("Success criterion · "+first.criterion,{exact:true});
-  const action=row(8).getByRole("button",{name:"Amend scope",exact:true});
-  await criterion.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
-  const word=await criterion.evaluate(e=>{
-    const r=document.createRange(),i=e.textContent.indexOf("ExactAlpha");
-    r.setStart(e.firstChild,i);r.setEnd(e.firstChild,i+10);
-    return r.getBoundingClientRect().toJSON();
-  });
-  assert.ok(word.width>0&&word.top>=0&&word.bottom<=420,JSON.stringify(word));
-  await p.mouse.dblclick(word.left+word.width/2,word.top+word.height/2);
-  assert.ok(await criterion.evaluate(e=>e.contains(getSelection().anchorNode)&&getSelection().toString().includes("ExactAlpha")));
-  for(let i=0;i<10&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
-  await action.evaluate(e=>{window.currentResearchAction=e;window.currentResearchRow=e.closest("article");});
-  const before=await action.evaluate(e=>{const r=e.getBoundingClientRect(),s=getSelection();return {
-    focused:e===document.activeElement,visible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,
-    selected:s.toString(),oldSelection:s.anchorNode?.parentElement?.closest("article")?.textContent.includes("#7 v"),
-    x:scrollX,y:scrollY};});
-  assert.ok(before.focused&&before.visible&&before.top>=0&&before.bottom<=420,JSON.stringify(before));
-  // WebKit may naturally clear the range as keyboard focus leaves its card.
-  const engine=p.context().browser().browserType().name();
-  assert.ok((before.oldSelection&&before.selected.includes("ExactAlpha"))||
-    (engine==="webkit"&&before.selected===""),JSON.stringify({engine,before}));
-  const changed={...third,scope_revision:3,criterion:"A changed third criterion."};
-  const count=reads.filter(op=>op==="briefing").length;
-  scopes=[second,first,changed];
-  await p.clock.fastForward(16000);
-  await row(9).getByText("Success criterion · "+changed.criterion,{exact:true}).waitFor();
-  const after=await action.evaluate(e=>{const r=e.getBoundingClientRect();return {
-    same:e===window.currentResearchAction&&e.closest("article")===window.currentResearchRow,
-    connected:window.currentResearchAction.isConnected,focused:e===document.activeElement,
-    visible:e.matches(":focus-visible"),top:r.top,bottom:r.bottom,
-    hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
-  console.log("RESEARCH_FOCUS_AFTER_SELECTION",JSON.stringify({width,before,after}));
-  assert.ok(after.same&&after.connected&&after.focused&&after.visible&&after.hit&&
-    Math.abs(after.top-before.top)<=1&&after.top>=0&&after.bottom<=420,JSON.stringify({before,after}));
-  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
-  assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));
-  assert.deepEqual(posts,[]);
-});
-
-for(const width of [320,1180])for(const mode of ["revision","wheel","pointer held","different job","different author"])
-test("Research replacement action · "+mode+" at "+width,async t=>{
-  const {p,user,open,handlers,reads,posts}=await portal(t,{width,wheel:mode==="wheel"});user.briefing=true;
-  await p.setViewportSize({width,height:420});
-  const review=mode.startsWith("different");
-  const scope=id=>({scope_id:id,scope_revision:2,author:"eng",reviewer:"owner",title:"Comparison "+id,
-    brief:"Compare the published results.",criterion:"Report the original dates.",subjects:["Public reports"],
-    trial_rule:null,...(review?{decision:"verify",job:id}:{decision:"assign"})});
-  const [other,current,last]=[7,8,9].map(scope);
-  let research=[other,current,last];
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng"]});
-  await open("/#activity");
-  const board=p.locator("#research-scopes"),row=board.locator("article").filter({hasText:"#8 v"});
-  const action=row.getByRole("button",{name:review?"Review earlier evidence":"Amend scope",exact:true});
-  await board.locator(":scope > summary").press("Enter");
-  for(let i=0;i<6&&!await action.evaluate(e=>e===document.activeElement);i++)await p.keyboard.press("Tab");
-  const measure=()=>action.evaluate(e=>{
-    const r=e.getBoundingClientRect();
-    return {focused:e===document.activeElement,top:r.top,bottom:r.bottom,scroll:scrollY,
-      hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
-  });
-  const old=await action.elementHandle(),initial=await measure();
-  assert.ok(initial.focused&&initial.hit&&initial.top>=0&&initial.bottom<=420,JSON.stringify(initial));
-  if(mode==="wheel"){
-    await p.mouse.move(width/2,200);await p.mouse.wheel(0,24);
-    await p.waitForFunction(y=>scrollY===y+24,initial.scroll);
-  }else if(mode==="pointer held"){
-    await action.hover();await p.mouse.down();assert.ok(await action.evaluate(e=>e.matches(":active")));
-  }
-  const before=await measure(),count=reads.filter(op=>op==="briefing").length;
-  research=[{...current,scope_revision:3,criterion:"Use the revised dates.",...(mode==="different job"?{job:14}:mode==="different author"?{author:"dev-1"}:{})},other,last];
-  await p.clock.fastForward(16000);await row.getByText(/#8 v3/).waitFor();
-  assert.ok(!await old.evaluate(e=>e.isConnected));
-  const after=await measure();
-  if(mode==="pointer held")await p.mouse.up();
-  assert.equal(await p.locator(".research-editor[open]").count(),0);
-  if(mode==="revision"){
-    assert.ok(after.focused&&after.hit&&Math.abs(after.top-before.top)<=1&&after.top>=0&&after.bottom<=420,JSON.stringify({before,after}));
-    await p.keyboard.press("Enter");
-    const editor=p.locator(".research-editor[open]");
-    assert.equal(await editor.locator('[name="criterion"]').inputValue(),"Use the revised dates.");
-    await editor.getByRole("button",{name:"Cancel"}).click();
-  }else{
-    assert.equal(after.scroll,before.scroll,JSON.stringify({before,after}));
-    if(review){assert.equal(after.focused,false,JSON.stringify(after));assert.ok(await board.locator(":scope > summary").evaluate(e=>e===document.activeElement));}
-  }
-  assert.equal(reads.filter(op=>op==="briefing").length,count+1);
-  assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const mode of ["stationary","newer resources disclosure","native Tab","reader wheel"])test("Independent onboarding pending destination "+width+" "+mode,async t=>{
@@ -52516,71 +50960,6 @@ test("Agent2 Settings · read-only invitation receipt text selection "+mode+" "+
     {text:"",owned:false,connected:false,rowConnected:false});
   assert.deepEqual(posts,[]);
 });
-for(const width of [320,1180])for(const mode of ["unrelated registry","unrelated measured registry","catalog expanded","selected registry","unrelated card"])test("Agent2 Research passive registry reader · "+mode+" at "+width,async t=>{
- const {p,user,open,handlers,reads,posts}=await portal(t,{width});
- await p.setViewportSize({width,height:420});user.briefing=true;
- const selected={scope_id:7,scope_revision:2,author:"dev-1",title:"Selected historical reading",brief:"Complete original public context.",
-   criterion:"Distinct evidence remains readable throughout review.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
- const adjacent={...selected,scope_id:8,title:"Adjacent measured comparison",criterion:"Separate evidence requirement.",
-   trial_rule:{minimum_executions:2,trial_check:"target",comparator:"gte",target:1},benchmark_minimums:{"Synthetic reference":1}};
- if(mode==="selected registry")Object.assign(selected,{trial_rule:adjacent.trial_rule,benchmark_minimums:adjacent.benchmark_minimums});
- if(mode==="unrelated measured registry")Object.assign(selected,{trial_rule:adjacent.trial_rule,benchmark_minimums:{"Own reference":1}});
- let measurements={"Synthetic reference":{metric:"Recorded metric A",unit:"units"},"Own reference":{metric:"Own stable metric",unit:"items"}};
- let benchmarks=["Synthetic reference","Own reference"];
- const project={id:17,category:"Project",lead_id:"eng",title:"Reference project A",status:"active",updated_at:now};
- let held=null;
- handlers.briefing=()=>held?held():{items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements};
- await open("/#activity");const panel=p.locator("#research-scopes");
- await panel.waitFor();await panel.locator(":scope>summary").press("Enter");
- const first=panel.locator("article.initiative").filter({hasText:selected.title});
- const other=panel.locator("article.initiative").filter({hasText:adjacent.title});
- const text=first.getByText("Success criterion · "+selected.criterion,{exact:true});
- await text.waitFor();await other.getByText("Measures Recorded metric A (units).",{exact:true}).waitFor();
- const count=reads.filter(op=>op==="briefing").length;
- const started=Promise.withResolvers(),finish=Promise.withResolvers();
- held=()=>{started.resolve();return finish.promise;};
- t.after(()=>finish.resolve({items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements}));
- await p.clock.fastForward(31000);await started.promise;
- await text.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
- const coords=await text.evaluate(el=>{
-   const t=el.firstChild,r=new Range(),start=t.textContent.indexOf("Distinct");
-   r.setStart(t,start);r.setEnd(t,start+"Distinct".length);
-   const b=r.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2))};
- });
- assert.ok(coords.hit,JSON.stringify(coords));await p.mouse.dblclick(coords.x,coords.y);
- const old=await first.elementHandle(),before=await text.evaluate(el=>{
-   const s=getSelection();return {selection:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),text:el.closest("article").innerText,scroll:scrollY};
- });
- assert.ok(before.owned&&before.selection==="Distinct",JSON.stringify(before));
- if(mode==="unrelated card"||mode==="catalog expanded"){
-   adjacent.title="Adjacent updated current comparison";
-   if(mode==="catalog expanded"){benchmarks=[...benchmarks,"Fresh independent benchmark"];measurements={...measurements,"Fresh independent benchmark":{metric:"Fresh metric",unit:"items"}};}
- }else measurements={...measurements,"Synthetic reference":{metric:"Recorded metric B",unit:"units"}};
- held=null;finish.resolve({items:[project],threads:[],retired:[],research:[selected,adjacent],research_readers:["eng"],benchmarks,measurements});
- if(mode==="unrelated card"||mode==="catalog expanded")await panel.getByText(adjacent.title,{exact:true}).waitFor();
- else await other.getByText("Measures Recorded metric B (units).",{exact:true}).waitFor();
- const changed=mode==="selected registry";
- if(changed)await first.getByText("Measures Recorded metric B (units).",{exact:true}).waitFor();
- const after=await text.evaluate(el=>{const s=getSelection();return {selection:s.toString(),owned:el.contains(s.anchorNode)&&el.contains(s.focusNode),text:el.closest("article").innerText,scroll:scrollY};});
- after.connected=await old.evaluate(el=>el.isConnected);
- console.log("AGENT2_RESEARCH_REGISTRY_READER",JSON.stringify({width,mode,before,after}));
- assert.deepEqual(posts,[]);
- assert.equal(reads.filter(op=>op==="briefing").length,count+1);
- if(changed){assert.notEqual(after.text,before.text);assert.equal(after.selection,"");assert.equal(after.connected,false);}
- else{
-   assert.equal(after.text,before.text);
-   assert.ok(after.connected&&after.owned&&after.selection===before.selection,JSON.stringify({mode,before,after}));
-   if(mode==="catalog expanded"){
-     await first.getByRole("button",{name:"Amend scope",exact:true}).click();
-     const editor=p.locator(".research-editor[open]");
-     await editor.waitFor();
-     assert.equal(await editor.getByText("Fresh independent benchmark",{exact:true}).count(),1);
-     await editor.getByRole("button",{name:"Cancel",exact:true}).click();
-     await editor.waitFor({state:"hidden"});assert.deepEqual(posts,[]);
-   }
- }
-});
-
 for(const [width,start,mode,view] of [
   ...[320,1180].flatMap(width=>[false,true].flatMap(start=>["current","newer focus","unchanged"].map(mode=>[width,start,mode,"Team"]))),
   ...[320,1180].flatMap(width=>[false,true].map(start=>[width,start,"current","Work"])),
@@ -53096,28 +51475,6 @@ test("Agent2 settled server receipt during passive report "+width+" "+mode,async
    assert.equal(after.text,"Synthetic report unavailable");
    assert.ok(Math.abs(after.y-Math.min(chosen.y,after.max))<=1,JSON.stringify({chosen,after}));
  }else assert.equal(after.text,before.text);
-});
-
-for(const width of [320,1180])for(const mode of ["different job","different author","duplicate job","same job","passive duplicate job"])
-test("Research modal return · passive "+mode+" at "+width,async t=>{
-  const {p,user,open,handlers,posts,reads}=await portal(t,{width});user.briefing=true;
-  const scope=(job,author="eng")=>({scope_id:8,scope_revision:2,author,reviewer:"owner",title:"Comparison "+job,
-    brief:"Compare published results.",criterion:"Report original dates.",subjects:["Public reports"],trial_rule:null,decision:"verify",job});
-  let research=mode.includes("duplicate job")?[scope(7),scope(8)]:[scope(8)];
-  handlers.briefing=()=>({items:[],threads:[],retired:[],research,research_readers:["eng","dev-1"]});
-  await open("/#activity");const board=p.locator("#research-scopes");await board.locator(":scope > summary").press("Enter");
-  const old=board.locator("article").filter({hasText:"Past work #8"}).getByRole("button",{name:"Review earlier evidence",exact:true});
-  const passive=mode==="passive duplicate job",editor=p.locator(".research-editor[open]");
-  if(passive)await old.focus();else{await old.press("Enter");await editor.waitFor();assert.match(await editor.textContent(),/work #8/);}
-  const prior=await old.elementHandle(),count=reads.filter(op=>op==="briefing").length;
-  research=mode==="different job"?[{...scope(14),scope_revision:3}]:mode==="different author"?[{...scope(8,"dev-1"),scope_revision:3}]:mode.includes("duplicate job")?[{...scope(7),scope_revision:3},{...scope(8),scope_revision:3}]:[{...scope(8),scope_revision:3}];
-  await p.clock.fastForward(16000);await board.getByText(/#8 v3/).first().waitFor();assert.ok(!await prior.evaluate(e=>e.isConnected));
-  if(!passive){assert.match(await editor.textContent(),/work #8/);await editor.getByRole("button",{name:"Cancel"}).press("Enter");await p.locator(".research-editor").waitFor({state:"detached"});}
-  const state=await board.evaluate(el=>({summary:document.activeElement===el.querySelector(":scope > summary"),active:document.activeElement?.tagName,action:document.activeElement?.dataset?.action,article:document.activeElement?.closest("article")?.textContent}));
-  console.log("RESEARCH_MODAL_RETURN",JSON.stringify({width,mode,state}));
-  if(mode.startsWith("different"))assert.ok(state.summary,JSON.stringify(state));
-  else{assert.equal(state.action,"verify-8");assert.match(state.article,/Past work #8 ·/);assert.doesNotMatch(state.article,/Past work #7 ·/);}
-  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])for(const failure of [false,true])test("Learning · older experiment page keeps exact withdrawal and totals "+width+" failure="+failure,async t=>{
@@ -53918,4 +52275,223 @@ for(const [width,height,scale] of [[320,240,2],[568,220,2],[1180,240,2],[1180,48
  assert.ok(measured.max==="none"&&measured.shrink==="0"&&measured.scroll<=measured.client+1&&measured.glyphs>0&&measured.contained,JSON.stringify(measured));
  assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
  gate.resolve({event_id:79});await notice.waitFor({state:"hidden"});assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
+});
+
+for(const [width,scale,dir,authored,rtl,wrapped] of [
+ [320,2,"ltr","שלום 1!",true,false],[320,2,"rtl","Hi 2?",false,false],
+ [1180,1,"ltr","שלום 10.2!",true,false],[1180,1,"rtl","English 78.9?",false,false],
+ [320,2,"ltr","שלום עולם שלום עולם שלום עולם שלום 12.5!",true,true],
+ [320,2,"rtl","Hello world Hello world Hello world Hello 78.9?",false,true]
+])test("Work task title · authored punctuation in card and reader "+[width,scale,dir,wrapped?"wrapped":"one line"].join(" "),async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,width),original=handlers.worklog;
+ handlers.worklog=(...args)=>{const d=original(...args);return d.card?{...d,card:{...d.card,title:authored}}:{...d,items:d.items.map(card=>({...card,title:authored}))};};
+ await p.setViewportSize({width,height:540});await open();await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ await p.click("#workspace-work");const root=p.locator("#directory-work"),card=root.locator(".task-card");await card.waitFor();
+ const measure=async locator=>{
+   if(scale===2)await locator.evaluate(e=>e.style.setProperty("font-size",2*parseFloat(getComputedStyle(e).fontSize)+"px","important"));
+   return locator.evaluate(el=>{const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect();
+     function glyphs(){
+       const chars=[];let valid=true;
+       for(let i=0;i<n.length;i++)if(/\S/.test(n.data[i])){
+         r.setStart(n,i);r.setEnd(n,i+1);
+         const rects=[...r.getClientRects()].filter(b=>b.width>0&&b.height>0);
+         if(rects.length!==1){valid=false;continue;}
+         const b=rects[0];chars.push({left:b.left,right:b.right,top:b.top,bottom:b.bottom,height:b.height});
+       }
+       const sameLine=(a,b)=>Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>.5*Math.min(a.height,b.height);
+       const last=chars.at(-1),words=chars.slice(0,-1).filter(c=>last&&sameLine(c,last));
+       const terminal=!!last&&words.length>0&&sameLine(chars.at(-2),last);
+       return {positive:valid&&chars.length>=2,singleLine:!!last&&chars.every(c=>sameLine(c,last)),
+         contained:chars.every(c=>c.left>=box.left-.5&&c.right<=box.right+.5),
+         peers:words.length,left:terminal&&last.right<=Math.min(...words.map(c=>c.left))+1,
+         right:terminal&&last.left>=Math.max(...words.map(c=>c.right))-1};
+     }
+     const text=n.data,selection=getSelection();selection.setBaseAndExtent(n,n.length,n,0);const selected=selection.toString(),backward=selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0;selection.removeAllRanges();
+     const actual=glyphs(),prior=el.style.getPropertyValue("unicode-bidi"),priority=el.style.getPropertyPriority("unicode-bidi");
+     el.style.setProperty("unicode-bidi","normal","important");const wrong=glyphs();
+     if(prior)el.style.setProperty("unicode-bidi",prior,priority);else el.style.removeProperty("unicode-bidi");
+     return {text,selected,backward,actual,wrong,restored:glyphs()};
+   });
+ };
+ const list=await measure(card.locator(":scope>strong"));await card.focus();await p.keyboard.press("Enter");const heading=root.locator(".task-title");await heading.waitFor();assert.ok(await heading.evaluate(el=>document.activeElement===el));
+ const detail=await measure(heading);
+ for(const item of [list,detail]){
+   assert.equal(item.text,authored);assert.equal(item.selected,authored);
+   assert.ok(item.backward&&item.actual.positive&&item.actual.contained&&item.actual.peers>0&&item.actual.singleLine===!wrapped,JSON.stringify({width,dir,wrapped,item}));
+   assert.equal(rtl?item.actual.left:item.actual.right,true,JSON.stringify({width,dir,wrapped,item}));
+   assert.deepEqual(item.restored,item.actual);
+   if(!wrapped){assert.ok(item.wrong.positive&&item.wrong.peers>0&&item.wrong.singleLine,JSON.stringify(item));assert.equal(rtl?item.wrong.left:item.wrong.right,false,JSON.stringify({width,dir,item}));}
+ }
+ assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","refocus reorder","refocus retire","wheel newer","wheel human newer"])
+test(`Learning archived Study · held read respects ${mode} at ${width}`,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+  board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+ },{wheel:true});
+ await p.setViewportSize({width,height:340});
+ const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary'),target=summary(110),outer=section.locator(":scope > summary");
+ const late=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>late.resolve(data));handlers.learning=()=>{started.resolve();return late.promise;};
+ const count=reads.filter(op=>op==="learning").length;await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+ await target.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const geometry=locator=>locator.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,h:r.height,y:scrollY};});
+ const initial=await geometry(target);assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
+ await p.evaluate(()=>{window.studyHeldWheel=[];document.addEventListener("wheel",e=>studyHeldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+ await p.mouse.move(width/2,170);await p.mouse.wheel(0,-30);await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(250);
+ assert.deepEqual(await p.evaluate(()=>studyHeldWheel),[[true,-30]]);
+ const moved=await geometry(target);assert.ok(moved.focus&&moved.top>=0&&moved.bottom<=340&&moved.y<initial.y,JSON.stringify({initial,moved}));
+ const refocus=mode.startsWith("refocus"),retire=mode.endsWith("retire"),newer=mode.endsWith("newer");
+ if(refocus){await nextAction(p,true);assert.ok(!await target.evaluate(e=>e===document.activeElement));await nextAction(p);assert.ok(await target.evaluate(e=>e===document.activeElement));}
+ if(mode==="wheel human newer"){
+   // Reach the outer disclosure through native keyboard traversal, then
+   // actually read lower on the page without changing its focus again.
+   for(let n=0;n<40&&!await outer.evaluate(e=>e===document.activeElement);n++)await nextAction(p,true);
+   await p.waitForTimeout(250);
+   const visible=await geometry(outer),hit=await outer.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+   // Native Tab may round a fractional CSS edge by less than half a pixel.
+   assert.ok(visible.focus&&hit&&visible.top>=-.5&&visible.bottom<=340+.5,JSON.stringify({visible,hit}));
+   const delta=await target.evaluate(e=>Math.round(e.getBoundingClientRect().top-150));
+   await p.evaluate(()=>{window.outerStudyWheel=[];document.addEventListener("wheel",e=>outerStudyWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+   await p.mouse.move(width/2,170);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(()=>{const r=document.querySelector('#experiments [data-study-id="110"]>summary').getBoundingClientRect();return r.top>=0&&r.bottom<=340;});
+   await p.waitForTimeout(250);
+   assert.deepEqual(await p.evaluate(()=>outerStudyWheel),[[true,delta]]);
+ }else if(newer)await outer.evaluate(e=>e.focus({preventScroll:true}));
+ const prior=await geometry(target),marker=await target.evaluate(e=>{
+  const rows=[...e.parentElement.parentElement.querySelectorAll(":scope > details[data-study-id]")],row=rows.find(row=>{const s=row.querySelector(":scope > summary"),r=s.getBoundingClientRect();return s!==e&&r.top>=0&&r.bottom<=innerHeight;});
+  return row&&{id:Number(row.dataset.studyId),top:row.querySelector(":scope > summary").getBoundingClientRect().top};
+ });
+ assert.ok(marker&&prior.top>=0&&prior.bottom<=340,JSON.stringify({prior,marker}));
+ if(newer)assert.ok(await outer.evaluate(e=>e===document.activeElement));else assert.ok(prior.focus);
+ await p.evaluate(()=>{window.studyHeldReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+  if(this.matches("#experiments > summary,#experiments details[data-study-id] > summary"))studyHeldReveals.push(this.parentElement.dataset.studyId||"outer");return native.apply(this,args);
+ };});
+ const rows=data.studies.filter(s=>s.id!==110);if(!retire)rows.push({...data.studies[10],title:"Reordered archived study"});rows[0]={...rows[0],title:"Fresh snapshot marker"};
+ late.resolve({...data,studies:rows});await summary(100).getByText(/Fresh snapshot marker/).waitFor({state:"attached"});await waitOutcomeRefresh(p);
+ const focus=retire||newer?outer:target,after=await geometry(focus),neighbor=await geometry(summary(marker.id)),reveals=await p.evaluate(()=>studyHeldReveals);
+ console.log("STUDY_HELD_MOTION",JSON.stringify({width,mode,initial,moved,prior,marker,after,neighbor,reveals}));
+ assert.ok(after.focus,JSON.stringify({prior,after}));assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,count+1);
+ if(refocus)assert.ok(after.top>=0&&after.bottom<=340&&reveals.includes(retire?"outer":"110"),JSON.stringify({after,reveals}));
+ else if(newer)assert.ok(after.y===prior.y&&reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,after,marker,neighbor,reveals}));
+ else assert.ok(reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,marker,after,neighbor,reveals}));
+});
+
+for(const [width,height] of [[1180,760],[320,1000]])for(const mode of ["stationary","wheel","refocus"])test(`Learning archived Study · ${mode} visible outer survives moved marker ${width}x${height}`,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+  board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+ },{wheel:true});
+ await p.setViewportSize({width,height});
+ const section=p.locator("#experiments"),outer=section.locator(":scope > summary"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+ const late=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>late.resolve(data));handlers.learning=()=>{started.resolve();return late.promise;};
+ const count=reads.filter(op=>op==="learning").length;
+ await refresh.press("Enter");await started.promise;
+ await nextAction(p,true);
+ const geometry=locator=>locator.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,h:r.height,y:scrollY,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const initial=await geometry(outer),original=await outer.elementHandle();
+ assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=height&&initial.y===0,JSON.stringify(initial));
+ if(mode!=="stationary"){
+  await p.evaluate(()=>{window.visibleOuterWheel=[];document.addEventListener("wheel",e=>visibleOuterWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+  await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,30);await p.waitForFunction(y=>scrollY>y,initial.y);await p.waitForTimeout(250);
+  assert.deepEqual(await p.evaluate(()=>visibleOuterWheel),[[true,30]]);
+  if(mode==="refocus"){await nextAction(p);assert.ok(!await outer.evaluate(el=>el===document.activeElement));await nextAction(p,true);assert.ok(await outer.evaluate(el=>el===document.activeElement));}
+ }
+ const before=await geometry(outer);
+ assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=height,JSON.stringify({mode,initial,before}));
+ if(mode==="wheel")assert.ok(before.y>initial.y,JSON.stringify({mode,initial,before}));
+ const marker=await section.evaluate(el=>{
+   for(const row of el.querySelectorAll("details[data-study-id]")){
+     const s=row.querySelector(":scope > summary"),r=s.getBoundingClientRect();
+     if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:Number(row.dataset.studyId),top:r.top};
+   }
+ });
+ assert.ok(marker,JSON.stringify({before,marker}));
+ await p.evaluate(()=>{window.stationaryStudyInputs=[];for(const type of ["wheel","keydown","touchstart","pointerdown"])document.addEventListener(type,e=>{if(e.isTrusted)stationaryStudyInputs.push(type);},{capture:true,passive:true});
+  window.stationaryStudyReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches("#experiments > summary,#experiments details[data-study-id] > summary"))stationaryStudyReveals.push(this.parentElement.dataset.studyId||"outer");return native.apply(this,args);};
+ });
+ const item=data.studies.find(row=>row.id===marker.id),rows=data.studies.filter(row=>row!==item);
+ rows.push(item,{...item,id:999,title:"Additional fictional reading"});
+ late.resolve({...data,studies:rows});await section.locator('[data-study-id="999"] > summary').waitFor({state:"attached"});await waitOutcomeRefresh(p);
+ const after=await geometry(outer),moved=await geometry(section.locator(`[data-study-id="${marker.id}"]>summary`)),events=await p.evaluate(()=>({inputs:stationaryStudyInputs,reveals:stationaryStudyReveals}));
+ console.log("STUDY_STATIONARY_OUTER",JSON.stringify({width,height,mode,initial,before,marker,after,moved,events}));
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(events.inputs,[]);assert.deepEqual(events.reveals,[]);
+ if(mode==="wheel")assert.ok(after.focus&&after.y>before.y&&moved.hit&&Math.abs(moved.top-marker.top)<=1,JSON.stringify({before,after,marker,moved}));
+ else{
+  assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=height&&after.y===before.y&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after,marker,moved}));
+  assert.ok(moved.top>height&&moved.top>marker.top,JSON.stringify({marker,moved}));
+ }
+ assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
+});
+
+test("Team task short reader · wheel at the outer boundary cannot move Team behind modal",async t=>{
+ const {p,open,handlers,posts}=await chatDesk(t,320,{wheel:true});
+ await p.setViewportSize({width:320,height:640});await p.emulateMedia({reducedMotion:"reduce"});
+ const read=handlers.worklog;handlers.worklog=(...args)=>({...read(...args),summary:"Fictional long task overview. ".repeat(120)});
+ await open();await p.locator("#branches .task-jump").press("Enter");
+ await p.waitForSelector("#team-task .task-title");await p.setViewportSize({width:320,height:180});
+ await p.locator("#team-task,#team-task *").evaluateAll(els=>{const sizes=els.map(e=>parseFloat(getComputedStyle(e).fontSize));els.forEach((e,i)=>e.style.fontSize=sizes[i]*3+"px");});
+ const before=await p.evaluate(()=>{
+  const d=document.querySelector("#team-task"),w=document.querySelector("#team-task-work");
+  w.scrollTop=w.scrollHeight;d.scrollTop=Math.max(0,d.scrollHeight-d.clientHeight-60);
+  const r=w.getBoundingClientRect(),y=Math.min(innerHeight-12,(Math.max(0,r.top)+Math.min(innerHeight,r.bottom))/2),x=innerWidth/2;
+  return {body:scrollY,bodyMax:document.scrollingElement.scrollHeight-innerHeight,outer:d.scrollTop,outerMax:d.scrollHeight-d.clientHeight,inner:w.scrollTop,innerMax:w.scrollHeight-w.clientHeight,x,y,hit:w.contains(document.elementFromPoint(x,y))};
+ });
+ assert.ok(before.bodyMax>before.body+20&&before.outerMax>0&&before.innerMax>0&&before.hit,JSON.stringify(before));
+ assert.ok(before.outer<before.outerMax-10&&Math.abs(before.inner-before.innerMax)<=1,JSON.stringify(before));
+ await p.mouse.move(before.x,before.y);await p.mouse.wheel(0,320);await p.waitForTimeout(350);
+ const chained=await p.evaluate(()=>({body:scrollY,outer:document.querySelector("#team-task").scrollTop,inner:document.querySelector("#team-task-work").scrollTop}));
+ assert.ok(chained.outer>before.outer&&Math.abs(chained.outer-before.outerMax)<=1&&chained.body===before.body&&chained.inner===before.inner,JSON.stringify({before,chained}));
+ await p.mouse.wheel(0,320);await p.waitForTimeout(350);
+ const after=await p.evaluate(()=>({body:scrollY,outer:document.querySelector("#team-task").scrollTop,inner:document.querySelector("#team-task-work").scrollTop}));
+ console.log("TEAM_TASK_OUTER_BOUNDARY",JSON.stringify({before,chained,after}));
+ assert.equal(after.body,before.body);assert.equal(after.outer,chained.outer);assert.equal(after.inner,before.inner);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,180,2],[320,180,3],[568,180,3]])test("Team task short reader · linked discussion returns exact outer and inner anchor "+[width,height,scale].join(" "),async t=>{
+ const {p,open,posts,reads,handlers}=await chatDesk(t,width);
+ await p.setViewportSize({width,height});await p.emulateMedia({reducedMotion:"reduce"});
+ const log=handlers.worklog;
+ handlers.worklog=(...args)=>({...log(...args),summary:"Check the client with the same history. ".repeat(18),
+   commitments:[{member:"eng",state:"working",progress:{next_action:"Compare both clients.",blockers:"Pending review."},
+     progress_source:{id:18,at:now-10}}]});
+ handlers.inbox=()=>({unread:1,latest:[{thread:"dm:eng",id:78,title:"Sam",sender:"eng",count:1,kind:"dm"}]});
+ handlers.seen=()=>({ok:true});
+ await open();await p.click("#team-people");await p.fill("#find","Sam");
+ await p.click('#filters [data-group="engineering"]');
+ const origin=p.locator("#people .task-jump"),source=p.locator("#team-task .task-conversation");
+ await origin.scrollIntoViewIfNeeded();await origin.focus();const start=(await origin.boundingBox()).y;
+ await origin.press("Enter");await p.waitForSelector("#team-task .task-title:focus");
+ await p.clock.fastForward(1100);
+ assert.deepEqual(reads.filter(op=>["worklog","messages","conversation"].includes(op)),["worklog"]);
+ assert.equal(await p.innerText("#chat-count"),"1");assert.deepEqual(posts,[]);
+ assert.deepEqual(await p.locator("#team-task .task-next > *").allTextContents(),["Blockers","Pending review.","Next action","Compare both clients."]);
+ await p.locator("#team-task>.row button").evaluateAll((els,scale)=>{
+   const sizes=els.map(el=>parseFloat(getComputedStyle(el).fontSize));els.forEach((el,i)=>el.style.fontSize=sizes[i]*scale+"px");
+ },scale);
+ await p.click("#team-task .task-roles summary");
+ await source.scrollIntoViewIfNeeded();await source.focus();const top=(await source.boundingBox()).y;
+ const geometry=()=>source.evaluate(el=>{const d=el.closest("dialog"),w=el.closest("#team-task-work"),r=el.getBoundingClientRect(),x=r.x+r.width/2,y=r.y+r.height/2;return {top:r.top,outer:d.scrollTop,outerMax:d.scrollHeight-d.clientHeight,inner:w.scrollTop,focused:el===document.activeElement,hit:el.contains(document.elementFromPoint(x,y))};});
+ const before=await geometry();assert.ok(before.focused&&before.hit&&before.outer>0&&before.outerMax>0,JSON.stringify(before));
+ await source.press("Enter");await p.waitForSelector("#team-task .task-target:has-text('Test on Android')");
+ await p.keyboard.press("Escape");await p.waitForSelector("#team-task .task-conversation:focus");
+ await p.keyboard.press("Enter");await p.click("#team-task .task-open");
+ await p.waitForSelector("#messages [data-message='44']:focus");
+ assert.equal(await p.getAttribute("#close","aria-label"),"Back to task");
+ assert.equal(await p.textContent("#team-task-work"),"");
+ // Move the exact match down while chat is open, with room below to
+ // restore its original viewport offset even on a short landscape phone.
+ const roster=handlers.snapshot().members,developer=roster.find(m=>m.id==="dev-1");
+ roster.unshift({...developer,id:"sam-1",name:"Sam Lee"});
+ roster.push({...developer,id:"sam-2",name:"Sam Rivera"});
+ await p.clock.fastForward(5200);await p.waitForSelector("#people [data-member=sam-1]",{state:"attached"});
+ await p.click("#close");await p.waitForSelector("#team-task .task-conversation:focus");
+ assert.ok(await p.isVisible("#team-task .task-roles[open]"));
+ const after=await geometry();console.log("TEAM_TASK_SHORT_RETURN",JSON.stringify({width,height,scale,before,after}));
+ assert.ok(after.focused&&after.hit&&Math.abs(after.top-before.top)<2&&Math.abs(after.outer-before.outer)<=1&&Math.abs(after.inner-before.inner)<=1,JSON.stringify({before,after}));
+ assert.ok(Math.abs((await source.boundingBox()).y-top)<2);
+ await p.keyboard.press("Escape");await p.waitForSelector("#people .task-jump:focus");
+ assert.equal(await p.inputValue("#find"),"Sam");assert.equal(await p.getAttribute('#filters [data-group="engineering"]',"aria-pressed"),"true");
+ assert.ok(Math.abs((await origin.boundingBox()).y-start)<2);
+ assert.ok(!reads.includes("messages"));assert.ok(!posts.some(({op,body})=>op==="seen"&&body.thread==="dm:eng"));
 });

@@ -1128,6 +1128,57 @@ class Scenarios:
         self.assertNotIn(first,{e["id"] for e in self.cam.events(after=0)["events"]})
         self.assertNotIn(second,{e["id"] for e in self.cam.events(after=0)["events"]})
 
+    def test_signed_channel_list_ignores_unrelated_active_placements(self):
+        from studio import org_agent_chat, org_peer_access
+        from tests.native_pg_metrics import measure_reads
+        own=self.create()
+        self.join(own,self.ada,self.bob)
+        foreign=self.create(self.lead)
+        self.join(foreign,self.lead,self.ada,"list-active-foreign")
+        hidden=self.create(self.cam)
+        actor=self.ids["Ada"]
+
+        def read(*, enabled, before=0):
+            with store.database(self.team.path) as db:
+                applicant=db.execute("SELECT * FROM org_arrivals WHERE member=%s AND state='placed'",
+                                     (actor,)).fetchone()
+                data=dict(action="list",before=before)
+                # The full-scope projection is the original authority and
+                # response oracle, not the path whose scale is measured.
+                scope=org_peer_access.Scope(db,self.team.now,actor,read_only=True)
+                expected=org_agent_chat._read(db,self.team.now,applicant,scope,data)
+                with measure_reads() as work:
+                    page=org_agent_chat.exchange(db,self.team.now,applicant,data)
+                self.assertEqual(page,expected)
+            self.assertEqual(self.ada.chat.list(before=before),page)
+            self.assertEqual([r["group_id"] for r in page["items"]],
+                             [own] if before else [foreign,own])
+            self.assertEqual({r["group_id"] for r in page["items"] if r["admin"]},
+                             {own} if enabled else set())
+            self.assertNotIn(hidden,{r["group_id"] for r in page["items"]})
+            return work.blocks
+
+        baseline=read(enabled=True)
+        with self.team.db() as db:
+            db.execute("""INSERT INTO org_members(id,parent_id,sector,rank,name,role,region,
+                    personality,interests,active,created_at)
+                SELECT 'list-scale-'||i,'coordinator','studio','staff','Unrelated '||i,
+                    'Unrelated','Global','','',1,1 FROM generate_series(1,4096) i""")
+            db.execute("""INSERT INTO org_arrivals(batch,state,member,reference,invite_hash,expires,
+                    identity,public_key)
+                SELECT %s,'placed','list-scale-'||i,'list-scale-'||i,'old',1,
+                       'list-scale-'||i,'key-'||i FROM generate_series(1,4096) i""",
+                (self.team.batch,))
+            db.execute("ANALYZE org_members,org_arrivals")
+        # Current list work must remain proportional to the same two rooms
+        # and caller lineage, not the number of unrelated placed members.
+        self.assertLess(read(enabled=True),2*baseline)
+        self.assertLess(read(enabled=True,before=foreign),2*baseline)
+        self.team.share(False)
+        self.assertLess(read(enabled=False),2*baseline)
+        self.team.share(True)
+        self.assertLess(read(enabled=True),2*baseline)
+
     def test_signed_channel_list_batches_only_current_creator_stays(self):
         from studio import org_agent_chat, org_peer_access
         rooms=[self.ada.chat.create(f"Current list room {i}",operation=f"list-admin-{i}")["group_id"]

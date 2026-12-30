@@ -98,6 +98,7 @@ function query(fields){
 export function taskBrowser({root,api,name,openChat,current,changed,contact}){
   let page,request,busy=false,linking=false,signature="",lastRead=0,member="",selection=null;
   const team=root.id==="team-task-work";
+  const dialog=root.closest("dialog");
   const taskList=team&&$("team-task-list");
   if(taskList)taskList.onclick=()=>{
     if(!taskList.hidden&&current()&&page?.item&&page.parent&&!linking)load(page.parent,false,page.anchor);
@@ -223,6 +224,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     // A focused Retry still belongs to the requested page of this stream.
     if(el.dataset.workControl==="retry"&&page.landing)return page.landing;
     const action=el.dataset.workControl,at={key:el.dataset.key,source:el.dataset.source,action,y:offset(el)};
+    if(dialog)at.outer=dialog.scrollTop;
     // Carry keyboard tracking only while the reader still owns this control.
     // Replacing the page ends the original focus visit and its resize observer.
     if((action||at.source)&&readingIds.get(el)?.())at.followControl=true;
@@ -279,6 +281,9 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
       if(!summary?.contains(row))row=summary;
     }
     if(row&&!row.disabled){
+      // The header and reader can scroll together in a short dialog. The
+      // inner offset is relative to that reader, not to the viewport.
+      if(reveal&&at.outer!=null)dialog.scrollTop=at.outer;
       if(at.reading&&reveal){
         if(at.reading.fullyVisible)scroller.scrollTop+=offset(row)-at.y;
         const keepAnchor=at.reading.offscreen&&!!at.article;

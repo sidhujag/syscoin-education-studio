@@ -161,6 +161,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   border-radius:8px;border-bottom-color:var(--hair);
 }
 #participant-home .ph-task strong{font-size:16px;letter-spacing:-.02em;font-weight:550}
+#participant-home :is(.ph-task>strong,.ph-title){unicode-bidi:plaintext}
+#participant-home .ph-title:dir(ltr){text-align:left}
+#participant-home .ph-title:dir(rtl){text-align:right}
 #participant-home .ph-task .ph-label{color:var(--mint)}
 #participant-home .ph-link{color:var(--mint);margin-top:16px;border-color:#3f624f}
 #participant-home .ph-empty{padding:32px 12px;text-align:center;font-size:14px}
@@ -261,6 +264,9 @@ body:has(#participant-home:not([hidden])) .mast{min-height:54px}
   padding:9px 12px;margin:6px 0;background:#29372c;color:#f2dbb2;border-radius:10px;font-size:14px;
   overflow:auto;max-height:22dvh;
 }
+/* A terminal workspace notice is the entire reading surface. Let the
+   page expose its text instead of clipping it in an unfocusable scroller. */
+#participant-home>.ph-notice:not(:has(>button)){flex:none;max-height:none;overflow:visible}
 /* While the message list is empty, let its status use the space. */
 #participant-home .ph-notice:has(+ .ph-feed:empty){
   max-height:none;padding:4px 8px;line-height:1.2;margin-bottom:2px;

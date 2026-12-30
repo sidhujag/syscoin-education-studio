@@ -812,3 +812,40 @@ for(const width of [320,1180])for(const kind of ["spacing","canonical","invisibl
   assert.deepEqual(await p.evaluate(()=>actions),["shared","catalog"]);
   await check(p,"pass65-table-columns-json-"+width+"-"+kind.replaceAll(" ","-"));
 });
+
+for(const width of [320,1180])for(const full of [false,true])for(const [kind,title] of [["ignorable","\u200B\u2060\u0007"],["braille blank","\u2800"],["mixed blank","\u2800 \u200B\u2800"]])test("Saved record headings · exact invisible title "+kind+" "+width+" full="+full,async t=>{
+ const visible="A\u200DB observation",item={title,summary:"Original summary.",body:"Original body.",key:"example:1"};
+ const data=full?item:{items:[item,{...item,title:visible,key:"example:2"}]};
+ const p=await mount(t,width,{summary:"Saved observation",data},{inline:true});
+ await p.locator(".ap-open").click();await p.locator(".ap-json summary").waitFor();
+ assert.equal(await p.locator(".ap-articles,.ap-article,.ap-result h4").count(),0);
+ assert.ok(await p.locator(".ap-values dt").filter({hasText:/^Title$/}).count()>=1);
+ assert.ok(await p.locator(".ap-values dt").filter({hasText:/^Summary$/}).count()>=1);
+ assert.equal(await p.locator(".ap-values dd").filter({hasText:/^Original summary\.$/}).count(),full?1:2);
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+ assert.equal(await p.evaluate(()=>actions.includes("call")),false);
+});
+for(const width of [320,1180])for(const full of [false,true])for(const [kind,title] of [["joined","A\u200DB observation"],["braille dot","\u2801"],["mixed visible","\u2800\u2801 A\u200DB"]])test("Saved record headings · visible authored title stays exact "+kind+" "+width+" full="+full,async t=>{
+ const item={title,summary:"Original summary.",body:"Original body.",key:"example:1"};
+ const data=full?item:{items:[item]};
+ const p=await mount(t,width,{summary:"Saved observation",data},{inline:true});
+ await p.locator(".ap-open").click();await p.locator(".ap-result h4").waitFor();
+ assert.deepEqual(await p.locator(".ap-result h4").allTextContents(),[title]);
+ await p.locator(".ap-json summary").click();assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+ assert.equal(await p.evaluate(()=>actions.includes("call")),false);
+});
+
+for(const width of [320,1180])for(const kind of ["blank","collision"])for(const shape of ["fields","columns"])test("Saved Braille labels · "+[kind,shape,width].join(" "),async t=>{
+ const keys=kind==="blank"?["\u2800","\u2800\u2800","\u2801","A\u2800B"]:["A\u2800B","A B",'"\\u2800"',"\u2800","\u2801"];
+ const expected=kind==="blank"?['"\\u2800"','"\\u2800\\u2800"',"\u2801","A\u2800B"]:
+   ['"A\\u2800B"','"A\\u0020B"','"\\\"\\\\u2800\\\""','"\\u2800"',"\u2801"];
+ const values=keys.map((_,i)=>i+1),data=shape==="fields"?Object.fromEntries(keys.map((k,i)=>[k,values[i]])):{columns:keys,rows:[values]};
+ const page=await mount(t,width,{summary:"Saved classroom records",data},{inline:true});
+ await page.locator(".ap-open").press("Enter");await page.locator(".ap-json summary").waitFor();
+ const labels=page.locator(shape==="fields"?".ap-result>.ap-values>dt":".ap-result th"),cells=page.locator(shape==="fields"?".ap-result>.ap-values>dd":".ap-result td");
+ assert.deepEqual(await labels.allTextContents(),expected);
+ assert.deepEqual(await cells.allTextContents(),values.map(String));
+ assert.ok(await labels.evaluateAll(els=>els.every(el=>{const r=document.createRange();r.selectNodeContents(el);return [...r.getClientRects()].some(b=>b.width>0&&b.height>0);})));
+ await page.locator(".ap-json summary").press("Enter");assert.deepEqual(JSON.parse(await page.textContent(".ap-json pre")),data);
+ assert.deepEqual(await page.evaluate(()=>actions),["shared","catalog"]);
+});

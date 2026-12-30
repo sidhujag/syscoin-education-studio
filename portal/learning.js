@@ -980,6 +980,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
     const reading=!saved&&box.id==="experiments",focused=document.activeElement;
+    const outerFocused=reading&&focused===box.querySelector(":scope > summary");
+    const outerReader=outerFocused&&(focused===scrollOwner||!elementPlacement(focused)?.full);
     const reader=studyDisclosure(focused);
     // A save must retire its editor and changed evidence. Preserve only the
     // exact unchanged study summary the reader currently owns.
@@ -997,12 +999,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const focusedReport=reading&&reportControl();
     const previous=focusedStudy!==undefined?focused.getBoundingClientRect():null;
     const reveal=previous&&(savedReader?elementPlacement(focused)?.full:
-      previous.top>=0&&previous.bottom<=innerHeight)&&(focused.parentElement===focusedStudyRow||nestedReveal);
+      previous.top>=0&&previous.bottom<=innerHeight)&&(focused.parentElement===focusedStudyRow?focused!==scrollOwner:nestedReveal);
     // PageDown may leave the summary focused while a fact is now being
     // read. Preserve that in-view passage, not the retired editor or a
     // summary the reader scrolled away from.
     const savedPassage=savedReader&&reader.open&&!reveal?visibleStudyPassage(reader):null;
-    const studyViewport=reading&&previous&&!reveal?(()=>{
+    const studyViewport=reading&&(previous&&!reveal||outerReader)?(()=>{
       const rows=[...body.querySelectorAll(":scope > details[data-study-id]")];
       const marker=rows.find(row=>{
         const summary=row.querySelector(":scope > summary"),r=summary?.getBoundingClientRect();
@@ -1030,6 +1032,22 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
         draw(body,data,people,commit,now,ask,report?.rows,report?.cost,report?.objective);
       }
     }
+    function restoreStudyViewport(){
+      // Keeping an unrelated report row attached can change the browser's
+      // scroll anchor when the surrounding Study rows are replaced.
+      // Do not reveal a clipped/offscreen summary or reclaim newer focus.
+      if(!retained||!studyViewport)return;
+      const {top,left,height,marker}=studyViewport;
+      if(Math.abs(body.getBoundingClientRect().height-height)<1){
+        if(scrollY!==top||scrollX!==left)scrollTo({top,left,behavior:"instant"});
+      }else if(marker){
+        const matches=[...body.querySelectorAll(":scope > details[data-study-id]")].filter(row=>row.dataset.studyId===marker.id);
+        if(matches.length===1&&matches[0].textContent===marker.text&&matches[0].open===marker.open){
+          const r=matches[0].querySelector(":scope > summary").getBoundingClientRect();
+          if(Math.abs(r.top-marker.top)>1)scrollBy({top:r.top-marker.top,behavior:"instant"});
+        }
+      }
+    }
     if(openStudies){
       let studySummary=null;
       for(const item of body.querySelectorAll(":scope > details[data-study-id]")){
@@ -1049,22 +1067,15 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
           const anchor=studyPassages(studySummary.parentElement)[savedPassage.index];
           if(anchor?.tagName===savedPassage.tag&&anchor.textContent===savedPassage.text&&anchor.getClientRects().length)
             scrollBy({top:anchor.getBoundingClientRect().top-savedPassage.top,behavior:"instant"});
-        }else if(retained&&studyViewport&&document.activeElement===target){
-          // Keeping an unrelated report row attached can change the browser's
-          // scroll anchor when the surrounding Study rows are replaced.
-          // An already clipped/offscreen Study never requests auto-reveal.
-          const {top,left,height,marker}=studyViewport;
-          if(Math.abs(body.getBoundingClientRect().height-height)<1){
-            scrollTo({top,left,behavior:"instant"});
-          }else if(marker){
-            const matches=[...body.querySelectorAll(":scope > details[data-study-id]")].filter(row=>row.dataset.studyId===marker.id);
-            if(matches.length===1&&matches[0].textContent===marker.text&&matches[0].open===marker.open){
-              const r=matches[0].querySelector(":scope > summary").getBoundingClientRect();
-              scrollBy({top:r.top-marker.top,behavior:"instant"});
-            }
-          }
-        }
+        }else if(document.activeElement===target)restoreStudyViewport();
       }
+    }
+    // The outer disclosure can remain focused while the reader wheels into
+    // the Studies. Only a moved/clipped reader follows that Study passage;
+    // a stationary visible disclosure must not follow a reordered marker.
+    if(outerFocused&&document.activeElement===focused){
+      if(outerReader){if(studyViewport?.marker)restoreStudyViewport();}
+      else if(!elementPlacement(focused)?.full)revealControl(focused);
     }
     if(focusedReport&&(document.activeElement===document.body||document.activeElement===focused)){
       const target=focusedReport.isConnected?focusedReport:box.querySelector(":scope > summary");
@@ -1124,6 +1135,10 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     if(manual&&dirty&&!pending&&!confirm(page===null?"Discard unsaved changes and refresh?":"Discard unsaved changes and change experiment page?"))return;
     const seq=++serial,before=access?"":page??studyPage;
     const movingPage=page!==null&&document.activeElement===action;
+    const studyReader=box.id==="experiments"?watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
+      const active=document.activeElement,row=studyDisclosure(active);
+      return here()&&seq===serial&&(active===box.querySelector(":scope > summary")||row&&active.parentElement===row)?active:null;
+    },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}):null;
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};
     const rememberMotion=()=>{
@@ -1232,7 +1247,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       // still-owned button out of view. Capture ownership before that layout.
       revealReader=readerVisible&&keyboardRead===reader&&document.activeElement===refresh&&
         !readerScroll?.focused()&&scrollX===readerX&&scrollY===readerY&&readerFullyVisible();
-      show(data,null,scrollOwner,nestedReader?.reveal());
+      show(data,null,studyReader?.snapshot()||scrollOwner,nestedReader?.reveal());
       // A successful read hides the empty status. Hand focus back before
       // hiding it so a disabled Refresh never loses the keyboard to BODY.
       clearMessage=!!progress&&!pending;
@@ -1245,7 +1260,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       progress?.beforeApply();stale=true;
       message.textContent="Could not refresh. Check your connection and try again.";
     }finally{
-      scrollGuard.abort();readerScroll?.close();nestedReader?.close();
+      scrollGuard.abort();readerScroll?.close();nestedReader?.close();studyReader?.close();
       if(seq===serial){
         const reveal=!!revealReader&&keyboardRead===reader&&document.activeElement===refresh;
         loading=false;leaveReader();controls();

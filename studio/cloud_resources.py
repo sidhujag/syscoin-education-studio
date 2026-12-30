@@ -15,7 +15,6 @@ from . import cloud_servers as hosts, org_inboxes
 from .cloud_vault import Conflict, VaultError, _cipher, _metadata
 
 
-SERVERS = ("sequencer", "faucet", "explorer")
 PUBLIC = ("project:x","project:reddit")
 PROVIDERS = ("runpod", "clore")
 _INVALID = "Cannot authenticate the saved resource inventory."
@@ -76,7 +75,7 @@ def _database(service, *, reporter=False):
                     nonce bytea NOT NULL, sealed bytea NOT NULL,
                     last_seen timestamptz, hostname text NOT NULL DEFAULT '',
                     metrics jsonb NOT NULL DEFAULT '{}')""")
-                initialize = SERVERS + PROVIDERS
+                initialize = PROVIDERS
             else:
                 initialize = ()
             for slot in initialize:
@@ -110,7 +109,7 @@ def _inventory(db, cipher):
                 providers[slot] = dict(configured=True,revision=revision,updated_at=updated,hint="",retired=True)
         else:
             providers[slot] = _metadata(value.decode("ascii") or None, revision, updated)
-    if not set(SERVERS) <= servers.keys() or not set(PROVIDERS) <= providers.keys():
+    if not set(PROVIDERS) <= providers.keys():
         raise VaultError(_INVALID)
     return {"servers": servers, "providers": providers}
 
@@ -156,7 +155,7 @@ def capacity(service):
             rows = db.execute("""SELECT slot,revision,updated_at,nonce,sealed,
                 floor(extract(epoch FROM last_seen))::bigint,
                 last_seen > statement_timestamp()-interval '90 seconds' AND last_seen <= statement_timestamp(),
-                metrics FROM studio_resources WHERE slot=ANY(%s) OR slot LIKE 'server-%%' ORDER BY slot""", (list(SERVERS),))
+                metrics FROM studio_resources WHERE slot LIKE 'server-%' ORDER BY slot""")
             rows=list(rows)
             revisions={r[0]:r[1] for r in rows}
             items = [dict(slot=r[0],label=hosts.profile(r[0],value)["label"],observed_at=r[5],
@@ -226,14 +225,15 @@ def edit(service, data, *, authorize=None):
         raise ValueError("Mailboxes and credentials belong to each independent agent. Remove only a saved retired connection.")
     if action in ("identify","connect","update"):
         return hosts.edit(service,data,authorize=authorize)
-    actions = ("pair", "revoke") if hosts.server(slot) else ("save", "remove", "reveal", "check")
+    new = slot=="new" and action=="pair"
+    actions = ("pair", "revoke") if new or hosts.server(slot) else ("save", "remove", "reveal", "check")
     fields = {"slot", "action", "revision"}
     if action == "save":
         fields.add("value")
-    if action=="pair" and "label" in data:
+    if action=="pair" and (new or "label" in data):
         fields.add("label")
-    if (not (hosts.server(slot) or slot in PROVIDERS or mail) or action not in actions or type(revision) is not int
-            or revision < 0 or set(data) != fields):
+    if (not (new or hosts.server(slot) or slot in PROVIDERS or mail) or action not in actions or type(revision) is not int
+            or revision < 0 or new and revision!=0 or set(data) != fields):
         raise ValueError("Choose a resource, action and current revision.")
     extra, value = {}, b""
     if action == "save":
@@ -252,9 +252,13 @@ def edit(service, data, *, authorize=None):
         extra["check"] = _probe(mail or slot,key.decode("ascii"))
     with _database(service) as (db, cipher):
         _authorize(authorize)
-        row = _locked(db, slot)
-        current = _open(cipher, row)
-        if revision != row[1] or mail and not current:
+        if new:
+            slot=hosts.new_slot(db,service.swarm.db_path)
+            current=b""
+        else:
+            row = _locked(db, slot)
+            current = _open(cipher, row)
+        if not new and (revision != row[1] or mail and not current):
             raise Conflict("The resource changed. Refresh before trying again.")
         if action in ("reveal","check"):
             result={**_report(service, db, cipher), **extra}
@@ -268,13 +272,17 @@ def edit(service, data, *, authorize=None):
             value = sha256(extra["token"].encode("ascii")).digest()
             current_label=hosts.profile(slot,current)["label"]
             name=hosts.label(data.get("label",current_label))
-            if name!=slot.title():
-                hosts._check_unique(db,cipher,slot,dict(label=name))
-                value=json.dumps(dict(label=name,pairing=value.hex())).encode()
+            hosts._check_unique(db,cipher,slot,dict(label=name))
+            value=json.dumps(dict(label=name,pairing=value.hex())).encode()
         updated = db.execute("SELECT floor(extract(epoch FROM clock_timestamp()))::bigint").fetchone()[0]
         sealed = _seal(cipher, slot, revision+1, updated, value)
-        db.execute("""UPDATE studio_resources SET revision=revision+1, updated_at=%s, nonce=%s,
-                      sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
+        if new:
+            db.execute("""INSERT INTO studio_resources(slot,revision,updated_at,nonce,sealed)
+                          VALUES(%s,1,%s,%s,%s)""",(slot,updated,*sealed))
+            extra["selected"]=slot
+        else:
+            db.execute("""UPDATE studio_resources SET revision=revision+1, updated_at=%s, nonce=%s,
+                          sealed=%s, last_seen=NULL, hostname='', metrics='{}' WHERE slot=%s""", (updated, *sealed, slot))
         if mail:
             from . import cloud_mail
             cloud_mail.disconnect(service.swarm.db_path,slot,revision+1,updated)
@@ -283,7 +291,7 @@ def edit(service, data, *, authorize=None):
             cloud_rental.key_changed(service,slot)
         if hosts.server(slot):
             from . import org_store,org_fleet
-            if not value and slot not in SERVERS:
+            if not value:
                 db.execute("DELETE FROM studio_resources WHERE slot=%s",(slot,))
             with org_store.database(service.swarm.db_path,write=True) as org:
                 org_fleet.configure(org,slot,revision+1,hosts.profile(slot,value)["label"] if value else "",updated)
@@ -319,7 +327,10 @@ def reporter(service, op, token, data):
     if not _TOKEN.fullmatch(token):
         raise PermissionError(_DENIED)
     with _database(service, reporter=True) as (pg, cipher):
-        row = _locked(pg,slot)
+        try:
+            row = _locked(pg,slot)
+        except VaultError:
+            raise PermissionError(_DENIED) from None
         raw=_open(cipher,row)
         expected = hosts.verifier(slot,raw)
         if not secrets.compare_digest(expected, sha256(token.encode("ascii")).digest()):

@@ -339,13 +339,18 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
     const saved={member,page:page.message?page.parent:page,at,query:taskQuery.value};
     reset();suspended=saved;
   }
+  function describeRecovery(note,...controls){
+    note.id=root.id+"-read-error";
+    for(const control of controls)if(control)control.setAttribute("aria-describedby",note.id);
+    return note;
+  }
   function offline(){
     if(linking||!current()||root.querySelector("[data-work-control=resume]"))return;
     const owned=root.contains(document.activeElement)||document.activeElement===taskList;
     suspend();
     const retry=action("Retry",()=>{if(current()&&root.contains(retry))changed();},"resume");
     if(suspended)suspended.retry=retry;
-    const warning=node("p","task-warning","Couldn’t check your access. Reconnecting…");
+    const warning=describeRecovery(node("p","task-warning","Couldn’t check your access. Reconnecting…"),retry);
     warning.setAttribute("role","status");
     root.replaceChildren(warning,retry);
     if(owned)retry.focus({preventScroll:true});
@@ -946,7 +951,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact}){
         const retry=action("Retry",()=>load(next,false,at),"retry");
         const back=team&&next.message?null:next.parent?backButton(next):action("Tasks",()=>{selection=null;load(home());},"tasks");
         const actions=node("div","buttons task-error-actions");actions.append(retry);if(back)actions.append(back);
-        render(...(warning?[node("p","task-warning",warning)]:[]),node("p","task-caption",message),actions);
+        render(...(warning?[node("p","task-warning",warning)]:[]),describeRecovery(node("p","task-caption",message),retry,back),actions);
         resultNotice="Could not search tasks. Use Retry to check the same query.";
         if(owned)focusControl(back&&focus.dataset.workControl===back.dataset.workControl?back:retry,reveal);
         // Preserve a passive reader's position above. Follow fresh keyboard

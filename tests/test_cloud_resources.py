@@ -22,6 +22,7 @@ class Resources(TestCase):
         self.key="sk-fixture-"+token_urlsafe(32)
         self.enterContext(patch.object(cloud_identity,"_verify",side_effect=self.identity))
         self.client=self.open()
+        self.slot=None
 
     def open(self,service=None,cookies=None):
         return self.enterContext(TestClient(cloud.routes(service or self.service),base_url=self.config.origin,
@@ -40,18 +41,24 @@ class Resources(TestCase):
         response=self.client.post(API+"login",json={"credential":who+"/"+nonce})
         self.assertEqual(response.status_code,200)
     code = "rp_"+"X"*35+"test"
-    sample = dict(slot="faucet",hostname="private-node",cores=4,load100=52,
+    sample = dict(hostname="private-node",cores=4,load100=52,
                   ram_available_mib=6400,disk_free_mib=49000,disk_total_mib=72000)
 
-    def edit(self,action="pair",slot="faucet",revision=0,client=None,**more):
-        return (client or self.client).post(API+"resource",
+    def edit(self,action="pair",slot=None,revision=0,client=None,**more):
+        slot=slot or self.slot or "new"
+        if slot=="new" and action=="pair":
+            more.setdefault("label","Shared build server")
+        reply=(client or self.client).post(API+"resource",
                      json=dict(action=action,slot=slot,revision=revision,**more))
+        if slot=="new" and action=="pair" and reply.status_code==200:
+            self.slot=reply.json()["selected"]
+        return reply
 
     def inventory(self):
         return self.client.get(API+"resources")
 
     def send(self,token,client=None,**changes):
-        return (client or self.open()).post(API+"heartbeat", json={**self.sample,**changes},
+        return (client or self.open()).post(API+"heartbeat", json={"slot":self.slot or "server-"+"0"*16,**self.sample,**changes},
                                             headers={"Authorization":"Bearer "+token})
 
     def test_only_owner_only_fresh_writes(self):
@@ -137,22 +144,28 @@ class Resources(TestCase):
     def test_pair_report_expire_rotate_revoke_and_restart(self):
         self.assertEqual(self.send("sr_"+"a"*43).status_code,403)
         self.login()
+        self.assertEqual(self.inventory().json()["servers"],{})
         first=self.edit()
         self.assertEqual(first.status_code,200)
+        self.assertRegex(self.slot,r"^server-[0-9a-f]{16}$")
+        self.assertEqual(first.json()["servers"][self.slot]["label"],"Shared build server")
+        self.assertEqual(first.json()["servers"][self.slot]["mode"],"reporter")
+        duplicate=self.edit(slot="new",label="shared BUILD server")
+        self.assertEqual(duplicate.status_code,409)
         self.assertIn("no-store",first.headers["cache-control"])
         token=first.json()["token"]
         self.assertRegex(token,r"^sr_[\w-]{43}$")
         self.assertNotIn(token,self.inventory().text)
         with self.pool.connection() as db:
-            sealed=db.execute("SELECT sealed FROM studio_resources WHERE slot='faucet'").fetchone()[0]
+            sealed=db.execute("SELECT sealed FROM studio_resources WHERE slot=%s",(self.slot,)).fetchone()[0]
             self.assertNotIn(token.encode(),sealed)
             self.assertNotIn(sha256(token.encode()).digest(),sealed)
         self.assertEqual(self.edit().status_code,409)
         self.assertEqual(self.send(token,client=self.client).status_code,403)
-        self.assertEqual(self.send(token,slot="explorer").status_code,403)
+        self.assertEqual(self.send(token,slot="server-"+"f"*16).status_code,403)
         self.assertEqual(self.send(token).content,b'{"ok":true}')
         self.client=self.cold(self.client)
-        report=self.inventory().json()["servers"]["faucet"]
+        report=self.inventory().json()["servers"][self.slot]
         self.assertTrue(report["online"])
         self.assertEqual(report["metrics"]["ram_available_mib"],6400)
         self.assertEqual(report["hostname"],"private-node")
@@ -160,22 +173,55 @@ class Resources(TestCase):
         self.assertEqual(self.open().get(API+"resources",headers={"Authorization":"Bearer "+token}).status_code,401)
         with self.pool.connection() as db:
             db.execute("UPDATE studio_resources SET last_seen=clock_timestamp()-interval '91 seconds'")
-        report=self.inventory().json()["servers"]["faucet"]
+        report=self.inventory().json()["servers"][self.slot]
         self.assertFalse(report["online"])
         self.assertEqual(report["metrics"],{})
         self.assertNotIn("load100",str(resources.capacity(self.service)))
         again=self.edit(revision=1).json()
         self.assertNotEqual(token,again["token"])
-        self.assertIsNone(again["servers"]["faucet"]["last_seen"])
+        self.assertIsNone(again["servers"][self.slot]["last_seen"])
         self.assertEqual(self.send(token).status_code,403)
         self.assertEqual(self.send(again["token"]).status_code,200)
-        state=self.edit("revoke",revision=2).json()["servers"]["faucet"]
-        self.assertFalse(state["configured"])
-        self.assertFalse(state["online"])
-        self.assertEqual(state["hostname"],"")
-        self.assertEqual(state["metrics"],{})
+        state=self.edit("revoke",revision=2).json()["servers"]
+        self.assertEqual(state,{})
         self.assertEqual(self.send(again["token"]).status_code,403)
         self.assertEqual(resources.capacity(self.service)["items"],[])
+
+    def test_new_pairing_never_reuses_a_revoked_server_identity(self):
+        self.login()
+        with patch.object(resources.hosts.secrets,"token_hex",return_value="1"*16):
+            old=self.edit()
+        self.assertEqual(old.status_code,200)
+        retired=self.slot
+        self.assertEqual(self.edit("revoke",revision=1).json()["servers"],{})
+        with patch.object(resources.hosts.secrets,"token_hex",side_effect=["1"*16,"2"*16]) as random_id:
+            newer=self.edit(slot="new")
+        self.assertEqual(newer.status_code,200)
+        self.assertEqual(self.slot,"server-"+"2"*16)
+        self.assertEqual(random_id.call_count,2)
+        self.assertEqual(self.send(old.json()["token"],slot=retired).status_code,403)
+        self.assertEqual(self.send(newer.json()["token"]).status_code,200)
+        self.assertTrue(self.inventory().json()["servers"][self.slot]["online"])
+        self.assertEqual([item["slot"] for item in resources.capacity(self.service)["items"]],[self.slot])
+
+    def test_actual_named_servers_fill_capacity_without_default_reservations(self):
+        self.login()
+        slots=[]
+        for i in range(32):
+            created=self.edit(slot="new",label=f"Shared host {i}")
+            self.assertEqual(created.status_code,200,created.text)
+            slots.append(self.slot)
+        self.assertEqual(len(set(slots)),32)
+        self.assertEqual(set(self.inventory().json()["servers"]),set(slots))
+        self.assertEqual(self.edit(slot="new",label="One too many").status_code,409)
+        self.assertEqual(self.edit(slot=slots[0],revision=1).status_code,200)
+        self.assertEqual(self.edit("revoke",slot=slots[0],revision=2).status_code,200)
+        created=self.edit(slot="new",label="Replacement host")
+        self.assertEqual(created.status_code,200)
+        self.assertNotIn(self.slot,slots)
+        final=self.inventory().json()["servers"]
+        self.assertEqual(set(final),set(slots[1:])|{self.slot})
+        self.assertEqual(self.edit(slot="new",label="Still full").status_code,409)
 
     def test_reporting_accepts_only_bounded_numeric_totals(self):
         self.login()
@@ -185,7 +231,7 @@ class Resources(TestCase):
                       dict(disk_total_mib=0),dict(metric="read"),dict(cores=0)):
             with self.subTest(extra=extra):
                 self.assertEqual(self.send(token,**extra).status_code,400)
-        self.assertFalse(self.inventory().json()["servers"]["faucet"]["online"])
+        self.assertFalse(self.inventory().json()["servers"][self.slot]["online"])
 
     def test_limited_capacity_reading_never_discloses_resource_secrets(self):
         self.login()
@@ -219,7 +265,7 @@ class Resources(TestCase):
         self.login()
         other=self.open(cookies=self.client.cookies)
         with ThreadPoolExecutor(2) as pool:
-            replies=list(pool.map(lambda c:self.edit(client=c),[self.client,other]))
+            replies=list(pool.map(lambda c:self.edit(slot="new",client=c),[self.client,other]))
         self.assertEqual(sorted(r.status_code for r in replies),[200,409])
         winner=next(r.json()["token"] for r in replies if r.status_code==200)
         self.assertEqual(self.send(winner).status_code,200)

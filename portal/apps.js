@@ -3078,6 +3078,7 @@ export function createApps(host){
     // the reviewed destination visible even below a long structured result.
     const recipient=node("span","ap-destination","To "+view.audience);
     recipient.title=view.audience;
+    recipient.tabIndex=0;recipient.setAttribute("role","region");recipient.setAttribute("aria-label","Reviewed destination");
     const confirmation=div("confirmation",recipient,send);
     if(v.blank)main.append(heading(view.title),help);
     else main.append(help,resultBody(item));
@@ -3843,6 +3844,8 @@ export function createApps(host){
   }
   return {open,find,shared,catalog,card,updateQuestion,refresh,active:()=>!!current(),escape,close,clear,hasDraft,rememberResponses,needsResponseCheck,canReplace,canDiscard,
     tracksSettings:field=>!!settingsReader&&body.contains(field)&&field===document.activeElement,
+    keepsDirectoryReader:field=>directoryView(current())&&field===directorySearch()&&
+      directoryReader?.element===field&&!directoryReader.full,
     relocateFocus(focus,setup){
       // The dialog briefly blurs on a dock change. Preserve the current
       // reader only for the synchronous transfer of this same control.

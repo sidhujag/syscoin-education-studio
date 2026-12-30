@@ -1,4 +1,5 @@
 """Personal decisions on SQLite, real Wasm, synthetic Responses and llama transports."""
+from tests.provide_fixture import current_question
 from tests.agent_fixture import operator_directory
 from tests import seeded_roster
 from importlib.util import find_spec
@@ -615,8 +616,15 @@ class Decisions(TestCase):
             result = self.decide(goal)
             self.assertEqual((result["action"], result["state"]), (action, "help"))
             self.assertEqual(self.a.run()["state"], "idle")
-            self.a.provide(goal, LOG)
-            self.assertIn("stdio", self.a.run(goal=goal)["text"])
+            if action=="decline":
+                self.assertNotIn("question_id",result)
+                with self.assertRaises(ValueError):
+                    self.a.provide(goal,LOG,question_id=current_question(self.a,goal))
+                self.assertEqual(self.a.run(goal=goal)["state"],"help")
+            else:
+                self.assertEqual(result["question_id"],current_question(self.a,goal))
+                self.a.provide(goal,LOG,question_id=result["question_id"])
+                self.assertIn("stdio",self.a.run(goal=goal)["text"])
 
     def test_cpu_and_unapproved_data_do_not_trigger_a_paid_fallback(self):
         goal = self.a.goal(OBJECTIVE, text=LOG)

@@ -18,6 +18,21 @@ PRIVATE=("work","reflection")
 SHARED=("studio_chat","studio_callbacks")
 
 
+def excerpted(rows):
+    """An admitted source view is already shorter than its exact local record."""
+    return any(isinstance(row,dict) and row.get("excerpt") is True for row in rows)
+
+
+def with_history_hint(instructions, incomplete, *, context=""):
+    """Share one instruction across bounded views, preserving their evidence."""
+    # Nested guidance starts on a new line. Newlines in JSON evidence are
+    # escaped, so a quotation of the same words cannot suppress the hint.
+    line="\n"+HISTORY_HINT
+    if incomplete and HISTORY_HINT not in instructions and line not in context:
+        instructions+=line
+    return instructions+context
+
+
 class LocalPin(NamedTuple):
     """An actor-local result, its shared observations and its local receipt stamps."""
     stamp: str

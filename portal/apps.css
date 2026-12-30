@@ -71,8 +71,9 @@
 .ap-scroll:has(.ap-setting-detail){container-type:size}
 .ap-tabs:not(:empty){padding:13px 13px 0;margin:auto;width:min(100%,580px)}
 .ap-bar:not(:empty){
+  --ap-bar-limit:44cqh;--ap-bar-start:11px;--ap-bar-end:max(12px,env(safe-area-inset-bottom));
   display:grid;gap:6px;align-content:start;width:min(100%,580px);margin-inline:auto;
-  max-height:44cqh;padding:11px 14px max(12px,env(safe-area-inset-bottom));
+  max-height:var(--ap-bar-limit);padding:var(--ap-bar-start) 14px var(--ap-bar-end);
   border-top:1px solid var(--ap-line);overflow:auto;overscroll-behavior:contain;
 }
 .ap-bar .ap-hint{text-align:center}
@@ -254,14 +255,20 @@
 .ap-private+.ap-hint{margin-top:-10px}
 .ap-actions{flex-wrap:wrap}
 .ap-actions .ap-btn{flex:auto}
-.ap-actions:has(.ap-primary),.ap-confirmation{
+.ap-actions:has(.ap-primary){
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:center;
 }
-.ap-bar :is(.ap-confirmation,.ap-actions) .ap-btn{height:100%;padding-inline:6px}
+.ap-bar .ap-actions .ap-btn{height:100%;padding-inline:6px}
+/* Let the action request its actual label width before wrapping to a new
+   line. A tall action must not push the reader out of the visible footer. */
+.ap-confirmation{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+.ap-bar .ap-confirmation .ap-btn{flex:1 1 auto;align-self:stretch;padding-inline:6px}
 .ap-destination{
-  display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;
+  flex:1 1 6em;overflow:auto;overflow-wrap:anywhere;scrollbar-width:thin;
+  max-height:clamp(1lh,var(--ap-bar-limit) - var(--ap-bar-start) - var(--ap-bar-end) - 1px,3lh);
   color:var(--ap-note);font-size:13px;line-height:1.32;
 }
+.ap-destination:focus-visible{outline-offset:-2px}
 .ap-audience,.ap-result,.ap-card{
   border:1px solid var(--ap-line);border-radius:14px;background:#172621;padding:15px 16px;
 }
@@ -461,7 +468,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 @container app (max-height:500px){
   .ap-top{padding-block:3px}
   .ap-content{padding-block:10px}
-  .ap-bar:not(:empty){padding-block:7px max(7px,env(safe-area-inset-bottom))}
+  .ap-bar:not(:empty){--ap-bar-start:7px;--ap-bar-end:max(7px,env(safe-area-inset-bottom))}
   .ap-tabs:not(:empty){padding-block:6px 0}
 }
 @container app (max-height:420px){
@@ -501,7 +508,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
   .ap-content:has(.ap-settings)>:is(.ap-search,.ap-list,.ap-more,[role=status]){grid-column:1 / -1}
 }
 @container app (max-height:260px){
-  .ap-panel .ap-bar:not(:empty){max-height:62px}
+  .ap-panel .ap-bar:not(:empty){--ap-bar-limit:62px}
   /* Keep a wrapped educational handoff readable without taking over the reader. */
   .ap-panel:has(>.ap-scroll>.ap-content>.ap-reading)>.ap-bar:not(:empty){
     max-height:max(62px,50cqh);grid-auto-rows:max-content

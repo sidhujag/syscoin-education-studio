@@ -1,4 +1,5 @@
 """Ordinary private work uses completed native provider text and actual optional functions."""
+from tests.provide_fixture import current_question
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -214,7 +215,7 @@ class Ordinary(TestCase):
         self.respond(helper)
         result=self.agent.run(goal=help_goal,route=ROUTE,decide=True)
         self.assertEqual((result["state"],result["text"]),("help","What was measured?"))
-        self.agent.provide(help_goal,"Measured seven.")
+        self.agent.provide(help_goal,"Measured seven.", question_id=current_question(self.agent, help_goal))
         self.respond(lambda payload,functions:("Seven.",None))
         self.assertEqual(self.agent.run(goal=help_goal,route=ROUTE)["text"],"Seven.")
         self.assertEqual(self.client.request.call_count,3)

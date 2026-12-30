@@ -1,4 +1,5 @@
 """Direct personal fleet calls isolate one slot's local SQLite write failure."""
+from tests.provide_fixture import current_question
 from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -128,7 +129,7 @@ class Local(TestCase):
         self.assertEqual(self.states("hold"), ["help", "completed"])
         self.assertEqual(self.states("paused"), ["completed"])
         self.assertEqual(self.states("last"), ["completed"])
-        self.agents["hold"].provide(need, "Recovered item finished.")
+        self.agents["hold"].provide(need, "Recovered item finished.", question_id=current_question(self.agents["hold"], need))
         self.assertEqual(self.run_batch(order), ["idle", "check slot", "completed", "idle", "idle"])
         for name, count in (("first", 2), ("hold", 2), ("paused", 1), ("last", 1)):
             self.check_receipts(name, count)

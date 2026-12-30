@@ -50,7 +50,7 @@ def _contract(db, cards, scope=None, *, visible=None):
     return GUIDE, dict(type="object", properties=fields, required=list(fields), additionalProperties=False)
 
 
-def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None):
+def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders=None,shortened=None):
     """Same generic signed/local observation timeline, bounded current context."""
     from types import SimpleNamespace
     from . import agent_call_memory,agent_observation_turn as attention,agent_recall
@@ -70,14 +70,16 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders
     rows,omitted=agent_context.recent(db,agent,sources,limit=memory.RECENT_OBSERVATIONS,
                                      exclude_events=exclude_events,prompt_ids=exclude,
                                      reminders=reminders)
-    packed,reduced=agent_context.pack((item,agent_context.payload(item)) for item in rows)
-    omitted|=reduced
+    packed,_=agent_context.pack((item,agent_context.payload(item)) for item in rows)
+    omitted|=len(packed)<len(rows)
     for item,body in packed:
         ident=item["id"]
         linked=item.get("body_stamp")
         pin=linked.stamp if isinstance(linked,agent_context.LocalPin) else agent_recall.record_pin(db,ident,agent)
         if not pin:
             continue
+        if shortened is not None and body.get("text")!=item["body"].get("text"):
+            shortened.add(ident)
         selected.append((item,body))
         pins[ident]=pin
     if selected or omitted:
@@ -112,7 +114,9 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     db=agent_recall._recall_read(db)
     original=prompt
     presented=tuple(getattr(decision,"local_ids",()))
+    shortened=set()
     def recent_context(frame, reminders=None):
+        shortened.clear()
         if not route:
             return None
         # Current conversation, exact recalled pages and the selected local
@@ -149,14 +153,15 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 from . import agent_recall
                 # This goal already received its own settled tool results.
                 excluded.update(item["source"] for item in body.get("observations",())
-                                if agent_recall._work_observation_key(item.get("source","")) or agent_recall.model_observation_key(item.get("source","")))
+                                if agent_recall._work_observation_key(item.get("source","")) or agent_recall.model_observation_key(item.get("source",""))
+                                or item.get("source_kind")=="provided_input")
                 excluded.update(agent_recall.work_observation_id(goal,int(index))
                     for item in body.get("observations",())
                     if (label:=item.get("source","")).startswith("result:")
                     and (index:=label.removeprefix("result:")).isascii() and index.isdecimal())
         return _recent(db,route,exclude_events=events,exclude=excluded,
                        profile_only=frame is not None and not (frame.source or frame.draft_context),
-                       reminders=reminders)
+                       reminders=reminders,shortened=shortened)
     # Eligibility uses the frozen private goal scope, not this turn's menu.
     if frame is None and goal:
         # Local attention receives a private optional lesson in the same paid
@@ -195,7 +200,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 # Use its exact current source's structured attribution
                 # without widening the selected excerpt or changing its pin.
                 view=dict(kind="history",source_kind=exact.get("source_kind",row["source"]),source_id=ident,
-                          origin="internal" if internal else "external",
+                          origin=exact.get("origin","internal" if internal else "external"),
                           who=exact.get("who",exact.get("name",exact.get("role","self" if internal else "correspondent"))),
                           at=row["at"],audience=row.get("audience","agent_private"),record=row,
                           **{k:row[k] for k in ("direction","speech","timing") if k in row})
@@ -220,15 +225,13 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             # the current receipt path. Never replace or duplicate its proof.
             if recent:=recent_context(None):
                 records,pins,omitted=recent
-                if omitted:
-                    instructions+="\n"+agent_context.HISTORY_HINT
+                instructions=agent_context.with_history_hint(instructions,omitted)
                 if records and (inherited:=memory.conversation(db,body,now)):
                     # Preserve the exact inherited request and fit the
                     # same recent window around it.
                     full,records,reduced=_fit_recent(records,lambda rows:encode(dict(body,
                         your_memory=dict(body["your_memory"],recent_observations=list(rows)))),byte_limit=byte_limit)
-                    if reduced and agent_context.HISTORY_HINT not in instructions:
-                        instructions+="\n"+agent_context.HISTORY_HINT
+                    instructions=agent_context.with_history_hint(instructions,reduced)
                     if full and records:
                         return full,instructions+DISCLOSURE,schema,replace(inherited,cards=(),recent_observations=records,
                             recent_pins={row["id"]:pins[row["id"]] for row in records})
@@ -250,6 +253,14 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             if pin:=agent_recall.record_pin(db,key,current_work=True):
                 frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id")!=key),
                               recent_pins={**(frame.recent_pins or {}),key:pin})
+    if goal and decision:
+        supplied={item["source"]:agent_recall.record_pin(db,item["source"],current_work=True)
+                  for item in json.loads(original).get("observations",()) if item.get("source_kind")=="provided_input"}
+        if supplied:
+            if not all(supplied.values()):
+                return original,instructions,schema,None
+            frame=replace(frame,cards=tuple(c for c in frame.cards if c["view"].get("source_id") not in supplied),
+                          recent_pins={**(frame.recent_pins or {}),**supplied})
     base_pins=frame.recent_pins or {}
     base_recent=frame.recent_observations
     fixed_pins={key for key in base_pins if not any(row["id"]==key for row in base_recent)}
@@ -317,23 +328,21 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     frame,omitted=refresh(frame)
     # Profile-only decisions carry familiar topics (related words).
     # Only drafts and source-backed turns present full reminder cards.
-    if omitted or ((frame.source or frame.draft_context)
-                   and memory.clipped_reminders(frame.projection(presented=presented)["reminders"])):
-        instructions+="\n"+agent_context.HISTORY_HINT
+    clipped=omitted or ((frame.source or frame.draft_context)
+                        and memory.clipped_reminders(frame.projection(presented=presented)["reminders"]))
+    instructions=agent_context.with_history_hint(instructions,clipped)
     if frame.draft_context and not frame.event:
         body=json.loads(prompt)
         # Exact scope-labeled cards are model-only. The message action schema
         # still permits only the original audience and selected action.
         full,frame,partial,_=fit(frame,body)
-        if partial and agent_context.HISTORY_HINT not in instructions:
-            instructions+="\n"+agent_context.HISTORY_HINT
+        instructions=agent_context.with_history_hint(instructions,partial)
         return full or prompt,instructions+DISCLOSURE,schema,frame
     if not frame.source:
         profile=frame.profile
         if frame.cards or frame.recent_observations:
             full,frame,partial,_=fit(frame,json.loads(prompt),familiar=True)
-            if partial and agent_context.HISTORY_HINT not in instructions:
-                instructions+="\n"+agent_context.HISTORY_HINT
+            instructions=agent_context.with_history_hint(instructions,partial)
             if full:
                 if frame.cards or frame.recent_observations:
                     instructions += (" Familiar topics reflect your own experience. "
@@ -349,8 +358,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     full,frame,partial,raw=fit(frame,body,lambda value:json.dumps(
         value,ensure_ascii=False,separators=(",", ":"),allow_nan=False))
     omitted|=partial
-    if partial and agent_context.HISTORY_HINT not in guide:
-        guide+="\n"+agent_context.HISTORY_HINT
+    guide=agent_context.with_history_hint(guide,partial)
     if not full:
         return original,guide,schema,None
     if raw:
@@ -359,6 +367,10 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
     advice, fields["reflection"] = _contract(db,frame.cards,frame.learning_scope)
     if omitted and (frame.recent_observations or frame.cards):
         advice+="\n"+agent_context.CONTINUATION
+    elif shortened:
+        # When a packed excerpt is the only pressure, ask for a summary
+        # only if one of those sources is still in the outgoing request.
+        frame=replace(frame,continuation_sources=frozenset(shortened))
     if getattr(decision,"conversation",False):
         advice+=DISCLOSURE
     if getattr(decision,"local_ids",()):

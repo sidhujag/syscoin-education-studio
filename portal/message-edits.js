@@ -254,8 +254,13 @@ export function messageEdits({api,scope,sameAudience,confirmed,size,refresh}){
     }
     if(active===s)await check(s);
   };
-  // Native keyboard focus can reveal just the caret on a short screen.
-  field.onfocus=()=>{if(field.matches(":focus-visible"))field.scrollIntoView({block:"nearest"});};
+  // Keep the focused editor in view when the keyboard changes the available
+  // height. The dialog reader releases on blur or deliberate scrolling.
+  field.onfocus=()=>{
+    if(!field.matches(":focus-visible"))return;
+    field.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    ownedReader(field,{port:dialog,revealOrigin:true})?.follow();
+  };
   field.oninput=()=>{
     if(active){active.refusal="";active.draft=null;}
     controls();

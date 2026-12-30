@@ -27790,6 +27790,30 @@ async function editDesk(t,width,{wheel=false}={}){
   return {...setup,items,link,row};
 }
 
+test("Edit message · the focused line follows whole-dialog enlargement and keyboard resize",async t=>{
+  const {p,requests}=await editDesk(t,568);
+  await p.fill("#draft","Separate channel draft");
+  await chooseMessageAction(p,9,"Edit message");
+  const field=p.locator("#edit-body"),value="أَجْرِي";
+  await p.keyboard.press("Control+a");await p.keyboard.insertText(value);
+  await p.locator("#message-edit,#message-edit *").evaluateAll(nodes=>{
+    document.documentElement.dir="rtl";
+    const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.fontSize=3*sizes[i]+"px");
+  });
+  for(const height of [180,680]){
+    await p.setViewportSize({width:568,height});
+    await p.keyboard.press("End");await p.keyboard.press("Space");await p.keyboard.press("Backspace");
+    await p.waitForFunction(async()=>{
+      const e=document.querySelector("#edit-body"),{elementPlacement}=await import("/ui.js");
+      return document.activeElement===e&&elementPlacement(e)?.full;
+    });
+    assert.equal(await field.inputValue(),value);
+  }
+  await p.keyboard.press("Escape");await p.locator("#message-edit").waitFor({state:"hidden"});
+  assert.equal(await p.inputValue("#draft"),"Separate channel draft");assert.equal(requests("message").length,0);
+});
+
 for(const [width,height,scale,value] of [[320,180,3,"Ágyp"],[568,180,3,"أَجْرِي"],[1180,240,3,"Ágyp"],[320,240,2,"Ágyp"],[320,340,1,"Ágyp"]])
 test("Edit message · complete editable text line at "+width+"×"+height+" scale "+scale,async t=>{
   const {p,requests}=await editDesk(t,width);await p.fill("#draft","Keep the channel draft.");

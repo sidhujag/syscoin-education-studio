@@ -1,4 +1,5 @@
 """Owner briefing pages transfer only the project rows needed by the visible page."""
+import re
 from contextlib import contextmanager
 from unittest import TestCase
 from unittest.mock import patch
@@ -33,7 +34,8 @@ class BriefingProjectPage(TestCase):
             before_cursors = {r[0] for r in db.execute("SELECT name FROM pg_cursors")}
             execute, stream = db.execute, db.stream
             def observed(query):
-                return "FROM org_projects p WHERE NOT EXISTS" in str(query) and "p.last_update AS revision" in str(query)
+                # Count the project read independently of its filters or paging strategy.
+                return re.search(r"\bFROM\s+org_projects\b", str(query), re.I)
 
             seen = []
             for page in (1, 2):
@@ -43,12 +45,17 @@ class BriefingProjectPage(TestCase):
                     def __init__(self, result, buffered):
                         self.result, self.buffered = result, buffered
 
-                    def fetchmany(self, size):
-                        batch = self.result.fetchmany(size)
+                    def record(self, batch):
                         fetched.append(len(batch))
                         if not self.buffered:
                             transferred.append(len(batch))
                         return batch
+
+                    def fetchmany(self, size):
+                        return self.record(self.result.fetchmany(size))
+
+                    def fetchall(self):
+                        return self.record(self.result.fetchall())
 
                 def read(query, params=None):
                     statements.append(str(query))
@@ -72,7 +79,8 @@ class BriefingProjectPage(TestCase):
                 self.assertEqual(len(cards), 60)
                 self.assertTrue(more)
                 seen.extend(card["id"] for card in cards)
-                self.assertLessEqual(sum(transferred), 61*page)
+                # OFFSET skips earlier rows on the server, including on page two.
+                self.assertLessEqual(sum(transferred), 61)
                 self.assertEqual(sum(transferred), sum(fetched))
                 self.assertGreaterEqual(sum(fetched), 60)
                 self.assertEqual({r[0] for r in execute("SELECT name FROM pg_cursors")}, before_cursors)

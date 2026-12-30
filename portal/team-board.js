@@ -113,7 +113,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       const group=lane.contains(item)?rows:others;
       group.push({item,top:r.top+y,bottom:r.bottom+y});
     }
-    reading={id:marker(el),width:innerWidth,height:innerHeight,rows,others};
+    reading={id:focusMarker(el),width:innerWidth,height:innerHeight,rows,others};
     rememberLayout();
   }
   root.addEventListener("focusin",remember);
@@ -188,7 +188,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(row)align(row,anchor.top);
     }
     const current=document.activeElement;
-    if(before?.visible&&root.contains(current)&&marker(current)===before.id&&!elementPlacement(current)?.full)
+    if(before?.visible&&root.contains(current)&&focusMarker(current)===before.id&&!elementPlacement(current)?.full)
       current.scrollIntoView({block:"nearest",behavior:"instant"});
     remember();
   }
@@ -423,6 +423,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
   function marker(el){
     return el?.dataset.taskKey||el?.dataset.decisionId||el?.dataset.boardAction;
   }
+  // Reading anchors may follow the same card's position across a revision.
+  // A keyboard visit may continue only on the exact current decision.
+  function focusMarker(el){
+    return el?.dataset.decisionId?JSON.stringify([el.dataset.decisionId,el.dataset.revision,el.dataset.lead]):marker(el);
+  }
   function controls(key,group,more){
     const name=key==="decisions"?"questions":toolGroups[key]?"tools and skills "+toolGroups[key]:lanes[key][0].toLowerCase()+" tasks";
     const buttons=node("div","lane-pages");
@@ -516,7 +521,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const retain=retainAction();
     if(retain){draw();retain();return;}
     const prior=focused();
-    const focus=marker(prior),place=elementPlacement(prior);
+    const focus=focusMarker(prior),place=elementPlacement(prior);
     const lane=prior?.closest("[data-lane]")?.dataset.lane;
     const inCatalog=catalog.contains(prior);
     // A reader may scroll away and back without changing keyboard focus.
@@ -540,21 +545,25 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(!prior&&!anchors.length)return;
     const controls=[...root.querySelectorAll("button")];
     if(prior){
-      const target=(follow&&move&&move())||controls.find(b=>focus&&marker(b)===focus)||
+      const equivalent=controls.find(b=>focus&&focusMarker(b)===focus);
+      // A changed or retired decision is not a request for another page.
+      // Return to neutral Work even when the expanded lane has a pager.
+      const retiredDecision=prior.dataset.decisionId&&!equivalent;
+      const target=retiredDecision?$("team-work"):(follow&&move&&move())||equivalent||
         root.querySelector(".board-retry")||(inCatalog&&(controls.find(b=>b.dataset.boardAction===lane+"-toggle")||catalog.querySelector("button")))||
         controls.find(b=>b.dataset.boardAction===lane+"-next")||$("team-work");
       if(document.activeElement!==target)target.focus({preventScroll:true});
       if(document.activeElement!==target)return;
       // When a reader has scrolled away and back, retiring Retry should
       // preserve the visible row below instead of revealing the Work tab.
-      if(follow||place?.full&&focus!=="retry"&&marker(target)!==focus){
-        if(!move&&marker(target)===focus)align(target,place.rect.top);
+      if(follow||place?.full&&focus!=="retry"&&focusMarker(target)!==focus){
+        if(!move&&focusMarker(target)===focus)align(target,place.rect.top);
         if((move||place.full)&&!elementPlacement(target)?.full)target.scrollIntoView({block:"nearest",behavior:"instant"});
         return;
       }
       // A render may replace the button, but retain genuine motion until
       // focus actually changes or the reader requests a new page.
-      if(moved&&marker(target)===focus){carried=target;remember();}
+      if(moved&&focusMarker(target)===focus){carried=target;remember();}
     }
     for(const anchor of anchors){
       const next=controls.find(b=>marker(b)===anchor.id);

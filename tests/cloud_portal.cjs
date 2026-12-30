@@ -58197,3 +58197,40 @@ for(const width of [320,1180])for(const mode of ["FEFF prefix","FEFF only","raw 
    assert.equal(posts.length,1);assert.equal(posts[0].body.usage_ref,validRef);assert.ok(question.includes(validRef));
  }
 });
+
+for(const [width,height,scale,dir] of [[320,180,2,"rtl"],[1180,241,3,"ltr"],[320,640,1,"ltr"],[1180,820,1,"rtl"]])
+test("Team activity launcher · explicit People focus "+[width,height,scale,dir].join(" "),async t=>{
+ const {p,ready,posts}=await boardDesk(t,width,{wheel:true});await ready();
+ const launcher=p.locator("#team-working"),people=p.locator("#team-people");
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const box=document.querySelector("#workspace"),nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+ await p.setViewportSize({width,height});
+ const geom=e=>e.evaluate(async n=>{const {elementPlacement}=await import("/ui.js");const g=elementPlacement(n),r=n.getBoundingClientRect();return {focus:n===document.activeElement,full:g?.full,visible:g?.visible,hit:n.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),top:r.top,bottom:r.bottom,width:r.width,height:r.height,y:scrollY};});
+ const outcomes=[];
+ for(const action of ["keyboard","pointer"]){
+  await p.locator("#team-work").press("Enter");await launcher.scrollIntoViewIfNeeded();
+  const before=await geom(launcher);assert.ok(before.full&&before.hit,JSON.stringify(before));
+  if(action==="keyboard")await launcher.press("Enter");
+  else{const b=await launcher.boundingBox();await p.mouse.click(b.x+b.width/2,b.y+b.height/2);}
+  const immediate=await geom(people);await p.waitForTimeout(240);const settled=await geom(people);
+  const active=await p.locator("#people [data-member]").count(),pressed=await people.getAttribute("aria-pressed");
+  console.log("TEAM_ACTIVITY_PEOPLE",JSON.stringify({width,height,scale,dir,action,before,immediate,settled,active,pressed}));
+  assert.equal(active,3);assert.equal(pressed,"true");assert.ok(settled.focus);
+  if(scale===1||width===320)assert.equal(settled.y,before.y);
+  outcomes.push({action,immediate,settled});
+ }
+ assert.ok(outcomes.every(o=>o.settled.full&&o.settled.hit),JSON.stringify(outcomes));
+ // This is a one-time explicit landing, not a new duty to follow the
+ // People tab as the reader deliberately moves away from it.
+ if(scale>1){
+  const previous=await geom(people);
+  await p.evaluate(()=>{window.activityWheel=[];window.activityWheelEnd=[];
+   window.addEventListener("wheel",e=>{if(e.isTrusted)activityWheel.push(e.deltaY);},{capture:true,passive:true});
+   document.addEventListener("scrollend",e=>{if(e.isTrusted)activityWheelEnd.push(scrollY);});});
+  await p.mouse.move(10,height/2);await p.mouse.wheel(0,500);
+  await p.waitForFunction(y=>activityWheel.includes(500)&&activityWheelEnd.some(n=>n>y+100),previous.y);
+  const parked=await geom(people);await p.waitForTimeout(240);const after=await geom(people);
+  assert.ok(parked.focus&&!parked.visible&&parked.y>previous.y,JSON.stringify({previous,parked}));
+  assert.equal(after.y,parked.y);assert.ok(after.focus&&!after.visible,JSON.stringify(after));
+ }
+ assert.deepEqual(posts.filter(c=>!(c.op==="apps"&&c.body?.action==="catalog")),[]);
+});

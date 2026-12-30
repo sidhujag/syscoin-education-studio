@@ -123,6 +123,19 @@ function fieldFeedback(area,input){
     hint.hidden=!error;hint.textContent=error;
   };
 }
+// These owner instructions use the backend's clean() codepoint limit.
+// Do not let native UTF-16 maxlength silently drop an authored condition.
+function plainField(area,name,title,limit){
+  const input=field(area,name,title),explain=fieldFeedback(area,input);
+  input.removeAttribute("maxlength");
+  return ()=>{
+    const raw=input.value,value=raw.replace(/^\p{White_Space}+|\p{White_Space}+$/gu,"");
+    const error=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(raw)?"Use plain text.":
+      [...value].length>limit?"Use up to "+limit+" characters.":"";
+    explain(error);
+    return error?null:value;
+  };
+}
 function aggregateField(area,name,title,required=true){
   const input=field(area,name,title),explain=fieldFeedback(area,input);
   input.required=required;input.removeAttribute("maxlength");
@@ -280,11 +293,13 @@ function study(item,people,ask,commit,now,quantity,coordinator){
     box.append(editor(action,action,commit,area=>{
       const effect="Studio will stop using this result and its lesson. Related experiments may lose their findings.";
       if(withdraw)area.append(note(effect));
-      const why=field(area,"reason",withdraw?"Reason for withdrawal":"Reason for stopping");
-      why.maxLength=500;
-      return ()=>why.value.trim()&&[{action:"stop_study",id:item.id,revision:item.revision,reason:why.value.trim()},
-        (withdraw?"Withdraw result for #":"Stop #")+item.id+" · "+item.title+"?\n"+item.subject+"\n"+
-          why.value.trim()+(withdraw?"\n"+effect:""),withdraw];
+      const why=plainField(area,"reason",withdraw?"Reason for withdrawal":"Reason for stopping",500);
+      return ()=>{
+        const reason=why();
+        return reason&&[{action:"stop_study",id:item.id,revision:item.revision,reason},
+          (withdraw?"Withdraw result for #":"Stop #")+item.id+" · "+item.title+"?\n"+item.subject+"\n"+
+            reason+(withdraw?"\n"+effect:""),withdraw];
+      };
     }));
   }
   return box;
@@ -583,7 +598,7 @@ function grantForm(targets,people,commit,now,token){
     const total=field(numbers,"limit","Total USD","usd","0"),max=field(numbers,"max","USD per action","usd","0");
     const price=note("");area.append(price);
     area.append(note("1–1,000 actions a day for 2–2,160 hours. Use up to six decimal places."));
-    const proof=field(area,"evidence","Evidence required"),remedy=field(area,"remedy","How to undo or correct it");
+    const proof=plainField(area,"evidence","Evidence required",240),remedy=plainField(area,"remedy","How to undo or correct it",240);
     area.append(note("Use a brief instruction for each. Leave out credentials and personal data."));
     return ()=>{
       const target=targets[selection.value],actorId=actor.value,person=eligible.get(actorId);
@@ -595,7 +610,7 @@ function grantForm(targets,people,commit,now,token){
       const warning=max_micros>limit_micros?"The per-action limit cannot exceed the total.":
         target&&max_micros<target.minimum_micros?"Allow at least "+dollars(target.minimum_micros)+" per action.":"";
       price.textContent=warning;max.setCustomValidity(warning);
-      const evidence=proof.value.trim(),correction=remedy.value.trim();
+      const evidence=proof(),correction=remedy();
       if(!target||!person||person.simulated||!evidence||!correction||!hours.validity.valid||!rate.validity.valid||
         !total.validity.valid||!max.validity.valid||!Number.isSafeInteger(limit_micros)||!Number.isSafeInteger(max_micros))return;
       const day_limit=rate.valueAsNumber,expires_at=now()+hours.valueAsNumber*3600;

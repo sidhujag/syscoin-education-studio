@@ -53268,3 +53268,31 @@ for(const width of [320,1180])test("Channel People exact remove identity for sam
  const target=rows.nth(1).getByRole("button",{name:"Remove "+expected[1],exact:true});await target.focus();assert.ok(await target.evaluate(e=>e===document.activeElement&&e.contains(document.elementFromPoint(e.getBoundingClientRect().x+e.getBoundingClientRect().width/2,e.getBoundingClientRect().y+e.getBoundingClientRect().height/2))));
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const action of ["add","remove"])
+test("Channel People receipt identifies the exact "+action+" target at "+width,async t=>{
+  const {p,state,enter,posts,handlers}=await channelFixture(t,width),room=state.group;
+  const first={id:"human-"+"1".repeat(32),name:"Morgan Bay"};
+  const other={id:"human-"+"2".repeat(32),name:"Morgan\u115f Bay"};
+  room.people=action==="add"?[first]:[first,other];
+  handlers["channel-people"]=()=>{
+    room.people=action==="add"?[first,other]:[first];
+    return {id:other.id,group_id:room.id,revision:++room.revision};
+  };
+  await enter();if(!await p.locator("#manage-group").isVisible())await p.locator("#chat-tools").press("Enter");
+  await p.locator("#manage-group").press("Enter");await p.locator("#group-humans").press("Enter");
+  const label=other.name+" · "+other.id;
+  if(action==="add"){
+    await p.fill("#people-name",other.name);await p.fill("#people-email","guest@example.org");
+    await p.locator("#people-add").press("Enter");
+  }else await p.getByRole("button",{name:"Remove "+label,exact:true}).press("Enter");
+  const status=p.locator("#people-status");
+  await status.filter({hasText:action==="add"?"added.":"no longer has access"}).waitFor();
+  assert.ok((await status.textContent()).startsWith(label+" "));
+  assert.deepEqual(await p.locator("#people-list .contact strong").allTextContents(),
+    action==="add"?[first.name+" · "+first.id,label]:[first.name]);
+  assert.deepEqual(posts.map(r=>r.op),["channel-people"]);
+  assert.equal(posts[0].body.action,action);
+  if(action==="remove")assert.equal(posts[0].body.id,other.id);
+  else assert.equal(posts[0].body.name,other.name);
+});

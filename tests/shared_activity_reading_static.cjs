@@ -51,7 +51,7 @@ test('Shared reading row '+width+'px '+scale+'× '+dir,async t=>{
     const shot=()=>label.screenshot({animations:'disabled',scale:'css'});
     const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>3&&c.maxRGB>32;
     const ink=async()=>{
-      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty('opacity','0','important');return old;});
+      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty('-webkit-text-fill-color','transparent','important');return old;});
       try{return await rasterChange(page,before,await shot());}
       finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
     };
@@ -61,6 +61,18 @@ test('Shared reading row '+width+'px '+scale+'× '+dir,async t=>{
       await label.evaluate(e=>e.style.setProperty('opacity','0','important'));
       const absent=await ink();assert.ok(!painted(absent),'Invisible label must fail paint oracle');restoredRaster(absent);
       await label.evaluate(e=>e.style.removeProperty('opacity'));restoredRaster(await rasterChange(page,before,await shot()));
+      const prior=await label.evaluate(e=>{
+        const old=e.style.cssText;
+        e.style.setProperty('-webkit-text-fill-color','transparent','important');
+        e.style.setProperty('background-color','#d0e0f0','important');
+        return old;
+      });
+      try{
+        const backgroundOnly=await ink();
+        assert.ok(!painted(backgroundOnly),'Solid background without text must fail paint oracle');
+        restoredRaster(backgroundOnly);
+      }finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
+      restoredRaster(await rasterChange(page,before,await shot()));
     }
   }
   assert.deepEqual(requests,[]);

@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line, trimUnicodeWhitespace } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -112,23 +112,34 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const scroller=embedded?document.scrollingElement:root;
   const searchBar=node("form","task-search"),taskQuery=node("input");
   taskQuery.type="search";taskQuery.placeholder="Title or ID";taskQuery.ariaLabel="Search tasks by title or ID";
-  taskQuery.maxLength=100;taskQuery.autocomplete="off";
+  taskQuery.autocomplete="off";
+  // Match the server’s trimmed Unicode codepoint limit, not UTF-16 maxlength.
+  const searchText=()=>trimUnicodeWhitespace(taskQuery.value);
+  function checkSearch(){
+    taskQuery.setCustomValidity(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(taskQuery.value)?
+      "Use plain text for task search.":[...searchText()].length>100?"Use up to 100 characters for task search.":"");
+    if(taskQuery.validity.customError)taskQuery.setAttribute("aria-invalid","true");
+    else taskQuery.removeAttribute("aria-invalid");
+  }
+  const setSearch=value=>{taskQuery.value=value;checkSearch();};
   const searchSubmit=node("button","task-action","Search");searchSubmit.type="submit";
   const searchStatus=node("span","sr");searchStatus.setAttribute("role","status");
   let searchVersion=0;
   const clearSearchStatus=()=>{searchVersion++;searchStatus.textContent="";};
-  taskQuery.addEventListener("input",clearSearchStatus);
+  taskQuery.addEventListener("input",()=>{clearSearchStatus();checkSearch();});
   searchBar.addEventListener("focusout",clearSearchStatus);
   searchBar.append(taskQuery,searchSubmit,searchStatus);
   searchBar.onsubmit=e=>{
     e.preventDefault();
     if(!page||page.item||page.message||linking||!current())return;
-    const search=taskQuery.value.trim();
+    checkSearch();
+    if(!taskQuery.reportValidity())return;
+    const search=searchText();
     if(!busy||search!==(page.search||"")||page.path.length)load(home(page.filter,search),false,null,"",search?searchVersion:null);
   };
   // Search is explicit. Down may follow an existing read, never submit one.
   const currentSearch=()=>current()&&page&&!page.item&&!page.message&&!linking&&
-    taskQuery.value.trim()===(page.search||"");
+    taskQuery.validity.valid&&searchText()===(page.search||"");
   const resultFocus=searchResultFocus(taskQuery,
     ()=>!busy&&currentSearch()&&root.querySelector(".task-card:enabled"),
     ()=>busy&&currentSearch()&&request);
@@ -336,7 +347,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     if(team)showTaskList(false);
     request?.abort();suspended=request=page=pendingReturn=parkedStatus=null;
     signature="";busy=linking=false;lastRead=0;selection=null;member="";
-    taskQuery.value="";clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
+    setSearch("");clearSearchStatus();root.replaceChildren();root.removeAttribute("aria-busy");
   }
   // A chat or hidden tab can outlive both the assignment and permissions.
   // Keep navigation coordinates only. A discussion returns through a fresh
@@ -370,7 +381,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const saved=suspended;
     member=saved.member;suspended=null;
     const read=load(saved.page,quiet,quiet?null:saved.at);
-    if(!saved.page.item)taskQuery.value=saved.query;
+    if(!saved.page.item)setSearch(saved.query);
     return read;
   }
   const home=(who=member,search="")=>({filter:who,path:[],...(search?{search}:{})});
@@ -877,7 +888,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
     const focusPage=!!next.back||openingTask||(!searchBar.contains(origin)&&origin?.matches("button:focus-visible"));
     const previous=page;
     if(!next.item&&!next.message&&(!previous||previous.item||previous.message||previous.search!==next.search))
-      taskQuery.value=next.search||"";
+      setSearch(next.search||"");
     // Opening Work also loads its embedded task index. A first list read
     // is not a request to move the workspace viewport or keyboard focus.
     const firstIndex=embedded&&!previous&&!next.item&&!next.message&&!next.back;
@@ -1020,7 +1031,7 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
         // search after the current result is no longer busy.
         if(resultNotice!==undefined)searchStatus.textContent=announceSearch!==null&&announceSearch===searchVersion&&
           searchBar.contains(origin)&&document.activeElement===origin&&document.hasFocus()&&
-          taskQuery.value.trim()===(next.search||"")?resultNotice:"";
+          taskQuery.validity.valid&&searchText()===(next.search||"")?resultNotice:"";
         if(document.hasFocus())resultFocus.loaded(cycle);
       }
     }

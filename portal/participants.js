@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,matchesMember,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -70,15 +70,6 @@ function updateRows(feed,rows){
   }
 }
 
-function visibleBounds(pane){
-  const r=pane?.getBoundingClientRect(),top=r?r.top+pane.clientTop:0,left=r?r.left+pane.clientLeft:0;
-  return {top:Math.max(0,top),bottom:Math.min(innerHeight,r?top+pane.clientHeight:innerHeight),
-    left:Math.max(0,left),right:Math.min(innerWidth,r?left+pane.clientWidth:innerWidth)};
-}
-function fullyVisible(control,pane){
-  const r=control.getBoundingClientRect(),b=visibleBounds(pane);
-  return r.width>0&&r.height>0&&r.top>=b.top&&r.bottom<=b.bottom&&r.left>=b.left&&r.right<=b.right;
-}
 function restoreRowFocus(control,reveal,pane){
   control.focus({preventScroll:true});
   if(!reveal||document.activeElement!==control||fullyVisible(control,pane))return;

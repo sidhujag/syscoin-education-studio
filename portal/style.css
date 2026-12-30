@@ -355,7 +355,7 @@ dialog.site-request{width:min(560px,100vw - 24px);max-width:calc(100vw - 24px);m
 .decision-body summary{padding-block:12px;min-height:44px}
 .decision-body .answer{padding:0 0 8px 12px;border-left:2px solid var(--hair)}
 .decision-body label{display:grid;gap:8px;border-top:1px solid var(--hair);padding-top:16px;font-weight:550}
-.decision-body textarea{font-weight:400;padding:10px 12px;max-height:50dvh}
+.decision-body textarea{font-weight:400;padding:10px 12px;min-height:calc(1lh + 22px);max-height:50dvh}
 .site-request [role=status]{white-space:pre-line}
 /* Keep the instruction and actions together. Let a long label wrap
    inside its control instead of pushing the whole action to a new row. */
@@ -1056,8 +1056,7 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
   & #sector{position:absolute;clip-path:inset(50%);width:1px;height:1px;min-block-size:0;overflow:hidden}
  }
 }
-#reply-hold{font-size:13px;line-height:1.35;overflow-wrap:anywhere}
-#receipt:empty,#reply-hold:empty{display:none}
+#receipt:empty{display:none}
 #emoji-tray{position:absolute;bottom:calc(100% + 8px);right:0;background:#1a3129;box-shadow:0 4px 22px #0813109c;
  width:min(100%,428px);padding:0 7px;border:1px solid #436556;display:grid;border-radius:18px;z-index:2;
  /* Allow for color fonts whose emoji advance is wider than one em. */
@@ -1118,10 +1117,11 @@ dialog.message-dialog{width:min(480px,100vw - 24px);max-width:calc(100vw - 24px)
 .frames video{width:320px}
 .preview span{position:absolute;right:9px;bottom:9px;font-size:12px;border-radius:13px;color:white;background:#101e1ae0;padding:3px 9px}
 /* Put Close outside the original, using the longer viewport axis for its space. */
-#photo-view{--photo-tools:56px;padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
+#photo-view{font-size:24px;--photo-tools:max(56px,calc(.8em + 12px));padding:var(--photo-tools) 0 0;width:fit-content;border:0;border-radius:16px 16px 0 0;
  background:#0a100e;max-width:96vw;max-height:96dvh;min-width:min(96px,96vw);min-height:min(96px,96dvh)}
 #photo-view[open]{display:grid;place-items:center}
-#photo-close{position:absolute;right:6px;top:6px;width:44px;height:44px;background:#1b3029;color:white}
+#photo-close{position:absolute;right:6px;top:6px;width:max(44px,.8em);height:max(44px,.8em);font-size:inherit;
+ grid-template:minmax(min(1em,48px),1fr)/minmax(0,1fr);background:#1b3029;color:white}
 #photo-full{display:block;max-width:96vw;max-height:min(88dvh,96dvh - var(--photo-tools))}
 @media(orientation:landscape){
  #photo-view{padding:0 var(--photo-tools) 0 0;border-radius:0 16px 16px 0}
@@ -1843,6 +1843,18 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #rail-home{width:44px;min-height:44px;justify-content:center}
  #rail-home span{display:none}
 }
+/* Reserve room for the exit only when it shares the rail header. */
+@container chat-list (width < 11lh){
+ .rail-head:has(> #rail-close) #rail-title{flex:none}
+ .rail-head:has(> #rail-close) #rail-home{width:44px;justify-content:center}
+ .rail-head:has(> #rail-close) #rail-home span{display:none}
+ #detail .rail-head #rail-close{margin-inline-start:auto}
+}
+/* If the exit label cannot fit beside the named home icon, use its icon. */
+@container chat-list (width < 5.5lh){
+ #detail .rail-head #rail-close{width:44px;justify-content:center}
+ #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
+}
 @media(max-width:859px){
  #detail[open].rail-only{height:min(94dvh,850px);width:min(96vw,680px)}
  #detail.rail-only>.chat-head,#detail.rail-only>#chat-body,#detail.rail-only>#rail-start{display:none}
@@ -1850,17 +1862,10 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
     row. Keep the logo when both full header labels cannot fit. */
  #chat-rail{flex:1;border:0;scroll-padding-block:1px}
  @container chat-list (width < 11lh){
-  #rail-title{flex:none}
-  #rail-home{width:44px;justify-content:center}
-  #rail-home span{display:none}
-  #detail .rail-head #rail-close{margin-inline-start:auto}
   #rail-search{height:1lh;line-height:1.2}
  }
- /* If even the exit label would wrap, keep the named icon and
-    give the search field room for enlarged text. */
+ /* Give the compact search field room for enlarged text. */
  @container chat-list (width < 5.5lh){
-  #detail .rail-head #rail-close{width:44px;justify-content:center}
-  #rail-close span{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;white-space:nowrap}
   #rail-search::placeholder{font-size:min(36px,12cqi);text-size-adjust:100%}
  }
  #detail .rail-head{min-height:60px;margin-bottom:0}
@@ -2816,7 +2821,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  height:var(--visible-height);max-height:var(--visible-height)
 }
 
-#chat-history{width:min(95vw,720px);height:min(85dvh,620px);padding:0}
+#chat-history{width:min(95vw,720px);max-width:calc(100vw - 24px);height:min(85dvh,620px);padding:0}
 #chat-history>.chats{border:0;margin:0}
 #chat-history .chat-heading{align-items:center}
 #chat-history .chat-heading h2{max-width:100%}
@@ -2933,4 +2938,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
   #directory.team-operating :where(#team-map,#people) .person .copy{flex-flow:row wrap;align-items:baseline}
   #directory.team-operating :where(#team-map,#people) .copy strong{flex-basis:100%}
   #directory.team-operating :where(#team-map,#people) .copy small:has(+.person-structure)::after{content:" · ";white-space:pre}
+}
+
+/* Preserve the exact action name while fitting the visual label to short
+   enlarged profile readers. The tag remains directly below its control. */
+#copy-calendar-tag .compact-calendar-copy{display:none}
+@container chat (height < 8em){
+ #detail[data-side=profile] #copy-calendar-tag{padding-block:2px;line-height:1.25}
+ #detail[data-side=profile] #copy-calendar-tag>span:first-child{display:none}
+ #detail[data-side=profile] #copy-calendar-tag .compact-calendar-copy{display:inline}
 }

@@ -104,12 +104,7 @@ def _case(db, now, key, before):
         AND EXISTS (SELECT 1 FROM org_case_threads WHERE case_id=org_cases.id)""", (key,)).fetchone()
     if not row:
         return
-    if _installed(db, "org_public_briefs") and db.execute(
-            "SELECT 1 FROM org_public_briefs WHERE case_id=%s AND held=1", (key,)).fetchone():
-        return
-    automatic = _installed(db, "org_public_questions") and db.execute(
-        "SELECT 1 FROM org_public_questions WHERE case_id=%s", (key,)).fetchone()
-    creator = "studio" if automatic else "owner"
+    creator = "owner"
     events = []
     if before is not None:
         for revision, op, note, at in db.execute("""SELECT revision,operation,note,at FROM org_case_history

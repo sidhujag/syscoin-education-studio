@@ -331,16 +331,6 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #resources .buttons{flex-wrap:wrap;margin-top:15px}
 #resource-body>div>label{display:block;margin:19px 0 6px}
 #resource-status{color:var(--mint)}
-#project-accounts{margin:12px 0;border-block:1px solid var(--hair)}
-#project-accounts[open]{padding-bottom:18px}
-#project-accounts>summary{padding-block:12px}
-#project-accounts[open]>summary{padding-bottom:0}
-#project-accounts details>summary{padding-block:8px}
-#project-accounts summary{min-height:44px}
-#project-accounts p{margin:8px 0}
-#project-accounts p:empty{display:none}
-#project-accounts details{margin-top:16px}
-#project-receipts details{border-top:1px solid var(--hair);padding-top:10px}
 #resource-body #resource-status:not(:empty){display:block;margin-top:12px;overflow-wrap:anywhere}
 #rent{margin-top:24px;border-top:1px solid var(--hair);padding-top:18px}
 #rent-enable label{margin-top:14px}

@@ -296,7 +296,15 @@ def _lineage(graph,actor):
     return path
 
 
-def _contact_changes(db, changed, placed):
+def _arrival_rows(db, keys):
+    """Read each changed application's final state once for both kinds of hint."""
+    if not keys:
+        return {}
+    return {row["id"]:row for row in db.execute(
+        "SELECT id,member,state FROM org_arrivals WHERE id=ANY(%s)", (sorted(keys),))}
+
+
+def _contact_changes(db, changed, placed, arrivals):
     """Compare only current placed readers of the exact old/new signed directory."""
     from . import org_arrival_mail as mail, org_coord_events, org_founder, cloud_assembly
     if not org_founder.independent(db):
@@ -329,7 +337,7 @@ def _contact_changes(db, changed, placed):
         if key in seen:
             continue
         seen.add(key)
-        row=db.execute("SELECT member,state FROM org_arrivals WHERE id=%s",(key,)).fetchone()
+        row=arrivals.get(key)
         if row and row["member"] not in old:
             old_siblings.discard(row["member"])
         if prior:
@@ -510,24 +518,24 @@ def collect(db, watched):
         # is paused. Refresh the same current contact directory without
         # scheduling a work-capable turn or authorizing any new operation.
         if sharing["explicit"] and changes["members"]:
-            for actor in _contact_changes(db,changes["members"],placed):
+            arrivals = _arrival_rows(db, changes["arrivals"])
+            for actor in _contact_changes(db,changes["members"],placed,arrivals):
                 add(actor,"chat")
         return owner, members
 
     if "shared_work" in changes:
         return owner, {**members, **dict.fromkeys(placed, "all")}
-    if "staffing" in changes["control"]:
+    arrivals = _arrival_rows(db, changes["arrivals"])
+    applicants = [row["member"] for row in arrivals.values()
+                  if row["state"] in ("submitted", "placed", "left", "declined")]
+    if applicants or changes["members"] or "staffing" in changes["control"]:
         add(org_roster.coordinator(db))
-    for key in changes["arrivals"]:
-        row = db.execute("SELECT state,member FROM org_arrivals WHERE id=%s", (key,)).fetchone()
-        if row and row["state"] in ("submitted", "placed", "left", "declined"):
-            add(org_roster.coordinator(db))
-            add(row["member"])
+    for actor in applicants:
+        add(actor)
     if changes["members"]:
-        add(org_roster.coordinator(db))
         for actor in _reporting_changes(db,changes["members"],placed):
             add(actor)
-        for actor in _contact_changes(db,changes["members"],placed):
+        for actor in _contact_changes(db,changes["members"],placed,arrivals):
             add(actor)
     for actor in changes["turns"] | changes["peer_limits"]:
         add(actor)

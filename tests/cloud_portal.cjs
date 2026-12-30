@@ -37978,10 +37978,10 @@ for(const width of [320,1180])for(const mode of [
     const origin=await geo();await p.mouse.move(5,160);await p.mouse.wheel(0,distance);
     // A wheel gesture may produce several scroll events. Do not reverse it
     // or resolve the pending request while the reader is still moving.
-    await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,Math.min(origin.y+distance,origin.max));
+    await p.waitForFunction(y=>scrollY===y,Math.min(origin.y+distance,origin.max));
     if(mode.includes("return")){
       const away=await geo();await p.mouse.wheel(0,parked.y-away.y-(parked.y===0?3:0));
-      await p.waitForFunction(y=>Math.abs(scrollY-y)<=1,parked.y);
+      await p.waitForFunction(y=>scrollY===y,parked.y);
     }
   }else if(mode==="raw return"){
     const raw=y=>p.evaluate(y=>new Promise(resolve=>{

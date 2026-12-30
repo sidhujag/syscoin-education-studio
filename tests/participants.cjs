@@ -5938,3 +5938,48 @@ test("Participant root Search Back retains compact and pointer navigation · "+[
  if(width===320)assert.ok(await sidebar.isHidden());
  await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const mode of ["same","reordered","removed","pointer back"])
+test("Participant task discussion keyboard Back restores exact current opener · "+width+" "+mode,async t=>{
+ const p=await mount(t,width,undefined,{height:480}),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{
+   fixture.info.tasks[0].links=[{thread:"group:1",id:39},{thread:"group:1",id:40}];
+   await home.refresh("work");
+ });
+ await menu(p,width);
+ await p.locator('.ph-nav[data-anchor="tasks"]').press("Enter");
+ await p.locator('.ph-main [data-anchor="task:peer:3"]').press("Enter");
+ const anchor="discussion:1:40",row=side.locator('[data-anchor="'+anchor+'"]'),other=side.locator('[data-anchor="discussion:1:39"]');
+ await row.waitFor();await other.waitFor();
+ const placement=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await row.focus();await row.scrollIntoViewIfNeeded();
+ assert.deepEqual(await placement(row),{focused:true,full:true,hit:true});
+ await p.keyboard.press("Enter");const draft=typed(p,"Reply in thread");await draft.waitFor();
+ const route=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").at(-1).query);
+ const q=new URLSearchParams(route);assert.equal(q.get("member"),"group:1");assert.equal(q.get("root"),"40");
+ await draft.fill("Unsent exact discussion draft");
+ if(mode==="reordered"||mode==="removed")await p.evaluate(async mode=>{
+   const links=fixture.info.tasks[0].links;
+   if(mode==="removed")links.splice(links.findIndex(l=>l.thread==="group:1"&&l.id===40),1);
+   else links.reverse();
+   await home.refresh("work");
+ },mode);
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ if(mode==="pointer back")await back.click();else await back.press("Enter");
+ await side.getByRole("heading",{name:"Task",exact:true}).waitFor();await other.waitFor();
+ const target=mode==="removed"?side.locator(".ph-heading h2"):mode==="pointer back"?back:row;
+ const actual=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor??null,
+   label:document.activeElement.getAttribute("aria-label"),cls:document.activeElement.className}));
+ console.log("PARTICIPANT_DISCUSSION_BACK",JSON.stringify({width,mode,actual}));
+ assert.deepEqual(await placement(target),{focused:true,full:true,hit:true},JSON.stringify(actual));
+ if(mode==="removed")assert.equal(await row.count(),0);
+ else{
+   await row.press("Enter");await draft.waitFor();
+   assert.equal(await draft.inputValue(),"Unsent exact discussion draft");
+ }
+ await noParticipantWrites(p);
+});

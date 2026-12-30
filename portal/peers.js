@@ -56,13 +56,18 @@ function record(item,library,authorContact){
 
 const resources={knowledge:"Shared knowledge",tools:"Shared tools",services:"Shared services"};
 
-// Native toggle events can combine a fast close/reopen into open → open.
-// Retire the old read on every actual close before reading a new opening.
+// Native toggle can combine a close/reopen into open → open. Retire the
+// old read on close, but keep the new read on Work's roster-gated toggle.
 function watchDisclosure(panel,reset,read){
+  let started=false;
   new MutationObserver(changes=>{
-    if(!panel.open||changes.some((change,i)=>change.oldValue!==null&&changes[i+1]?.oldValue===null))reset();
-    if(panel.open&&changes.some(change=>change.oldValue===null))read([]);
+    if(!panel.open||changes.some((change,i)=>change.oldValue!==null&&changes[i+1]?.oldValue===null)){
+      started=false;reset();
+    }
   }).observe(panel,{attributeFilter:["open"],attributeOldValue:true});
+  panel.ontoggle=()=>{
+    if(panel.open&&!started){started=true;read([]);}
+  };
 }
 
 // Only public summaries are needed. Keep the cursor and each decision tied to this opening.

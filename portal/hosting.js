@@ -305,7 +305,11 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   };
   const goal=$("shared-goal"), save=$("shared-save"), pause=$("shared-pause"), useSaved=$("shared-reset");
   const focusedGoalAction=()=>[save,pause,useSaved].includes(document.activeElement)?document.activeElement:null;
-  const goalReader=watchReaderScroll({events:document,scrollEvents:window,focused:focusedGoalAction,
+  // The invitation action shares this Settings reader. Sample its actual
+  // motion before a poll temporarily disables the focused control.
+  const focusedHostingAction=()=>focusedGoalAction()||
+    (document.activeElement===$("dismiss-proposal")?document.activeElement:null);
+  const goalReader=watchReaderScroll({events:document,scrollEvents:window,focused:focusedHostingAction,
     position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   const goalLayout=()=>[innerWidth,innerHeight].join(":");
   let goalViewport;
@@ -646,13 +650,16 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   // A disabled control can retain native focus or temporarily lose it to the
   // page. Preserve native Tab order during the read, then reconcile the exact
   // action. Never restore an obsolete choice or override a newer gesture.
-  function lockedFocus(prior,stamp,available=()=>true){
-    const before=stamp(),stayed=followFocus(prior,true);
+  function lockedFocus(prior,stamp,available=()=>true,retire=null){
+    const before=stamp(),stayed=followFocus(prior,true),reveal=retire&&elementPlacement(prior)?.full&&goalReader.snapshot()!==prior;
     return current=>{
       const owned=stayed();
       if(!current)return;
       if(!owned||!available()||prior.disabled||!prior.getClientRects().length||stamp()!==before){
-        if(document.activeElement===prior)prior.blur();
+        if(retire&&owned&&recent()&&settings()&&[prior,document.body].includes(document.activeElement)&&retire.getClientRects().length){
+          if(reveal&&!elementPlacement(retire)?.full)focusOn(retire);
+          else retire.focus({preventScroll:true});
+        }else if(document.activeElement===prior)prior.blur();
       }else if(document.activeElement===document.body){
         restoring=prior;
         try{prior.focus({preventScroll:true});}finally{restoring=undefined;}
@@ -676,6 +683,17 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
         return JSON.stringify([host?.slot,host?.revision,host?.reader,option?.slot,option?.proof,option?.label]);
       };
       return lockedFocus(prior,stamp);
+    }
+    if(kind==="pulse"&&prior===$("dismiss-proposal")){
+      // Dismiss is also locked during a read. The same suggestion may
+      // regain focus, but a different proposal must require a fresh choice.
+      const proposal=()=>mail()?.proposals?.find(item=>String(item.id)===suggestion.value);
+      const stamp=()=>{
+        const p=proposal();
+        return JSON.stringify([team?.batch,team?.founder_pending,team?.founder_revision,
+          p?.id,p?.role,p?.reason,p?.created]);
+      };
+      return lockedFocus(prior,stamp,()=>ready()&&!!proposal()&&!prior.hidden,heading);
     }
     if(kind==="pulse"&&[suggestion,send].includes(prior)){
       // Locking a pending read can blur an unchanged invitation draft action.

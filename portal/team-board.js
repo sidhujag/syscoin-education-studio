@@ -261,8 +261,12 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const text=node("b"),name=copy("bdi","decision-name",memberDisplayName(label));
     name.title=label;
     text.append(name," needs your decision");
-    by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at))));
-    b.title=line(label,item.title);
+    // The collapsed first question stays compact. When choosing between
+    // multiple questions, identify each by its exact decision reference,
+    // even if the visible prompt prefix and author are indistinguishable.
+    const identity=showQuestions?"Decision #"+item.id:"";
+    by.append(text,node("span","",line(lead&&departmentName(lead.sector),elapsed(item.updated_at),identity)));
+    b.title=line(label,item.title,identity);
     const review=node("span","decision-review","Review");
     review.append(node("span",""," question"),pathIcon("m9 5 7 7-7 7"));
     const prompt=copy("strong","decision-prompt",item.question||item.title);
@@ -307,7 +311,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     }
     const identity=key+"-open-"+item.key;
     const b=action("View details",()=>evidence(item.key,()=>toolFocus(key,identity)),"quiet tool-open");
-    b.ariaLabel=line("View details",item.title,"v"+item.version,name(item.author));
+    b.ariaLabel=line("View details",item.kind==="skill"?"Skill":"Tool",item.title,"v"+item.version,name(item.author));
     b.dataset.boardAction=identity;b.setAttribute("aria-haspopup","dialog");
     row.append(main,facts,b);
     return row;
@@ -342,7 +346,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       b.append(pathIcon("m6 9 6 6 6-6"));bar.append(b);
     }
     if(openTools==="about"){
-      list.append(node("p","tools-empty","No tools or skills yet."));
+      list.append(node("p","tools-empty","No tools or skills to show here."));
     }else if(!openTools&&keys[0]!=="about"){
       const first=overview[keys[0]].items[0],preview=node("span","tool-preview");
       preview.append(copy("bdi","",first.title)," v"+first.version+" · ",copy("bdi","",nextStep(first,name)));

@@ -37,6 +37,12 @@ function detail(title,subtitle){
   box.append(top);
   return box;
 }
+// Keep authored punctuation in its own direction, separate from a fixed ID.
+function authoredDetail(prefix,title,subtitle){
+  const box=detail(prefix,subtitle);
+  box.querySelector("summary > strong").append(node("bdi","",title));
+  return box;
+}
 function quantityFormatter(){
   let format;
   return data=>{
@@ -235,7 +241,7 @@ function study(item,people,ask,commit,now,quantity,coordinator){
   const needsCost=!item.simulated&&item.source==="community"&&item.status==="review"&&now()>=item.end&&
     item.budget_micros!=null&&item.spend_micros===null;
   const state=(item.simulated?"Simulation · ":"")+label(item.status);
-  const box=detail("#"+item.id+" · "+item.title,state+" · "+item.subject+
+  const box=authoredDetail("#"+item.id+" · ",String(item.title),state+" · "+item.subject+
     (needsCost?" · Cost unconfirmed":"")+
     (active&&includes.length?" · Overlap needs review":""));
   if(Number.isSafeInteger(item.id))box.dataset.studyId=String(item.id);
@@ -565,7 +571,7 @@ function studies(body,data,people,commit,now,ask,plan){
     for(const outcome of data.outcomes){
       let row=previousRows[index++];
       if(!row){
-        row=detail(outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
+        row=authoredDetail("",outcome.title,[label(outcome.status),label(outcome.source)].filter(Boolean).join(" · "));
         if(outcome.detail)row.append(node("p","",outcome.detail));
         reportKeys.set(row,outcomeKey(outcome));
       }

@@ -128,6 +128,12 @@ class Decisions(workers.Workers):
         self.assertNotIn("submit_study_answer",{f["name"] for f in closed.native_contract()})
 
     def test_only_explicit_local_reflection_without_answer_waits_without_false_completion(self):
+        self.check_private_reflection("")
+
+    def test_reflection_only_turn_does_not_record_incidental_space_as_authored_speech(self):
+        self.check_private_reflection("  ")
+
+    def check_private_reflection(self,narration):
         self.study(public=False,calls=3,batches=0)
         agent=self.team.reopen(0);agent.memory(enabled=True)
         def think(route,prompt,**kw):
@@ -135,7 +141,7 @@ class Decisions(workers.Workers):
             values=dict(topic="Study approach",insight="I should compare the next independent example.",
                         summary="",importance="normal",feeling="",performance=None,used=[],replaces=0)
             fields={k:values[k] for k in tool["parameters"]["properties"]}
-            return agent_models.NativeTurn("",dict(id="private-note",name="remember_reflection",arguments=fields)),(20,8)
+            return agent_models.NativeTurn(narration,dict(id="private-note",name="remember_reflection",arguments=fields)),(20,8)
         self.models.side_effect=think
         self.assertEqual(self.tick(0),"waiting")
         self.assertEqual(self.tick(0),"waiting")
@@ -143,6 +149,9 @@ class Decisions(workers.Workers):
         result=self.report(0,"package")
         self.assertEqual((result["passed"],result["model_calls"]),(0,1))
         self.assertTrue(agent.reflections("Study approach"))
+        with self.team.reopen(0).store() as db:
+            self.assertEqual([r["text"] for r in db.execute(
+                "SELECT text FROM agent_model_runs WHERE state='completed'")],[""])
         self.assertTrue(all(p["action"]=="events" for p in self.packets),self.packets)  # Existing read-only memory catch-up, never a post.
 
     def test_model_can_choose_new_request_even_with_an_exact_open_topic(self):

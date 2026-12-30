@@ -948,7 +948,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     latest.disabled=older.disabled=loading||saving||!!pending;
     for(const item of body.querySelectorAll("form>fieldset,.learn-change"))item.disabled=!available()||!!pending;
     if(access)sharingControls();
-    if(expiredFocus&&[expiredFocus,document.body].includes(document.activeElement)){
+    if(expiredFocus?.matches(":disabled")&&[expiredFocus,document.body].includes(document.activeElement)){
       signIn.focus({preventScroll:true});
       if(document.activeElement===signIn)revealControl(signIn);
     }

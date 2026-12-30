@@ -33347,7 +33347,7 @@ for(const width of [320,1180])test("Shared download · exact keyboard failure an
  await p.keyboard.press("Enter");await started.promise;
  assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),"true");assert.match(await save.getAttribute("aria-label"),/^Downloading photo/);
  await p.keyboard.press("Enter");await p.keyboard.press("Space");assert.equal(count(),1);
- hold.resolve({status:503,error:"Synthetic file read unavailable."});await p.getByRole("button",{name:"Retry download",exact:true}).waitFor();
+ hold.resolve({status:503,error:"Synthetic file read unavailable."});await p.getByRole("button",{name:/^Retry download photo · \d+ KiB$/}).waitFor();
  assert.ok(await active());assert.equal(await save.getAttribute("aria-disabled"),null);assert.equal(count(),1);
  handlers.media=body=>({data:body.part===-1?data.preview:data.original});
  const downloaded=p.waitForEvent("download");await p.keyboard.press("Enter");await syntheticDownload(await downloaded,Buffer.from(data.original,"base64"),"attachment-81-1.png");
@@ -33355,6 +33355,19 @@ for(const width of [320,1180])test("Shared download · exact keyboard failure an
  assert.ok(await active());assert.match(await save.getAttribute("aria-label"),/^Download photo/);
  assert.equal(count(),2);assert.ok(posts.every(r=>r.op==="media"));assert.ok(await photo.isHidden());
  const hit=await save.evaluate(el=>{const r=el.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return h===el||el.contains(h);});assert.ok(hit);
+});
+for(const width of [320,1180])test("Shared download · distinct failed attachments retain their retry context at "+width,async t=>{
+ const {p,handlers,data,posts,save,count}=await sharedDownloadFixture(t,width,340,page=>page.items.push({id:82,member_id:"owner",body:"Fictional audio attachment",created_at:now,media:[{id:"fixture-audio",mime:"audio/wav",size:12000}]}));
+ await save.nth(1).waitFor();assert.equal(await save.count(),2);
+ const before=await save.evaluateAll(rows=>rows.map(el=>({name:el.ariaLabel,title:el.title})));
+ assert.notEqual(before[0].name,before[1].name);assert.ok(before.some(x=>x.name.startsWith("Download photo"))&&before.some(x=>x.name.startsWith("Download audio")));
+ handlers.media=body=>body.part===-1?{data:data.preview}:{status:503,error:"Synthetic attachment unavailable."};
+ const downloads=[];p.on("download",d=>downloads.push(d));
+ for(let i=0;i<2;i++){const button=save.nth(i);await button.focus();await p.keyboard.press("Enter");await p.waitForFunction(i=>{const el=document.querySelectorAll("#side-shared .shelf-save")[i];return el?.ariaLabel.startsWith("Retry download")&&!el.hasAttribute("aria-disabled");},i);assert.ok(await button.evaluate(e=>e===document.activeElement));}
+ const after=await save.evaluateAll(rows=>rows.map(el=>({name:el.ariaLabel,title:el.title,focus:el===document.activeElement,visible:el.getBoundingClientRect().height>0})));
+ const ax=await p.locator("#side-shared").ariaSnapshot();console.log("SHARED_RETRY_CONTEXT",JSON.stringify({width,before,after,ax}));
+ for(let i=0;i<2;i++){const expected=before[i].name.replace(/^Download /,"Retry download ");assert.equal(after[i].name,expected);assert.equal(after[i].title,expected);assert.ok(after[i].visible&&ax.includes(expected));}
+ assert.ok(after[1].focus);assert.equal(count(),2);assert.deepEqual(posts.filter(r=>r.op==="media"&&r.body.part===0).map(r=>r.body.id),["fixture-audio","fixture-photo"]);assert.deepEqual(downloads,[]);
 });
 for(const width of [320,1180])for(const mode of ["newer focus success","newer focus failure","retired category"])test("Shared download · "+mode+" at "+width,async t=>{
  const {p,data,handlers,posts,save,count,active,photo}=await sharedDownloadFixture(t,width);

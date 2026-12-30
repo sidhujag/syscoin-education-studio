@@ -543,7 +543,7 @@ class VoiceMail(TestCase):
         self.assertEqual(self.model.call_count, 1)
         with self.p.db() as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_spoken").fetchone())
-            self.assertFalse(db.execute("SELECT 1 FROM org_meet_speech_replies").fetchone())
+            self.assertFalse(db.table_exists("org_meet_speech_replies"))
             anchors = org_agent_history.anchors(db, self.p.now, self.actor, answer["id"], [answer["id"]])
             self.assertNotIn(heard["text"], str(anchors))
 

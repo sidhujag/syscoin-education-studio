@@ -97,16 +97,16 @@ def check_recall(db, now, who, applicant, msg, data, body, *, media=None):
 
     items, check = agent_history.reopen(data["recall"], read)
     prior = [item for item in items
-             if item["id"] != msg["id"] or item.get("speech") or item.get("earlier")]
+             if item["id"] != msg["id"] or item.get("earlier")]
     if data["recall_check"] != check:
         raise store.Conflict("Review the current evidence before answering privately.")
     return prior
 
 
 def _separate(msg, prior):
-    # A separate lookup or spoken passage can require isolation. An ordinary
-    # typed follow-up has the same audience and reply rules as the first DM.
-    return any(i["id"] != msg["id"] or i.get("speech") for i in prior)
+    # A separate lookup can require isolation. An ordinary typed follow-up
+    # has the same audience and reply rules as the first DM.
+    return any(i["id"] != msg["id"] for i in prior)
 
 
 def read(db, now, who, applicant, msg, lookup, *, intent=None, vector=None, checking=False):
@@ -163,22 +163,14 @@ def isolate(db, who, msg, lookup, page, sent, *, prior=(), now=None):
     # can stay in private chat but cannot automatically cross its audience.
     from . import org_meet_chat
     org_meet_chat.restrict_reply(db,sent,{i["id"] for i in (*prior,*earlier)})
-    speech = (not lookup and len(prior)==1 and prior[0]["id"]==msg["id"]
-              and prior[0].get("speech"))
     if earlier:
         # Ordinary follow-ups stay in this DM, but the underlying evidence
         # must still be able to withdraw a dependent answer.
         jobs = {job for _, job, _ in org_review_links.links(db, {r["id"] for r in earlier})}
         org_review_links.bind(db, sent, jobs)
-        if not lookup and (speech or not _separate(msg, prior)):
+        if not lookup and not _separate(msg, prior):
             _references(db, sent, earlier)
-            if not speech:
-                return
-    if speech:
-        # Keep the report isolated in ordinary history. Only the live
-        # participant whose own speech was used can receive it as context.
-        from . import org_meet_chat
-        org_meet_chat.spoken_reply(db, sent, prior[0])
+            return
     context = dict(you={"id":who["id"]}, messages=[msg])
     conversations = page.get("links", {"items":[]}) if lookup.get("action") == "worklog" else page
     if lookup.get("action") == "resources":

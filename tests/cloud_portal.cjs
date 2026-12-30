@@ -53629,3 +53629,90 @@ for(const width of [320,568,1180])for(const scale of [1,2,3])for(const dir of ["
  const s=await b.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),p=document.getElementById("person-more").getBoundingClientRect();const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];while(walker.nextNode()){const t=walker.currentNode,r=document.createRange();r.selectNodeContents(t);if(t.parentElement.getClientRects().length)glyphs.push(...[...r.getClientRects()].map(a=>a.toJSON()));}return {focus:document.activeElement.id,visible:pos.full,rect:r.toJSON(),clip:pos.clip,pane:p.toJSON(),glyphs,label:e.innerText,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  console.log("MARKER_CAL",JSON.stringify({width,scale,dir,s}));assert.ok(s.visible&&s.hit&&s.glyphs.length&&s.glyphs.every(r=>r.width>0&&r.height>0&&r.top>=s.clip.top-1&&r.bottom<=s.clip.bottom+1&&r.left>=s.clip.left-1&&r.right<=s.clip.right+1),JSON.stringify(s));assert.equal(await p.getByRole("button",{name:"Copy Calendar tag",exact:true}).count(),1);assert.ok("Copy Calendar tag".startsWith(s.label));if(scale===1)assert.equal(s.label,"Copy Calendar tag");assert.deepEqual(posts,[]);
 });
+
+for(const [width,height] of [[320,340],[568,320],[1180,340]])test("Independent Work Inbox · status failure preserves focused row "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});
+ const latest=Array.from({length:24},(_,i)=>({thread:"group:"+(i+1),id:100-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await open("/#activity");await p.setViewportSize({width,height});await p.locator("#open-inbox").press("Enter");
+ const list=p.locator("#inbox-items"),row=list.locator('[data-thread="group:10"]'),prior=list.locator('[data-thread="group:9"]'),stale=p.locator("#inbox-stale");
+ await row.waitFor();await pauseAfterSetup(p);
+ await prior.focus();await p.keyboard.press("Tab");
+ const geometry=()=>row.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pl=elementPlacement(e),l=document.querySelector("#inbox-items"),d=document.querySelector("#chat-inbox");return {active:e===document.activeElement,full:pl.full,visible:pl.visible,rect:{top:pl.rect.top,bottom:pl.rect.bottom},clip:{top:pl.clip.top,bottom:pl.clip.bottom},hit:e.contains(document.elementFromPoint(pl.rect.x+pl.rect.width/2,pl.rect.y+pl.rect.height/2)),y:l.scrollTop,outer:d.scrollTop};});
+ let before=await geometry();
+ // Make the previously keyboard-focused choice fully visible at the lower
+ // reading edge, not already clipped, without leaving the native row focus.
+ await row.evaluate(e=>{const l=document.querySelector("#inbox-items"),d=document.querySelector("#chat-inbox"),r=e.getBoundingClientRect(),b=l.getBoundingClientRect();l.scrollTop+=r.bottom-Math.min(b.bottom,d.getBoundingClientRect().bottom-d.clientTop)+4;});
+ before=await geometry();assert.ok(before.active&&before.full&&before.hit,JSON.stringify(before));
+ const old=await row.elementHandle(),base=handlers.briefing;
+ handlers.briefing=()=>({status:503,error:"Synthetic Work unavailable"});
+ await p.clock.fastForward(16000);await stale.waitFor();await p.waitForTimeout(100);
+ const failed=await geometry();
+ console.log("PASS24_INBOX_STALE",JSON.stringify({width,height,before,failed}));
+ assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));
+ assert.ok(failed.full&&failed.hit,JSON.stringify({before,failed}));
+ // Recovery with unchanged row identities retires the warning.
+ handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});
+ const after=await geometry();assert.ok(await old.evaluate(e=>e.isConnected&&e===document.activeElement));assert.ok(after.full&&after.hit,JSON.stringify({before,failed,after}));
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});
+
+for(const width of [320,1180])test("Independent Work Inbox · reconnect preserves actual wheel reader marker "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:340});
+ const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+ const list=p.locator("#inbox-items"),close=p.locator("#inbox-close"),stale=p.locator("#inbox-stale");
+ assert.ok(await close.evaluate(e=>e===document.activeElement));
+ const point=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top,d.top)+Math.min(innerHeight,r.bottom,d.bottom))/2};});
+ await p.evaluate(()=>{window.pass24Wheel=false;window.pass24End=false;const list=document.querySelector("#inbox-items");list.addEventListener("wheel",e=>{if(e.isTrusted)pass24Wheel=true;},{capture:true,passive:true});list.addEventListener("scrollend",e=>{if(e.isTrusted&&pass24Wheel&&list.scrollTop>100)pass24End=true;});});
+ await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,750);await p.waitForFunction(()=>pass24End);
+ const before=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect(),clip={top:Math.max(0,r.top,d.top),bottom:Math.min(innerHeight,r.bottom,d.bottom)},x=r.x+r.width/2,y=(clip.top+clip.bottom)/2,n=document.elementFromPoint(x,y)?.closest("[data-thread]");return {clip,x,y,thread:n?.dataset.thread,top:n?.getBoundingClientRect().top,scroll:e.scrollTop};});
+ assert.ok(before.thread&&before.scroll>100,JSON.stringify(before));const marker=list.locator('[data-thread="'+before.thread+'"]'),original=await marker.elementHandle();
+ const base=handlers.briefing;handlers.briefing=()=>({status:503,error:"Fictional Work temporarily unavailable"});
+ await p.clock.fastForward(16000);await stale.waitFor();await p.waitForTimeout(100);
+ const inspect=()=>marker.evaluate((e,b)=>{const l=e.closest("#inbox-items"),r=e.getBoundingClientRect(),d=l.closest("dialog").getBoundingClientRect(),lb=l.getBoundingClientRect(),clip={top:Math.max(0,lb.top,d.top),bottom:Math.min(innerHeight,lb.bottom,d.bottom)};return {top:r.top,hit:e.contains(document.elementFromPoint(b.x,b.y)),clip,scroll:l.scrollTop,active:document.activeElement.id};},before);
+ const after=await inspect();console.log("PASS24_INBOX_STALE_MARK",JSON.stringify({width,before,after}));assert.ok(await original.evaluate(e=>e.isConnected));assert.equal(after.active,"inbox-close");assert.ok(before.y>=after.clip.top&&before.y<after.clip.bottom,JSON.stringify({before,after}));
+ assert.ok(after.hit&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after}));
+ handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});const recovered=await inspect();assert.ok(recovered.hit&&Math.abs(recovered.top-before.top)<=1,JSON.stringify({before,recovered}));assert.deepEqual(posts,[]);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));
+});
+
+for(const width of [320,1180])for(const mode of ["top","closed","newer wheel"])test("Independent Work Inbox · reconnect reader control "+mode+" "+width,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width,{wheel:true});await p.setViewportSize({width,height:340});
+ const latest=Array.from({length:48},(_,i)=>({thread:"group:"+(i+1),id:150-i,title:"Fictional review "+(i+1),sender:"eng",count:1,kind:"mention"}));
+ handlers.inbox=()=>({unread:latest.length,latest});
+ await pauseBeforeOpen(p,2);await open("/#activity");await p.click("#open-inbox");
+ const list=p.locator("#inbox-items"),close=p.locator("#inbox-close"),stale=p.locator("#inbox-stale");
+ const wheel=async delta=>{
+   const prior=await list.evaluate(e=>e.scrollTop);
+   const point=await list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect();return {x:r.x+r.width/2,y:(Math.max(0,r.top,d.top)+Math.min(innerHeight,r.bottom,d.bottom))/2};});
+   await list.evaluate((e,{prior,delta})=>{window.pass24Wheel=false;window.pass24End=false;e.addEventListener("wheel",ev=>{if(ev.isTrusted&&Math.sign(ev.deltaY)===Math.sign(delta))pass24Wheel=true;},{once:true,capture:true,passive:true});function finish(ev){if(ev.isTrusted&&pass24Wheel&&Math.abs(e.scrollTop-prior)>100){pass24End=true;e.removeEventListener("scrollend",finish)}}e.addEventListener("scrollend",finish);},{prior,delta});
+   await p.mouse.move(point.x,point.y);await p.mouse.wheel(0,delta);await p.waitForFunction(()=>pass24End);
+ };
+ const mark=()=>list.evaluate(e=>{const r=e.getBoundingClientRect(),d=e.closest("dialog").getBoundingClientRect(),clip={top:Math.max(0,r.top,d.top),bottom:Math.min(innerHeight,r.bottom,d.bottom)},x=r.x+r.width/2,y=(clip.top+clip.bottom)/2,n=document.elementFromPoint(x,y)?.closest("[data-thread]");return {clip,x,y,thread:n?.dataset.thread,top:n?.getBoundingClientRect().top,scroll:e.scrollTop};});
+ const retained=async b=>{const after=await list.locator('[data-thread="'+b.thread+'"]').evaluate((e,b)=>({top:e.getBoundingClientRect().top,hit:e.contains(document.elementFromPoint(b.x,b.y)),active:document.activeElement.id}),b);assert.ok(after.hit&&Math.abs(after.top-b.top)<=1&&after.active==="inbox-close",JSON.stringify({b,after}));};
+ assert.ok(await close.evaluate(e=>e===document.activeElement));
+ if(mode!=="top")await wheel(750);
+ const base=handlers.briefing,started=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve());
+ handlers.briefing=async()=>{started.resolve();await held.promise;return {status:503,error:"Fictional Work temporarily unavailable"};};
+ const tick=p.clock.fastForward(16000);await started.promise;
+ if(mode==="closed"){
+   await p.keyboard.press("Escape");await p.locator("#chat-inbox").waitFor({state:"hidden"});
+   const outside=p.locator("#work-back");await outside.focus();const y=await p.evaluate(()=>scrollY);
+   held.resolve();await tick;await p.waitForFunction(()=>document.querySelector("#alert").dataset.offline==="true");
+   assert.ok(await outside.evaluate(e=>e===document.activeElement));assert.equal(await p.evaluate(()=>scrollY),y);
+ }else{
+   if(mode==="newer wheel")await wheel(260);
+   const selected=await mark();held.resolve();await tick;await stale.waitFor();
+   if(mode==="top"){assert.equal(await list.evaluate(e=>e.scrollTop),0);}
+   else await retained(selected);
+   const y=await list.evaluate(e=>e.scrollTop);
+   // A repeated failure with unchanged notice must not touch the viewport.
+   await p.clock.fastForward(16000);await p.waitForTimeout(100);assert.equal(await list.evaluate(e=>e.scrollTop),y);
+   if(mode==="newer wheel")await wheel(260);
+   const recovery=await mark();handlers.briefing=base;await p.clock.fastForward(16000);await stale.waitFor({state:"hidden"});
+   if(mode==="top")assert.equal(await list.evaluate(e=>e.scrollTop),0);
+   else await retained(recovery);
+ }
+ assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
+});

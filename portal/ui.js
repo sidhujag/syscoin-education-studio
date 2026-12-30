@@ -1276,6 +1276,12 @@ export const line=(...items)=>items.filter(Boolean).join(" · ");
 export const countLabel=(n,noun)=>n+" "+noun+(n===1?"":"s");
 export const operatorGroupEvidence=(checks,uses)=>"Other operator groups: "+checks+" checked · "+uses+" used";
 export const localTimestamp=seconds=>new Date(seconds*1000).toLocaleString();
+// Share lazy native short-time formatting for one synchronous reader draw.
+export function shortTimeFormatter(){
+  const options={hour:"numeric",minute:"2-digit"};
+  let format;
+  return date=>Number.isFinite(date.getTime())?(format??=new Intl.DateTimeFormat([],options).format)(date):date.toLocaleTimeString([],options);
+}
 export const calendarDate=(seconds,utc=false)=>seconds?new Date(seconds*1000).toLocaleDateString(undefined,{
   month:"short",day:"numeric",year:"numeric",timeZone:utc?"UTC":undefined}):"";
 export const labelPair=(title,subtitle)=>[node("strong","",title),node("small","",subtitle)];

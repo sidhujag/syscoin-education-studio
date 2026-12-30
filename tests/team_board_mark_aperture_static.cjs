@@ -16,10 +16,10 @@ assert.equal(giant.length,49);assert.equal([...giant].length,34);
 const useWebKit=process.env.STUDIO_STATIC_WEBKIT==="1";let browser;
 before(async()=>browser=await(useWebKit?webkit:chromium).launch(useWebKit?{}:{executablePath:process.env.CHROME_PATH}));
 after(()=>browser?.close());
-async function setup(t,width,height,scale,dir,lane){
-  const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
+async function setup(t,width,height,scale,dir,lane,coarse=false,withQuestion=false){
+  const p=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce",hasTouch:coarse});t.after(()=>p.close());
   const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});t.after(()=>assert.deepEqual(requests,[]));
-  const question=height<410&&width>=480&&width<820?'<button class="board-decision"><span class="avatar">AR</span><span class="decision-who"><b><bdi class="decision-name">Alex Reed</bdi> needs your decision</b><span>Example</span></span><strong class="decision-prompt">Fictional prompt</strong><span class="decision-review">Review</span></button>':"";
+  const question=withQuestion||height<410&&width>=480&&width<820?'<button class="board-decision"><span class="avatar">AR</span><span class="decision-who"><b><bdi class="decision-name">Alex Reed</bdi> needs your decision</b><span>Example</span></span><strong class="decision-prompt">Fictional prompt</strong><span class="decision-review">Review</span></button>':"";
   const card='<button class="team-card"><strong class="team-objective">Example objective</strong><span class="team-update"><span class="team-progress">Fictional reading</span></span><span class="team-owner"></span><span class="team-meta"><span class="team-place">Example place</span></span></button>';
   await p.setContent('<!doctype html><html dir="'+dir+'"><style>'+css+'</style><body class="team-overview"><main class="shell"><section id="team"><div id="directory" class="team-operating"><section id="team-board"><div id="board-questions">'+question+'</div><div id="board-lanes">'+['ready','working','attention','review','done'].map(id=>'<section class="team-lane" data-lane="'+id+'"><div class="lane-heading">Fictional lane</div><div class="lane-items">'+(id===lane?card:'<div class="empty-lane">None</div>')+'</div></section>').join("")+'</div></section></div></section></main></body></html>');
   await p.evaluate(async({block,copy,avatar,paint,ui,images,picture,scale,useWebKit})=>{
@@ -81,6 +81,14 @@ test("Board ordinary marks and stock portrait preserve actual paint "+[width,sca
   for(const [a,b,portrait] of pairs){
     await p.evaluate(people=>make(people),[member(a,portrait),member(b)]);const owner=p.locator(".team-owner");
     await owner.scrollIntoViewIfNeeded();await positiveMark(p);if(portrait)await positivePortrait(p);const before=await geometry(p),image=await shot(p);
+    if(lane==="attention"){
+      const r1=await p.addStyleTag({content:"[data-lane=attention] .team-owner bdi:not(:only-child){-webkit-line-clamp:3}"});
+      try{
+        assert.deepEqual(await geometry(p),before,"Ordinary R1 Attention name and avatar geometry unchanged");
+        const delta=await rasterChange(p,image,await shot(p));
+        assert.ok(delta.sameSize&&!delta.alphaChanged&&delta.maxRGB<=2,"Ordinary R1 Attention ink unchanged: "+JSON.stringify({a,b,portrait,delta}));
+      }finally{await r1.evaluate(e=>e.remove());}
+    }
     const old=await p.addStyleTag({content:"#team-board .team-owner .team-faces{max-width:none!important} #team-board .team-owner .team-faces .avatar{max-width:none!important;flex:none!important}"});
     await p.locator(".team-face-mark").evaluateAll(es=>es.forEach(e=>e.replaceWith(document.createTextNode(e.textContent))));
     try{
@@ -119,4 +127,55 @@ test("Board valid giant marks stay inside their card and leave name space "+[wid
       assert.ok(tails.every(xs=>xs.length&&xs.every(Boolean)),JSON.stringify(tails));
     }
   }
+});
+
+// Actual source-shaped Attention at the coarse-pointer aperture. Distinct
+// exceptionally wide, valid-length fallback names with longer tails.
+const longNames=[Array(15).fill("👩").join("\u200d")+" Longer Name",Array(15).fill("👨").join("\u200d")+" Longer Other"];
+assert.ok(longNames.every(n=>n.length<=64&&[...n].length<=64));
+async function tailRects(p){
+ return p.locator(".team-owner bdi").evaluateAll(labels=>labels.map(e=>{
+  const n=e.firstChild,start=n.data.indexOf(" Longer")+1,card=e.closest(".team-card");
+  const cr=card.getBoundingClientRect(),clip={left:Math.max(cr.left,0),right:Math.min(cr.right,innerWidth),top:Math.max(cr.top,0),bottom:Math.min(cr.bottom,innerHeight)};
+  for(let a=e;a&&a!==document.body;a=a.parentElement){
+   const s=getComputedStyle(a),r=a.getBoundingClientRect();
+   if(s.overflowX!=="visible"){clip.left=Math.max(clip.left,r.left+a.clientLeft);clip.right=Math.min(clip.right,r.left+a.clientLeft+a.clientWidth);}
+   if(s.overflowY!=="visible"){clip.top=Math.max(clip.top,r.top+a.clientTop);clip.bottom=Math.min(clip.bottom,r.top+a.clientTop+a.clientHeight);}
+  }
+  const letters=[];
+  for(let i=start;i<n.length;i++){
+   if(/\s/u.test(n.data[i]))continue;
+   const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const r=q.getBoundingClientRect();
+   letters.push({char:n.data[i],rect:r.toJSON(),full:r.width>0&&r.height>0&&r.left>=clip.left-.6&&r.right<=clip.right+.6&&r.top>=clip.top-.6&&r.bottom<=clip.bottom+.6,
+    hit:r.width>0&&r.height>0&&card.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))});
+  }
+  return {tail:n.data.slice(start),clip,height:e.clientHeight,scroll:e.scrollHeight,letters};
+ }));
+}
+async function tailInk(p,tails){
+ const full=()=>p.screenshot({scale:"css",animations:"disabled",caret:"hide",timeout:120000}),before=await full();
+ const labels=p.locator(".team-owner bdi"),prior=await labels.evaluateAll(es=>es.map(e=>{const old=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return old;}));
+ let hidden;try{hidden=await full();}finally{await labels.evaluateAll((es,old)=>es.forEach((e,i)=>e.style.cssText=old[i]),prior);}
+ const rects=tails.flatMap(t=>t.letters.map(l=>l.rect));
+ const counts=await p.evaluate(async([a,b,rects])=>{
+  const load=async src=>{const im=new Image();im.src=src;await im.decode();const c=document.createElement("canvas");c.width=im.naturalWidth;c.height=im.naturalHeight;const x=c.getContext("2d");x.drawImage(im,0,0);return {width:c.width,height:c.height,pixels:x.getImageData(0,0,c.width,c.height).data};};
+  const [a0,b0]=await Promise.all([load(a),load(b)]);if(a0.width!==b0.width||a0.height!==b0.height)return [];
+  return rects.map(r=>{let ink=0;for(let y=Math.max(0,Math.ceil(r.top));y<Math.min(a0.height,r.bottom);y++)for(let x=Math.max(0,Math.ceil(r.left));x<Math.min(a0.width,r.right);x++){
+   const i=(y*a0.width+x)*4;if(Math.max(...[0,1,2].map(j=>Math.abs(a0.pixels[i+j]-b0.pixels[i+j])))>32)ink++;
+  }return ink;});
+ },["data:image/png;base64,"+before.toString("base64"),"data:image/png;base64,"+hidden.toString("base64"),rects]);
+ assert.equal(counts.length,rects.length);assert.ok(counts.every(n=>n>0),JSON.stringify({tails,counts}));
+}
+for(const dir of ["ltr","rtl"])for(const withQuestion of [false,true])
+test("Attention dual wide complete tail ink "+dir+" "+(withQuestion?"question":"alone"),{timeout:240000},async t=>{
+ const p=await setup(t,320,760,3,dir,"attention",true,withQuestion);
+ assert.equal(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches),true);
+ await p.evaluate(people=>make(people),longNames.map(n=>member(n)));
+ await p.locator(".team-owner").scrollIntoViewIfNeeded();
+ const g=await geometry(p),tails=await tailRects(p);
+ assert.deepEqual(g.names,[longNames[0],"& "+longNames[1]]);
+ assert.ok(g.within&&g.faceWithin&&g.scroll<=1&&g.label.width>=40,JSON.stringify(g));
+ assert.deepEqual(tails.map(t=>t.tail),["Longer Name","Longer Other"]);
+ assert.ok(tails.every(t=>t.letters.length&&t.letters.every(l=>l.full&&l.hit)),JSON.stringify({g,tails}));
+ await tailInk(p,tails);await positiveMark(p);
 });

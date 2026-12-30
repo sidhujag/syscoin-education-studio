@@ -3456,6 +3456,40 @@ for(const [width,height,scale,long] of [[320,340,1,false],[320,340,2,false],[568
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
 
+for(const width of [320,1180])test("Viewer profile keeps the unchanged public activity selection beside a refreshed caption at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height:340});
+  const members=handlers.snapshot().members,person=members.find(row=>row.id==="coordinator");
+  Object.assign(person,{name:"Fictional lead",role:"Documentation guide",independent:true,working:false});
+  members.push({id:"reading-2",name:"Another fictional reader",role:"Public documentation reviewer",sector:"studio",independent:true,working:false});
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="coordinator"]').press("Enter");await p.waitForSelector("#detail[open].view-only");
+  const description=p.locator("#description"),activity=description.locator(".profile-activity");
+  await activity.waitFor();assert.equal(await description.locator("[data-manager]").count(),0);
+  const original=await activity.evaluateHandle(el=>{
+    const text=el.firstChild,from=text.data.indexOf("No shared"),to=from+"No shared".length;
+    if(from<0)throw Error("Expected a stable public activity label");
+    getSelection().setBaseAndExtent(text,to,text,from);return text;
+  });
+  const state=()=>activity.evaluate((el,text)=>{const s=getSelection();return {text:s.toString(),same:s.anchorNode===text&&s.focusNode===text,
+    node:el.firstChild===text,range:[s.anchorOffset,s.focusOffset],caption:el.previousSibling?.data};},original);
+  const before=await state();assert.ok(before.same&&before.node&&before.text==="No shared",JSON.stringify(before));
+  // Only the public fictional display caption in the in-memory snapshot changes.
+  person.role="Public documentation reviewer";
+  await p.clock.fastForward(5300);await description.getByText(/Public documentation reviewer/).waitFor();
+  const after=await state();console.log("Agent2 public profile activity selection",JSON.stringify({width,before,after}));
+  assert.match(after.caption,/Public documentation reviewer/);
+  assert.deepEqual({...after,caption:before.caption},before);
+  // A different displayed identity must not inherit the old caption node or
+  // selection even when its public activity words are identical.
+  const oldPrefix=await description.evaluateHandle(el=>el.firstChild);
+  await p.locator("#close").press("Enter");await p.locator('#people [data-member="reading-2"]').press("Enter");
+  await p.locator("#person").filter({hasText:"Another fictional reader"}).waitFor();
+  assert.ok(await oldPrefix.evaluate(text=>!text.isConnected));
+  assert.equal(await activity.evaluate(el=>getSelection().toString()),"");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;

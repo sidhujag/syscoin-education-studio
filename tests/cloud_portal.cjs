@@ -53198,3 +53198,40 @@ for(const width of [320,1180])for(const mode of ["visible","newer focus","newer 
  assert.deepEqual(posts.filter(r=>r.op==="remove-media").map(r=>r.body),[{id,event_id:9,confirm:true}]);
  assert.ok(await (mode==="visible"?tab:close).evaluate(e=>e===document.activeElement)&&after.full&&after.hit,JSON.stringify(after));
 });
+
+for(const width of [320,1180])for(const shared of [false,true])for(const newer of [false,true])test("Photo viewer · retired source "+(newer?"preserves newer focus ":"returns to reader ")+width+" "+(shared?"Shared":"chat"),async t=>{
+ const {p,page,handlers,preview,photo,draft,posts}=await privatePhotoFixture(t,width,640);
+ const item=page.items.find(m=>m.id===81);
+ handlers.thread_files=thread=>({thread,category:"media",items:item.media?[item]:[],before:0});
+ if(shared){await p.locator("#open-shared").press("Enter");await p.locator("#side-shared .preview img[src]").waitFor();}
+ const launch=shared?p.locator("#side-shared .preview"):preview;
+ await launch.press("Enter");await photo.waitFor();await p.waitForFunction(()=>document.querySelector("#photo-full").naturalWidth===8);
+ const close=p.locator("#photo-close");assert.ok(await close.evaluate(e=>e===document.activeElement));
+ const chosen=shared?p.locator("#side-close"):draft;
+ if(newer){await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});assert.ok(await launch.evaluate(e=>e===document.activeElement));await chosen.focus();}
+ delete item.media;await p.clock.fastForward(shared?16000:4100);
+ await photo.waitFor({state:"hidden"});await launch.waitFor({state:"detached"});
+ const result=await p.evaluate(async()=>{const e=document.activeElement,{elementPlacement}=await import("/ui.js");return {tag:e.tagName,id:e.id,cls:e.className,full:elementPlacement(e)?.full};});
+ console.log("PHOTO_RETIRE",JSON.stringify({width,shared,newer,result}));
+ if(newer)assert.ok(await chosen.evaluate(e=>e===document.activeElement),JSON.stringify(result));
+ else assert.ok(shared?result.id==="side-shared-page-media":result.id==="messages",JSON.stringify(result));
+ assert.ok(posts.every(r=>r.op==="media"));
+});
+
+
+for(const width of [320,1180])for(const retired of [false,true])for(const method of ["Escape","Cancel"])test("Portrait picker · Settings "+(retired?"retired":"unchanged")+" opener "+method+" at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});const snapshot=handlers.snapshot;let managed=false;
+ handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01",members:snapshot().members.map(m=>m.id==="eng"?{...m,portrait:"p02",appearance_managed:managed}:m)});
+ await open("/#settings");const card=p.locator("#portraits");await card.locator("summary").press("Enter");
+ const select=card.locator("select"),opener=card.locator("button");await select.selectOption("eng");
+ await opener.press("Enter");const dialog=p.locator(".portrait-picker");await dialog.waitFor();
+ assert.equal(await dialog.locator("h2").textContent(),"Sam");
+ if(retired){managed=true;await p.clock.fastForward(6500);await opener.waitFor({state:"hidden"});}
+ assert.ok(await dialog.isVisible());
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const state=await p.evaluate(async()=>{const e=document.activeElement,g=(await import("/ui.js")).elementPlacement(e);return {tag:e.tagName,id:e.id,aria:e.getAttribute("aria-label"),value:e.value,full:g?.full};});
+ console.log("PORTRAIT_RETIRED_OPENER",JSON.stringify({width,retired,method,state}));
+ assert.ok(await (retired?select:opener).evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+ assert.deepEqual(posts,[]);
+});

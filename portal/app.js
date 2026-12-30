@@ -1,4 +1,4 @@
-import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
+import { setAriaDisabled, setButtonDestination, $, node, text, statusText, channelTitle, channelDisambiguators, pathIcon, showProgress, departmentName, memberRole, memberDisambiguators, projectMemberLabels, identitySuffixes, memberIdentity, memberDisplayName, setMemberName, authoredDisplayName, matchesMember, avatarInitials, avatarHue, rememberPosition, watchReaderScroll, followFocus, elementPlacement, ownedReader, recipientList, recipientLines } from "./ui.js";
 import { paintPortrait, workspacePortraits } from "./portraits.js";
 import { communityPanel } from "./community.js";
 import { chatPanel, roleGuidance, messageSize, checkChannelButton } from "./chat.js";
@@ -23,6 +23,7 @@ let session, state, config, view="team", filter="", selected=null, currentUser, 
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
 let sessionTimer;
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
+let rosterLabelProjection;
 const branchChoices=new Map();
 const operatingRoster=()=>session?.team_board===true&&hasRail();
 const directReports=id=>reportsByManager.get(id)||[];
@@ -732,7 +733,7 @@ function clean(){
   notice();
   returnMemberFocus=null;
   board.clear();onlyWorking=false;
-  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
+  branchChoices.clear();reportsByManager.clear();rosterLabels.clear();rosterLabelProjection=undefined;rosterMode="hierarchy";teamRendered=directoryRendered=null;sharedRowsRendered.clear();
   viewRead?.abort();
   stream.stop();closeChannels();rail.clear();
   decisions.close();
@@ -2485,7 +2486,8 @@ function adoptRoster(next){
   state=next.founder_pending?{...next,members:[]}:next;
   if(teamTask&&!teamTaskAllowed())closeTeamTask();
   roster=new Map(state.members.map(p=>[p.id,p]));
-  rosterLabels=memberDisambiguators(roster.values());
+  rosterLabelProjection=projectMemberLabels(roster.values(),rosterLabelProjection);
+  rosterLabels=rosterLabelProjection.labels;
   // A conversation read may have rendered before this authoritative roster.
   // Reconcile only the already opened and confirmed exact pair, never an
   // unselected, closed or still-loading historical source.

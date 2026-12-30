@@ -1,4 +1,4 @@
-import { $, node, text, watchFocusedReader, ownedReader, elementPlacement } from "./ui.js";
+import { $, node, text, watchFocusedReader, ownedReader, elementPlacement, trimUnicodeWhitespace } from "./ui.js";
 
 // Display one bubble per authorized chain, in the first slot on this page.
 // Keep the event IDs for quote jumps and the original thread. Only the server
@@ -8,7 +8,7 @@ export function revision(item){
   const v=item?.edit;
   if(v&&item.member_id==="owner"&&!item.held&&!item.simulated&&!item.inferred&&!item.superseded&&
     id(v.original)&&id(v.current)&&id(v.previous)&&v.original<=v.previous&&v.previous<v.current&&
-    v.original<=item.id&&item.id<=v.current&&typeof v.body==="string"&&v.body.trim())return v;
+    v.original<=item.id&&item.id<=v.current&&typeof v.body==="string"&&trimUnicodeWhitespace(v.body))return v;
 }
 export function displayPosts(items){
   const shown=new Map(),rows=[];
@@ -33,7 +33,7 @@ export function messageAt(log,key){
 export function editable(item){
   return id(item?.id)&&item.member_id==="owner"&&item.editable!==false&&!item.held&&!item.simulated&&!item.inferred&&
     !item.work&&!item.work_unavailable&&!item.app_card&&!item.meet_delivery&&!item.media?.length&&
-    (!item.kind||item.kind==="message"||item.kind==="group")&&!!item.body?.trim()&&
+    (!item.kind||item.kind==="message"||item.kind==="group")&&!!trimUnicodeWhitespace(item.body||"")&&
     (!item.superseded&&!item.superseded_by&&!item.supersedes||!!revision(item));
 }
 
@@ -117,7 +117,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
       return;
     }
     // Reading history can reveal another revision without consuming the offer.
-    if(matching&&interrupted.value&&interrupted.value.trim()!==s.initial.trim())s.draft=interrupted.value;
+    if(matching&&interrupted.value&&trimUnicodeWhitespace(interrupted.value)!==trimUnicodeWhitespace(s.initial))s.draft=interrupted.value;
     if(modal===dialog)interrupted=null;
     if(!interrupted)changeNotice();
     return active=s;
@@ -125,15 +125,15 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
   function controls(status=""){
     const s=active;
     if(s?.modal!==dialog)return;
-    const info=size(field.value),body=field.value.trim(),pending=!!s.request;
+    const info=size(field.value),body=trimUnicodeWhitespace(field.value),pending=!!s.request;
     if(s.busy&&document.activeElement===save)s.resumeSave=true;
     field.readOnly=!!(s.busy||pending);
     restoreDraft.hidden=!s.draft||field.readOnly||!!s.parked;
     cancel.disabled=!!s.busy;
     cancel.textContent=pending&&!s.busy?"Close":"Cancel";
     save.textContent=s.check?"Check status":pending?"Retry save":"Save";
-    save.disabled=!!(s.busy||!s.check&&(!body||body===s.initial.trim()||info.over));
-    const tag=/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u;
+    save.disabled=!!(s.busy||!s.check&&(!body||body===trimUnicodeWhitespace(s.initial)||info.over||info.invalid));
+    const tag=/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/u;
     const mention=s.group&&(tag.test(body)||tag.test(s.initial));
     const cue=status||info.hint||(mention?"To notify someone new, @mention them in a reply.":"");
     if($("edit-status").textContent!==cue)text("edit-status",cue);
@@ -177,7 +177,7 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     // A hidden tab clears the field. Only the authorized recheck can
     // bring its unsent text back, even if the message changed meanwhile.
     const value=s.draft??s.parked?.value??field.value;
-    const draft=newer&&!s.request&&!s.receipt&&value.trim()&&value!==s.initial&&value.trim()!==v.body.trim()?value:null;
+    const draft=newer&&!s.request&&!s.receipt&&trimUnicodeWhitespace(value)&&value!==s.initial&&trimUnicodeWhitespace(value)!==trimUnicodeWhitespace(v.body)?value:null;
     interrupted=newer&&editable(row)&&!document.hidden&&same(s,scope())?
       {key:s.key,group:s.group,original:s.original,id:v.current,value:draft}:null;
     close();
@@ -231,8 +231,8 @@ export function messageEdits({api,draftReader,scope,sameAudience,confirmed,size,
     if(s.check)return check(s);
     if(!now.writable){controls("Check this conversation before saving.");return;}
     if(!s.request){
-      const body=field.value.trim();
-      if(!body||body===s.initial.trim()||size(body).over)return controls();
+      const body=trimUnicodeWhitespace(field.value),info=size(field.value);
+      if(!body||body===trimUnicodeWhitespace(s.initial)||info.over||info.invalid)return controls();
       const address=s.group?{group_id:s.group.id,revision:s.group.revision}:{member_id:s.key.slice(3)};
       s.refusal="";
       s.request={...address,body,reply_to:s.id,supersedes:s.id,version:now.version,request_id:crypto.randomUUID()};

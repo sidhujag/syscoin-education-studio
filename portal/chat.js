@@ -1,5 +1,5 @@
 import { paintPortrait } from "./portraits.js";
-import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter } from "./ui.js";
+import { buttonAction, $, node, text, statusText, button, answerWithSources, memberRole, memberIdentity, memberDisplayName, setMemberName, memberSearchText, mentionChoices, mentionButton, mentionPreview, channelTitle, channelPrefix, avatarInitials, avatarHue, graphemeBudget, showProgress, rememberPosition, pageListOption, elementPlacement, watchReaderScroll, pathIcon, shortTimeFormatter, trimUnicodeWhitespace } from "./ui.js";
 import { mediaDraft, mediaViewer } from "./media.js";
 import { displayPosts, editable, messageAt, revision } from "./message-edits.js";
 
@@ -8,7 +8,7 @@ import { displayPosts, editable, messageAt, revision } from "./message-edits.js"
 export function roleGuidance(api,member){
   const panel=$("member-guidance"),field=$("role-brief"),save=$("role-save");
   const undo=$("role-reset"),keep=$("role-keep"),compare=$("role-conflict");
-  const note=$("role-note"),pane=$("person-more"),summary=panel.querySelector(":scope > summary");
+  const note=$("role-note"),draftHint=$("role-draft-error"),pane=$("person-more"),summary=panel.querySelector(":scope > summary");
   note.tabIndex=-1;
   let saved=null,pending=null,uncertain=null,conflict=false,parked=null;
   note.onblur=()=>{parked=null;};
@@ -22,15 +22,23 @@ export function roleGuidance(api,member){
   }
   const valid=row=>row&&row.member===member()&&row.member&&typeof row.assignment==="string"&&
     !!row.assignment&&Number.isSafeInteger(row.revision)&&row.revision>=0&&typeof row.text==="string";
-  const editing=()=>!!saved&&!!(pending||uncertain||conflict||field.value.trim()!==saved.text);
+  const draftText=()=>trimUnicodeWhitespace(field.value);
+  const draftError=body=>/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(field.value)?
+    "Use plain text for role guidance.":[...body].length>800?"Use up to 800 characters for role guidance.":"";
+  const editing=()=>!!saved&&!!(pending||uncertain||conflict||draftText()!==saved.text);
   function controls(message=""){
     const focused=document.activeElement,onSave=focused===save,park=!!pending&&onSave;
     const enter=(onSave||focused===undo||focused===keep)&&visible(focused);
     const returnFocus=!pending&&parked&&focused===note;
     // Compare before changing the layout, not after the browser anchors it.
     const reveal=returnFocus&&parked.reveal&&Math.abs(pane.scrollTop-parked.scroll)<2;
-    save.disabled=!!pending||conflict||!editing();
-    save.textContent=saved?.text&&!field.value.trim()?"Clear guidance":"Save guidance";
+    const body=draftText(),error=draftError(body);
+    field.setCustomValidity(error);
+    if(error)field.setAttribute("aria-invalid","true");else field.removeAttribute("aria-invalid");
+    field.setAttribute("aria-describedby",error?"role-hint role-draft-error":"role-hint");
+    statusText(draftHint,error);draftHint.hidden=!error;
+    save.disabled=!!pending||conflict||!editing()||!!error;
+    save.textContent=saved?.text&&!body?"Clear guidance":"Save guidance";
     undo.hidden=!!pending||!editing();
     compare.hidden=!conflict;
     text("role-current",conflict?saved.text||"No saved guidance.":"");
@@ -56,7 +64,7 @@ export function roleGuidance(api,member){
     panel.hidden=true;panel.open=false;
     controls();
   }
-  function draw(row){
+  function draw(row,receipt=null){
     if(!valid(row)){
       const focused=document.activeElement,owned=saved&&saved.member===member()&&panel.contains(focused);
       reset();
@@ -75,10 +83,13 @@ export function roleGuidance(api,member){
       if(owned)focusOn(summary,reveal);
       return;
     }
-    if(row.revision===saved.revision)return;
+    // An unchanged explicit Save can be acknowledged without a revision bump.
+    // Equal-revision passive reads still cannot settle a pending write.
+    if(row.revision===saved.revision&&!(receipt&&receipt===pending&&
+      row.text===saved.text&&row.text===receipt.text))return;
     const sent=pending||uncertain;
     const confirmed=sent&&sent.text===row.text;
-    const dirty=editing()&&field.value.trim()!==row.text;
+    const dirty=editing()&&draftText()!==row.text;
     saved=row;pending=uncertain=null;
     conflict=dirty&&!confirmed;
     if(!dirty&&field.value!==row.text&&(!confirmed||document.activeElement!==field))field.value=row.text;
@@ -93,14 +104,15 @@ export function roleGuidance(api,member){
   keep.onclick=()=>{if(conflict){conflict=false;controls("Draft kept. Save to replace the current guidance.");}};
   save.onclick=async()=>{
     if(!saved||saved.member!==member()||!panel.open||panel.hidden||save.disabled)return;
-    const request=pending={...saved,text:field.value.trim()};
+    const body=draftText();if(draftError(body)){controls();return;}
+    const request=pending={...saved,text:body};
     uncertain=null;controls();
     try{
       const {role_brief:row}=await api("role-brief",request);
       if(pending!==request||member()!==request.member)return;
       if(!valid(row)||row.assignment!==saved.assignment||row.text!==request.text||
-        row.revision<=saved.revision)throw Error();
-      draw(row);
+        row.revision<saved.revision||row.revision===saved.revision&&row.text!==saved.text)throw Error();
+      draw(row,request);
     }catch(error){
       if(pending!==request||member()!==request.member)return;
       pending=null;
@@ -515,11 +527,13 @@ export function trackDraft(input,pane,send,review){
 // text before the writer can review it and counts some characters twice.
 export function messageSize(value){
   const limit=Number($("draft").dataset.limit);
-  const left=limit-Array.from(value.trim()).length;
-  return {over:left<0,hint:left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
+  const trimmed=trimUnicodeWhitespace(value),left=limit-Array.from(trimmed).length;
+  const invalid=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(value);
+  return {empty:!trimmed,invalid,over:left<0,hint:invalid?"Use plain text for the message.":
+    left<0?"Shorten your message to "+limit.toLocaleString("en")+" characters.":
     left<100?left+(left===1?" character left":" characters left"):""};
 }
-const mentionName=value=>memberSearchText(value).replace(/\s+/gu," ");
+const mentionName=value=>memberSearchText(value).replace(/\p{White_Space}+/gu," ");
 const continuesName=text=>/^[\p{L}\p{M}\p{N}_'‘’‛ʼʻ-]/u.test(text);
 // Equivalent spellings can occupy different numbers of code units. Measure
 // the span in the draft and replace only a complete matching name.
@@ -530,7 +544,7 @@ function mentionSuffix(typed,rest,name){
   for(const ch of rest){
     if(ch==="\n")break;
     end+=ch.length;
-    if(/\s/u.test(ch)||continuesName(rest.slice(end)))continue;
+    if(/\p{White_Space}/u.test(ch)||continuesName(rest.slice(end)))continue;
     const candidate=mentionName(typed+rest.slice(0,end));
     if(candidate===full)return end;
     if(!full.startsWith(candidate))break;
@@ -577,7 +591,7 @@ export function mentionDraft(input,members,author){
   function target(){
     const end=input.selectionStart;
     if(input.disabled||end!==input.selectionEnd)return;
-    const typed=input.value.slice(0,end).match(/(?:^|[\s(,¿¡«“])@([\p{L}\p{N}\p{M}'‘’‛ʼʻ._-]*(?: [\p{L}\p{M}'‘’‛ʼʻ.-]+)?)$/u)?.[1];
+    const typed=input.value.slice(0,end).match(/(?:^|[\p{White_Space}(,¿¡«“])@([\p{L}\p{N}\p{M}'‘’‛ʼʻ._-]*(?: [\p{L}\p{M}'‘’‛ʼʻ.-]+)?)$/u)?.[1];
     return {end,typed,start:typed===undefined?end:end-typed.length-1,query:mentionName(typed||"")};
   }
   // Typed suggestions own their original token. An explicit picker follows
@@ -593,9 +607,9 @@ export function mentionDraft(input,members,author){
     if(!current||!ownsCaret(origin,current)||!matches(mentionName(name),current.query)||
        !members().includes(id)||author(id)!==name)return false;
     const {start,end,typed}=current,rest=input.value.slice(end);
-    const prefix=start===end&&end&&!/\s/.test(input.value[end-1])?" ":"";
+    const prefix=start===end&&end&&!/\p{White_Space}/u.test(input.value[end-1])?" ":"";
     const suffix=mentionSuffix(typed,rest,name);
-    const space=/^[\s,.:;!?)]/u.test(rest.slice(suffix))?"":" ";
+    const space=/^[\p{White_Space},.:;!?)]/u.test(rest.slice(suffix))?"":" ";
     replace(prefix+"@"+name+space,start,end+suffix);
     const offset=start+prefix.length;
     slots.push({id,start:offset,end:offset+1+name.length,text:"@"+name});clean();
@@ -603,14 +617,14 @@ export function mentionDraft(input,members,author){
   }
   function selected(report){
     sync();
-    slots=slots.filter(t=>(!t.start||/[\s(,¿¡«“]/u.test(input.value[t.start-1]))&&
+    slots=slots.filter(t=>(!t.start||/[\p{White_Space}(,¿¡«“]/u.test(input.value[t.start-1]))&&
       !continuesName(input.value.slice(t.end)));
     if(!slots.length)return [];
     if(slots.some(t=>!members().includes(t.id)||"@"+author(t.id)!==t.text)){
       report("A selected mention is no longer current. Edit or select it again.");return null;
     }
     // Explicit and raw name addressing must never silently mix.
-    for(const match of input.value.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+    for(const match of input.value.matchAll(/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
       const start=match.index+match[0].length-1;
       if(!slots.some(t=>t.start===start)){
         report("Select each @mention when using selected recipients.");return null;
@@ -1052,7 +1066,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   const menu=$("mentions");
   let members=[];
   function validTags(raw,report){
-    for(const match of raw.matchAll(/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
+    for(const match of raw.matchAll(/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/gu)){
       const tail=mentionName(raw.slice(match.index+match[0].length));
       const exact=label=>tail.startsWith(label)&&!/^[\p{L}\p{N}_'-]/u.test(tail.slice(label.length));
       const names=members.map(id=>mentionName(author(id)));
@@ -1156,7 +1170,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     $("draft-size").hidden=!size.hint;
     text("draft-size",size.hint);
     // A draft started outside Meet stays private even if the member joins.
-    if(!input.value.trim())draftVisit=undefined;
+    if(size.empty)draftVisit=undefined;
     else if(draftVisit===undefined)draftVisit=meetReference();
     showQuestion();
     fitDraft();
@@ -1258,7 +1272,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
   function plainDraft(){
     if(!active?.owner||!input.value||input.readOnly||target||media.list().length||unsent.size||sending||
        cited.size||draftVisit||mentions.snapshot().length||
-       (active.group&&/(?:^|[\s(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
+       (active.group&&/(?:^|[\p{White_Space}(,¿¡«“])@(?=[\p{L}\p{N}_])/u.test(input.value)))return null;
     return {body:input.value,start:input.selectionStart,end:input.selectionEnd,
       direction:input.selectionDirection,restore:editor.park()};
   }
@@ -1766,12 +1780,13 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       $("remove-failed").focus();
       return;
     }
-    if(messageSize(raw).over){resize();input.focus();return;}
+    const size=messageSize(raw);
+    if(size.over||size.invalid){resize();input.focus();return;}
     if(files.length&&!media.available()){
       hint("Preview access changed. Remove the attachments or wait for access to return.");
       return;
     }
-    const body=raw.trim()?raw:files.length>1?files.length+" attachments":
+    const body=!size.empty?raw:files.length>1?files.length+" attachments":
         files[0]?.file.type.startsWith("audio/")?"Audio":
         files[0]?.file.type.startsWith("video/")?"Video":files.length?"Photo":"";
     if(!body||active?.group&&!validTags(body))return;

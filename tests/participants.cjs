@@ -5989,3 +5989,129 @@ for(const width of [320,1180])test("Participant channel local dates after a time
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
   await client.detach();
 });
+
+for(const width of [320,1180])for(const mode of ["composer","message action","thread composer","newer search"])
+test("Participant channel withdrawal keeps neutral focus · "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,"UTC",{height:640});p.setDefaultTimeout(10000);
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),draft=main.locator("textarea"),search=p.getByRole("searchbox");
+ const text="Fictional private draft for first channel";
+ await draft.fill(text);await draft.evaluate(e=>e.setSelectionRange(3,10,"backward"));
+ const initial=await draft.elementHandle();
+ let target=draft;
+ if(mode==="message action"){
+  target=main.locator('[data-message="42"] .ph-reply');await target.focus();await target.scrollIntoViewIfNeeded();
+ }else if(mode==="thread composer"){
+  await main.locator('[data-message="40"] .ph-reply').press("Enter");
+  target=side.locator("textarea");await target.waitFor();await target.fill("Fictional thread draft");
+ }
+ const geometry=el=>el.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),at=elementPlacement(e),r=at?.rect;return {active:e===document.activeElement,keyboard:e.matches(":focus-visible"),full:!!at?.full,hit:!!r&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),tag:e.tagName,id:e.id};});
+ const before=await geometry(target);assert.ok(before.active&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ const retired=await target.elementHandle();
+ if(mode==="newer search"){
+  // The authoritative response is held across a later explicit focus.
+  await p.evaluate(()=>{fixture.calls.length=0;fixture.info.channels.shift();fixture.holdDirectory=true;fixture.pendingWithdrawal=home.refresh();});
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  if(width===320)await button(p,"Workspace").press("Enter");
+  await search.fill("Design");await search.evaluate(e=>e.setSelectionRange(1,4,"backward"));
+  assert.ok(await search.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingWithdrawal;});
+ }else await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.channels.shift();await home.refresh();});
+ const heading=main.locator("#ph-current");await heading.waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+ assert.equal(await heading.textContent(),"# Design");await main.locator("textarea").waitFor({state:mode==="newer search"&&width===320?"attached":"visible"});
+ assert.equal(await main.locator("textarea").inputValue(),"");
+ assert.ok(!await initial.evaluate(e=>e.isConnected)&&!await retired.evaluate(e=>e.isConnected));
+ assert.equal(await p.evaluate(()=>home.hasDraft()),false);
+ assert.equal(await p.getByText(text,{exact:true}).count(),0);
+ const after=await geometry(mode==="newer search"?search:heading);
+ console.log("PARTICIPANT_WITHDRAW_FOCUS",JSON.stringify({width,mode,before,after,actualFocus:await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,className:document.activeElement.className}))}));
+ assert.ok(after.active&&after.keyboard&&after.full&&after.hit,JSON.stringify(after));
+ if(mode==="newer search")assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Design",1,4,"backward"]);
+ else{
+  // The neutral heading must not activate the different channel's editor.
+  await p.keyboard.press("Enter");assert.ok(await heading.evaluate(e=>e===document.activeElement));
+  assert.equal(await main.locator("textarea").inputValue(),"");
+ }
+ await noParticipantWrites(p);
+ assert.ok(!(await p.evaluate(()=>fixture.calls)).some(c=>c.op==="channel-read"&&c.query.includes("group:1")));
+});
+
+for(const width of [320,1180])for(const mode of ["target","newer search"])test("Independent participant revoked nested thread retires current person focus "+width+" "+mode,async t=>{
+ const p=await mount(t,width,"UTC",{height:640});p.setDefaultTimeout(10000);
+ const main=p.locator(".ph-main"),side=p.locator(".ph-side"),search=p.getByRole("searchbox");
+ await menu(p,width);
+ await p.locator(".ph-list .ph-nav").filter({hasText:"Design"}).press("Enter");
+ await main.locator("textarea").waitFor();
+ await menu(p,width);
+ await search.fill("Check the release notes");
+ await p.locator('.ph-list [data-anchor="task:peer:3"]').press("Enter");
+ await side.getByRole("button",{name:/Discussion in #Release planning/}).press("Enter");
+ await side.getByText("Thread",{exact:true}).waitFor();
+ await side.locator('[data-message="40"] .ph-author').press("Enter");
+ const back=side.getByRole("button",{name:"Back",exact:true});await back.waitFor();
+ assert.ok(await back.evaluate(e=>e===document.activeElement));
+ const old=await back.elementHandle();
+ if(mode==="newer search"){
+  await p.evaluate(()=>{fixture.calls.length=0;fixture.info.channels.shift();fixture.holdDirectory=true;fixture.pendingWithdrawal=home.refresh();});
+  await p.waitForFunction(()=>fixture.releaseDirectory);
+  if(width===320){for(let n=0;n<3;n++)await side.getByRole("button",{name:"Back",exact:true}).press("Enter");await menu(p,width);}
+  await search.fill("Design");await search.evaluate(e=>e.setSelectionRange(1,4,"backward"));
+  assert.ok(await search.evaluate(e=>e===document.activeElement));
+  await p.evaluate(async()=>{fixture.releaseDirectory();await fixture.pendingWithdrawal;});
+ }else await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.channels.shift();await home.refresh();});
+ await side.waitFor({state:"hidden"});
+ const result=await p.evaluate(()=>({tag:document.activeElement.tagName,id:document.activeElement.id,text:document.activeElement.textContent.slice(0,40),main:document.querySelector("#ph-current").textContent}));
+ console.log("NESTED_WITHDRAW",JSON.stringify({width,mode,result}));
+ assert.ok(!await old.evaluate(e=>e.isConnected));
+ assert.equal(result.main,"# Design");
+ if(mode==="newer search"){
+  assert.ok(await search.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await search.evaluate(e=>[e.value,e.selectionStart,e.selectionEnd,e.selectionDirection]),["Design",1,4,"backward"]);
+ }else assert.equal(result.id,"ph-current");
+ assert.ok(!(await p.evaluate(()=>fixture.calls)).some(c=>c.op==="channel-read"&&c.query.includes("group:1")));
+ await noParticipantWrites(p);
+});
+
+for(const width of [320,1180])for(const mode of ["same","reordered","removed","pointer back"])
+test("Participant task discussion keyboard Back restores exact current opener · "+width+" "+mode,async t=>{
+ const p=await mount(t,width,undefined,{height:480}),side=p.locator(".ph-side");
+ await p.evaluate(async()=>{
+   fixture.info.tasks[0].links=[{thread:"group:1",id:39},{thread:"group:1",id:40}];
+   await home.refresh("work");
+ });
+ await menu(p,width);
+ await p.locator('.ph-nav[data-anchor="tasks"]').press("Enter");
+ await p.locator('.ph-main [data-anchor="task:peer:3"]').press("Enter");
+ const anchor="discussion:1:40",row=side.locator('[data-anchor="'+anchor+'"]'),other=side.locator('[data-anchor="discussion:1:39"]');
+ await row.waitFor();await other.waitFor();
+ const placement=locator=>locator.evaluate(async el=>{
+   const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:elementPlacement(el)?.full,
+     hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+ });
+ await row.focus();await row.scrollIntoViewIfNeeded();
+ assert.deepEqual(await placement(row),{focused:true,full:true,hit:true});
+ await p.keyboard.press("Enter");const draft=typed(p,"Reply in thread");await draft.waitFor();
+ const route=await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read").at(-1).query);
+ const q=new URLSearchParams(route);assert.equal(q.get("member"),"group:1");assert.equal(q.get("root"),"40");
+ await draft.fill("Unsent exact discussion draft");
+ if(mode==="reordered"||mode==="removed")await p.evaluate(async mode=>{
+   const links=fixture.info.tasks[0].links;
+   if(mode==="removed")links.splice(links.findIndex(l=>l.thread==="group:1"&&l.id===40),1);
+   else links.reverse();
+   await home.refresh("work");
+ },mode);
+ const back=side.getByRole("button",{name:"Back",exact:true});
+ if(mode==="pointer back")await back.click();else await back.press("Enter");
+ await side.getByRole("heading",{name:"Task",exact:true}).waitFor();await other.waitFor();
+ const target=mode==="removed"?side.locator(".ph-heading h2"):mode==="pointer back"?back:row;
+ const actual=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor??null,
+   label:document.activeElement.getAttribute("aria-label"),cls:document.activeElement.className}));
+ console.log("PARTICIPANT_DISCUSSION_BACK",JSON.stringify({width,mode,actual}));
+ assert.deepEqual(await placement(target),{focused:true,full:true,hit:true},JSON.stringify(actual));
+ if(mode==="removed")assert.equal(await row.count(),0);
+ else{
+   await row.press("Enter");await draft.waitFor();
+   assert.equal(await draft.inputValue(),"Unsent exact discussion draft");
+ }
+ await noParticipantWrites(p);
+});

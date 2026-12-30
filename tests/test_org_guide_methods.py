@@ -172,6 +172,32 @@ class GuideMethods(TestCase):
         self.assertFalse(any(c.get("verified_study") for c in self.lookup()))
         self.assertEqual(self.reputation(),0)
 
+    def test_member_standing_only_reprojects_that_authors_current_guide_trials(self):
+        first=self.adopt(1)
+        self.card("trial_revision",1,summary="Fresh candidate text")
+        self.card("share_studio",0,actor="marketing",title="Another member's guide")
+        second=self.adopt(1,artifact="guide:2/v:1")
+        expected={"auxpow":{"rpc"},"marketing":{"rpc"}}
+        self.assertEqual(org_guides.adopters(self.db,self.t.now),expected)
+        self.assertEqual(self.lookup("@guides:1")[0]["verified_study"]["id"],first["id"])
+
+        def standing(member, reputation, artifact=None):
+            with patch.object(studies,"_report",wraps=studies._report) as report:
+                self.assertEqual(org_standing.view(self.db,member,self.t.now)["reputation"],reputation)
+            artifacts=[json.loads(call.args[2]["design"]).get("artifact")
+                       for call in report.call_args_list if call.kwargs.get("ancestors",True)]
+            self.assertEqual(set(artifacts),{artifact} if artifact else set())
+            self.assertEqual(org_guides.adopters(self.db,self.t.now,author=member),
+                             {member:expected[member]} if reputation else {})
+
+        standing("auxpow",1,"guide:1/v:1")
+        standing("marketing",1,"guide:2/v:1")
+        standing("operations",0)
+        self.card("withdraw",2)
+        self.assertTrue(self.t.read(second)["verified"])
+        standing("auxpow",0)
+        self.assertEqual(org_guides.adopters(self.db,self.t.now),{"marketing":{"rpc"}})
+
     def test_withdrawn_current_source_rolls_back_after_restart_without_restoring_a_lost_base(self):
         one=self.note()
         self.card("replace",1,source_note=one)

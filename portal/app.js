@@ -3171,6 +3171,7 @@ function drawMemberDescription(person){
     if(box.firstChild.data!==prefix)box.firstChild.data=prefix;
     prior.ariaLabel=(owner()?"Message manager ":"Open manager profile ")+rosterContact(manager);
     prior.onclick=()=>openRelatedMember(person.id,manager.id,manager.name,true);
+    if(wasVisible&&document.activeElement===prior)revealChannelAction(prior);
     return;
   }
   if(manager){

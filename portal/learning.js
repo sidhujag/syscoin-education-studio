@@ -436,8 +436,17 @@ function renderedReport(row,kind){
   reportKeys.set(row,kind+":"+row.outerHTML);
   return row;
 }
-function costReport(data,people){
-  return data.costs&&Object.keys(data.costs).length?renderedReport(costView(data.costs,people),"cost"):null;
+// Cost reports contain only deterministic text from the current authorized
+// response and roster names; keep a conservative exact input key on the
+// rendered report, not on a reusable row identity or across sessions.
+const costInputs=new WeakMap();
+const costInputKey=(data,people)=>JSON.stringify([data.scope,data.costs,
+  [...people].map(([id,person])=>[id,person.name])]);
+function costReport(data,people,input){
+  if(!data.costs||!Object.keys(data.costs).length)return null;
+  const row=renderedReport(costView(data.costs,people),"cost");
+  costInputs.set(row,input??costInputKey(data,people));
+  return row;
 }
 function objectiveReport(data,people){
   return data.objectives?.length&&!data.unpriced_studies?.length&&!data.unpriced?.length?
@@ -447,22 +456,32 @@ function reportPlan(body,data,people){
   const prior=[...body.children].filter(row=>reportKeys.has(row));
   // Singleton reports are separate from the Outcome list identity.
   // Their updates must not make unchanged duplicate Outcomes ambiguous.
-  const cost=costReport(data,people),objective=objectiveReport(data,people),first=[];
+  const input=data.costs&&Object.keys(data.costs).length?costInputKey(data,people):null;
+  const cached=input&&prior.find(row=>costInputs.get(row)===input);
+  const cost=cached||costReport(data,people,input),objective=objectiveReport(data,people),first=[];
+  // Only the static unchanged report can skip construction. A subsequent
+  // draw lazily gets its own fresh cost report, never moving the connected
+  // retained row into an intermediate detached container.
+  let freshCost=cached?undefined:cost;
+  const plan=(same,rows)=>({same,objective,rows,
+    get cost(){return freshCost===undefined?(freshCost=costReport(data,people,input)):freshCost;}
+  });
   let sameReports=true;
   for(const [prefix,key] of [["progress:",progressKey(progressProjection(data))],
       ["objective:",objective&&reportKeys.get(objective)],["cost:",cost&&reportKeys.get(cost)]]){
     const previous=prior[0]&&reportKeys.get(prior[0]).startsWith(prefix)?prior.shift():null;
     const kept=previous&&reportKeys.get(previous)===key?previous:null;
     if(key)first.push(kept);
+    if(prefix==="cost:"&&kept)costInputs.set(kept,input);
     sameReports&&=key?!!kept:!previous;
   }
   const keys=(Array.isArray(data.outcomes)?data.outcomes:[]).map(outcomeKey);
   const same=prior.length===keys.length&&prior.every((row,i)=>reportKeys.get(row)===keys[i]);
-  if(same)return {same:sameReports,cost,objective,rows:[...first,...prior]};
+  if(same)return plan(sameReports,[...first,...prior]);
   const unique=new Map(),counts=new Map();
   for(const row of prior){const key=reportKeys.get(row);unique.set(key,unique.has(key)?null:row);}
   for(const key of keys)counts.set(key,(counts.get(key)||0)+1);
-  return {same,cost,objective,rows:[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]};
+  return plan(same,[...first,...keys.map(key=>counts.get(key)===1?unique.get(key):null)]);
 }
 function staticReport(body,data,plan){
   return plan?.same&&plan.rows.length&&!data.studies.length&&(!data.objectives?.length||plan.objective)&&

@@ -59,6 +59,15 @@
 /* A wheel gesture at the end of the loading list can carry past a newly
    focused result when the next page increases the scroll range. */
 .ap-scroll{min-height:0;overflow:auto;overscroll-behavior:none;scrollbar-width:thin;scroll-padding-block:12px}
+/* On very short directories the tabs scroll with the existing reader,
+   rather than consuming its entire fixed header allocation. */
+.ap-panel:has(>.ap-scroll>.ap-tabs)>.ap-scroll{grid-row:3}
+.ap-panel:has(>.ap-scroll>.ap-tabs)>.ap-bar{grid-row:4}
+@container app (max-height:260px){
+  .ap-scroll>.ap-tabs{margin:0 auto;padding-bottom:4px}
+  .ap-tabs>.ap-segments{overflow-x:auto;overscroll-behavior-inline:contain;scroll-padding-inline:4px;scrollbar-width:thin}
+  :is(#participant-home,.ap-panel) .ap-tabs>.ap-segments>.ap-segment{flex:0 0 auto;min-inline-size:max-content;white-space:nowrap;scroll-margin-inline:4px}
+}
 /* An access notice can move between a form, a disabled app and a failed
    refresh. Its own scroller always fits the pane that currently holds it. */
 .ap-scroll:has(.ap-setting-detail){container-type:size}

@@ -732,6 +732,53 @@ export function createApps(host){
     footerFrame=requestAnimationFrame(()=>{footerFrame=undefined;placeFormActions();});
   }
   const formSizes=new ResizeObserver(scheduleFormLayout);
+  let directoryLayout,directoryReader;
+  const directoryView=v=>v&&!v.author&&["directory","shared","updates"].includes(v.kind);
+  const directorySizeKey=()=>frame.clientWidth+"/"+frame.clientHeight;
+  function sampleDirectoryReader(){
+    // A resize can clip a previously visible control before the observer
+    // reparents tabs. Ignore those intermediate geometry samples.
+    if(!directoryView(current())||directoryLayout!==directorySizeKey()||movingFocus)return;
+    const active=document.activeElement;
+    directoryReader=tabs.contains(active)||body.contains(active)?{element:active,full:elementPlacement(active)?.full}:null;
+  }
+  frame.addEventListener("focusin",sampleDirectoryReader);
+  frame.addEventListener("scroll",sampleDirectoryReader,{capture:true,passive:true});
+  function revealDirectoryTab(target){
+    const nav=target.parentElement;
+    if(!nav?.matches(".ap-segments")||nav.scrollWidth<=nav.clientWidth)return;
+    const r=target.getBoundingClientRect(),box=nav.getBoundingClientRect();
+    const left=box.left+nav.clientLeft,right=left+nav.clientWidth;
+    // Native focus can leave a tab clipped; move just this horizontal strip.
+    const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
+    if(delta)nav.scrollLeft+=delta;
+  }
+  function placeDirectoryTabs(v=current()){
+    const inside=frame.clientHeight>0&&frame.clientHeight<=260&&directoryView(v);
+    if(tabs.parentElement===(inside?body:frame)){
+      const active=document.activeElement;
+      if(directoryView(v)&&directoryLayout!==directorySizeKey()&&directoryReader?.element===active&&directoryReader.full&&!elementPlacement(active)?.full){
+        active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        if(active.matches(".ap-segment"))revealDirectoryTab(active);
+      }
+      directoryLayout=directorySizeKey();sampleDirectoryReader();return;
+    }
+    const active=document.activeElement;
+    const focused=tabs.contains(active)||body.contains(active)?active:null;
+    const visible=focused&&(directoryReader?.element===focused?directoryReader.full:elementPlacement(focused)?.full);
+    const before=movingFocus;
+    movingFocus=focused;
+    try{
+      if(inside)body.prepend(tabs);else frame.insertBefore(tabs,body);
+      if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});
+      if(visible&&document.activeElement===focused&&!elementPlacement(focused)?.full){
+        focused.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+        if(focused.matches(".ap-segment"))revealDirectoryTab(focused);
+      }
+    }finally{movingFocus=before;directoryLayout=directorySizeKey();sampleDirectoryReader();}
+  }
+  const directorySize=new ResizeObserver(()=>{if(current()&&frame.clientHeight)placeDirectoryTabs();});
+  directorySize.observe(frame);
   const formOpen=new MutationObserver(placeFormActions);
   // Reparenting a button during a key press would discard its focus.
   bar.addEventListener("focusout",scheduleFormLayout);
@@ -886,6 +933,7 @@ export function createApps(host){
     // still owns focus. Keep the saved reader instead of saving the spinner.
     if(main.childElementCount===1&&waitingReaders.get(main.firstElementChild)?.reveal())return;
     v.scroll=body.scrollTop;
+    if(directoryView(v))v.tabScroll=tabs.querySelector(".ap-segments")?.scrollLeft||0;
     v.jsonOpen=!!main.querySelector(".ap-json[open]");
     const focus=document.activeElement;
     v.focus=frame.contains(focus)?focus.dataset.returnKey:null;
@@ -896,7 +944,7 @@ export function createApps(host){
   function push(view,replace=false,focus){
     if(replace)dropResponse(stack.pop());
     else remember();
-    stack.push(view);paint(Boolean(view.scroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
+    stack.push(view);paint(Boolean(view.scroll||view.tabScroll),focus??(stack.length===1||host.root.contains(document.activeElement)||document.activeElement===document.body));
   }
   function back(){
     if(!canDiscard())return;
@@ -1353,7 +1401,7 @@ export function createApps(host){
     // Wait for the receipt control, then leave any newly focused input alone.
     const recover=focus&&!returning&&v.kind==="result";
     const followRefusal=focus&&refusal&&refusal.contains(document.activeElement)&&elementPlacement(refusal)?.full;
-    clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();body.scrollTop=0;
+    clearTimeout(timer);reloadSearch=null;replaceContent();bar.replaceChildren();tabs.replaceChildren();placeDirectoryTabs(v);body.scrollTop=0;
     if(bar.parentElement!==frame)frame.append(bar);
     const title=node("h2","ap-heading");
     title.tabIndex=-1;setPanelHeading(title,v);
@@ -1424,13 +1472,16 @@ export function createApps(host){
         if(section)section.open=true;
         if(v.detailsOpen&&control?.matches(".ap-info > summary"))control.parentElement.open=true;
         body.scrollTop=v.scroll||0;
+        const navigation=directoryView(v)&&tabs.querySelector(".ap-segments");
         if(followRefusal&&!elementPlacement(refusal)?.full)
           refusal.scrollIntoView({block:"nearest",behavior:"instant"});
         if(control&&document.activeElement===title){
           // A resized pane or reordered results can move a visible control
           // past its old offset. Keep a deliberately offscreen focus parked.
-          if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full)
+          if(v.focusVisible&&!control.matches(":disabled")&&!elementPlacement(control)?.full){
             revealInPane(control,control.closest(".ap-scroll,.ap-bar"));
+            if(navigation?.contains(control))revealDirectoryTab(control);
+          }
           if(v.focusVisible===false)restoredOffscreen=control;
           try{control.focus({preventScroll:true});}
           finally{restoredOffscreen=null;}
@@ -1726,15 +1777,21 @@ export function createApps(host){
       return browse(v,token);
     }
     const nav=div("segments");
+    nav.addEventListener("focusin",e=>{
+      if(e.target!==movingFocus&&e.target!==restoredOffscreen&&e.target.matches(".ap-segment"))revealDirectoryTab(e.target);
+    });
     const pages=[["directory","Browse"],["updates","Updates"]];
     if(origin.destination)pages.splice(1,0,["shared","Shared"]);
     for(const [key,title] of pages)nav.append(segment(title,key,v.kind,()=>{
       if(v.kind===key)return;
       const views=v.views||{};
-      views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop};
-      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,...views[key]},true);
+      views[v.kind]={query:v.query,filter:v.filter,pages:v.pages,scroll:body.scrollTop,tabScroll:nav.scrollLeft};
+      push({kind:key,title:key==="directory"?"Find & apps":"Apps",views,tabScroll:nav.scrollLeft,...views[key]},true);
     }));
     tabs.append(nav);
+    // Restore the strip before starting the read; later reader motion owns
+    // its position even if a result is still loading.
+    nav.scrollLeft=v.tabScroll||0;
     if(v.kind==="directory")return browse(v,token);
     const updates=v.kind==="updates";
     let readUpdates;

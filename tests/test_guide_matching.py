@@ -113,3 +113,25 @@ class GuideMatching(TestCase):
             wanted = [f"{prefix} {i}" for i in range(1, 6)]
             for query in (topic, "@guides:" + topic):
                 self.assertEqual([card["title"].split(".")[0] for card in self.match(query)], wanted)
+
+    def test_symbol_only_search_skips_lexical_field_tokenization(self):
+        from unittest.mock import patch
+        from studio import client_terms
+
+        def card(title, summary=""):
+            return dict(kind="official link", title=title, summary=summary, example="", url="")
+
+        other = [card(f"Crop reports {i}", "Handling ordinary crop reports.") for i in range(120)]
+        orchid = card("Orchid planning")
+        for symbol in ("/crops", "farm.crops", "farm_crops"):
+            exact = card("Fieldwork", "Execute " + symbol)
+            rows = other + [orchid, exact]
+            for prefix in ("", "@guides:"):
+                for query in (prefix + symbol, prefix + "Please show me " + symbol):
+                    with self.subTest(query=query):
+                        with patch.object(client_terms, "_words", wraps=client_terms._words) as words:
+                            self.assertEqual(self.match(query, cards=rows), [exact])
+                        # Only the query is tokenized, not each of the three
+                        # projected fields of every non-exact-title card.
+                        self.assertEqual(words.call_count, 3)
+                self.assertEqual(self.match(prefix + "orchids " + symbol, cards=rows), [exact, orchid])

@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS org_cases(
  created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, answered_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS org_case_due ON org_cases(due_at,id) WHERE status!='answered';
+CREATE INDEX IF NOT EXISTS org_case_latest ON org_cases(updated_at DESC,id DESC);
 CREATE TABLE IF NOT EXISTS org_case_threads(
  thread TEXT PRIMARY KEY, case_id BIGINT NOT NULL REFERENCES org_cases(id), url TEXT NOT NULL,
  status TEXT NOT NULL CHECK(status IN ('unanswered','uncertain','answered','reopened')),

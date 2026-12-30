@@ -1,6 +1,5 @@
 """Owner authorization for one paired server or operator-provided Meet host."""
 from functools import partial
-from unicodedata import normalize
 import hashlib
 import hmac
 import os
@@ -64,27 +63,6 @@ def _selected(service, pg, grant):
         return row
 
 
-def _label_key(label):
-    return " ".join(normalize("NFKC", label).casefold().split())
-
-
-def _distinguish(options):
-    """Compare the final names shown in the chooser, including added descriptions."""
-    groups = {}
-    for item in options:
-        groups.setdefault(_label_key(item["label"]), []).append(item)
-    for rows in groups.values():
-        if len(rows) < 2:
-            continue
-        # Slots are unique and already public to this chooser. A server name
-        # cannot contain '#'. Extend the short tag until every choice differs.
-        slots = {row["slot"] for row in rows}
-        width = next(n for n in range(4, max(map(len, slots)) + 1)
-                     if len({slot[-n:] for slot in slots}) == len(slots))
-        for row in rows:
-            row["label"] += " · #" + row["slot"][-width:]
-
-
 def _view(service, pg, cipher):
     grant = _read(pg)
     revision, slot, _, _, state, seen, worker = grant
@@ -103,11 +81,10 @@ def _view(service, pg, cipher):
     if operator := _operator(service):
         selected = selected or _valid(service, grant, operator)
         for option in options:
-            if _label_key(option["label"]) == _label_key(_LABEL):
+            if option["label"].casefold() == _LABEL.casefold():
                 option["label"] += " · Paired server"
         options.append(dict(slot=_OPERATOR, label=_LABEL,
                             proof=_proof(service, revision, operator, preview=True)))
-    _distinguish(options)
     if slot:
         if not selected:
             state = "changed"

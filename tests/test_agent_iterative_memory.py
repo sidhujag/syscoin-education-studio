@@ -625,6 +625,21 @@ class IterativeMemory(TestCase):
 
 class Boundaries(TestCase):
     """Existing signed assignment/capability paths stay source-isolated."""
+    def assert_recent_assignment(self,agent,goal,answer):
+        from studio import agent_context
+        with agent.store() as db:
+            # Calls and text use this same window. Only the agent's answer
+            # belongs here. The task brief stays in the exact history entry.
+            rows,_=agent_context.recent(db,agent,agent_context.PRIVATE)
+            item,=[r for r in rows if r["id"]==goal]
+            body=agent_context.payload(item)
+            self.assertEqual((body["source"],body["audience"],body["text"]),
+                             ("work","agent_private",answer))
+            reopened,=agent_context.open_ids(db,agent,agent_context.PRIVATE,[goal])
+            self.assertEqual(reopened["body_stamp"],item["body_stamp"])
+            self.assertEqual(agent_context.open_ids(db,agent,["reflection"],[goal]),[])
+            self.assertEqual(agent_memory.progress(db,agent_memory.owner(db)),{})
+
     def test_assignment_private_cognition_can_read_own_history_without_sharing_it(self):
         from tests import test_agent_assignment as assigned
         f=assigned.Assigned()
@@ -692,6 +707,7 @@ class Boundaries(TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM reserved_goals WHERE goal=?",(goal,)).fetchone()[0],1)
         cold=f.w.reopen(0)
         self.assertIn("Verified the local result",str(cold.history("Verified the local result")))
+        self.assert_recent_assignment(cold,goal,"Verified the local result: 2.")
         # Reopen the actor's ordinary independent cognition after the signed
         # task is settled, not as a new task action or remote lookup.
         with cold.store(write=True) as db:
@@ -750,6 +766,7 @@ class Boundaries(TestCase):
         lesson,=[r for r in cold.reflections("Copper hinge") if "Retain my private inspection lesson." in str(r)]
         self.assertTrue(cold.forget_reflection(lesson["id"]))
         self.assertEqual(cold.reflections("Copper hinge"),[])
+        self.assert_recent_assignment(cold,goal,"My private analysis stays local.")
         with cold.store() as db:
             self.assertEqual(agent_recall.record_pin(db,goal),pin)
         self.assertEqual(f.history(),before)

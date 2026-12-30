@@ -111,6 +111,7 @@ function editor(title,save,commit,build,period){
 // counts Unicode code points; native maxlength counts UTF-16 units and
 // can silently truncate a valid reference into a different one.
 const validReference=value=>/^[\p{L}\p{N}_][\p{L}\p{N}_ .:/#-]{1,99}$/u.test(value)&&!value.includes("://");
+const invalidPlainText=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u;
 let hintId=0;
 function fieldFeedback(area,input){
   const hint=note("");
@@ -130,7 +131,7 @@ function plainField(area,name,title,limit){
   input.removeAttribute("maxlength");
   return ()=>{
     const raw=input.value,value=trimUnicodeWhitespace(raw);
-    const error=/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\uD800-\uDFFF]/u.test(raw)?"Use plain text.":
+    const error=invalidPlainText.test(raw)?"Use plain text.":
       [...value].length>limit?"Use up to "+limit+" characters.":"";
     explain(error);
     return error?null:value;
@@ -140,12 +141,12 @@ function aggregateField(area,name,title,required=true){
   const input=field(area,name,title),explain=fieldFeedback(area,input);
   input.required=required;input.removeAttribute("maxlength");
   function value(missing=""){
-    const raw=input.value,value=raw.trim(),valid=validReference(value);
-    const error=!value&&missing?missing:valid||(!value&&(!required||!raw))?"":value.includes("://")?
+    const raw=input.value,value=trimUnicodeWhitespace(raw),plain=!invalidPlainText.test(raw),valid=plain&&validReference(value);
+    const error=!plain?"Use plain text.":!value&&missing?missing:valid||(!value&&(!required||!raw))?"":value.includes("://")?
       "Use an aggregate reference, not a link.":!/^.{2,100}$/u.test(value)?"Use 2–100 characters.":
       "Start with a letter, number or underscore. Use letters, numbers, spaces or _ . : / # -.";
     explain(error);
-    return valid?value:value?null:"";
+    return !plain?null:valid?value:value?null:"";
   }
   return {input,value};
 }

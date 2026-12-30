@@ -53752,3 +53752,21 @@ test(`Work decision report · passive label growth respects ${mode} at ${width}`
   else if(mode==="unchanged height")assert.ok(after.full&&after.hit&&after.y===before.y&&reveals===0,JSON.stringify({before,after,reveals}));
   else assert.ok(after.full&&after.hit&&reveals===1,JSON.stringify({before,after,reveals}));
 });
+
+for(const [width,height,coarse] of [[320,340,true],[568,300,true],[1180,480,true],[1180,480,false]])test(`Chat Knowledge citation · native touch footprint ${width}x${height} coarse=${coarse}`,async t=>{
+ const {p,handlers,start,aster,reads,posts}=await chatDesk(t,coarse?320:width,{nativeClock:true});
+ const item={key:"method:2",kind:"method",title:"Read",status:"local",revision:1,scope:"Studio",summary:"Synthetic current source",body:"Synthetic knowledge reading.",byline:"Alex",timestamp:now,checks:0,uses:0,evidence:[],citation:"method:2 · Read · Revision 1"};
+ const requested=[];handlers.messages=member=>({member,items:[{id:78,member_id:member,body:item.citation,created_at:now}]});
+ handlers.knowledge=(_m,_b,_j,q)=>{requested.push(q.get("item"));return q.has("item")?{item}:{items:[item],total:1,disputed:0,before:""};};
+ await start();await p.click(aster);const link=p.locator("#detail #messages .kb-link");await link.waitFor();await p.fill("#draft","Keep this draft.");
+ await resizeViewport(p,width,height);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ await link.focus();await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const geometry=await link.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{rect:r,full}=elementPlacement(e),x=r.left+r.width/2,y=r.top+r.height/2;
+  const hit=(a,b)=>e.contains(document.elementFromPoint(a,b));return {full,focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,x,y,bottom:r.bottom,edgeHits:[[x,y],[x,y-21],[x,y+21],[x-21,y],[x+21,y]].map(([a,b])=>hit(a,b)),actualEdges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y]].map(([a,b])=>hit(a,b))};});
+ console.log("CHAT_KNOWLEDGE_CITATION_TOUCH",JSON.stringify({width,height,coarse,geometry}));
+ assert.ok(geometry.full&&geometry.focus&&geometry.focusVisible&&geometry.actualEdges.every(Boolean),JSON.stringify(geometry));assert.equal(geometry.coarse,coarse);
+ if(coarse){assert.ok(geometry.width>=44&&geometry.height>=44&&geometry.edgeHits.every(Boolean),JSON.stringify(geometry));await p.touchscreen.tap(geometry.x,geometry.bottom-1.5);}
+ else{assert.ok(geometry.height<44,JSON.stringify(geometry));await p.keyboard.press("Enter");}
+ await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();assert.deepEqual(requested.filter(Boolean),[item.key]);
+ await p.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});

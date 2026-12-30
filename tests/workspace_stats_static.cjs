@@ -42,13 +42,25 @@ test('Workspace stat text '+width+'px '+scale+'× '+dir+' '+forcedColors,async t
     assert.ok(result.rows[2].lines.every(l=>['Working now','Working','now'].includes(l)),JSON.stringify(result.rows[2]));
     assert.ok(result.separate&&result.doc<=result.viewport+1,JSON.stringify(result));
     if((width===320&&scale===3)||(width===480&&scale===2)){
-      const stats=p.locator('.stats'),labels=stats.locator('span'),shot=()=>stats.screenshot({animations:'disabled',scale:'css'});
-      for(let i=0;i<2;i++){
+      const stats=p.locator('.stats'),labels=stats.locator('span,strong'),shot=()=>stats.screenshot({animations:'disabled',scale:'css'});
+      for(let i=0;i<4;i++){
         const label=labels.nth(i),before=await shot();await label.evaluate(e=>e.style.visibility='hidden');
-        const change=await rasterChange(p,before,await shot(),result.rows[i*2].region);
+        const change=await rasterChange(p,before,await shot(),result.rows[i].region);
         await label.evaluate(e=>e.style.removeProperty('visibility'));
-        assert.ok(change.sameSize&&!change.alphaChanged&&change.changed>30&&change.insideMaxRGB>32&&change.outsideMaxRGB<=2,JSON.stringify({mode,label:i,change}));
+        // Dash ink can extend past the serif line box. Retain the exact
+        // label bounds check, but verify each isolated dash's paint directly.
+        const painted=c=>c.sameSize&&!c.alphaChanged&&(i%2?c.changed>3&&c.insideMaxRGB>32:c.changed>30&&c.insideMaxRGB>32&&c.outsideMaxRGB<=2);
+        assert.ok(painted(change),JSON.stringify({mode,label:i,change}));
         restoredRaster(await rasterChange(p,before,await shot()));
+        if(i===1&&width===320&&scale===3&&dir==='ltr'&&forcedColors==='none'&&mode==='subtree'){
+          await label.evaluate(e=>e.style.opacity='0');const invisible=await shot();
+          await label.evaluate(e=>e.style.visibility='hidden');
+          const absent=await rasterChange(p,invisible,await shot(),result.rows[i].region);
+          assert.ok(!painted(absent),'An invisible dash must fail the paint oracle');
+          restoredRaster(absent);
+          await label.evaluate(e=>{e.style.removeProperty('opacity');e.style.removeProperty('visibility');});
+          restoredRaster(await rasterChange(p,before,await shot()));
+        }
       }
     }
   }

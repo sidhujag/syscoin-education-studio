@@ -555,7 +555,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // composer's controls are hidden. The channel heading survives the read.
     const pane=detail||main;
     const target=pane.type==="chat"?pane.el.querySelector(".ph-head"):pane.el;
-    if(leaving?.type==="task"&&pane.type==="tasks"){
+    if(leaving?.type==="task"&&(pane.type==="tasks"||pane.type==="person")){
       // The restored public list may have reordered or lost the task. Use
       // its exact key, not the first row or a detached button instance.
       const rows=[...target.querySelectorAll(":scope > .ph-content > .ph-task")]

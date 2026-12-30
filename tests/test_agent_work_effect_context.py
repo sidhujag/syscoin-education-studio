@@ -86,3 +86,62 @@ class WorkEffectContext(TestCase):
 
     def test_private_text_can_be_unexcerptable_without_hiding_effect(self):
         self.check_effect(iterative=True,function="request_input",long="private")
+
+    def check_omitted(self, *, iterative):
+        for target in ("socket.socket.connect", "socket.getaddrinfo"):
+            self.enterContext(patch(target, side_effect=AssertionError("Offline only.")))
+        agent=Agent.create(Path(self.enterContext(TemporaryDirectory()))/"agent","Reader")
+        agent.memory(enabled=True)
+        with agent.store(write=True) as db:
+            agent_inference.grant(db, agent.actor, route=practice.ROUTE, payer="own", calls=12, private=True)
+        opts=dict(loop=dict(route=practice.ROUTE,effort="low",steps=3,budget_micros=0)) if iterative else {}
+        goal=agent.goal("Check platform requirements",**opts)
+        spoken="CEDAR-1704-"+"n"*1000
+        effect="ALDER-4498-"+"q"*1000
+        turn=agent_models.NativeTurn(spoken,dict(id="actual-call",name="request_input",arguments=dict(question=effect)))
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,return_value=(turn,(30,8))) as model:
+            result=agent.run(goal=goal,steps=1) if iterative else agent.run(goal=goal,route=practice.ROUTE,decide=True)
+            self.assertEqual(result["state"],"help")
+            self.assertEqual(result.get("reason",result.get("text")),effect)
+            model.assert_called_once()
+        cold=Agent(agent.path)
+        ident=f"work:{goal}:0"
+        with cold.store(write=True) as db:
+            exact=agent_recall.exact_record(db,ident,cold,current_work=True)
+            for passage in (spoken,effect):
+                self.assertEqual(exact["text"].count(passage),1)
+            pin=agent_recall.work_pin(db,ident,cold,authored=True)
+            self.assertTrue(pin)
+            self.assertEqual(agent_context.recent(db,cold,agent_context.PRIVATE),([],True))
+            self.assertEqual(agent_context.recent(db,cold,agent_context.PRIVATE,exclude=(ident,)),([],False))
+            self.assertEqual(agent_context.recent(db,cold,agent_context.PRIVATE,prompt_ids=(ident,)),([],False))
+            self.assertEqual(agent_context.recent(db,cold,("reflection",)),([],False))
+            db.execute("SAVEPOINT withdrawal")
+            db.execute("INSERT INTO selected VALUES('op','result',?,'d','w',1,'withdrawing','',1)",(goal,))
+            self.assertIsNone(agent_recall.work_pin(db,ident,cold,authored=True))
+            self.assertEqual(agent_context.recent(db,cold,agent_context.PRIVATE),([],False))
+            db.execute("ROLLBACK TO withdrawal")
+            db.execute("RELEASE withdrawal")
+            self.assertEqual(agent_recall.work_pin(db,ident,cold,authored=True),pin)
+        independent=cold.goal("Fresh unrelated investigation",**opts)
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,
+                          return_value=practice.response("answer","Checked.")) as model:
+            self.assertEqual(cold.run(goal=independent,steps=1)["state"] if iterative else
+                             cold.run(goal=independent,route=practice.ROUTE,decide=True)["state"],"completed")
+            prompt=model.call_args.args[1]
+            self.assertIn(agent_context.HISTORY_HINT,model.call_args.kwargs["instructions"])
+            self.assertNotIn(spoken,prompt)
+            self.assertNotIn(effect,prompt)
+            self.assertNotIn(ident,prompt)
+        with cold.store() as db:
+            self.assertEqual(agent_recall.exact_record(db,ident,cold,current_work=True),exact)
+            rows,omitted=agent_context.recent(db,cold,agent_context.PRIVATE)
+            self.assertTrue(omitted)
+            self.assertIn("Checked.",[r["body"]["text"] for r in rows])
+            self.assertNotIn(ident,[r["id"] for r in rows])
+
+    def test_only_unexcerptable_ordinary_work_marks_history_incomplete(self):
+        self.check_omitted(iterative=False)
+
+    def test_only_unexcerptable_iterative_work_marks_history_incomplete(self):
+        self.check_omitted(iterative=True)

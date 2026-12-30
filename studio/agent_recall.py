@@ -1202,7 +1202,7 @@ def work_text(fields, meta):
     return result
 
 
-def recent_work(db, agent=None, *, limit=4, authored=False):
+def recent_work(db, agent=None, *, limit=4, authored=False, omitted=None):
     """Newest private recorded answers and ongoing pure work observations."""
     from . import agent_history
     db=_recall_read(db)
@@ -1218,10 +1218,16 @@ def recent_work(db, agent=None, *, limit=4, authored=False):
     observations=_work_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     model_text=_model_observations(db,agent,recent=min(agent_history.MAX_REFERENCES,2*limit))
     for key,source,at,order,fields,meta in chain(completed,observations,model_text):
-        if source != "work" or not (view := work_text(fields,meta)):
+        if source != "work":
+            continue
+        view = work_text(fields,meta)
+        if not view and omitted is None:
             continue
         record = _record(key, source, at, fields, meta)
         pin = _record_stamp(record)
+        if not view:
+            omitted.append((key,pin))
+            continue
         record.update(view)
         found.append(((at, order), record, pin))
     return [(record, pin) for _, record, pin in sorted(found,key=lambda item: (*item[0],item[1]["id"]),reverse=True)[:limit]]

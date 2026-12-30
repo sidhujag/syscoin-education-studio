@@ -115,15 +115,21 @@ def open_ids(db,agent,approved,ids):
     return rows
 
 
-def _personal(db,agent,approved,exclude,origins):
+def _personal(db,agent,approved,exclude,origins,omitted):
     from . import agent_memory, agent_recall
     if "work" in approved:
-        for record,stamp in agent_recall.recent_work(db,agent,authored=True):
+        missing=[]
+        for record,stamp in agent_recall.recent_work(db,agent,authored=True,omitted=missing):
             key=record["id"]
             if key not in exclude:
                 pin=private_pin(db,agent,approved,key,authored=True,origins=origins)
                 if pin and pin.stamp==stamp:
                     yield record,pin
+        for key,stamp in missing:
+            if key not in exclude:
+                pin=private_pin(db,agent,approved,key,authored=True)
+                if pin and pin.stamp==stamp:
+                    omitted.add(key)
     if "reflection" in approved:
         for card in agent_memory.recent_reflections(db):
             view=card["view"]
@@ -269,13 +275,14 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     ordinary=[kind for kind in approved if kind in attention.SOURCES]
     rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
     origins={}
-    for record,pin in _personal(db,agent,approved,set(prompt_ids).union(exclude or ()),origins):
+    missing=set()
+    for record,pin in _personal(db,agent,approved,set(prompt_ids).union(exclude or ()),origins,missing):
         rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],
                          observed=record["at"],body=record,body_stamp=pin))
     # Each adapter reads its own bounded page. A full page can hide older
     # observations even when none of its rows can enter the current prompt.
     counts=Counter(item["source"] for item in rows)
-    omitted=any(count>=depth for count in counts.values())
+    omitted=bool(missing) or any(count>=depth for count in counts.values())
     seen=set()
     latest=[]
     rest=[]

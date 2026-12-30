@@ -78,7 +78,14 @@ class PortalRequests(TestCase):
             organization.act(self.service.swarm,dict(payload,action="calculation_check"))
         with org_store.database(self.service.swarm.db_path) as db:
             self.assertFalse(db.execute("SELECT 1 FROM org_receipts WHERE request_id=%s",("verify",)).fetchone())
-        self.assertEqual(self.client.get(route).json(),response.json())
+        # This is a fresh report on every read, not a stored receipt.
+        # Wall-clock time can cross a second while the refused actions run.
+        before,after=response.json(),self.client.get(route).json()
+        first,last=before.pop("as_of"),after.pop("as_of")
+        self.assertIs(type(first),int)
+        self.assertIs(type(last),int)
+        self.assertGreaterEqual(last,first)
+        self.assertEqual(after,before)
         self.assertEqual(self.state(),starting)
 
     def test_retired_hosted_operations_cannot_create_work_or_authorize_provider(self):

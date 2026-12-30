@@ -46,6 +46,7 @@ def acknowledge(studio, binding, operations):
 
 
 # The address book contains no authority. Received dialogue is never archived.
+_PENDING = "state IN ('queued','unknown','held')"
 _LOCAL = (
     """CREATE TABLE IF NOT EXISTS relay_port (
        singleton INTEGER PRIMARY KEY CHECK(singleton=1), workspace TEXT, actor TEXT, revision INTEGER,
@@ -55,7 +56,11 @@ _LOCAL = (
        target TEXT, nonce TEXT, kind TEXT, parent TEXT, checksum TEXT, subject TEXT, body TEXT,
        state TEXT, reason TEXT, created INTEGER, reserved INTEGER)""",
     """CREATE TABLE IF NOT EXISTS relay_in (
-       operation TEXT PRIMARY KEY, workspace TEXT, data TEXT NOT NULL)"""
+       operation TEXT PRIMARY KEY, workspace TEXT, data TEXT NOT NULL)""",
+    # Settled history is durable, but queue discovery needs only pending
+    # states. The constant true key streams their original rowid order.
+    f"""CREATE INDEX IF NOT EXISTS relay_out_pending ON relay_out(({_PENDING}))
+        WHERE {_PENDING}"""
 )
 
 
@@ -214,7 +219,12 @@ def exchange(agent, *, only=None, assigned=None):
     with agent.store() as db:
         if not _present(db, "relay_port"):
             return []
-        queue = list(db.execute("""SELECT * FROM relay_out WHERE state IN ('queued','unknown','held')
+        source, pending = "relay_out", _PENDING
+        if _present(db,"relay_out_pending"):
+            # Keep FIFO work bounded even after statistics favor a table
+            # scan. Older read-only stores still use the same original filter.
+            source, pending = source+" INDEXED BY relay_out_pending", f"{pending} AND ({pending})=1"
+        queue = list(db.execute(f"""SELECT * FROM {source} WHERE {pending}
                                      AND (? IS NULL OR operation=?) ORDER BY rowid""", (only, only)))
         if not studio or db.execute("SELECT paused FROM person").fetchone()[0]:
             return [dict(operation=r["operation"], state=r["state"], reason="Resume and reconnect to Studio.")

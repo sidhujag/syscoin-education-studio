@@ -127,7 +127,9 @@
 .ap-card .ap-hint,.ap-panel .ap-hint{margin:0;color:var(--ap-note);white-space:normal}
 .ap-title{margin:0;font-size:21px;line-height:1.3;letter-spacing:-.03em;font-weight:620}
 .ap-mark{
-  display:inline-grid;place-items:center;width:38px;height:38px;flex:none;border-radius:11px;
+  --ap-mark-edge:38px;
+  display:inline-grid;place-items:center;width:max-content;min-width:max(var(--ap-mark-edge),1lh);max-width:min(45%,max(var(--ap-mark-edge),1.75em));height:auto;aspect-ratio:1;
+  flex:none;border-radius:11px;white-space:nowrap;overflow:hidden;
   background:#214939;color:var(--ap-accent);font-weight:660;font-size:17px;
 }
 .ap-copy{flex:1}
@@ -135,7 +137,7 @@
 .ap-copy strong{font-size:15px;font-weight:590;line-height:1.35}
 .ap-copy small{margin-top:3px}
 .ap-identity strong{font-size:19px;letter-spacing:-.025em}
-.ap-identity .ap-mark{width:44px;height:44px;font-size:20px;border-radius:13px}
+.ap-identity .ap-mark{--ap-mark-edge:44px;font-size:20px;border-radius:13px}
 .ap-identity+.ap-description{margin-top:-6px}
 .ap-between,.ap-foot{justify-content:space-between;gap:8px}
 .ap-between{flex-wrap:wrap;border-block:1px solid var(--ap-line);padding-block:4px}
@@ -213,6 +215,12 @@
   display:-webkit-box;overflow:hidden;-webkit-box-orient:vertical;-webkit-line-clamp:3;
 }
 .ap-row .ap-copy strong{-webkit-line-clamp:2}
+/* An enlarged mark takes room from its actual text column, including
+   multi-column app lists. Keep the authored name readable when it is narrow. */
+.ap-row:has(>.ap-mark) .ap-copy{container:marked-copy / inline-size}
+@container marked-copy (width < 8em){
+  .ap-row:has(>.ap-mark) .ap-copy strong{-webkit-line-clamp:unset}
+}
 .ap-person-result .ap-row .ap-copy strong{-webkit-line-clamp:unset;overflow-wrap:anywhere}
 /* Exact lesson and guide titles distinguish otherwise similar educational
    results. Relax their preview cap only when the actual text column is narrow. */
@@ -359,7 +367,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 .ap-card{display:grid;gap:12px;width:100%;max-width:460px;margin:8px 0 0}
 .ap-card-head{gap:9px;flex-wrap:wrap}
 .ap-card-head .ap-copy{flex-basis:7rem}
-.ap-card-head .ap-mark{width:30px;height:30px;border-radius:9px;font-size:14px}
+.ap-card-head .ap-mark{--ap-mark-edge:30px;border-radius:9px;font-size:14px}
 .ap-card-head .ap-copy strong{font-size:14px}
 .ap-card-head .ap-copy small{font-size:12px;margin-top:1px}
 .ap-card-head .ap-snapshot{color:var(--ap-note);font-size:12px}

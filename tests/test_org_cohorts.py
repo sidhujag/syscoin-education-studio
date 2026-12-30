@@ -195,6 +195,7 @@ class CohortTiming(TestCase):
         self.cost(row,1)
         stopped=self.read(row)
         self.assertEqual((stopped["status"],stopped["decision"],stopped["spend_micros"]),("stopped","stop",1))
+        self.assertEqual(stopped["reason"],"Recorded cost exceeded the experiment budget.")
         self.assertFalse(stopped["verified"])
         self.assertIsNone(stopped["cost_per_success_micros"])
         with store.database(self.f.path) as db:
@@ -213,6 +214,7 @@ class CohortTiming(TestCase):
         current=self.read(row)
         self.assertEqual(current["receipt"],row["receipt"])
         self.assertIsNone(current["spend_micros"])
+        self.assertEqual(current["reason"],"Record the final experiment cost to check the budget before independent review.")
         barrier=Barrier(2)
         def record(cost):
             barrier.wait(5)

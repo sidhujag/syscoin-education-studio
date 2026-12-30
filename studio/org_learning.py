@@ -178,7 +178,7 @@ def _proposal(db, now, actor, data, evidence):
         lead=actor
     team=_strings(data.get("collaborators",[]),100,"collaborators")
     if lead in team:
-        raise ValueError("The lead is already part of this study.")
+        raise ValueError("The lead is already part of this experiment.")
     for person in [lead,*team]:
         _member(db,person,simulation=simulated)
     metric=store.clean(data.get("metric"),64,"metric")
@@ -189,7 +189,7 @@ def _proposal(db, now, actor, data, evidence):
     if direction not in ("up","down") or (source=="community" and
             (direction=="down")!=(metric=="repeat_questions")):
         raise ValueError("Check which direction improves this measure.")
-    design=dict(title=store.clean(data.get("title"),120,"study title"),
+    design=dict(title=store.clean(data.get("title"),120,"experiment title"),
         hypothesis=store.clean(data.get("hypothesis"),600,"hypothesis"),
         subject=subject,unit="percent",direction=direction,collaborators=team,
         threshold=_percent(data.get("threshold")),minimum=store.integer(data.get("minimum"),1,COUNT,"minimum"),
@@ -223,14 +223,14 @@ def _proposal(db, now, actor, data, evidence):
                 tools=_strings(data.get("tools",[]),100,"tools"),cases=_strings(data.get("cases",[]),200,"cases"))
     method_key=dict(**method,artifact=design["artifact"])
     fingerprint=_digest(method_key)
-    prior=store.integer(data.get("prior_id",0),0,MAX,"previous study")
+    prior=store.integer(data.get("prior_id",0),0,MAX,"previous experiment")
     version=1
     if prior:
         previous=_row(db,prior)
         old=json.loads(previous["design"])
         if (previous["metric"]!=metric or previous["status"] in (*OPEN,"withdrawn")
                 or old["simulated"]!=simulated or previous["source"]!=source):
-            raise ValueError("Choose a closed study with the same evidence type and metric.")
+            raise ValueError("Choose a closed experiment with the same evidence type and metric.")
         version=old["method_version"]+(fingerprint!=old["method_digest"])
         if fingerprint==old["method_digest"] and previous["decision"]=="adopt":
             origin=_report(db,now,previous,evidence,actor)
@@ -266,7 +266,7 @@ def _proposal(db, now, actor, data, evidence):
 def _row(db, ident):
     row=db.execute("SELECT * FROM org_studies WHERE id=%s",(ident,)).fetchone()
     if not row:
-        raise store.Conflict("Choose an existing study.")
+        raise store.Conflict("Choose an existing experiment.")
     return row
 
 
@@ -277,7 +277,7 @@ def _change(db, row, now, actor, action, *, evidence_ref="", vote="", explanatio
         WHERE id=%s AND revision=%s AND updated<=%s""",
         (now,*changes.values(),row["id"],row["revision"],now))
     if not saved.rowcount:
-        raise store.Conflict("Refresh the current study.")
+        raise store.Conflict("Refresh the current experiment.")
     db.execute("INSERT INTO org_study_history VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (row["id"],row["revision"]+1,now,actor,action,changes.get("round",row["round"]),
          vote or changes.get("decision",""),explanation or changes.get("reason",""),
@@ -457,7 +457,7 @@ def _transition(row, now, design, result):
             return dict(status="inconclusive",reason="The proposal missed the enrollment window.")
         return
     if design["budget_micros"] is not None and result["known_spend_micros"]>design["budget_micros"]:
-        return dict(status="stopped",reason="Recorded cost exceeded the study budget.",decision="stop")
+        return dict(status="stopped",reason="Recorded cost exceeded the experiment budget.",decision="stop")
     if result["regression"]:
         return dict(status="stopped",reason="The prespecified regression limit was reached.",decision="stop")
     if now<row["end"]:
@@ -472,7 +472,7 @@ def _transition(row, now, design, result):
         return dict(status="inconclusive",reason="The control or trial is missing outcomes or below the minimum.")
     reason="The comparison needs independent review."
     if _awaiting_cost(row,design,result):
-        reason="Record the final study cost to check the budget before independent review."
+        reason="Record the final experiment cost to check the budget before independent review."
     return dict(status="review",receipt=result["digest"],reason=reason)
 
 
@@ -602,11 +602,11 @@ def _access(db, actor):
 def get(db, now: int, ident: int, actor: str="owner") -> dict:
     visible=_access(db,actor)
     if not installed(db):
-        raise store.Conflict("Choose an existing study.")
-    row=_row(db,store.integer(ident,1,MAX,"study"))
+        raise store.Conflict("Choose an existing experiment.")
+    row=_row(db,store.integer(ident,1,MAX,"experiment"))
     report=_report(db,now,row,_evidence(db,now),actor)
     if not visible(report):
-        raise store.Conflict("Choose an existing study.")
+        raise store.Conflict("Choose an existing experiment.")
     return report
 
 
@@ -616,15 +616,15 @@ def _view(db,now,actor,limit,before=None):
     if before:
         match=re.fullmatch(r"([01]):([0-9]{1,16}):([1-9][0-9]{0,15})",before)
         if not match:
-            raise ValueError("Choose a valid study page.")
+            raise ValueError("Choose a valid experiment page.")
         active,updated,ident=map(int,match.groups())
         if updated>MAX or ident>MAX:
-            raise ValueError("Choose a valid study page.")
+            raise ValueError("Choose a valid experiment page.")
         where="WHERE (status IN ('proposed','running','review'),updated,id)<(%s,%s,%s)"
         params=(bool(active),updated,ident)
     if not installed(db):
         return [],""
-    limit=store.integer(limit,1,500,"study count")
+    limit=store.integer(limit,1,500,"experiment count")
     evidence=_evidence(db,now)
     lineage={} if db.repeatable_snapshot else None
     rows=list(db.execute(f"""SELECT * FROM org_studies {where}
@@ -725,7 +725,7 @@ def _assign(db, actor, report, data):
     for reviewer in reviewers:
         _member(db,reviewer)
         if reviewer in involved:
-            raise store.Conflict("Choose reviewers outside the study team.")
+            raise store.Conflict("Choose reviewers outside the experiment team.")
     return store.compact(reviewers)
 
 
@@ -743,7 +743,7 @@ def _start(db, now, actor, row, report, data, evidence):
     if row["source"]=="community" and db.execute("""SELECT 1 FROM org_studies
             WHERE scope=%s AND metric=%s AND source='community' AND started IS NOT NULL""",
             (row["scope"],row["metric"])).fetchone():
-        raise store.Conflict("This cohort already has a study of that measure.")
+        raise store.Conflict("This cohort already has an experiment of that measure.")
     sample=evidence.get((report["subject"],row["metric"])) if row["source"]=="community" else None
     prior=measurement_started(sample)
     reference="method:"+report["method_digest"] if report["reused_from"] else ""
@@ -772,10 +772,10 @@ def _final_cost(db, now, actor, row, report, data, evidence):
     saved=db.execute("""INSERT INTO org_study_costs VALUES(%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
                      (row["id"],ref,fingerprint,amount,now))
     if not saved.rowcount:
-        raise store.Conflict("That study cost is already recorded.")
+        raise store.Conflict("That experiment cost is already recorded.")
     if amount>report["budget_micros"]:
         _change(db,row,now,actor,"observe",evidence_ref=ref,status="stopped",decision="stop",
-                reason="Recorded cost exceeded the study budget.",receipt="",contested=0)
+                reason="Recorded cost exceeded the experiment budget.",receipt="",contested=0)
         return
     # Rebind the comparison atomically. Votes on the former evidence cannot
     # authorize adoption and an outstanding challenge still requires resolution.
@@ -800,7 +800,7 @@ def _observe(db, now, actor, row, report, data, evidence):
     cost=org_study_expenses.record(db,row,data,fingerprint,ref,_amount(data.get("cost_micros")))
     if (report["known_spend_micros"]+(cost or 0)>MAX or
             sum(sample[k]+report["observed"][k] for k in ("denominator","missing"))>COUNT):
-        raise ValueError("The study total is too large.")
+        raise ValueError("The experiment total is too large.")
     saved=db.execute("""INSERT INTO org_study_samples VALUES(%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING""",
         (row["id"],ref,fingerprint,sample["numerator"],sample["denominator"],sample["missing"],cost,now))
     if not saved.rowcount:
@@ -862,20 +862,20 @@ def _apply(db, now, actor, data, evidence):
     action=data.get("action")
     common={"action"} if action=="propose" else {"action","id","revision"}
     if not isinstance(action,str) or action not in _FIELDS or set(data)-common-_FIELDS[action]:
-        raise ValueError("Use the fields for one study action.")
+        raise ValueError("Use the fields for one experiment action.")
     if actor=="owner" and action not in ("observe","stop_study"):
         raise PermissionError()
     if action=="propose":
-        prior=store.integer(data.get("prior_id",0),0,MAX,"previous study")
+        prior=store.integer(data.get("prior_id",0),0,MAX,"previous experiment")
         if prior:
             _advance(db,now,_row(db,prior),evidence)
         return _proposal(db,now,actor,data,evidence)
-    ident=store.integer(data.get("id"),1,MAX,"study")
+    ident=store.integer(data.get("id"),1,MAX,"experiment")
     row=_row(db,ident)
     if _advance(db,now,row,evidence):
         row=_row(db,ident)
     if store.integer(data.get("revision"),1,MAX,"revision")!=row["revision"] or now<row["updated"]:
-        raise store.Conflict("Refresh the current study.")
+        raise store.Conflict("Refresh the current experiment.")
     if actor!="owner":
         _member(db,actor,simulation=row["source"]=="simulation")
     report=_report(db,now,row,evidence,actor)
@@ -889,7 +889,7 @@ def _apply(db, now, actor, data, evidence):
         if (report.get("guide_author") or report.get("deployment")) and not _access(db,actor)(report):
             raise PermissionError()
         if row["status"] not in OPEN and row["decision"] not in _DECISIONS:
-            raise store.Conflict("Choose a proposal, current study or reviewed finding.")
+            raise store.Conflict("Choose a proposal, current experiment or reviewed finding.")
         status="review" if row["decision"] in _DECISIONS else row["status"]
         _change(db,row,now,actor,action,vote=action,reason=store.clean(data.get("reason"),500,"challenge"),
                 status=status,contested=1,decision="",lesson="",shared=0)
@@ -916,7 +916,7 @@ def _apply(db, now, actor, data, evidence):
                     receipt="",contested=0,lesson="",reason=store.clean(data.get("reason"),500,"withdrawal reason"))
             return ident
         if row["status"] not in OPEN:
-            raise store.Conflict("Only an open study can be stopped.")
+            raise store.Conflict("Only an open experiment can be stopped.")
         _change(db,row,now,actor,action,status="stopped",decision="stop",shared=0,receipt="",contested=0,
                 reason=store.clean(data.get("reason"),500,"stop reason"))
     return ident
@@ -931,9 +931,9 @@ def act(db, now: int, actor: str, data: dict) -> dict:
     Conflicting/stale input raises store.Conflict. Ineligible actors raise
     PermissionError and malformed fields raise ValueError.
     """
-    store.integer(now,1,MAX,"study time")
+    store.integer(now,1,MAX,"experiment time")
     if not isinstance(data,dict):
-        raise ValueError("Choose one study action.")
+        raise ValueError("Choose one experiment action.")
     with db.transaction():
         # A study action cannot mutate a cohort. Read the public aggregates once.
         evidence=_evidence(db,now,new_cohort=data.get("source")=="community")

@@ -102,7 +102,7 @@ def work_pin(db, now, artifact, *, actor=None):
     checks=org_lineage.Inputs()
     if not work or checks.filter(db,now,"work",(r[0] for r in db.execute(
             "SELECT id FROM org_work WHERE root=%s",(work["root"],)))):
-        raise store.Conflict("The study deliverable is unavailable or superseded.")
+        raise store.Conflict("The experiment deliverable is unavailable or superseded.")
     proof=[tuple(work)]
     row=db.execute("""SELECT * FROM org_projects WHERE id=%s AND work_id=%s AND status='done'
         AND updated_at<=%s AND manager_id!=%s""",(project,ident,now,work["member_id"])).fetchone()
@@ -140,7 +140,7 @@ def owner_details(db, report):
         return detail
     ref=report["artifact"]
     if ref=="activity":
-        detail["deliverable"]=dict(kind="Study aggregate")
+        detail["deliverable"]=dict(kind="Experiment aggregate")
         if safe(report["title"]):
             detail["deliverable"]["title"]=report["title"]
     elif db is not None:

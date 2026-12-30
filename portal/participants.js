@@ -528,18 +528,20 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(event?.detail===0)focusNavigation(base);
     return true;
   }
-  function inspect(next){
+  function inspect(next,event){
     const same=detail&&detail.type===next.type&&detail.id===next.id&&detail.key===next.key&&detail.thread===next.thread;
     if(same&&!menu)return;
     if(!same){
       if(apps()?.leave(side)===false)return;
       if(detail)stack.push(detail);
+      else if(!compact.matches&&event?.detail===0&&list.contains(event.currentTarget))
+        next.directoryReturn=event.currentTarget.dataset.anchor;
       detail=next;
     }
     menu=false;layout();
     focusNavigation(side.querySelector(".ph-head button"));
   }
-  function back(){
+  function back(event){
     if(apps()?.leave(side)===false)return;
     const leaving=detail;
     detail=stack.pop()||null;
@@ -547,6 +549,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     // view. Use the channel heading and its existing progress or retry.
     if(detail?.type==="people"&&!main.room){detail=null;stack=[];}
     layout();
+    // A desktop keyboard reader came from the still-visible Search list.
+    // Resolve its exact current row after a passive reorder or removal.
+    if(!detail&&!compact.matches&&event?.detail===0&&leaving?.directoryReturn&&sidebar.getClientRects().length){
+      const row=[...list.querySelectorAll("button[data-anchor]")].find(row=>row.dataset.anchor===leaving.directoryReturn);
+      focusNavigation(row||input);
+      return;
+    }
     // While membership is being checked, People is absent and the
     // composer's controls are hidden. The channel heading survives the read.
     const pane=detail||main;
@@ -632,7 +641,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return pending;
   }
   function memberButton(person,names=directoryNames){
-    const b=button("ph-member","",()=>inspect(info("person",person.id)));
+    const b=button("ph-member","",event=>inspect(info("person",person.id),event));
     b.dataset.anchor="member:"+person.id;
     const copy=node("span","ph-text");
     const detail=line(person.role||"Agent",names.get(person.id).suffix);
@@ -641,7 +650,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     return b;
   }
   function taskButton(item){
-    const b=button("ph-task","",()=>inspect({...info("task"),key:item.key}));
+    const b=button("ph-task","",event=>inspect({...info("task"),key:item.key},event));
     b.dataset.anchor="task:"+item.key;
     const names=workerNames(item).filter(Boolean).map(memberDisplayName);
     b.append(node("span","ph-label",taskState(item.state)),node("strong","",item.title),

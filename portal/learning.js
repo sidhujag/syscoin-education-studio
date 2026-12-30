@@ -980,7 +980,8 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     // Restore only the reader's study disclosures within this section. Do not
     // keep the old evidence or reopen nested editors after a new snapshot.
     const reading=!saved&&box.id==="experiments",focused=document.activeElement;
-    const outerReader=reading&&focused===box.querySelector(":scope > summary");
+    const outerFocused=reading&&focused===box.querySelector(":scope > summary");
+    const outerReader=outerFocused&&(focused===scrollOwner||!elementPlacement(focused)?.full);
     const reader=studyDisclosure(focused);
     // A save must retire its editor and changed evidence. Preserve only the
     // exact unchanged study summary the reader currently owns.
@@ -1070,8 +1071,12 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
       }
     }
     // The outer disclosure can remain focused while the reader wheels into
-    // the Studies. Preserve its visible Study passage, not the old focus.
-    if(outerReader&&studyViewport?.marker&&document.activeElement===focused)restoreStudyViewport();
+    // the Studies. Only a moved/clipped reader follows that Study passage;
+    // a stationary visible disclosure must not follow a reordered marker.
+    if(outerFocused&&document.activeElement===focused){
+      if(outerReader){if(studyViewport?.marker)restoreStudyViewport();}
+      else if(!elementPlacement(focused)?.full)revealControl(focused);
+    }
     if(focusedReport&&(document.activeElement===document.body||document.activeElement===focused)){
       const target=focusedReport.isConnected?focusedReport:box.querySelector(":scope > summary");
       if(document.activeElement!==target)target.focus({preventScroll:true});
@@ -1132,7 +1137,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     const movingPage=page!==null&&document.activeElement===action;
     const studyReader=box.id==="experiments"?watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
       const active=document.activeElement,row=studyDisclosure(active);
-      return here()&&seq===serial&&row&&active.parentElement===row?active:null;
+      return here()&&seq===serial&&(active===box.querySelector(":scope > summary")||row&&active.parentElement===row)?active:null;
     },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)}):null;
     let scrollOwner=null,readerMotion=null,touchStart=null,nestedReader=null;
     const scrollGuard=new AbortController(),options={capture:true,passive:true,signal:scrollGuard.signal};

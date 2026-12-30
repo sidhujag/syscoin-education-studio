@@ -3456,6 +3456,40 @@ for(const [width,height,scale,long] of [[320,340,1,false],[320,340,2,false],[568
   assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);assert.deepEqual(scripts,[]);
 });
 
+for(const width of [320,1180])test("Viewer profile keeps the unchanged public activity selection beside a refreshed caption at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
+  await p.setViewportSize({width,height:340});
+  const members=handlers.snapshot().members,person=members.find(row=>row.id==="coordinator");
+  Object.assign(person,{name:"Fictional lead",role:"Documentation guide",independent:true,working:false});
+  members.push({id:"reading-2",name:"Another fictional reader",role:"Public documentation reviewer",sector:"studio",independent:true,working:false});
+  await open();await p.locator("#team-people").press("Enter");
+  await p.locator('#people [data-member="coordinator"]').press("Enter");await p.waitForSelector("#detail[open].view-only");
+  const description=p.locator("#description"),activity=description.locator(".profile-activity");
+  await activity.waitFor();assert.equal(await description.locator("[data-manager]").count(),0);
+  const original=await activity.evaluateHandle(el=>{
+    const text=el.firstChild,from=text.data.indexOf("No shared"),to=from+"No shared".length;
+    if(from<0)throw Error("Expected a stable public activity label");
+    getSelection().setBaseAndExtent(text,to,text,from);return text;
+  });
+  const state=()=>activity.evaluate((el,text)=>{const s=getSelection();return {text:s.toString(),same:s.anchorNode===text&&s.focusNode===text,
+    node:el.firstChild===text,range:[s.anchorOffset,s.focusOffset],caption:el.previousSibling?.data};},original);
+  const before=await state();assert.ok(before.same&&before.node&&before.text==="No shared",JSON.stringify(before));
+  // Only the public fictional display caption in the in-memory snapshot changes.
+  person.role="Public documentation reviewer";
+  await p.clock.fastForward(5300);await description.getByText(/Public documentation reviewer/).waitFor();
+  const after=await state();console.log("Agent2 public profile activity selection",JSON.stringify({width,before,after}));
+  assert.match(after.caption,/Public documentation reviewer/);
+  assert.deepEqual({...after,caption:before.caption},before);
+  // A different displayed identity must not inherit the old caption node or
+  // selection even when its public activity words are identical.
+  const oldPrefix=await description.evaluateHandle(el=>el.firstChild);
+  await p.locator("#close").press("Enter");await p.locator('#people [data-member="reading-2"]').press("Enter");
+  await p.locator("#person").filter({hasText:"Another fictional reader"}).waitFor();
+  assert.ok(await oldPrefix.evaluate(text=>!text.isConnected));
+  assert.equal(await activity.evaluate(el=>getSelection().toString()),"");
+  assert.deepEqual([...new Set(reads)].sort(),["session","snapshot"]);assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Viewer profile fits its public content and scrolls long reports at "+width,async t=>{
   const {p,open,handlers,reads,posts}=await portal(t,{role:"viewer",width});
   const roster=handlers.snapshot().members;
@@ -19008,9 +19042,9 @@ for(const width of [320,390,1180]){
     assert.equal(await p.getAttribute(".shelf-link","href"),"https://docs.example.invalid/wallet/readme");
     await p.click(".shelf-jump");
     await p.waitForSelector('[data-message="81"].target-message');
-    assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),"true");
+    assert.equal(await p.getAttribute("#expand-chat","data-maximized"),"true");
     await p.keyboard.press("Escape");
-    await p.waitForSelector('#expand-chat[aria-pressed="false"]');await kept();
+    await p.waitForSelector('#expand-chat[data-maximized="false"]');await kept();
     assert.deepEqual(posts,[]);
   });
   test("Task sidebar · keep reading position across a poll, two panels and expansion at "+width,async t=>{
@@ -19893,7 +19927,7 @@ for(const [from,to,height,modes] of [
  const {p,start,aster,channel,reads,posts}=await chatDesk(t,mode==="touch"?320:from);if(mode==="touch")await p.setViewportSize({width:from,height:760});await start();
  await p.click(mode.startsWith("group")?channel:aster);await p.waitForSelector("#messages article");
  const draft=p.locator("#draft"),expand=p.locator("#expand-chat"),fallback=p.locator("#rail-toggle"),maximized=mode.includes("maximized");await expand.waitFor();await draft.fill("Keep this exact unsent draft");await draft.evaluate(e=>e.setSelectionRange(5,12));await pauseAfterSetup(p);
- await expand.focus();if(maximized)await p.keyboard.press("Enter");assert.ok(await expand.evaluate(e=>e===document.activeElement));assert.equal(await expand.getAttribute("aria-pressed"),String(maximized));
+ await expand.focus();if(maximized)await p.keyboard.press("Enter");assert.ok(await expand.evaluate(e=>e===document.activeElement));assert.equal(await expand.getAttribute("data-maximized"),String(maximized));
  if(mode==="touch")assert.ok(await p.evaluate(()=>matchMedia("(pointer:coarse)").matches));
  if(mode==="newer")await draft.focus();
  if(mode==="blur")await p.evaluate(()=>document.activeElement.blur());
@@ -19903,12 +19937,12 @@ for(const [from,to,height,modes] of [
    }
    console.log("MAXIMIZE_NATIVE_DEPARTURE",JSON.stringify({from,to,mode,trace}));assert.ok(trace.some(s=>!s.hasFocus&&s.active==="BODY"));
  }
- const measure=()=>p.evaluate(()=>{const a=document.activeElement,e=document.querySelector("#expand-chat"),f=document.querySelector("#rail-toggle"),r=a.getBoundingClientRect(),b=f.getBoundingClientRect();return {focus:a.id||a.tagName,hasFocus:document.hasFocus(),expandVisible:!!e.getClientRects().length,expandPressed:e.getAttribute("aria-pressed"),fallback:[b.left,b.top,b.right,b.bottom],active:[r.left,r.top,r.right,r.bottom],activeHit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const measure=()=>p.evaluate(()=>{const a=document.activeElement,e=document.querySelector("#expand-chat"),f=document.querySelector("#rail-toggle"),r=a.getBoundingClientRect(),b=f.getBoundingClientRect();return {focus:a.id||a.tagName,hasFocus:document.hasFocus(),expandVisible:!!e.getClientRects().length,expandMaximized:e.getAttribute("data-maximized"),fallback:[b.left,b.top,b.right,b.bottom],active:[r.left,r.top,r.right,r.bottom],activeHit:r.width>0&&r.height>0&&a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
  const before=await measure(),count=reads.length;await p.setViewportSize({width:to,height});await expand.waitFor({state:"hidden"});await p.clock.runFor(50);await p.waitForTimeout(70);const after=await measure();console.log("MAXIMIZE_RETIRE",JSON.stringify({from,to,mode,before,after}));
  assert.equal(reads.length,count);assert.deepEqual(posts,[]);assert.equal(await draft.inputValue(),"Keep this exact unsent draft");assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,12]);
  const departed=mode==="blur"||mode.startsWith("native");assert.equal(after.focus,departed?"BODY":mode==="newer"?"draft":"rail-toggle");
- if(!departed)assert.ok(after.activeHit,JSON.stringify(after));if(mode.startsWith("native"))assert.equal(after.hasFocus,false);assert.equal(after.expandPressed,String(maximized));
- await p.setViewportSize({width:from,height:760});await expand.waitFor();await p.clock.runFor(50);await p.waitForTimeout(50);const returned=await measure();assert.equal(returned.focus,after.focus);if(mode.startsWith("native"))assert.equal(returned.hasFocus,false);assert.equal(await expand.getAttribute("aria-pressed"),String(maximized));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
+ if(!departed)assert.ok(after.activeHit,JSON.stringify(after));if(mode.startsWith("native"))assert.equal(after.hasFocus,false);assert.equal(after.expandMaximized,String(maximized));
+ await p.setViewportSize({width:from,height:760});await expand.waitFor();await p.clock.runFor(50);await p.waitForTimeout(50);const returned=await measure();assert.equal(returned.focus,after.focus);if(mode.startsWith("native"))assert.equal(returned.hasFocus,false);assert.equal(await expand.getAttribute("data-maximized"),String(maximized));assert.equal(reads.length,count);assert.deepEqual(posts,[]);
 });
 for(const from of [1180,568])test("Pass56 Maximize header remains focused without compact Chats rail "+from,async t=>{
  const {p,open,handlers,reads,posts}=await portal(t,{width:from});handlers.messages=member=>({member,items:[{id:3,member_id:"eng",body:"Synthetic current conversation",created_at:now-20}]});await open();await p.click("#branches button");await p.waitForSelector("#messages article");
@@ -22790,7 +22824,7 @@ test("Owner chats · a maximized desktop keeps its size when changing conversati
   await p.click("#rail-toggle");await p.waitForSelector("#chat-rail",{state:"hidden"});
   await p.click("#rail-toggle");await p.click(aster);
   await p.waitForSelector("#messages:has-text('Hello from coordinator')");
-  assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),"true");
+  assert.equal(await p.getAttribute("#expand-chat","data-maximized"),"true");
   assert.ok(await p.isVisible("#detail.maximized #rail-search"));
   assert.equal(await p.getAttribute(aster,"aria-current"),"true");
   await p.click("#rail-tasks");await p.waitForSelector("#side-work .task-card");
@@ -28633,7 +28667,7 @@ test("Private video · short landscape portrait does not cover call controls "+w
  await callUpdate(p,{agent_camera_id:"cam1",agent_camera:true});
  await p.locator(".call-room canvas").waitFor();
  const expand=p.locator("#expand-chat");
- if(await expand.isVisible()&&await expand.getAttribute("aria-pressed")!=="true")await expand.click();
+ if(await expand.isVisible()&&await expand.getAttribute("data-maximized")!=="true")await expand.click();
  await p.setViewportSize({width,height});
  await p.evaluate(dir=>{document.documentElement.dir=dir;},dir);
  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
@@ -40492,7 +40526,7 @@ for(const [width,height,scale,maximized,compact] of [
   };
   await p.setViewportSize({width,height});await start();await p.click(channel);await p.waitForSelector("#messages article");
   if(maximized)await p.click("#expand-chat");
-  assert.equal(await p.getAttribute("#expand-chat","aria-pressed"),String(maximized));
+  assert.equal(await p.getAttribute("#expand-chat","data-maximized"),String(maximized));
   await pauseAfterSetup(p);
   const draft=p.locator("#draft"),note="Keep this draft exact.";
   await draft.fill(note);await draft.evaluate(el=>el.setSelectionRange(5,10));
@@ -53018,4 +53052,23 @@ for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[390,
  await p.waitForSelector("#people-form",{state:"hidden"});
  assert.equal(await add.getAttribute("aria-pressed"),"true");
  assert.deepEqual(posts,[]);
+});
+
+for(const width of [568,1180])test("Chat maximize has an unambiguous dynamic action name at "+width,async t=>{
+ const {p,kept,posts}=await taskChat(t,width);
+ const control=p.locator("#expand-chat"),dialog=p.locator("#detail");
+ const check=async full=>{
+  const name=full?"Restore chat":"Maximize chat";
+  await p.getByRole("button",{name,exact:true}).waitFor();
+  assert.equal(await control.getAttribute("aria-pressed"),null,"A changing action label is not a pressed toggle");
+  assert.doesNotMatch(await control.ariaSnapshot(),/\[pressed(?:=[^\]]+)?\]/);
+  assert.equal(await control.getAttribute("data-maximized"),String(full));
+  assert.equal(await control.getAttribute("title"),name);
+  assert.equal(await dialog.evaluate(e=>e.classList.contains("maximized")),full);
+ };
+ await check(false);await control.press("Enter");await check(true);
+ assert.ok(await control.evaluate(e=>e===document.activeElement));
+ await control.press("Space");await check(false);
+ assert.ok(await control.evaluate(e=>e===document.activeElement));
+ await kept();assert.deepEqual(posts,[]);
 });

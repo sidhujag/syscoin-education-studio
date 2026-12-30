@@ -1757,7 +1757,7 @@ export function conversationTools({api,name,recipientLabels,rememberAudience,thr
       syncSize();
     });
   }
-  expand.onclick=()=>maximize(expand.getAttribute("aria-pressed")!=="true");
+  expand.onclick=()=>maximize(expand.dataset.maximized!=="true");
   function closePanel(){
     if(threadTask)discussion.resume();
     else setPanel("");

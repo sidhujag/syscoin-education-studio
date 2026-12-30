@@ -280,6 +280,7 @@ export function peerCompute({ready,canView,send,freshUntil,settings,followFocus}
            allowed()&&data.grants.includes(g))
           send({action:"compute_revoke",id:g.id,operation:crypto.randomUUID()});
       }):null;
+      if(revoke)revoke.setAttribute("aria-label","Revoke CPU access #"+g.id+" for "+g.name);
       actionRow(key+":permission","strong","#"+g.id+" · "+g.name+" · "+g.state,revoke);
       text(key+":usage","p",[server?.label||"Previous host",g.used+" of "+g.limit+" accepted",
         ...states.filter(k=>g[k]).map(k=>g[k]+" "+k),"Expiry "+stamp(g.expires)].join(" · "));

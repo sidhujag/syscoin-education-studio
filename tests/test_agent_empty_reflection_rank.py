@@ -1,4 +1,4 @@
-"""No retired receipt scan when private reflection ranking has no rows."""
+"""No retired receipt scan when private reflection ranking has no candidates."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -28,16 +28,16 @@ class EmptyReflectionRank(TestCase):
         db.executemany("""INSERT INTO agent_model_runs(actor,request_id,objective,kind,scope,delegate,
             started,state,text,proposed,usage_ref,tools) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", records)
 
-    def read(self, db, mode):
+    def read(self, db, mode, query="review"):
         before=db.total_changes
         sql=[]
         db.set_trace_callback(sql.append)
         try:
             with patch.object(agent_memory,"digest",wraps=agent_memory.digest) as hashed:
                 if mode=="review":
-                    ids=[row["id"] for row in agent_memory.review(db,"review")]
+                    ids=[row["id"] for row in agent_memory.review(db,query,limit=agent_memory.CAPACITY)]
                 else:
-                    context=agent_memory.profile(db,1000,[{"title":"review"}])
+                    context=agent_memory.profile(db,1000,[{"title":query}])
                     ids=context.perspectives()
                 count=sum(isinstance(c.args[0],list) and len(c.args[0])==2 and c.args[0][0]=="reflection"
                           for c in hashed.call_args_list)
@@ -77,3 +77,34 @@ class EmptyReflectionRank(TestCase):
                     self.assertEqual(ids,[active])
                     self.assertEqual((hashes,queries),(1,1))
             self.assertEqual(db.execute("SELECT count(*) FROM agent_insights").fetchone()[0],2)
+
+    def test_unrelated_nonempty_ranking_skips_retired_receipts_but_matching_rechecks(self):
+        active=[]
+        with self.agent.store(write=True) as db:
+            self.models(db,(self.model("archive-"+str(i),retired=True) for i in range(8001)))
+            for i in range(agent_memory.CAPACITY):
+                retired=i==agent_memory.CAPACITY-1
+                key=agent_memory.digest(["reflection","archive-0" if retired else f"current-{i}"])
+                if not retired:
+                    active.append(key)
+                topic=f"Review materials {i}"
+                body=f"Review equipment records for fictional item {i}."
+                tags=agent_store.encode(sorted(agent_memory._terms(topic+" "+body)))
+                db.execute("""INSERT INTO agent_insights
+                    VALUES(?, 'personal',?,?,'',1,100,100,0,0,'{}','[]',?,'',0)""",(key,topic,body,tags))
+            db.execute("ANALYZE")
+        expected=list(reversed(active))
+        with self.agent.store() as db:
+            # No current reflection can match the unrelated terms, even
+            # though there are retained lessons and retired paid receipts.
+            for mode in ("review","profile"):
+                with self.subTest(mode=mode,query="unrelated"):
+                    self.assertEqual(self.read(db,mode,"astronomy lunar"),([],0,0))
+                with self.subTest(mode=mode,query="matching"):
+                    self.assertEqual(self.read(db,mode,"review")[0],expected)
+            # An explicit blank review still returns the current lessons;
+            # its automatic empty-query profile must not offer any lesson.
+            self.assertEqual(self.read(db,"review","")[0],expected)
+            self.assertEqual(self.read(db,"profile",""),([],0,0))
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_insights").fetchone()[0],agent_memory.CAPACITY)
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0],8001)

@@ -199,3 +199,50 @@ test("Shared "+category+" retained timezone labels at "+width,async t=>{
   assert.deepEqual(await p.evaluate(()=>jumps),[]);
   assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
 });
+
+for(const [width,dir] of [[320,"ltr"],[1180,"rtl"]])for(const variant of ["literal","ignorable URL","NFC URL","ignorable author","NFC author"])
+test("Shared links · repeated URL names exact source message "+width+" "+dir+(variant==="literal"?"":" "+variant),async t=>{
+ const p=await browser.newPage({viewport:{width,height:760},offline:true,serviceWorkers:"block",locale:"en-US"});t.after(()=>p.close());
+ const cdp=await p.context().newCDPSession(p),requests=[],errors=[];p.on("pageerror",e=>errors.push(e.message));
+ const zone=async value=>{await cdp.send("Emulation.setTimezoneOverride",{timezoneId:""});await cdp.send("Emulation.setTimezoneOverride",{timezoneId:value});};await zone("UTC");
+ await p.route("**/*",route=>{const u=new URL(route.request().url());
+  if(u.origin===site&&u.pathname==="/")return route.fulfill({contentType:"text/html",body:
+    '<!doctype html><meta charset=utf-8><link rel=stylesheet href="/style.css"><div id="side-shared"></div><dialog id="photo-view"><img id="photo-full"></dialog>'});
+  if(u.origin===site&&/^\/(style.css|thread-files.js|media.js|ui.js)$/.test(u.pathname))return route.fulfill({path:path.join(__dirname,"../portal",u.pathname)});
+  requests.push(u.href);return route.abort();});
+ await p.goto(site+"/");
+ await p.evaluate(async({at,dir,variant})=>{document.documentElement.dir=dir;const {threadFiles}=await import("/thread-files.js"),root=document.getElementById("side-shared");
+  window.same="https://reading.example.invalid/"+(variant==="NFC URL"?"Café":variant==="ignorable URL"?"Sample":"reference");
+  window.duplicate=variant==="ignorable URL"?same+"\u034f":variant==="NFC URL"?same.normalize("NFD"):same;
+  window.other="https://reading.example.invalid/ordinary";
+  window.authors=variant==="ignorable author"?["Sam","Sam\u034f"]:variant==="NFC author"?["Café","Cafe\u0301"]:["Sam","Sam"];
+  window.make=(id,url)=>({id,member_id:id===82&&variant.endsWith("author")?"other":"eng",created_at:at,links:[url]});window.rows=[make(81,same),make(79,other)];window.calls=[];window.jumps=[];
+  window.shelf=threadFiles({root,name:id=>authors[id==="other"?1:0],jump:id=>jumps.push(id),api:async(op,body,query)=>{
+   calls.push([op,body,query]);if(op!=="thread_files")throw Error(op);const category=new URLSearchParams(query).get("category");
+   return {thread:"dm:eng",category,items:category==="links"?structuredClone(rows):[],before:0};}});await shelf.open("dm:eng");},{at,dir,variant});
+ await p.getByRole("tab",{name:"Links"}).click();
+ const row=id=>p.locator(`.shelf-entry[data-event="${id}"]`),back=id=>row(id).locator(".shelf-jump");await back(81).focus();
+ await p.evaluate(()=>{window.retained=document.querySelector('.shelf-entry[data-event="81"]');window.retainedButton=retained.querySelector(".shelf-jump");});
+ const owned=()=>p.evaluate(()=>retained.isConnected&&retainedButton===retained.querySelector(".shelf-jump")&&document.activeElement===retainedButton);
+ const when=()=>p.evaluate(at=>authors.map(author=>author+" · "+new Date(at*1000).toLocaleString()),at);
+ const expected=await p.evaluate(()=>[same,duplicate,other]);
+ const read=()=>p.locator(".shelf-entry").evaluateAll(rows=>rows.map(row=>{const b=row.querySelector(".shelf-jump"),a=row.querySelector(".shelf-link");return {id:+row.dataset.event,caption:b.textContent,name:b.ariaLabel,title:b.title,url:a.getAttribute("href"),text:a.querySelector("small").textContent};}));
+ const check=(state,time,ids,marked)=>{assert.deepEqual(state.map(r=>r.id),ids);for(const r of state){
+  const raw=expected[r.id===79?2:r.id===82?1:0],caption=time[r.id===82?1:0];
+  assert.equal(r.caption,caption+(marked.includes(r.id)?" · Message #"+r.id:""));assert.equal(r.name,"Go to message #"+r.id+" · "+caption);assert.equal(r.title,r.name);
+  assert.equal(r.url,new URL(raw).href);assert.equal(r.text,raw);
+ }};
+ const first=await when();check(await read(),first,[81,79],[]);assert.ok(await owned());const count=await p.evaluate(()=>calls.length);
+ await p.evaluate(async()=>{rows.unshift(make(82,duplicate));await shelf.refresh();});const duplicate=await read();console.log("SHARED_LINK_SOURCE_IDENTITY",JSON.stringify({width,dir,variant,duplicate}));
+ check(duplicate,first,[82,81,79],[82,81]);assert.ok(await owned());
+ // Every non-space glyph of the exact visible source reference must be
+ // readable in the actual native control. No link or jump is activated.
+ for(const id of [82,81]){const geometry=await back(id).evaluate(async(el,id)=>{el.scrollIntoView({block:"center",behavior:"instant"});const {elementPlacement}=await import("/ui.js"),p=elementPlacement(el),n=el.firstChild,r=new Range(),needle="Message #"+id,start=n.data.lastIndexOf(needle),glyphs=[];for(let i=start;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);const g=r.getBoundingClientRect();glyphs.push({positive:g.width>0&&g.height>0,full:g.top>=p.clip.top-.5&&g.bottom<=p.clip.bottom+.5&&g.left>=p.clip.left-.5&&g.right<=p.clip.right+.5,hit:el.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2))});}return {start,glyphs};},id);assert.ok(geometry.start>=0&&geometry.glyphs.length===10&&geometry.glyphs.every(g=>g.positive&&g.full&&g.hit),JSON.stringify({id,geometry}));}
+ assert.ok(await owned());
+ await zone("America/Los_Angeles");const west=await when();assert.notDeepEqual(west,first);await p.evaluate(()=>shelf.refresh());check(await read(),west,[82,81,79],[82,81]);assert.ok(await owned());
+ await p.evaluate(async()=>{rows=rows.filter(r=>r.id!==82);await shelf.refresh();});check(await read(),west,[81,79],[81]);assert.ok(await owned());
+ await zone("UTC");await p.evaluate(()=>shelf.refresh());check(await read(),first,[81,79],[81]);assert.ok(await owned());
+ const changes=await p.evaluate(async()=>{const seen=[],observer=new MutationObserver(records=>seen.push(...records));observer.observe(document.querySelector(".shelf-list"),{subtree:true,attributes:true,childList:true,characterData:true});try{await shelf.refresh();await new Promise(requestAnimationFrame);return seen.length+observer.takeRecords().length;}finally{observer.disconnect();}});
+ assert.equal(changes,0);assert.ok(await owned());assert.equal(await p.evaluate(()=>calls.length),count+5);
+ assert.deepEqual(await p.evaluate(()=>jumps),[]);assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
+});

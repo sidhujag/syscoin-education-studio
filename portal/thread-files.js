@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader,visibleName} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -431,6 +431,7 @@ export function threadFiles({root,api,name,jump}){
           card(a.href,row=>{
             const url=new URL(a.href);
             a.className="shelf-link";
+            row.shelfTime.link=raw;
             a.replaceChildren(node("strong","",url.host+" ↗"),node("small","",raw));
             row.append(a);
           });
@@ -443,8 +444,18 @@ export function threadFiles({root,api,name,jump}){
     const media=[...rows.values()].map(row=>row.mediaName).filter(Boolean),counts=new Map();
     for(const row of media)for(const label of [row.open,row.download])counts.set(label,(counts.get(label)||0)+1);
     const markers=media.filter(row=>!row.marked&&(counts.get(row.open)>1||counts.get(row.download)>1));
+    // Repeated URLs can come from distinct messages. When their visible
+    // author, timestamp and URL coincide, show the existing exact message
+    // reference. Keep that distinction for retained rows during this visit.
+    const links=[...rows.values()].filter(row=>row.shelfTime?.link!==undefined),linkCounts=new Map();
+    // Use the visible text equivalence only for collision detection.
+    // Raw URL, actual href and authored source caption remain unchanged.
+    const linkKey=row=>JSON.stringify([visibleName(row.shelfTime.link),visibleName(row.shelfTime.when)]);
+    for(const row of links){const key=linkKey(row);linkCounts.set(key,(linkCounts.get(key)||0)+1);}
+    const linkMarkers=links.filter(row=>!row.shelfTime.marked&&linkCounts.get(linkKey(row))>1);
+    const linkCaption=(metadata,event)=>metadata.when+(metadata.marked?" · Message #"+event:"");
     // An unchanged page needs no layout measurements or DOM edits.
-    if(!markers.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
+    if(!markers.length&&!linkMarkers.length&&!relabels.length&&!metadataRelabels.length&&rows.size===entries.size&&[...rows.values()].every((row,i)=>list.children[i]===row))return;
     const active=document.activeElement;
     if(entryControl(active)&&
        Array.from(entries).some(([id,row])=>!rows.has(id)&&row.contains(active)))parkReaderFocus(active);
@@ -459,10 +470,11 @@ export function threadFiles({root,api,name,jump}){
       row.setOpenLabel(row.open+" · "+row.filename);
     }
     for(const [row,event] of metadataRelabels){
-      row.back.textContent=row.when;
+      row.back.textContent=linkCaption(row,event);
       row.back.title=row.back.ariaLabel="Go to message #"+event+" · "+row.when;
     }
     for(const row of markers){row.back.textContent=row.day+" · "+row.filename.slice("attachment-".length);row.marked=true;}
+    for(const row of linkMarkers){const metadata=row.shelfTime;metadata.marked=true;metadata.back.textContent=linkCaption(metadata,row.dataset.event);}
     for(const [id,row] of entries)if(!rows.has(id)){row.release?.(true);row.remove();}
     entries=rows;
     let i=0;

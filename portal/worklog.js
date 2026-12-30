@@ -1271,7 +1271,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     // The read-only draft keeps Retry one Tab away if delivery is uncertain.
     if(sending&&keyboardReply&&document.activeElement===submit)input.focus({preventScroll:true});
     const size=messageSize(input.value);
-    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||!input.value.trim());
+    submit.disabled=!!sending||!!checkHistory||!checking&&(input.readOnly||archived()||size.over||size.invalid||size.empty);
     const label=checking?"Retry":review?"Review":"Reply";
     if(submit.textContent!==label)submit.replaceChildren(label==="Reply"?reply:label);
     submit.title=label==="Reply"?"Reply in thread":label;
@@ -1291,7 +1291,7 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
     }
     const message=checking?"Delivery unconfirmed. Retry checks the original reply.":
       !page?notice||(failed?"":"Loading thread…"):waiting?"Updating channel members…":
-      closed?"Replies are unavailable.":archived()?"Checking channel status…":size.over?size.hint:
+      closed?"Replies are unavailable.":archived()?"Checking channel status…":(size.over||size.invalid)?size.hint:
       review?"Membership changed. Review who will see your reply.":notice||size.hint||
       checkedChannel||"";
     if(!message&&status.firstChild===mentions.warning)return;
@@ -1569,6 +1569,8 @@ function discussionPanel({pane,api,name,recipientLabels,rememberAudience,thread,
         }
         return;
       }
+      const size=messageSize(input.value);
+      if(size.over||size.invalid||size.empty){controls();input.focus();return;}
       if(!validate(input.value,msg=>{notice=msg;controls();input.focus();}))return;
       const selected=mentions.selected(msg=>{notice=msg;controls();input.focus();});
       if(selected===null)return;

@@ -1267,7 +1267,14 @@ export function createApps(host){
   function manageControl(allowed){
     if(!host.owner||current()?.kind!=="directory"||!live(serial))return;
     const old=top.querySelector(".ap-manage");
-    if(!allowed)return old?.remove();
+    if(!allowed){
+      const owned=old===document.activeElement;
+      old?.remove();
+      // The accepted catalog has retired this exact current launcher.
+      // Do not let the removal abandon its native keyboard reader.
+      if(owned&&document.activeElement===document.body)top.querySelector(".ap-heading")?.focus({preventScroll:true});
+      return;
+    }
     if(old)return;
     const b=button("Manage",()=>push({kind:"managed",title:"Shared apps"}),"ap-link ap-manage");
     b.dataset.returnKey="manage";b.title="Manage shared apps";

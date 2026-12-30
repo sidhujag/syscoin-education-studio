@@ -318,15 +318,18 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
   let goalViewport;
   $("shared-work").addEventListener("focusin",()=>{
     const target=focusedGoalAction();
-    goalViewport=target?{target,y:scrollY,layout:goalLayout(),moved:false}:null;
+    // Native Tab can reveal its destination after focusin. Measure travel
+    // from the visible button, keeping real gestures with goalReader.
+    goalViewport=target?{target,y:elementPlacement(target)?.full?scrollY:null,layout:goalLayout(),moved:false}:null;
   });
   const sampleGoalViewport=()=>{
     if(!goalViewport||focusedGoalAction()!==goalViewport.target)return;
     const layout=goalLayout();
     // Remember same-viewport scrollbar/raw motion as well as trusted reader
     // gestures. A native resize is not a new choice of scroll position.
-    if(layout===goalViewport.layout&&scrollY!==goalViewport.y)goalViewport.moved=true;
-    goalViewport.y=scrollY;goalViewport.layout=layout;
+    if(goalViewport.y!==null&&layout===goalViewport.layout&&scrollY!==goalViewport.y)goalViewport.moved=true;
+    if(goalViewport.y!==null||elementPlacement(goalViewport.target)?.full)goalViewport.y=scrollY;
+    goalViewport.layout=layout;
   };
   window.addEventListener("scroll",sampleGoalViewport,{passive:true});
   window.addEventListener("resize",sampleGoalViewport,{passive:true});
@@ -402,15 +405,17 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       latest?.goal||"Set a goal below and open shared work to begin.";
     if(overviewText.textContent!==copy){overviewText.textContent=copy;fitOverviewReader();}
   }
-  function lockShared(explicitReset=false){
+  function lockShared(explicit=false){
     const a=team?.access;
     if(!a||founder()){
       goal.disabled=save.disabled=pause.disabled=true;
       return;
     }
-    const active=focusedGoalAction(),owned=!inFlight&&!!active;
+    // A user change retires its button as soon as the request locks it.
+    // Hand off now, before the browser can drop focus. Polls stay passive.
+    const active=focusedGoalAction(),owned=!!active&&(explicit||!inFlight);
     sampleGoalViewport();
-    const reveal=owned&&elementPlacement(active)?.full&&(explicitReset||
+    const reveal=owned&&elementPlacement(active)?.full&&(explicit||
       (!goalReader.focused()&&!(goalViewport?.target===active&&goalViewport.moved)));
     goal.disabled=false;
     const stale=latest?.revision>a.revision;
@@ -441,12 +446,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
        !a.enabled?"Set a goal and select Open shared work when you’re ready.":
 
        "This leaves your host settings unchanged."));
-    // A local reset or a newer saved revision can retire the exact focused
-    // action. The current goal remains readable, including an unsaved draft.
+    // The current goal remains readable, including an unsaved draft.
     if(owned&&(active.hidden||active.disabled)&&[active,document.body].includes(document.activeElement)&&goal.getClientRects().length){
-      goal.focus({preventScroll:true});
-      if(reveal&&document.activeElement===goal&&!elementPlacement(goal)?.full)
-        goal.scrollIntoView({block:"nearest",behavior:"instant"});
+      if(reveal&&!elementPlacement(goal)?.full)focusOn(goal);
+      else goal.focus({preventScroll:true});
     }
   }
   function drawShared(previous){
@@ -550,10 +553,10 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
     hideInvitation();
     request("assembly",{action:"founder_revoke",batch:team.batch,...founderFields()});
   };
-  const lock=()=>{
+  const lock=(changingGoal=false)=>{
     if(secret)validSecret();
     lockMail();
-    lockShared();
+    lockShared(changingGoal);
     cpu.lock();
     invite.disabled=inFlight||!mayManual()||!recent()||!settings();
     $("coordinator-revoke").disabled=!manualPending()||!validScope()||inFlight||!recent()||!settings();
@@ -748,7 +751,7 @@ export function hostingPanel({api,visible,fresh,freshUntil,settings,coordinator,
       // Polls lock every action but keep a current inspection open. Inspect
       // itself already cleared the old view before capturing its request ID.
       if(kind!=="pulse"&&body?.action!=="compute_inspect")cpu.clear();
-      inFlight=true;clearTimeout(timer);lock();
+      inFlight=true;clearTimeout(timer);lock(sharedAction);
       if(cpuAction)cpu.busy(body.action==="compute_inspect"?"Checking CPU job…":"Updating CPU access…");
       else if(sharedAction){checking=body;text("shared-notice","Saving…");}
       else if(kind==="assembly")say("Updating invitations…");

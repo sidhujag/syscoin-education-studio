@@ -6686,3 +6686,97 @@ for(const width of [320,568])for(const press of ["space","pointer","activate"])t
  assert.deepEqual(final.filter(e=>e[0]==="click"),press==="activate"?[["click",true]]:[],JSON.stringify(final));
  assert.equal(requests.length,count);assert.equal(await build.inputValue(),"908");assert.ok(requests.every(d=>["catalog","tools","describe"].includes(d.action)));assert.deepEqual(writes,[]);
 });
+
+// A native horizontal reader move still owns the viewport even when the
+// focused shortcut remains fully visible. Its retirement is not navigation.
+for(const [width,dir,mode] of [
+  ...[320,1320].flatMap(width=>["ltr","rtl"].map(dir=>[width,dir,"wheel"])),
+  [320,"ltr","stationary"],[1320,"rtl","refocus"],[320,"rtl","newer"],[1320,"ltr","newer"]
+])test("App pins · visible moved retirement "+width+" "+dir+" "+mode,async t=>{
+ const {p,app,channel,state,requests,writes}=await mount(t,{width,height:640});
+ await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+ let items=Array.from({length:14},(_,i)=>({...app,id:"pin-"+i,name:"Build status "+i,pinned:true}));
+ state.hook=d=>d.action==="catalog"?{items,pins:items,next:null}:null;
+ const directory=button(p,"Find & apps");
+ await directory.click();await p.locator(".ap-row").first().waitFor();await button(p,"Close Apps").click();
+ const mast=p.locator("#nav"),pin=mast.locator('.apps-pin[data-app="pin-6"]'),previous=mast.locator('.apps-pin[data-app="pin-5"]'),outside=p.locator("#logout");
+ await previous.focus();await nextAction(p);
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),port=document.querySelector("#nav");
+   return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:port.scrollLeft,limit:port.scrollWidth-port.clientWidth};});
+ const start=await measure(pin);assert.ok(start.focus&&start.keyboard&&start.full&&start.hit&&Math.abs(start.scroll)>20,JSON.stringify(start));
+ if(mode!=="stationary"){
+   const delta=dir==="rtl"?-20:20,target=start.scroll+delta,bounds=await mast.boundingBox();
+   await p.evaluate(()=>{window.pinRetireWheel=[];window.pinRetireEnd=[];
+     const port=document.querySelector("#nav");
+     port.addEventListener("wheel",e=>pinRetireWheel.push([e.isTrusted,e.deltaX]),{once:true});
+     port.addEventListener("scrollend",e=>pinRetireEnd.push([e.isTrusted,port.scrollLeft]),{once:true});
+   });
+   await p.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await p.mouse.wheel(delta,0);
+   await p.waitForFunction(target=>Math.abs(document.querySelector("#nav").scrollLeft-target)<=1&&pinRetireEnd.some(([trust,at])=>trust&&Math.abs(at-target)<=1),target);
+   assert.deepEqual(await p.evaluate(()=>pinRetireWheel),[[true,delta]]);
+   const moved=await measure(pin);assert.ok(moved.focus&&moved.keyboard&&moved.full&&moved.hit,JSON.stringify(moved));assert.equal(moved.scroll,target);
+   if(mode==="refocus"){
+     await p.keyboard.press("Shift+Tab");assert.ok(await previous.evaluate(el=>el===document.activeElement));
+     await nextAction(p);
+   }
+ }
+ const chosen=await measure(pin);assert.ok(chosen.focus&&chosen.keyboard&&chosen.full&&chosen.hit&&chosen.limit-Math.abs(chosen.scroll)>200,JSON.stringify(chosen));
+ if(mode==="newer"){await outside.focus();assert.ok(await outside.evaluate(el=>el===document.activeElement));}
+ const count=requests.length,response=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+ items=items.filter(x=>x.id!=="pin-6");channel.app_revision++;await p.clock.fastForward(6500);await response;
+ await pin.waitFor({state:"detached"});
+ const after=await measure(mode==="newer"?outside:directory);
+ console.log("APP_PIN_VISIBLE_RETIREMENT",JSON.stringify({width,dir,mode,start,chosen,after}));
+ assert.ok(after.focus,JSON.stringify(after));
+ if(mode==="wheel")assert.equal(after.scroll,chosen.scroll);
+ else if(mode==="stationary"||mode==="refocus")assert.ok(after.full&&after.hit,JSON.stringify(after));
+ assert.ok(requests.slice(count).some(r=>r.action==="catalog"));assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});
+
+// An accepted delayed catalog response may retire the owner header's
+// Manage launcher. Keep only its exact current keyboard focus on a neutral
+// header; the pending search's original focus does not override a newer one.
+for(const width of [320,1180])for(const mode of ["removed","same","newer"])
+test("Apps Manage header · delayed catalog focus retirement "+width+" "+mode,async t=>{
+ const {p,app,state,requests,writes}=await mount(t,{width,height:640});
+ const entered=Promise.withResolvers(),held=Promise.withResolvers();t.after(()=>held.resolve({items:[],pins:[],next:null,manage:false}));
+ let gate=false;
+ state.hook=data=>{
+   if(data.action!=="catalog")return null;
+   if(gate&&data.query==="Build"){gate=false;entered.resolve(data);return held.promise;}
+   return {items:[app],pins:[],next:null,manage:true,discover:false};
+ };
+ await button(p,"Find & apps").click();
+ const host=p.locator(".apps-host[open]"),manage=host.getByRole("button",{name:"Manage",exact:true}),
+   search=host.getByRole("searchbox"),heading=host.locator(".ap-heading");
+ await manage.waitFor();await host.locator(".ap-row").first().waitFor();
+ const original=await manage.elementHandle(),title=await heading.elementHandle();
+ gate=true;const count=requests.length;await search.fill("Build");await p.clock.fastForward(220);
+ const query=await entered.promise;assert.equal(query.query,"Build");
+ assert.ok(await search.evaluate(el=>el===document.activeElement));
+ // Use actual reverse Tab navigation while the accepted response is held.
+ for(let i=0;i<10&&!await manage.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Shift+Tab");
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),pane=el.closest(".apps-host").querySelector(".ap-scroll");return {
+   focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),scroll:pane.scrollTop};});
+ const before=await measure(manage);assert.ok(before.focus&&before.keyboard&&before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer"){
+   for(let i=0;i<10&&!await search.evaluate(el=>el===document.activeElement);i++)await p.keyboard.press("Tab");
+   assert.ok((await measure(search)).focus);
+   await search.evaluate(el=>el.setSelectionRange(1,4,"backward"));
+ }
+ held.resolve({items:[{...app,name:"Build status updated"}],pins:[],next:null,manage:mode==="same",discover:false});
+ await host.getByText("Build status updated",{exact:true}).waitFor();
+ if(mode!=="same")await manage.waitFor({state:"detached"});
+ const target=mode==="same"?manage:mode==="newer"?search:heading;
+ const after=await measure(target);
+ console.log("APPS_MANAGE_DELAYED_RETIRE",JSON.stringify({width,mode,before,after,active:await p.evaluate(()=>document.activeElement.className||document.activeElement.tagName)}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.ok(await title.evaluate(el=>el.isConnected));
+ assert.equal(await original.evaluate(el=>el.isConnected),mode==="same");
+ assert.equal(await search.inputValue(),"Build");
+ if(mode==="newer")assert.deepEqual(await search.evaluate(el=>[el.selectionStart,el.selectionEnd,el.selectionDirection]),[1,4,"backward"]);
+ assert.equal(requests.slice(count).filter(r=>r.action==="catalog"&&r.query==="Build").length,1);
+ assert.ok(requests.every(r=>r.action==="catalog"));assert.deepEqual(writes,[]);
+});

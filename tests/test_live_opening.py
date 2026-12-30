@@ -53,7 +53,7 @@ class Opening(IsolatedAsyncioTestCase):
 
         grant=SimpleNamespace(context=context,ticket="local",api_key="offline-test",instructions="",
             media={"provider":"anam"} if renderer else None,anam_account=None,anam_account_current=lambda:True,
-            current=lambda:True,dispatch=lambda:None,confirm=AsyncMock(return_value=True),
+            current=lambda:True,dispatch=lambda:("",None),confirm=AsyncMock(return_value=True),
             settle=settle,begin_observer=begin,observer_current=lambda **kw:True,
             end_observer=lambda sid,closed:writes.append((sid,closed)))
         incoming=asyncio.Queue()

@@ -31,7 +31,7 @@
 :is(#participant-home,.ap-panel,.ap-card) .ap-btn.ap-icon{
   width:44px;height:44px;flex:none;padding:0;color:var(--ap-note);
 }
-:is(#participant-home,.ap-panel) .ap-icon[aria-pressed=true]{color:var(--ap-accent);background:#20392e}
+:is(#participant-home,.ap-panel) .ap-icon:is([aria-pressed=true],[data-panel-control=unpin]){color:var(--ap-accent);background:#20392e}
 :is(#participant-home,.ap-panel,.ap-card) .ap-btn.ap-primary{
   background:var(--ap-accent);color:#102d20;font-weight:650;border-color:transparent;
 }

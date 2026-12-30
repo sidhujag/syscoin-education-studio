@@ -1402,11 +1402,11 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 #detail.maximized #messages .chat-file :is(video,img){max-width:100%;max-height:62dvh;object-fit:contain}
 #detail.maximized #messages .chat-file{width:min(780px,68vw);max-width:100%}
 #detail .side-trigger svg{fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-#detail .side-trigger[aria-expanded=true],#detail #expand-chat[aria-pressed=true]{color:var(--mint);background:#244236}
+#detail .side-trigger[aria-expanded=true],#detail #expand-chat[data-maximized=true]{color:var(--mint);background:#244236}
 #detail #open-work{display:flex;gap:5px;align-items:center;justify-content:center;width:auto;
  padding:0 11px 0 9px;border-radius:10px;font-size:14px}
 #detail #open-work span{max-width:10em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-#expand-chat[aria-pressed=true] path:first-child,#expand-chat[aria-pressed=false] path:last-child{display:none}
+#expand-chat[data-maximized=true] path:first-child,#expand-chat[data-maximized=false] path:last-child{display:none}
 #detail #profile-toggle{min-height:24px}
 #detail .identity{margin-left:5px}
 :is(#messages,.discussion-list) .linked-task{display:block;max-width:100%;padding:4px 8px;border:1px solid #355548;border-radius:7px;

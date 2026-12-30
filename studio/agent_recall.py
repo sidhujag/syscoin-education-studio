@@ -12,6 +12,13 @@ from . import agent_store, client_terms
 _BUDGET = 9000
 _FIELD = 1000
 _RANKING = 6
+# Authored response types that the decision drivers return without a completed answer.
+_WORK_RESPONSE_TYPES = {
+    "clarify": ("clarification", "Own clarification"),
+    "decline": ("declined", "Own decline"),
+    "propose": ("proposal", "Own proposal"),
+}
+_WORK_RESPONSE_TITLES = dict(_WORK_RESPONSE_TYPES.values())
 _NOTE_STOPS = "。！？।॥؟"
 _NOTE_TERMINATORS = re.compile(rf"[{_NOTE_STOPS}]+")
 # Match explicit credential assignments, including those shorter than the
@@ -269,7 +276,7 @@ def work_observation_id(goal, step):
 
 
 def _work_observation_key(ident):
-    match=re.fullmatch(r"work:([0-9a-f]{32}):([1-9][0-9]{0,18})",ident)
+    match=re.fullmatch(r"work:([0-9a-f]{32}):(0|[1-9][0-9]{0,18})",ident)
     return (match[1],int(match[2])) if match and int(match[2])<2**63 else None
 
 
@@ -280,14 +287,40 @@ def _work_scope(db, goal):
     return (row[0] if row else "")==agent_memory.owner(db)
 
 
+def _work_response(db,current,work,row,value,usage):
+    """An actual authored response, not an internal choice or computed help status."""
+    from . import agent_local,client_expenses
+    if not isinstance(value,dict) or not isinstance(usage,dict):
+        return
+    goal,step,phase=row["goal"],row["step"],row["phase"]
+    run=db.execute("""SELECT r.* FROM agent_model_runs r
+        JOIN agent_model_steps s ON s.actor=r.actor AND s.usage_ref=r.usage_ref
+        WHERE r.actor=? AND r.request_id=? AND s.goal=? AND s.task=?""",
+        (current.actor,agent_local.decision_key(current.identity,goal,step),goal,
+         "iteration" if phase=="iterate" else "decision")).fetchone()
+    if (not run or run["state"]!="completed" or run["kind"]!="ordinary" or run["scope"]!="private"
+            or run["delegate"] or run["check_id"] or run["plan_digest"]
+            or run["objective"]!=client_expenses.objective_id(work["objective"])
+            or any(usage.get(k)!=run[k] for k in ("route","effort","usage_ref"))):
+        return
+    proposal=json.loads(run["proposed"] or "null")
+    if (not isinstance(proposal,dict) or (action:=proposal.get("action")) not in _WORK_RESPONSE_TYPES
+            or not run["text"] or value.get("action")!=action or value.get("text")!=run["text"]):
+        return
+    if (phase=="iterate" and value!=dict(proposal,text=run["text"])
+            or phase=="decision" and (value.get("state")!="help" or value.get("goal")!=goal)):
+        return
+    return _WORK_RESPONSE_TYPES[action][0],run["text"]
+
+
 def _work_observations(db, agent=None, *, only=None, recent=None):
-    """Project already-recorded pure tool observations, not another history store."""
-    from . import agent_memory, agent_public_scope, agent_tools
+    """Project recorded work observations/responses, not another history store."""
+    from . import agent_memory, agent_public_scope, agent_tools, agent_outcomes
     current=_actor(db)
     if agent and (agent.identity,agent.actor)!=(current.identity,current.actor):
         return
-    if not agent_tools.installed(db) or not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone():
+    if not agent_outcomes.installed(db) or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='agent_model_runs'").fetchone():
         return
     source,where,args="checkpoints c",[],[]
     if only is not None:
@@ -297,30 +330,52 @@ def _work_observations(db, agent=None, *, only=None, recent=None):
         # Seek each exact (goal,step) rather than scanning all history.
         source="json_each(?) k CROSS JOIN checkpoints c ON c.goal=json_extract(k.value,'$[0]') AND c.step=json_extract(k.value,'$[1]')"
         args.append(agent_store.encode(keys))
+    actions=",".join("?" for _ in _WORK_RESPONSE_TYPES)
+    args.extend(_WORK_RESPONSE_TYPES)
     if recent is not None:
         if not agent_memory.settings(db):
             return
         # The ordinary bounded window shows a goal's final answer once it
-        # exists; older tool observations remain searchable and openable.
+        # exists; earlier observations/responses remain searchable and openable.
         where.extend(["g.state!='completed'", "c.rowid IN (SELECT rowid FROM checkpoints ORDER BY recorded DESC,rowid DESC LIMIT ?)"])
         args.append(recent)
     extra=" AND "+" AND ".join(where) if where else ""
     goals={}
-    for row in db.execute(f"""SELECT c.goal,c.step,c.value,c.receipt,c.recorded,c.rowid,p.value AS choice
+    for row in db.execute(f"""SELECT c.goal,c.step,c.phase,c.value,c.receipt,c.recorded,c.rowid,p.value AS choice
         FROM {source} JOIN goals g ON g.id=c.goal
-        JOIN checkpoints p ON p.goal=c.goal AND p.step=c.step-1 AND p.phase='iterate'
-        WHERE c.phase='iterate_tool' AND c.step<g.step AND typeof(c.recorded)='integer'
-        AND CASE WHEN json_valid(c.receipt) THEN json_type(c.receipt,'$.tool')='object' ELSE 0 END{extra}""",args):
+        LEFT JOIN checkpoints p ON c.phase='iterate_tool' AND p.goal=c.goal AND p.step=c.step-1 AND p.phase='iterate'
+        WHERE c.step<g.step AND typeof(c.recorded)='integer' AND (
+            (c.phase='iterate_tool' AND CASE WHEN json_valid(c.receipt) THEN json_type(c.receipt,'$.tool')='object' ELSE 0 END)
+            OR (c.phase IN ('iterate','decision') AND CASE WHEN json_valid(c.value) THEN
+                json_extract(c.value,'$.action') IN ({actions}) ELSE 0 END)){extra}""",args):
         goal,step=row["goal"],row["step"]
-        if goal not in goals:
-            goals[goal]=_iteration(db,goal,experience=True) if recent is None or _work_scope(db,goal) else None
-        if not (work:=goals[goal]):
+        decision=row["phase"]=="decision"
+        cache=(goal,decision)
+        if cache not in goals:
+            work=None
+            if recent is None or _work_scope(db,goal):
+                if decision:
+                    work=db.execute(f"""SELECT g.* FROM goals g WHERE g.id=? AND g.context='private' AND g.memories='[]'
+                        AND g.id IN ({_local_goals(db,exact=True)}) AND NOT EXISTS (
+                            SELECT 1 FROM agent_model_trials WHERE goal=g.id)""",(goal,)).fetchone()
+                elif iteration:=_iteration(db,goal,experience=True):
+                    work=iteration[0]
+            goals[cache]=work
+        if not (work:=goals[cache]):
             continue
         public=agent_public_scope.history(db,goal)
         if public and public["begin"]<=step and (public["end"] is None or step<=public["end"]):
             continue
         try:
-            value,usage,choice=(json.loads(row[k]) for k in ("value","receipt","choice"))
+            value,usage=(json.loads(row[k]) for k in ("value","receipt"))
+            key=work_observation_id(goal,step)
+            if row["phase"]!="iterate_tool":
+                if (response:=_work_response(db,current,work,row,value,usage)) and _safe(key,work["objective"],response[1]):
+                    kind,result=response
+                    yield key,"work",row["recorded"],row["rowid"],(work["objective"],"",result),dict(
+                        audience="agent_private",who="self",origin="internal",source_kind=kind,goal=goal,step=step)
+                continue
+            choice=json.loads(row["choice"])
             pin=usage["tool"]
             request=agent_store.digest([current.identity,goal,step])
             if (set(usage)!={"tool","usage_ref"} or choice["tool_plan"]["tool"]!=pin
@@ -334,9 +389,8 @@ def _work_observations(db, agent=None, *, only=None, recent=None):
                 continue
             result=receipt["value"] if receipt["ok"] else receipt["error"]
             result=result if isinstance(result,str) and result else agent_store.encode(result)
-            key=work_observation_id(goal,step)
-            if _safe(key,work[0]["objective"],tool["name"],result):
-                yield key,"work",row["recorded"],row["rowid"],(work[0]["objective"],tool["name"],result),dict(
+            if _safe(key,work["objective"],tool["name"],result):
+                yield key,"work",row["recorded"],row["rowid"],(work["objective"],tool["name"],result),dict(
                     audience="agent_private",tool=tool["name"],who=tool["name"],origin="internal",source_kind="tool_result",
                     goal=goal,step=step,ok=receipt["ok"])
         except (ValueError,KeyError,TypeError,IndexError):
@@ -581,7 +635,9 @@ def observation_excerpt(item,line,terms):
 
 def _record(key, source, at, parts, meta):
     if source == "work":
-        labels = (("Work objective", "Tool", "Observed result") if meta.get("source_kind")=="tool_result"
+        kind=meta.get("source_kind")
+        labels = (("Work objective", "Tool", "Observed result") if kind=="tool_result"
+                  else ("Work objective", "", _WORK_RESPONSE_TITLES[kind]) if kind in _WORK_RESPONSE_TITLES
                   else ("Work objective", "Assigned task (observed)", "Own answer") if meta.get("assignment")
                   else ("Question", "Evidence", "Answer"))
         text = "\n".join(f"{name}\n{part}" for name, part in zip(labels, parts) if part)
@@ -740,7 +796,7 @@ def record_pin(db,ident,agent=None,memo=None):
             from . import agent_observation_turn as attention
             if record["source"] in attention.SOURCES:
                 memo.observations.add(ident)
-            elif record["source"] in ("note", "transferred note", "practice") or record.get("source_kind")=="tool_result":
+            elif record["source"] in ("note", "transferred note", "practice") or record["source"]=="work" and _work_observation_key(ident):
                 memo.records[ident] = pin
             elif record["source"] == "work" and ident not in memo.checked_work:
                 # Explicit opens can reach the same private result via a

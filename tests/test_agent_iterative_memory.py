@@ -188,6 +188,89 @@ class IterativeMemory(TestCase):
         self.assertEqual(self.provider.call_count,4)
         self.assertEqual(len(self.a.reflections("Workshop")),2)
 
+    def test_returned_responses_share_original_private_memory(self):
+        from studio import agent_context,agent_outcomes,client_expenses
+        observed={}
+        for iterative in (True,False):
+            actions=(("clarify","clarification"),("decline","declined"))
+            if not iterative:
+                actions+=(("propose","proposal"),)
+            for action,kind in actions:
+                marker=f"Workshop calibration {action}, {'iterative' if iterative else 'ordinary'} Cedar-472811."
+                goal=self.a.goal("Check the workshop calibration.",text="Private worksheet.",
+                    **(dict(loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0)) if iterative else {}))
+                self.provider.return_value=self.choice(action,marker)
+                response=self.a.run(goal=goal,**({} if iterative else dict(route=loops.A,decide=True)),steps=1)
+                self.assertEqual((response["state"],response.get("text",response.get("reason"))),("help",marker))
+                cold=Agent(self.f.path)
+                replay=cold.run(goal=goal,steps=1)
+                self.assertEqual(replay.get("text",replay.get("reason")),marker)
+                key=f"work:{goal}:0"
+                with cold.store() as db:
+                    row=db.execute("SELECT state,phase,result FROM goals WHERE id=?",(goal,)).fetchone()
+                    self.assertEqual((row["state"],row["result"]),("help",""))
+                    checkpoint=db.execute("SELECT value,receipt,phase FROM checkpoints WHERE goal=? AND step=0",(goal,)).fetchone()
+                    self.assertEqual(json.loads(checkpoint["value"])["text"],marker)
+                    self.assertEqual(checkpoint["phase"],"iterate" if iterative else "decision")
+                    self.assertIsNone(agent_recall.iteration_receipt(db,goal))  # not ordinary success evidence
+                    attempt,=[a for _,a in agent_outcomes.attempts(db,cold.actor,
+                        client_expenses.objective_id("Check the workshop calibration.")) if a.goal==goal]
+                    self.assertFalse(attempt.delivered)
+                    self.assertIsNone(agent_recall.exact_record(db,goal))
+                    record=agent_recall.exact_record(db,key)
+                    self.assertIsNotNone(record)
+                    self.assertEqual((record["source_kind"],record["origin"],record["who"],record["audience"]),
+                                     (kind,"internal","self","agent_private"))
+                    self.assertIn(marker,record["text"])
+                    self.assertNotIn("Private worksheet",record["text"])
+                    pin=agent_recall.record_pin(db,key)
+                    self.assertTrue(pin)
+                    observed[key]=(goal,record,pin,marker,iterative)
+                    selector=dict(query="",cursor="",open=[key])
+                    page,stamp=agent_recall.capture_page(db,cold,selector)
+                    self.assertEqual(agent_recall.restore_page(db,cold,selector,stamp),page)
+        self.assertEqual(self.provider.call_count,5)
+        recent=list(observed)[-4:]  # The existing bounded recent work window.
+        cold=Agent(self.f.path)
+        with cold.store() as db:
+            rows,_=agent_context.recent(db,cold,agent_context.PRIVATE)
+            self.assertCountEqual([r["id"] for r in rows],recent)
+            for row in rows:
+                self.assertEqual(agent_context.payload(row)["text"],observed[row["id"]][3])
+        later=cold.goal("What did I say about the workshop calibration?",
+                        loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+        seen=[]
+        def ask(route,prompt,**kw):
+            body=json.loads(prompt)["your_memory"]
+            seen.append(prompt)
+            if len(seen)==1:
+                self.assertCountEqual([r["id"] for r in body["recent_observations"]],recent)
+                return self.choice("reconsider",dict(query="Workshop calibration",cursor="",open=[]))
+            for key,(_,record,_,marker,_) in observed.items():
+                entry,=[card for card in body["reminders"] if card.get("source_id")==key]
+                self.assertEqual((entry["source_kind"],entry["origin"],entry["who"]),(record["source_kind"],"internal","self"))
+                self.assertIn(marker,str(entry));self.assertEqual(prompt.count(marker),1)
+            return self.choice("answer","I checked the earlier responses.")
+        self.provider.side_effect=ask
+        self.assertEqual(cold.run(goal=later,steps=1)["state"],"ready")
+        self.assertEqual(Agent(self.f.path).run(goal=later,steps=1)["state"],"completed")
+        # Ordinary help legitimately accepts new input and clears the mutable
+        # reason. Its original authored checkpoint remains an earlier source.
+        key,(goal,record,pin,marker,_)=next((k,v) for k,v in observed.items() if not v[4])
+        cold.provide(goal,"New measurement after the clarification.")
+        self.provider.side_effect=None
+        self.provider.return_value=(json.dumps(dict(text="Verified the new measurement.",reflection=memories.lesson("",""))),(30,8))
+        self.assertEqual(cold.run(goal=goal,route=loops.A)["text"],"Verified the new measurement.")
+        with cold.store(write=True) as db:
+            self.assertEqual(agent_recall.exact_record(db,key),record)
+            self.assertEqual(agent_recall.record_pin(db,key),pin)
+            self.assertIn(marker,str(cold.history("ordinary Cedar-472811")))
+            self.assertIn(goal,[r["id"] for r,_ in agent_recall.recent_work(db,cold,authored=True)])
+            self.assertNotIn(key,[r["id"] for r,_ in agent_recall.recent_work(db,cold,authored=True)])
+            db.execute("INSERT INTO selected VALUES('response-withdrawal','result',?,'d','w',1,'withdrawing','',1)",(goal,))
+            self.assertIsNone(agent_recall.exact_record(db,key))
+        self.assertEqual(self.provider.call_count,8)
+
     def test_settled_tool_observation_enters_same_memory_before_terminal_answer(self):
         from studio import agent_context, agent_tools
         from tests.test_agent_tools import module
@@ -415,7 +498,14 @@ class IterativeMemory(TestCase):
                 self.assertIn(result["state"],("help","ready"))
                 self.assertEqual(self.pending(),0)
                 self.assertEqual(self.a.reflections("Spruce"),[])
-                self.assertNotIn("I need more evidence.",str(self.a.history("Spruce")))
+                with self.a.store() as db:
+                    record=agent_recall.exact_record(db,f"work:{goal}:0")
+                    if action in ("clarify","decline"):
+                        self.assertEqual(record["source_kind"],"clarification" if action=="clarify" else "declined")
+                        self.assertIn("I need more evidence.",record["text"])
+                    else:
+                        self.assertIsNone(record)  # pause/reconsider are not returned authored responses
+                    self.assertIsNone(agent_recall.iteration_receipt(db,goal))
         unknown=self.a.goal("Rare unknown Sycamore",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
         self.provider.side_effect=TimeoutError("Transport lost")
         count=self.provider.call_count
@@ -426,6 +516,7 @@ class IterativeMemory(TestCase):
         self.assertFalse(self.a.reflections())
         with self.a.store() as db:
             self.assertIsNone(agent_recall.iteration_receipt(db,unknown))
+            self.assertIsNone(agent_recall.exact_record(db,f"work:{unknown}:0"))
 
     def test_budget_and_revocation_before_terminal_checkpoint(self):
         goal=self.a.goal("Revocable Cedar",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))

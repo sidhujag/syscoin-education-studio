@@ -348,6 +348,15 @@ class Decisions(TestCase):
             self.assertEqual(self.a.run(goal=goal, steps=3, decide=True), prior)
             with self.a.store() as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM checkpoints WHERE goal=? AND phase='tool'", (goal,)).fetchone())
+                from studio import agent_recall
+                record=agent_recall.exact_record(db,f"work:{goal}:0")
+                if choice=="clarify":
+                    self.assertEqual(record["source_kind"],"clarification")
+                    self.assertIn(text,record["text"])
+                else:
+                    # The runtime rejected the method input and substituted a
+                    # help message. It is not the model's authored clarification.
+                    self.assertIsNone(record)
         self.assertEqual(self.llama.request.call_count, 2)
 
     @ENGINE

@@ -1726,6 +1726,26 @@ for(const width of [320,1180])for(const mode of ["withdrawn","replacement","surv
  console.log("WORK_DECISION_RETURN",JSON.stringify({width,mode,after}));assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));assert.deepEqual(posts,[]);
 });
 
+for(const width of [320,1180])for(const origin of ["Work Inbox","Chats shortcut"])test("Inbox decision withdrawn launcher returns to visible current Inbox "+width+" "+origin,async t=>{
+ let p,posts,items,dialog,launcher,fallback;
+ if(origin==="Work Inbox"){
+   const f=await decisionFixture(t,width);({p,posts,items,dialog}=f);
+   await p.setViewportSize({width,height:300});await f.open("/#activity");const inbox=p.locator("#open-inbox");await inbox.press("Enter");
+   launcher=p.locator('#inbox-items [data-thread="decision:13"]');await launcher.waitFor();fallback=inbox;await launcher.press("Enter");
+ }else{
+   const f=await chatDesk(t,width);({p,posts}=f);const {handlers,user}=f;user.briefing=true;
+   const item={category:"Decision",id:13,revision:18,lead_id:"eng",status:"needs_decision",title:"Fictional decision",question:"Can we release?",recommendation:"Keep internal.",updated_at:now,work_id:22,work_version:3};items=[item];
+   handlers.inbox=()=>items.length?{unread:1,latest:[{thread:"decision:13",id:18,kind:"decision",sender:"eng",title:item.title,count:1}]}:{unread:0,latest:[]};
+   const snapshot=handlers.snapshot;handlers.snapshot=()=>({...snapshot(),inbox:handlers.inbox()});
+   handlers.briefing=(_member,_before,_job,q)=>q.get("item")==="decision:13"?{...item,work:{title:"Build",body:"Synthetic evidence"}}:{items,threads:[],retired:[]};
+   await p.setViewportSize({width,height:340});await pauseBeforeOpen(p,2);await f.start();launcher=p.locator('[data-inbox="decision:13"]:visible');await launcher.waitFor();fallback=p.locator("#rail-inbox");dialog=p.getByRole("dialog",{name:"Owner decision"});await launcher.press("Enter");
+ }
+ await dialog.getByRole("textbox").fill("Fictional unsent note");const active=await p.evaluate(()=>({id:document.activeElement.id,dialog:document.activeElement.closest("dialog")?.id}));items.pop();await p.clock.fastForward(16000);await dialog.getByText(/no longer current/).waitFor();await launcher.waitFor({state:"detached"});
+ const later=dialog.getByRole("button",{name:"Later"});await later.press("Enter");await dialog.waitFor({state:"detached"});
+ const after=await fallback.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect(),g=elementPlacement(e);return{focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.id||document.activeElement.tagName,dialogs:[...document.querySelectorAll("dialog[open]")].map(d=>d.id)};});
+ console.log("INBOX_DECISION_RETURN",JSON.stringify({width,origin,active,after,posts}));assert.deepEqual(posts,[]);assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+});
+
 // WebKit rounds adjacent glyph ranges out to whole pixels. Compare their
 // physical order, requiring each midpoint to clear the other glyph's box.
 function periodFollowsNumber({number,period},rtl){

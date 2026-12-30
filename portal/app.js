@@ -466,9 +466,9 @@ const inbox=inboxPanel({api,name:id=>roster.has(id)?rosterContact(roster.get(id)
     }
     return true;
   },
-  open(row){
+  open(row,railDecision=false){
     if(row.kind==="decision")return openDecision({id:Number(row.thread.slice(9)),revision:row.id,
-      lead_id:row.sender,title:row.title});
+      lead_id:row.sender,title:row.title},false,railDecision);
     if(conversation()===row.thread){
       if($("detail").dataset.side)tools.collapse();
       rail.showChat();
@@ -2418,10 +2418,18 @@ function drawAudience(list){
     else chat.revealComposer();
   };
 }
-function openDecision(source,fromWork=false){
-  const origin=currentUser;
-  const restore=fromWork?()=>{
-    if(currentUser===origin&&session?.email===origin&&owner()&&!retired&&Date.now()<session.expires_at*1000&&view==="activity"&&!document.querySelector("dialog[open]"))returnDecisionFocus(source);
+function openDecision(source,fromWork=false,fromRail=false){
+  const origin=currentUser,originView=view,originChat=conversation();
+  const restore=fromWork||fromRail?()=>{
+    if(currentUser!==origin||session?.email!==origin||!owner()||retired||Date.now()>=session.expires_at*1000)return;
+    if(fromWork&&view==="activity"&&!document.querySelector("dialog[open]"))returnDecisionFocus(source);
+    else if(fromRail&&view===originView&&conversation()===originChat&&$("detail").open&&!document.querySelector("dialog[open]:not(#detail)")){
+      const fallback=$("rail-inbox");
+      if(!fallback.disabled&&fallback.getClientRects().length){
+        fallback.focus({preventScroll:true});
+        if(document.activeElement===fallback&&!elementPlacement(fallback)?.full)fallback.scrollIntoView({block:"nearest",inline:"nearest"});
+      }
+    }
   }:undefined;
   return decisions.open(source,state.inbox,view==="activity"?briefing?.items:null,restore);
 }

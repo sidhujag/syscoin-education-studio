@@ -56511,3 +56511,28 @@ for(const width of [320,1180])for(const mode of ["retired","retained","newer"])t
  else{assert.equal(after.outer,before.outer,JSON.stringify({before,after}));assert.equal(after.inner,before.inner,JSON.stringify({before,after}));}
  assert.equal(await list.locator("button").count(),23);assert.deepEqual(posts,[]);assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));
 });
+
+for(const width of [320,1180])for(const [timezoneId,edited] of [["America/Los_Angeles",false],["Pacific/Kiritimati",true]])test(`Chat · exact thread time across local midnight ${width} ${timezoneId}`,async t=>{
+ const {p,enter,posts,reads,state,user,handlers}=await channelFixture(t,width,false,{timezoneId});
+ // 08:00 UTC is 00:00 in LA and 22:00 in Kiritimati. Keep authority
+ // current in both browser zones while traversing the next civil midnight.
+ const midnight=timezoneId==="America/Los_Angeles"?now:now+7200;
+ user.fresh_until=midnight+300;user.expires_at=midnight+3600;
+ await p.clock.setSystemTime((midnight-90)*1000);
+ for(const [i,x] of [...state.roots,...state.replies].entries())x.created_at=midnight-360+i;
+ const latest=state.replies.at(-1).created_at;
+ state.roots.unshift({id:1,member_id:"eng",body:"Earlier fictional subject",created_at:midnight-180000});
+ state.replies.unshift({id:2,member_id:"eng",body:"Earlier fictional reply",created_at:midnight-179900,reply_to:1});
+ if(edited){const read=handlers.conversation;handlers.conversation=(...args)=>{const data=read(...args);for(const item of data.items)if(item.discussion?.root===4)item.discussion={...item.discussion,edited:true};return data;};}
+ await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time"),earlier=p.locator('#messages .thread-summary[data-root="1"] time');
+ const expected=await p.evaluate(at=>{const d=new Date(at*1000);return {short:d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}),day:d.toLocaleDateString([],{month:"short",day:"numeric"}),today:new Date().toDateString(),reply:d.toDateString()};},latest);
+ assert.equal(expected.today,expected.reply);const prefix=edited?"· Updated ":"· Last reply ";assert.equal(await stamp.innerText(),prefix+expected.short);
+ await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
+ const original=await summary.elementHandle(),time=await stamp.elementHandle(),old=await earlier.elementHandle(),oldText=await earlier.innerText();
+ await p.evaluate(({time,old})=>{window.dayProbe={recent:0,old:0,text:time.firstChild,datetime:time.dateTime,title:time.title};for(const [node,key] of [[time,"recent"],[old,"old"]])new MutationObserver(records=>dayProbe[key]+=records.length).observe(node,{characterData:true,childList:true,subtree:true});},{time,old});
+ const count=()=>reads.filter(x=>x==="conversation").length;let before=count();await p.clock.fastForward(5500);await p.waitForTimeout(100);assert.ok(count()>before);assert.equal(await p.evaluate(()=>dayProbe.recent+dayProbe.old),0);assert.equal(await stamp.innerText(),prefix+expected.short);
+ before=count();await p.clock.fastForward(120000);await p.waitForFunction(d=>new Date().toDateString()!==d,expected.today);await p.waitForTimeout(100);assert.ok(count()>before);
+ assert.equal(await stamp.innerText(),prefix+expected.day);assert.equal(await earlier.innerText(),oldText);
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));assert.ok(await old.evaluate(el=>el.isConnected));
+ assert.deepEqual(await time.evaluate(el=>({connected:el.isConnected,text:el.firstChild===dayProbe.text,receipt:el.dateTime===dayProbe.datetime&&el.title===dayProbe.title,old:dayProbe.old,recent:dayProbe.recent})),{connected:true,text:true,receipt:true,old:0,recent:1});assert.deepEqual(posts,[]);
+});

@@ -30757,6 +30757,27 @@ for(const width of [320,1180])for(const mode of ["saved","auth","denied","lost r
  assert.ok(pending.id==="meet-video-status"&&pending.focusVisible&&full(pending)&&(!reading||reading.id==="meet-video-status"&&full(reading))&&full(after)&&!after.disabled,JSON.stringify({pending,reading,after}));
 });
 
+for(const [width,height] of [[320,340],[568,300]])test("Profile disclosure · Tab reaches a displaced action at "+width,async t=>{
+ const {p,posts}=await meetProfile(t,{width:width===568?390:width,independent:true});
+ await p.setViewportSize({width,height});
+ const panel=p.locator("#meet-video"),camera=p.locator("#meet-camera"),save=p.locator("#meet-video-save");
+ await panel.locator("summary").press("Enter");await camera.waitFor();await camera.press("Space");
+ await nextAction(p);assert.ok(await p.locator("#meet-present").evaluate(e=>e===document.activeElement));
+ // Reflow between focus and release without resizing Save or the pane.
+ await save.evaluate(button=>button.addEventListener("keyup",()=>{
+  const el=document.getElementById("meet-video-options");
+  const sizes=[el,...el.querySelectorAll("*")].map(node=>[node,parseFloat(getComputedStyle(node).fontSize)]);
+  for(const [node,size] of sizes)node.style.setProperty("font-size",size*3+"px","important");
+ },{once:true}));
+ await nextAction(p);
+ const state=await save.evaluate(async e=>{
+  const {elementPlacement}=await import("/ui.js"),{rect,full}=elementPlacement(e);
+  return {focus:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2))};
+ });
+ assert.ok(state.focus&&state.full&&state.hit,JSON.stringify(state));
+ assert.deepEqual(posts.map(r=>r.body.action),["visuals"]);
+});
+
 for(const [width,height] of [[320,340],[568,300]])test("Meet video enlarged keyboard · saved at "+width,async t=>{
  const {p,handlers,posts,settings}=await meetProfile(t,{width:width===568?390:width,independent:true});await p.setViewportSize({width,height});
  const panel=p.locator("#meet-video"),pane=p.locator("#person-more"),summary=panel.locator("summary"),save=p.locator("#meet-video-save"),camera=p.locator("#meet-camera"),status=p.locator("#meet-video-status");

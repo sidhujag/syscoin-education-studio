@@ -320,7 +320,9 @@ main.shell:has(>#alert>#logout){width:calc(100% - 12px);padding-block:clamp(6px,
 #email-joining{margin-block:18px}
 #email-joining label{margin-block:10px 5px}
 #email-invite,.invite-entry{max-width:42rem}
+#email-invite :is(input,button){scroll-margin-block:8px}
 #invite-message-hint{display:block;margin:5px 0 12px}
+#invite-message[aria-invalid="true"]+#invite-message-hint{color:#eccb85}
 .invite-entry{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .invite-entry select{flex:1 1 16rem}
 #email-invitations:not(:empty){margin-top:18px;max-height:24rem;overflow:auto}
@@ -2791,6 +2793,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  .chat-size::before{content:"";width:11px;height:11px;border-inline-end:2px solid;border-bottom:2px solid;border-end-end-radius:6px}
  .side-size{inset-inline-start:-6px;top:0;bottom:0;width:11px;cursor:col-resize}
  .side-size::before{content:"";width:3px;height:32px;border-radius:2px;background:currentColor}
+ @media(forced-colors:active){.side-size::before{forced-color-adjust:none;background:CanvasText}}
  #detail :is(.chat-size,.side-size):is(:hover,:active,:focus-visible)::before{color:var(--mint)}
 }
 

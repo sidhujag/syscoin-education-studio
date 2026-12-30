@@ -14742,8 +14742,8 @@ function hostingFixture(handlers){
   return {host};
 }
 
-async function assemblyPage(t,{width=390,status={},configuration={},fresh=300}={}){
-  const f=await portal(t,{width}),{handlers,p,open,user,config,reads}=f;
+async function assemblyPage(t,{width=390,status={},configuration={},fresh=300,wheel=false}={}){
+  const f=await portal(t,{width,wheel}),{handlers,p,open,user,config,reads}=f;
   hostingFixture(handlers);
   Object.assign(config,{budget:5000},configuration);
   user.fresh_until=now+fresh;
@@ -15363,12 +15363,17 @@ test("Email invitation · one line, 240 Unicode characters and no contacts or li
   assert.equal([...note].length,240);
   f.submit=()=>{email.invites=[pendingEmail];return f.submitReceipt();};
   await p.fill("#invite-address",inviteAddress);
+  const hint=await p.innerText("#invite-message-hint");
   for(const bad of [note+"a","Two\u2028lines","Email me@example.invalid","https://example.invalid"]){
     await p.fill("#invite-message",bad);await p.click("#email-send");
     assert.ok(await p.locator("#invite-message:invalid").count());
+    assert.equal(await p.getAttribute("#invite-message","aria-invalid"),"true");
+    assert.equal(await p.innerText("#invite-message-hint"),await p.locator("#invite-message").evaluate(input=>input.validationMessage));
   }
   assert.deepEqual(posts,[]);
   await p.fill("#invite-message",note);
+  assert.equal(await p.getAttribute("#invite-message","aria-invalid"),null);
+  assert.equal(await p.innerText("#invite-message-hint"),hint);
   p.once("dialog",d=>d.accept());await p.click("#email-send");
   await p.waitForSelector("#email-invitations article");
   assert.deepEqual(emailWrites(posts),[{action:"email_invite",email:inviteAddress,note}]);
@@ -29255,14 +29260,48 @@ for(const changed of ["revision","revoked","moved"])test("Email invitation · ba
 });
 
 
+for(const width of [320,1180])test("Email invitation · matching masked addresses and reference prefixes at "+width,async t=>{
+ const first={...pendingEmail,ref:"a".repeat(32)},second={...pendingEmail,ref:"a".repeat(31)+"b"};
+ const other={...pendingEmail,ref:"a".repeat(31)+"c",masked:"m•••@e•••.invalid"};
+ const f=await emailPage(t,{width,invites:[first,other,second]}),{p,email,posts}=f;
+ const rows=p.locator("#email-invitations article");await rows.nth(2).waitFor();
+ const labels=[first,other,second].map(item=>item.masked+" · "+(item===other?item.ref.slice(0,8):item.ref));
+ assert.deepEqual(await rows.locator("strong").allTextContents(),labels);
+ for(const action of ["Reissue","Revoke"])for(const label of labels)
+   assert.equal(await rows.getByRole("button",{name:action+" invitation for "+label,exact:true}).count(),1);
+ const revoke=rows.getByRole("button",{name:"Revoke invitation for "+labels[2],exact:true});
+ let prompt;p.once("dialog",d=>{prompt=d.message();return d.dismiss();});await revoke.press("Enter");
+ assert.equal(prompt,"Revoke the invitation for "+labels[2]+"?");assert.deepEqual(posts,[]);
+ email.invites=[second,first,other];await p.locator("#hosting-refresh").press("Enter");
+ await rows.first().getByText(labels[2],{exact:true}).waitFor();
+ f.submit=()=>{second.state="revoked";second.revision++;return f.submitReceipt();};
+ p.once("dialog",d=>d.accept());await revoke.press("Enter");await rows.first().getByText(/Revoked/).waitFor();
+ assert.deepEqual(emailWrites(posts),[{action:"email_revoke",ref:second.ref,revision:1}]);
+ assert.equal(first.state,"pending");assert.ok(await rows.evaluateAll(es=>es.every(e=>e.scrollWidth<=e.clientWidth+1)));
+});
+
+for(const width of [320,1180])test("Email invitation · exact masked action names at "+width,async t=>{
+ const first={...pendingEmail,ref:"1".repeat(32)},second={...pendingEmail,ref:"2".repeat(32)},terminal={...pendingEmail,ref:"3".repeat(32),state:"claimed",revision:2};
+ const {p,posts}=await emailPage(t,{width,invites:[first,second,terminal]});
+ const rows=p.locator("#email-invitations article");await rows.nth(2).waitFor();assert.equal(await rows.count(),3);
+ const observed=await rows.evaluateAll(es=>es.map(e=>({label:e.querySelector("strong").textContent,actions:[...e.querySelectorAll("button")].map(b=>({visible:b.textContent,name:b.getAttribute("aria-label")}))})));
+ const ax=await Promise.all((await rows.all()).map(e=>e.ariaSnapshot()));console.log("INVITE_ACTION_IDENTITY",JSON.stringify({width,observed,ax}));
+ const labels=[first,second,terminal].map(i=>i.masked+" · "+i.ref.slice(0,8));assert.deepEqual(observed.map(r=>r.label),labels);
+ for(const i of [0,1]){assert.deepEqual(observed[i].actions,["Reissue","Revoke"].map(visible=>({visible,name:visible+" invitation for "+labels[i]})));for(const {name} of observed[i].actions)assert.ok(ax[i].includes(name));}
+ assert.deepEqual(observed[2].actions,[]);
+ const reissue=rows.nth(1).getByRole("button",{name:"Reissue invitation for "+labels[1],exact:true}),revoke=rows.nth(1).getByRole("button",{name:"Revoke invitation for "+labels[1],exact:true});
+ await reissue.focus();await p.keyboard.press("Tab");assert.ok(await revoke.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&e.matches(":focus-visible")&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+ assert.ok(!(await p.textContent("body")).includes(inviteAddress));assert.deepEqual(posts,[]);
+});
+
 for(const [width,mode,scale=1] of [
   ...[320,1180].flatMap(width=>["submit","suggestion","draft input","newer focus","changed proposal"].map(mode=>[width,mode])),
-  ...["wheel","return to disabled action","removed proposal","reopen","expired","viewer"].map(mode=>[320,mode]),
+  ...["wheel before","wheel","return to disabled action","removed proposal","reopen","expired","viewer"].map(mode=>[320,mode]),
   [320,"submit",2],[320,"suggestion",2]
 ])test("Email invitation · passive draft keyboard "+mode+" at "+width+(scale===2?" enlarged":""),async t=>{
   const email={enabled:true,invites:[{...pendingEmail,delivery:"queued"}],proposals:[{...suggestion}]};
   const access={...accessView,goal:"Current direction",enabled:true,explicit:true};
-  const {p,team,handlers,posts,reads,user}=await assemblyPage(t,{width,status:{...activeAssembly,
+  const {p,team,handlers,posts,reads,user}=await assemblyPage(t,{width,wheel:mode.startsWith("wheel"),status:{...activeAssembly,
     independent:true,founder_pending:false,founder_revision:3,access,email},configuration:{independent:true,shared_work:access}});
   await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
   if(scale===2)await p.locator("#hosting").evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
@@ -29280,11 +29319,22 @@ for(const [width,mode,scale=1] of [
   const exact=await target.elementHandle();
   const geometry=()=>p.evaluate(()=>{const a=document.activeElement,r=a.getBoundingClientRect();return {active:a.id||a.tagName,y:scrollY,
     top:r.top,bottom:r.bottom,full:r.top>=0&&r.bottom<=innerHeight,hit:a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
-  const before=await geometry();assert.ok(await exact.evaluate(el=>el===document.activeElement));assert.ok(before.full&&before.hit,JSON.stringify(before));
+  let before=await geometry();assert.ok(await exact.evaluate(el=>el===document.activeElement));assert.ok(before.full&&before.hit,JSON.stringify(before));
+  if(mode==="wheel before"){
+    await p.mouse.move(5,160);await p.mouse.wheel(0,-450);
+    await p.waitForFunction(()=>document.querySelector("#email-send").getBoundingClientRect().top>=innerHeight);
+    await p.waitForTimeout(180);before=await geometry();
+    assert.equal(before.active,"email-send");assert.ok(!before.full&&!before.hit);
+  }
   const pending=Promise.withResolvers(),started=Promise.withResolvers(),base=handlers.assembly,count=reads.filter(op=>op==="assembly").length;
   t.after(()=>pending.resolve(team));handlers.assembly=body=>{if(body)return base(body);started.resolve();return pending.promise;};
   const tick=p.clock.fastForward(16000);await started.promise;await p.waitForFunction(()=>document.querySelector("#email-send").disabled);
-  const held=await geometry();assert.equal(held.active,mode==="draft input"?before.active:"BODY",JSON.stringify({before,held}));
+  const held=await geometry();
+  if(mode==="draft input")assert.equal(held.active,before.active,JSON.stringify({before,held}));
+  else{
+    assert.ok(await exact.evaluate(el=>el.disabled&&(document.activeElement===el||document.activeElement===document.body)),JSON.stringify({before,held}));
+    assert.equal(held.y,before.y,JSON.stringify({before,held}));
+  }
   let newRead=false;
   if(["newer focus","return to disabled action"].includes(mode)){
     await p.keyboard.press("Shift+Tab");assert.ok(await message.evaluate(el=>el===document.activeElement));
@@ -29322,6 +29372,11 @@ for(const [width,mode,scale=1] of [
     if(["submit","suggestion","draft input"].includes(mode)){
       assert.ok(await exact.evaluate(el=>el===document.activeElement),JSON.stringify(after));assert.ok(after.full&&after.hit,JSON.stringify(after));
       assert.equal(after.y,before.y);if(mode==="draft input"){await p.keyboard.press("Tab");assert.ok(await send.evaluate(el=>el===document.activeElement));}
+    }else if(mode==="wheel before"){
+      assert.equal(after.active,before.active);assert.equal(after.y,before.y);
+      assert.ok(!after.full&&!after.hit);
+      await p.keyboard.press("Shift+Tab");assert.ok(await message.evaluate(el=>el===document.activeElement));
+      await p.keyboard.press("Tab");const back=await geometry();assert.ok(back.active===before.active&&back.full&&back.hit,JSON.stringify(back));
     }else if(["newer focus","return to disabled action","wheel"].includes(mode)){
       assert.equal(after.active,chosen.active);assert.equal(after.y,chosen.y);
     }else assert.notEqual(after.active,before.active);
@@ -49180,7 +49235,7 @@ test("Agent2 current invitation action passive reader · "+mode+" "+width,async 
  const f=await emailPage(t,{width,invites:[sibling,prior]}),{p,email,posts,reads,handlers}=f;
  await resizeViewport(p,width,height);await pauseAfterSetup(p);
  const row=p.locator("#email-invitations article").filter({hasText:inviteRef.slice(0,8)});
- const reissue=row.getByRole("button",{name:"Reissue",exact:true}),revoke=row.getByRole("button",{name:"Revoke",exact:true});
+ const reissue=row.getByRole("button",{name:"Reissue invitation for "+prior.masked+" · "+inviteRef.slice(0,8),exact:true}),revoke=row.getByRole("button",{name:"Revoke invitation for "+prior.masked+" · "+inviteRef.slice(0,8),exact:true});
  await reissue.focus();await p.keyboard.press("Tab");
  const view=()=>revoke.evaluate(async el=>{
    const {elementPlacement}=await import("/ui.js"),q=elementPlacement(el),r=el.getBoundingClientRect();
@@ -49215,7 +49270,7 @@ test("Agent2 current invitation reader does not reclaim · "+mode,async t=>{
  const f=await emailPage(t,{width,invites:[sibling,prior]}),{p,email,posts,reads,handlers}=f;
  await resizeViewport(p,width,height);await pauseAfterSetup(p);
  const row=p.locator("#email-invitations article").filter({hasText:inviteRef.slice(0,8)});
- const reissue=row.getByRole("button",{name:"Reissue",exact:true}),revoke=row.getByRole("button",{name:"Revoke",exact:true}),address=p.locator("#invite-address");
+ const reissue=row.getByRole("button",{name:"Reissue invitation for "+prior.masked+" · "+inviteRef.slice(0,8),exact:true}),revoke=row.getByRole("button",{name:"Revoke invitation for "+prior.masked+" · "+inviteRef.slice(0,8),exact:true}),address=p.locator("#invite-address");
  await reissue.focus();await p.keyboard.press("Tab");
  const view=()=>revoke.evaluate(async el=>{
    const {elementPlacement}=await import("/ui.js"),q=elementPlacement(el),r=el.getBoundingClientRect();
@@ -53143,6 +53198,43 @@ for(const width of [320,1180])for(const mode of ["visible","newer focus","newer 
  const after=await mediaPagerFocus(p);console.log("SHARED_HELD_REMOVE_FOCUS",JSON.stringify({width,mode,before,after}));
  assert.deepEqual(posts.filter(r=>r.op==="remove-media").map(r=>r.body),[{id,event_id:9,confirm:true}]);
  assert.ok(await (mode==="visible"?tab:close).evaluate(e=>e===document.activeElement)&&after.full&&after.hit,JSON.stringify(after));
+});
+
+for(const width of [320,1180])for(const shared of [false,true])for(const newer of [false,true])test("Photo viewer · retired source "+(newer?"preserves newer focus ":"returns to reader ")+width+" "+(shared?"Shared":"chat"),async t=>{
+ const {p,page,handlers,preview,photo,draft,posts}=await privatePhotoFixture(t,width,640);
+ const item=page.items.find(m=>m.id===81);
+ handlers.thread_files=thread=>({thread,category:"media",items:item.media?[item]:[],before:0});
+ if(shared){await p.locator("#open-shared").press("Enter");await p.locator("#side-shared .preview img[src]").waitFor();}
+ const launch=shared?p.locator("#side-shared .preview"):preview;
+ await launch.press("Enter");await photo.waitFor();await p.waitForFunction(()=>document.querySelector("#photo-full").naturalWidth===8);
+ const close=p.locator("#photo-close");assert.ok(await close.evaluate(e=>e===document.activeElement));
+ const chosen=shared?p.locator("#side-close"):draft;
+ if(newer){await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});assert.ok(await launch.evaluate(e=>e===document.activeElement));await chosen.focus();}
+ delete item.media;await p.clock.fastForward(shared?16000:4100);
+ await photo.waitFor({state:"hidden"});await launch.waitFor({state:"detached"});
+ const result=await p.evaluate(async()=>{const e=document.activeElement,{elementPlacement}=await import("/ui.js");return {tag:e.tagName,id:e.id,cls:e.className,full:elementPlacement(e)?.full};});
+ console.log("PHOTO_RETIRE",JSON.stringify({width,shared,newer,result}));
+ if(newer)assert.ok(await chosen.evaluate(e=>e===document.activeElement),JSON.stringify(result));
+ else assert.ok(shared?result.id==="side-shared-page-media":result.id==="messages",JSON.stringify(result));
+ assert.ok(posts.every(r=>r.op==="media"));
+});
+
+
+for(const width of [320,1180])for(const retired of [false,true])for(const method of ["Escape","Cancel"])test("Portrait picker · Settings "+(retired?"retired":"unchanged")+" opener "+method+" at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});const snapshot=handlers.snapshot;let managed=false;
+ handlers.snapshot=()=>({...snapshot(),owner_portrait:"p01",members:snapshot().members.map(m=>m.id==="eng"?{...m,portrait:"p02",appearance_managed:managed}:m)});
+ await open("/#settings");const card=p.locator("#portraits");await card.locator("summary").press("Enter");
+ const select=card.locator("select"),opener=card.locator("button");await select.selectOption("eng");
+ await opener.press("Enter");const dialog=p.locator(".portrait-picker");await dialog.waitFor();
+ assert.equal(await dialog.locator("h2").textContent(),"Sam");
+ if(retired){managed=true;await p.clock.fastForward(6500);await opener.waitFor({state:"hidden"});}
+ assert.ok(await dialog.isVisible());
+ if(method==="Escape")await p.keyboard.press("Escape");else await dialog.getByRole("button",{name:"Cancel",exact:true}).press("Enter");
+ await dialog.waitFor({state:"detached"});
+ const state=await p.evaluate(async()=>{const e=document.activeElement,g=(await import("/ui.js")).elementPlacement(e);return {tag:e.tagName,id:e.id,aria:e.getAttribute("aria-label"),value:e.value,full:g?.full};});
+ console.log("PORTRAIT_RETIRED_OPENER",JSON.stringify({width,retired,method,state}));
+ assert.ok(await (retired?select:opener).evaluate(e=>e===document.activeElement)&&state.full,JSON.stringify(state));
+ assert.deepEqual(posts,[]);
 });
 
 for(const width of [320,1180])test("Chat linked tasks · exact same and authored-suffix identity at "+width,async t=>{

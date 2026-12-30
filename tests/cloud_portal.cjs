@@ -1603,8 +1603,8 @@ async function decisionFixture(t,width){
   return {...page,items,detail,receipt,dialog:p.getByRole("dialog",{name:"Owner decision"})};
 }
 
-for(const width of [320,1180])test("Pass35 passive multilingual Work results keep sentence-ending punctuation in reading order at "+width,async t=>{
-  const {p,open,user,handlers,posts,reads}=await portal(t,{width});user.briefing=true;
+for(const width of [320,1180])test("Pass35 passive multilingual chat results keep sentence-ending punctuation in reading order at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
   const examples=[
     {answer:"النتيجة: 12.",direction:"rtl"},
     {answer:"התוצאה: 12.",direction:"rtl"},
@@ -1613,15 +1613,13 @@ for(const width of [320,1180])test("Pass35 passive multilingual Work results kee
     {answer:"Result: النتيجة 12.",direction:"ltr"},
     {answer:"Result: 12. https://example.invalid/reference",direction:"ltr",source:"https://example.invalid/reference"}
   ];
-  const items=examples.map((item,i)=>({id:101+i,category:"Task",status:"completed",title:"Saved reading "+i,
-    lead_id:"eng",updated_at:now-i,answer:item.answer}));
-  handlers.briefing=()=>({items,threads:[],retired:[]});
-  await open("/#activity");await p.waitForSelector('#initiatives [data-key="Task-101"]');
+  const items=examples.map((item,i)=>({id:101+i,member_id:"eng",created_at:now-i,body:item.answer}));
+  handlers.messages=member=>({member,items});
+  await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="101"]');
   const found=[];
   for(const [i,example] of examples.entries()){
-    const card=p.locator('#initiatives [data-key="Task-'+(101+i)+'"]');
-    await card.getByText("Read result",{exact:true}).click();
-    const paragraph=card.locator(".trace .answer");await paragraph.waitFor();
+    const card=p.locator('#messages [data-message="'+(101+i)+'"]');
+    const paragraph=card.locator(".answer");await paragraph.waitFor();
     assert.equal(await paragraph.textContent(),example.answer);
     if(example.source){
       assert.equal(await paragraph.locator("a.citation").getAttribute("href"),example.source);
@@ -1638,18 +1636,17 @@ for(const width of [320,1180])test("Pass35 passive multilingual Work results kee
     });
     found.push(geometry);
   }
-  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="briefing").length,1);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="messages").length,1);
   assert.ok(found.every(row=>row.oneLine&&row.fits),JSON.stringify(found));
   const defects=found.flatMap((row,i)=>{
     const correctlyPlaced=examples[i].direction==="rtl"?row.period.right<=row.number.left+.5:row.period.left>=row.number.right-.5;
     return correctlyPlaced?[]:[{text:examples[i].answer,...row}];
   });
   assert.deepEqual(defects,[]);
-  assert.deepEqual(found.map(row=>row.direction),examples.map(row=>row.direction));
 });
 
-for(const width of [320,1180])test("PR194 passive multilingual Work results keep each paragraph’s punctuation in reading order at "+width,async t=>{
-  const {p,open,user,handlers,posts,reads}=await portal(t,{width});user.briefing=true;
+for(const width of [320,1180])test("PR194 passive multilingual chat results keep each paragraph’s punctuation in reading order at "+width,async t=>{
+  const {p,open,handlers,posts,reads}=await portal(t,{width});
   const source="https://example.invalid/reference";
   const examples=[
     {answer:"Result: 12.\nالنتيجة: 34.",directions:["ltr","rtl"]},
@@ -1659,14 +1656,13 @@ for(const width of [320,1180])test("PR194 passive multilingual Work results keep
     {answer:"Result: 12. "+source+"\nالنتيجة: 34.\nResult: 56.",directions:["ltr","rtl","ltr"],source},
     {answer:"التقرير: 12.\nResult: 34. "+source+"\nהתוצאה: 56.",directions:["rtl","ltr","rtl"],source}
   ];
-  const items=examples.map((example,i)=>({id:111+i,category:"Task",status:"completed",title:"Saved multilingual reading "+i,
-    lead_id:"eng",updated_at:now-i,answer:example.answer}));
-  handlers.briefing=()=>({items,threads:[],retired:[]});
-  await open("/#activity");await p.waitForSelector('#initiatives [data-key="Task-111"]');
+  const items=examples.map((example,i)=>({id:111+i,member_id:"eng",created_at:now-i,body:example.answer}));
+  handlers.messages=member=>({member,items});
+  await open();await p.click("#branches button");await p.waitForSelector('#messages [data-message="111"]');
   const defects=[],all=[];
   for(const [i,example] of examples.entries()){
-    const card=p.locator('#initiatives [data-key="Task-'+(111+i)+'"]');await card.getByText("Read result",{exact:true}).click();
-    const paragraph=card.locator(".trace .answer");await paragraph.waitFor();assert.equal(await paragraph.textContent(),example.answer);
+    const card=p.locator('#messages [data-message="'+(111+i)+'"]');
+    const paragraph=card.locator(".answer");await paragraph.waitFor();assert.equal(await paragraph.textContent(),example.answer);
     if(example.source){assert.equal(await paragraph.locator("a.citation").count(),1);assert.equal(await paragraph.locator("a.citation").getAttribute("href"),source);assert.equal(await paragraph.locator("a.citation").textContent(),source);}
     else assert.equal(await paragraph.locator("a").count(),0);
     const geometry=await paragraph.evaluate((el,count)=>{
@@ -1685,7 +1681,7 @@ for(const width of [320,1180])test("PR194 passive multilingual Work results keep
     all.push(...geometry);
   }
   if(process.env.STUDIO_PR194_GEOMETRY)console.log("PR194 PARAGRAPH GEOMETRY "+JSON.stringify({width,defects,all}));
-  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="briefing").length,1);
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="messages").length,1);
   assert.deepEqual(defects,[]);
 });
 
@@ -5891,27 +5887,29 @@ test("Completed task headlines distinguish review outcomes from execution",async
     ["Review pending","Check found gaps","Verified","Inconclusive","Unscored"]);
 });
 
-test("Member outcomes remain open on refresh, private details never enter a prefilled chat",async t=>{
+test("Project details remain open on refresh, private details never enter a prefilled chat",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:390});
   user.briefing=true;
   let title="Design review";
-  handlers.briefing=()=>({items:[{id:1,title,lead_id:"dev-1",category:"Task",answer:"Review data",
-    session:"sess_test",turn_count:3,helper_count:2,spent:null,status:"completed",updated_at:now}],threads:[],retired:[]});
+  handlers.briefing=(_m,_b,_j,q)=>{
+    const card={id:1,title,lead_id:"dev-1",category:"Project",status:"done",revision:1,updated_at:now};
+    return q.has("item")?{...card,body:"Private review data",manager_id:"dev-1"}:{items:[card],threads:[],retired:[]};
+  };
   await open("/#activity");
   await p.waitForSelector("#initiatives summary");
-  assert.equal(await p.isVisible("#initiatives .answer"),false);
+  assert.equal(await p.isVisible("#initiatives details p"),false);
   await p.click("#initiatives summary");
-  assert.match(await p.textContent("#initiatives details"),/2 helpers.*Cost unconfirmed/);
+  await p.getByText("Private review data",{exact:true}).waitFor();
   title="Review complete";
   await p.clock.fastForward(5500);
   await p.waitForSelector("#initiatives:has-text('Review complete')");
-  assert.equal(await p.isVisible("#initiatives .answer"),true);
+  await p.getByText("Private review data",{exact:true}).waitFor();
+  assert.ok(await p.locator("#initiatives details").evaluate(e=>e.open));
   await p.click("#initiatives button:has-text('Ask lead')");
-  assert.match(await p.inputValue("#draft"),/task #1/);
-  assert.doesNotMatch(await p.inputValue("#draft"),/sess_test|Review data/);
+  assert.match(await p.inputValue("#draft"),/project #1/);
+  assert.doesNotMatch(await p.inputValue("#draft"),/Private review data/);
   assert.equal(posts.length,0);
 });
-
 
 for(const width of [320,1180])test("Meet controls keep Leave apart from Join after a privacy request at "+width,async t=>{
   const {p,user,handlers,posts,open}=await portal(t,{width});
@@ -11006,13 +11004,14 @@ for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor
  const {p,data,handlers,reads,posts}=await learningPage(t,width,"activity",board=>{board.progress={studies:{proposed:0,running:1,review:0,kept:1},owner_wait:0};});
  await p.setViewportSize({width,height:420});
  const multiple=mode.startsWith("multifragment");
- const first={scope_id:7,scope_revision:2,author:"dev-1",title:"Earlier reference comparison",brief:"A static educational reference passage.",criterion:multiple?"ExactAlpha שלום Beta remains the selected public criterion.":"ExactAlpha remains the selected public criterion.",subjects:["Reference materials"],trial_rule:null,decision:"assign",reviewer:"owner"};
- const second={...first,scope_id:8,author:"eng",title:"Other earlier comparison",criterion:"ExactBeta is another independent criterion."};
- handlers.briefing=()=>({items:[],threads:[],retired:[],research:[first,second],research_readers:["eng"]});
+ const first={id:7,revision:2,lead_id:"dev-1",title:"Current reference comparison",category:"Project",status:"done",updated_at:now};
+ const criterion=multiple?"ExactAlpha שלום Beta remains the selected public criterion.":"ExactAlpha remains the selected public criterion.";
+ const second={...first,id:8,lead_id:"eng",title:"Other current comparison"};
+ handlers.briefing=(_m,_b,_j,q)=>q.has("item")?{...first,body:criterion,manager_id:"dev-1"}:{items:[first,second],threads:[],retired:[]};
  await p.clock.fastForward(16000);
  if(mode==="wheel no anchor"||mode==="multifragment")await p.evaluate(()=>{document.documentElement.style.overflowAnchor="none";});
- const research=p.locator("#research-scopes");await research.waitFor();await research.locator(":scope > summary").press("Enter");
- const passage=research.getByText("Success criterion · "+first.criterion,{exact:true}),refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
+ const project=p.locator('#initiatives [data-key="Project-7"]');await project.waitFor();await project.locator("summary").press("Enter");
+ const passage=project.getByText(criterion,{exact:true}),refresh=p.locator("#experiments").getByRole("button",{name:"Refresh",exact:true});
  const held=Promise.withResolvers(),entered=Promise.withResolvers();handlers.learning=()=>{entered.resolve();return held.promise;};t.after(()=>held.resolve(data));
  const count=reads.filter(op=>op==="learning").length;await refresh.press("Enter");await entered.promise;
  await passage.evaluate(e=>{window.p61Passage=e;e.scrollIntoView({block:"center",behavior:"instant"});});
@@ -11039,7 +11038,7 @@ for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor
  }
  if(mode==="newer focus"){
   await p.keyboard.press("Tab");
-  assert.ok(await research.evaluate(e=>e.contains(document.activeElement)&&document.activeElement.tagName==="BUTTON"));
+  assert.ok(await project.evaluate(e=>e.contains(document.activeElement)&&document.activeElement.tagName==="BUTTON"));
  }
  if(mode==="route away"){
   await p.locator("#work-back").press("Enter");await p.waitForSelector("#team:visible");
@@ -11055,7 +11054,7 @@ for(const width of [320,1180])for(const mode of ["wheel","drag","wheel no anchor
  const after=await sample(),scrollCalls=await p.evaluate(()=>window.p61ScrollCalls);
  console.log("PASS61_STATUS",JSON.stringify({width,mode,before,chosen,prior,after,scrollCalls}));
  assert.equal(reads.filter(op=>op==="learning").length,count+1);
- assert.ok(!reads.includes("research-scope")&&!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
+ assert.ok(!reads.includes("conversation")&&!reads.includes("messages"));assert.deepEqual(posts,[]);
  if(mode==="wheel"||mode==="drag"||mode==="wheel no anchor"||multiple){
   assert.ok(after.owned&&after.text===prior.text&&after.hit&&after.top>=0&&Math.abs(after.top-prior.top)<=1,JSON.stringify({prior,after}));
   assert.ok(after.y<prior.y&&scrollCalls.length<=1&&scrollCalls.every(args=>args[0].top<0));
@@ -16149,7 +16148,7 @@ test("Member standing · typing while a reviewed task loads keeps the insertion 
   assert.deepEqual(posts,[]);
 });
 
-test("Member standing · stale results, a failed read and a withdrawn award stay distinct",async t=>{
+test("Member standing · stale results, a failed read and current signed work stay distinct",async t=>{
   const {p,user,handlers,open,posts}=await portal(t,{width:320});
   user.standing=true;
   const pending=Promise.withResolvers(),started=Promise.withResolvers();
@@ -16157,20 +16156,21 @@ test("Member standing · stale results, a failed read and a withdrawn award stay
   handlers["member-standing"]=member=>{
     if(++n===1){started.resolve();return pending.promise;}
     if(n===2)return {member:"wrong",as_of:now,reputation:900};
-    return {member,as_of:now,assessment:{manager:"coordinator",at:now-125,outcome:"support"},
-      reputation:1,advances:0,reassessment:1};
+    return {member,as_of:now,joined_at:now-125,reputation:1,work:{approved:1,changes:0,awaiting:1,contributions:2,checked:1,used:1,adopters:1,contested:0}};
   };
   await open();await p.click("#branches button");await p.waitForSelector("#messages article");
   await p.click("#profile-toggle");await started.promise;
   await p.click("#side-close");await p.click("#profile-toggle");
   const panel=p.locator("#profile-standing");
   await panel.getByRole("button",{name:"Retry reviews"}).click();
-  await panel.getByText(/1 awaiting reassessment/).waitFor();
-  pending.resolve({member:"eng",as_of:now,advances:800});
+  await panel.getByText(/1 approved · 1 awaiting review/).waitFor();
+  pending.resolve({member:"eng",as_of:now,reputation:800,work:{approved:800}});
   await p.clock.fastForward(3800);
-  assert.match(await panel.innerText(),/Last manager review · Support · Aster · 2m ago/);
+  assert.match(await panel.innerText(),/Joined · 2m ago/);
+  assert.match(await panel.innerText(),/2 contributions · 1 checked and 1 used by other operators/);
+  assert.match(await panel.innerText(),/1 independent operator group adopted checked work/);
   assert.match(await panel.innerText(),/1 guide adopter/);
-  assert.doesNotMatch(await panel.innerText(),/workflow credit|workflow use|800|900|verified advancement/);
+  assert.doesNotMatch(await panel.innerText(),/800|900/);
   assert.equal(n,3);
   assert.deepEqual(posts,[]);
 });
@@ -35130,11 +35130,11 @@ for(const [width,height] of [[320,340],[521,340],[860,340],[1180,760]])for(const
  const p=await browser.newPage({viewport:{width,height},hasTouch:touch,isMobile:touch,offline:true,serviceWorkers:"block"}),requests=[];
  await p.route("**/*",r=>{requests.push(r.request().url());return r.abort();});t.after(()=>p.close());
  const css=require("node:fs").readFileSync(path.join(__dirname,"../portal/style.css"),"utf8");
- await p.setContent(`<!doctype html><meta name=viewport content="width=device-width, initial-scale=1"><style>${css}</style><main class="shell"><div class="columns" id="briefing"><section class="panel"><h2 id="initiatives-title">Work updates</h2><details class="trace" id="owner-wait"><summary>Example waiting</summary></details><details class="trace learn" id="research-scopes"><summary>Example reading</summary></details><div id="initiatives"></div></section></div></main>`);
+ await p.setContent(`<!doctype html><meta name=viewport content="width=device-width, initial-scale=1"><style>${css}</style><main class="shell"><div class="columns" id="briefing"><section class="panel"><h2 id="initiatives-title">Work updates</h2><details class="trace" id="owner-wait"><summary>Example waiting</summary></details><div id="initiatives"><article class="initiative"><details class="trace" id="project-detail"><summary>Example reading</summary></details></article></div></section></div></main>`);
  await p.locator("summary").evaluateAll((nodes,scale)=>{const sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
  const geometry=await p.evaluate(()=>{const els=[...document.querySelectorAll("summary")],rs=els.map(e=>e.getBoundingClientRect());return {coarse:matchMedia("(any-pointer:coarse)").matches,heights:rs.map(r=>r.height),lineHeights:els.map(e=>parseFloat(getComputedStyle(e).lineHeight)),minHeights:els.map(e=>getComputedStyle(e).minHeight),gap:rs[1].top-rs[0].bottom,dist:rs[1].y+rs[1].height/2-rs[0].y-rs[0].height/2,hits:els.map((e,i)=>{const r=rs[i],hit=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return hit===e||e.contains(hit);})};});
- for(const id of ["owner-wait","research-scopes"]){await p.keyboard.press("Tab");assert.ok(await p.locator("#"+id+">summary").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));}
- assert.deepEqual(requests,[]);assert.equal(geometry.coarse,touch);assert.deepEqual(geometry.hits,[true,true]);assert.equal(geometry.gap,0);assert.equal(await p.locator("details[open]").count(),0);
+ for(const id of ["owner-wait","project-detail"]){await p.keyboard.press("Tab");assert.ok(await p.locator("#"+id+">summary").evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));}
+ assert.deepEqual(requests,[]);assert.equal(geometry.coarse,touch);assert.deepEqual(geometry.hits,[true,true]);assert.ok(geometry.gap>=0);assert.equal(await p.locator("details[open]").count(),0);
  if(touch){assert.ok(geometry.heights.every(h=>h>=24-.1)&&geometry.dist>=24-.1,JSON.stringify(geometry));}
  else geometry.heights.forEach((h,i)=>{const line=geometry.lineHeights[i];assert.ok(["auto","0px"].includes(geometry.minHeights[i])&&Math.abs(h-Math.round(h/line)*line)<.1,"Fine-pointer summary retains its existing natural line height(s)");});
 });
@@ -37423,17 +37423,18 @@ for(const width of [320,1180])for(const mode of ["unrelated thread","roster rena
  const {p,open,user,handlers,reads,posts}=await portal(t,{width});
  user.briefing=true;
  const initialSnapshot=handlers.snapshot();handlers.snapshot=()=>initialSnapshot;
- const items=Array.from({length:50},(_,i)=>({id:1+i,category:"Task",lead_id:"dev-1",title:"Historical review "+i,
-   answer:"Synthetic verified reading passage retained for work review. Exact result follows.",status:"completed",updated_at:now-i}));
+ const items=Array.from({length:50},(_,i)=>({id:1+i,category:"Project",lead_id:"dev-1",title:"Project review "+i,revision:1,
+   status:"done",updated_at:now-i}));
  const thread={thread:"dm:eng",preview:"Initial message",created_at:now};
  let owner_wait,retired=[];
- handlers.briefing=()=>({items,threads:[thread],retired,owner_wait});
+ const body="Synthetic verified reading passage retained for work review. Exact result follows.";
+ handlers.briefing=(_m,_b,_j,q)=>q.has("item")?{...items.find(x=>q.get("item")==="project:"+x.id),body:items[0].held_fields?"":body,manager_id:"dev-1"}:{items,threads:[thread],retired,owner_wait};
  await open("/#activity");await p.waitForSelector("#initiatives article");
  for(let i=0;i<5&&await p.isVisible("#show-more");i++)await p.click("#show-more");
  assert.equal(await p.locator("#initiatives article").count(),50);
  const card=p.locator("#initiatives article").first();
  await card.locator("summary").press("Enter");
- const answer=card.locator(".answer");
+ const answer=card.getByText(body,{exact:true});
  await answer.waitFor();
  const handle=await answer.elementHandle();
  const before=await answer.evaluate(el=>{
@@ -37447,7 +37448,7 @@ for(const width of [320,1180])for(const mode of ["unrelated thread","roster rena
  if(mode==="unrelated thread"){thread.preview="New unrelated chat";thread.created_at=now+1;}
  else if(mode==="roster rename")initialSnapshot.members.find(m=>m.id==="dev-1").name="Updated Member Label";
  else if(mode==="retired lead"){retired=[{id:"dev-1",name:"Former lead"}];initialSnapshot.members=initialSnapshot.members.filter(m=>m.id!=="dev-1");}
- else if(mode==="withdrawn result"){items[0]={...items[0],answer:"",held_fields:["answer"]};}
+ else if(mode==="withdrawn result"){items[0]={...items[0],revision:2,held_fields:["body"]};}
  else owner_wait={open:1,oldest_at:now-20,answered_30d:0,history:[]};
  await p.clock.fastForward(18000);await p.waitForTimeout(80);
  const after=await p.evaluate(()=>({text:getSelection().toString(),y:scrollY,removed:workProbe.removed,added:workProbe.added,byline:document.querySelector("#initiatives article > small:nth-of-type(2)").textContent}));
@@ -37455,9 +37456,9 @@ for(const width of [320,1180])for(const mode of ["unrelated thread","roster rena
  console.log("WORK_PROJECTION_PROBE",JSON.stringify({width,mode,before,after,same,reads:reads.filter(x=>x==="briefing").length-count}));
  assert.ok(reads.filter(x=>x==="briefing").length>count);assert.deepEqual(posts,[]);
  if(mode==="unrelated thread"||mode==="unrelated decision wait")assert.ok(same&&after.text===before.text&&after.removed===0&&after.added===0,JSON.stringify({before,after,same}));
- else if(mode==="roster rename"){assert.match(after.byline,/Updated Member Label/);assert.ok(!same);}
- else if(mode==="retired lead"){assert.match(after.byline,/Former lead/);assert.equal(await card.getByRole("button",{name:"Ask lead"}).count(),0);assert.ok(!same);}
- else{assert.equal(await card.locator(".answer").count(),0);assert.match(await card.innerText(),/Some details are hidden/);assert.ok(!same);}
+ else if(mode==="roster rename"){assert.match(after.byline,/Updated Member Label/);assert.ok(same&&after.text===before.text);}
+ else if(mode==="retired lead"){assert.match(after.byline,/Former lead/);assert.equal(await card.getByRole("button",{name:"Ask lead"}).count(),0);assert.ok(same&&after.text===before.text);}
+ else{assert.equal(await card.getByText(body,{exact:true}).count(),0);assert.match(await card.innerText(),/Some details are hidden/);assert.ok(!same);}
  if(mode==="unrelated thread")assert.ok(Math.abs(after.y-before.y)<=1,JSON.stringify({before,after}));
  if(mode==="unrelated decision wait")assert.ok(await p.isVisible("#work-attention"));
 });

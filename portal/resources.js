@@ -376,8 +376,6 @@ export function resourcePanel({api,visible,expires,members}){
     $("compute-key").value=$("inbox-token").value="";
     drawRetired(true);
     $("resource-body").hidden=true;
-    $("compute-receipts").open=false;
-    drawReceipts([]);
     preparationControls(true);
     for(const id of ["server-state","provider-state","resource-status"])text(id,"");
   }
@@ -400,69 +398,6 @@ export function resourcePanel({api,visible,expires,members}){
       $("resource-refresh").disabled=$("pair").disabled=$("revoke").disabled=true;
     }
     drawRetired(wait);
-  }
-  const receiptStates=new WeakMap();
-  function drawReceipts(jobs){
-    const list=$("compute-results"),previous=new Map([...list.children].map(row=>[row.dataset.job,row]));
-    const active=document.activeElement,focused=active?.closest("#compute-results > details");
-    const section=$("compute-receipts"),launcher=section.querySelector(":scope > summary");
-    const hidingLauncher=!jobs.length&&!section.hidden&&active===launcher&&launcher.getClientRects().length;
-    const nested=focused&&active.parentElement!==focused;
-    const visible=el=>{const r=el.getBoundingClientRect();return r.top>=-1&&r.bottom<=innerHeight+1;};
-    const focusVisible=focused&&visible(active);
-    const rows=jobs.map(job=>{
-      const id=String(job.id),old=previous.get(id),prior=receiptStates.get(old);
-      const signature=JSON.stringify(job);
-      if(prior?.signature===signature)return old;
-      const row=node("details");
-      row.dataset.job=id;row.open=!!old?.open;
-      receiptStates.set(row,{signature,artifact:job.artifact_sha256});
-      const state=job.reused?(job.execution_id?"reused #"+job.execution_id:"reused · original unknown"):job.state;
-      row.append(node("summary",null,"#"+job.id+" · "+state+" · "+job.purpose));
-      const info=[job.device,job.execution_id?"Run #"+job.execution_id:""];
-      if(job.replication_of)info.push("Repeat of #"+job.replication_of);
-      if(job.same_worker)info.push("Same worker");
-      if(job.finished)info.push(new Date(job.finished*1000).toLocaleString());
-      if(job.seed!=null)info.push("Seed "+job.seed);
-      row.append(node("p",null,info.filter(Boolean).join(" · ")));
-      if(job.benchmark&&job.value!=null){
-        const score=job.unit==="cases"?job.value+"/"+job.target+" synthetic cases matched":
-          job.value+"× speedup · target "+job.target+"×";
-        row.append(node("p",null,job.benchmark+" · "+job.outcome+" · "+score));
-      }
-      if(job.output)row.append(node("code","pin",job.output));
-      if(job.artifact_sha256){
-        const provenance=node("details");
-        provenance.open=!!old?.querySelector(":scope > details")?.open&&prior?.artifact===job.artifact_sha256;
-        provenance.append(node("summary",null,"Run details"),node("code","pin",JSON.stringify({
-          inputs:job.inputs,seeds:job.seeds,environment:job.environment,code_commit:job.code_commit,code_sha256:job.code_sha256,
-          input_sha256:job.input_sha256,artifact_sha256:job.artifact_sha256,
-          fixture:job.fixture,failed_cases:job.failed_cases})));
-        row.append(provenance);
-      }
-      return row;
-    });
-    const keep=new Set(rows);
-    for(const child of [...list.children])if(!keep.has(child))child.remove();
-    rows.forEach((row,i)=>{if(list.children[i]!==row)list.insertBefore(row,list.children[i]||null);});
-    section.hidden=!jobs.length;
-    // Periodic server reports must not close a receipt under inspection or
-    // leave keyboard focus in a detached row. Never transfer focus from an
-    // old artifact to the detail of a different one.
-    if(hidingLauncher&&resourceVisible()){
-      const fallback=$("resources").querySelector("summary");
-      fallback.focus({preventScroll:true});fallback.scrollIntoView({block:"nearest"});
-    }else if(focused&&resourceVisible()){
-      const row=rows.find(item=>item.dataset.job===focused.dataset.job);
-      const sameArtifact=receiptStates.get(row)?.artifact===receiptStates.get(focused)?.artifact;
-      const target=row&&(!nested||sameArtifact)&&row.querySelector(nested?":scope > details > summary":":scope > summary");
-      if(document.activeElement!==active||!active.isConnected){
-        const fallback=section.hidden?$("resources").querySelector("summary"):launcher;
-        const next=target||fallback;
-        next.focus({preventScroll:true});
-        if(!target||focusVisible)next.scrollIntoView({block:"nearest"});
-      }else if(focusVisible&&!visible(active))active.scrollIntoView({block:"nearest"});
-    }
   }
   function drawServer(){
     const target=$("server").value, s=inventory.servers[target]||{};
@@ -497,7 +432,6 @@ export function resourcePanel({api,visible,expires,members}){
   }
   function drawResources(projectMotion){
     projects.draw(inventory?.public,projectMotion);
-    drawReceipts(inventory?.compute?.jobs||[]);
     $("resource-body").hidden=!inventory;
     if(!inventory){resourceControls();return;}
     drawServer();

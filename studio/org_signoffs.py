@@ -44,40 +44,17 @@ _KINDS = "('accepted','review')"
 
 
 def _tables(db):
-    names = ("org_project_signoffs","org_attachment_pins","org_review_events",
-             "org_project_sources","org_advances","org_advance_history")
+    names = ("org_project_signoffs","org_attachment_pins")
     return {r[0] for r in db.execute("""SELECT c.relname FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
         WHERE n.nspname=current_schema() AND c.relkind IN ('r','p')
           AND c.relname=ANY(%s::text[])""",(list(names),))}
 
 
-def _sources(db, tables, *, handoff=False):
-    """Respect the same withdrawn task receipts as ordinary delivery."""
-    from . import org_review_links
-    clauses = []
-    work = "org_milestones.work_id" if handoff else "w.id"
-    if "org_review_events" in tables:
-        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_events e WHERE e.kind='work' AND e.work_id={work}
-            AND {org_review_links.unavailable(db,installed_here=True)})""")
-    if not handoff and "org_project_sources" in tables:
-        # The printed milestone inherits the title as it stood at signoff.
-        # Its source may be an older creation or rename, even after another rename.
-        clauses.append(f"""NOT EXISTS(SELECT 1 FROM org_project_updates u
-            JOIN org_project_sources l ON l.entry=u.id
-            WHERE u.project_id=d.project_id AND u.id<=d.id AND (
-                u.id IN (s.id,d.id) OR (l.part='title' AND u.title=d.title AND NOT EXISTS(
-                    SELECT 1 FROM org_project_updates change WHERE change.project_id=d.project_id
-                    AND change.id>u.id AND change.id<=d.id AND change.title!=u.title)))
-            AND {org_review_links.source_missing(db)})""")
-    return " AND ".join(clauses) or "TRUE"
-
-
 def current(db):
     """A handoff needs its exact work source. A project award also needs its signoff."""
     tables = _tables(db)
-    other = f"""(org_milestones.kind NOT IN {_KINDS}
-        AND (org_milestones.kind!='handoff' OR {_sources(db,tables,handoff=True)}))"""
+    other = f"org_milestones.kind NOT IN {_KINDS}"
     if not {"org_project_signoffs","org_attachment_pins"} <= tables:
         return other
     return f"""({other} OR EXISTS(
@@ -90,8 +67,7 @@ def current(db):
           AND org_milestones.member_id=CASE org_milestones.kind WHEN 'accepted' THEN c.author ELSE c.reviewer END
           AND org_milestones.reference=CASE WHEN c.replaces IS NULL THEN cast(c.root AS TEXT)
               ELSE c.root||'/review/'||c.decision END
-          AND NOT EXISTS(SELECT 1 FROM org_project_signoffs r WHERE r.replaces=c.milestone)
-          AND {_sources(db,tables)}))"""
+          AND NOT EXISTS(SELECT 1 FROM org_project_signoffs r WHERE r.replaces=c.milestone)))"""
 
 
 def _bind(db, milestone, now, method, through, pair=None, issue="", replaces=None):
@@ -150,11 +126,6 @@ def receipt(db, milestone, *, tables=None):
 def report(db):
     """Read-only audit of exact current signoffs and unsupported awards."""
     tables = _tables(db)
-    awards,replaced = {},{}
-    if "org_advances" in tables:
-        awards.update(db.execute("SELECT milestone,id FROM org_advances WHERE milestone IS NOT NULL"))
-    if "org_advance_history" in tables:
-        replaced.update(db.execute("SELECT milestone,advance_id FROM org_advance_history"))
     results = []
     rows = db.execute(f"""SELECT id,kind,member_id,reference,created_at,work_id,
         {current(db)} AS usable FROM org_milestones WHERE kind IN {_KINDS} ORDER BY id""")
@@ -170,14 +141,8 @@ def report(db):
                 item["issue"] = pin["issue"] or "Replaced or no longer supported by its pinned evidence"
         else:
             item.update(status="held",issue="Missing exact signoff receipt")
-        if key in awards:
-            item["award"] = awards[key]
-        if key in replaced:
-            item["reassessed_award"] = replaced[key]
         results.append(item)
-    return {"reassessment":[item["award"] for item in results if "award" in item and
-                            item["status"]=="held"],
-            "counts":{state:sum(item["status"]==state for item in results)
+    return {"counts":{state:sum(item["status"]==state for item in results)
                       for state in ("supported","held")},
             "milestones":results}
 

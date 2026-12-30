@@ -7,7 +7,6 @@ from itertools import islice
 import json
 import re
 
-from . import org_reference_sources as origins
 from . import model, org_cases, org_guide_catalog, org_readers, org_store as store
 
 _FIELDS=dict(action={"type":"string","enum":["share","share_studio","replace","trial_revision","withdraw"]},
@@ -99,7 +98,7 @@ def _bases(db,key=None):
 
 def _usable(db,row,links):
     return ((not row["official"] or row["official"] in links)
-            and _source(db,row["source_note"],row["url"]) and not origins.hidden(db,"guide",row))
+            and _source(db,row["source_note"],row["url"]))
 
 
 _TRIAL = re.compile(r"guide:([1-9][0-9]{0,15})/v:([1-9][0-9]{0,9})")
@@ -251,9 +250,6 @@ def apply(db,who,context,result,now):
                           AND id!=%s""",(author,card["title"],key)).fetchone():
             raise ValueError
         linked=next((_pin(c) for c in _official(now,db) if c["url"]==card["url"]),"")
-        prior=None if new else row
-        citations=origins.copied(db,context,"guide",prior,title=card["title"],summary=card["summary"],
-                                 example=card["example"])
         values=(card["title"],card["url"],card["summary"],card["example"],note,linked,now)
         trial=item["action"]=="trial_revision"
         if trial and not (base:=_approved(row,_methods(db,now,key=key),_bases(db,key))):
@@ -264,7 +260,6 @@ def apply(db,who,context,result,now):
         elif db.execute("""UPDATE org_guides SET title=%s,url=%s,summary=%s,example=%s,source_note=%s,
                   official=%s,updated=%s,revision=revision+1"""+where,(*values,*target)).rowcount!=1:
             raise ValueError
-        origins.bind(db,"guide",key,rev+1,citations)
         if trial:
             db.execute("INSERT INTO org_guide_bases VALUES(%s,%s) ON CONFLICT(guide) DO UPDATE SET card=excluded.card",(key,store.compact(dict(base))))
             return f"Guide #{key} v{rev+1} available for an optional trial. Kept v{base['revision']}."
@@ -340,9 +335,6 @@ def study_audience(db,actor):
         key=int(match[1])
         artifact=study["artifact"]
         if artifact not in allowed:
-            if origins.hidden(db,"guide",dict(id=key,revision=int(match[2]))):
-                allowed[artifact]=None
-                return False
             row=db.execute("SELECT author,sector FROM org_guides WHERE id=%s AND withdrawn=0",(key,)).fetchone()
             allowed[artifact]=row["author"] if row and (row["sector"]=="*" or _allowed(db,person,row)) else None
         return allowed[artifact]==study["guide_author"]
@@ -586,7 +578,6 @@ def discover(db,who,query,inputs,now):
     cards=_matches(visible,query,who["id"],4,hosted=True)
     if not cards:
         return {}
-    origins.observe(db,inputs,"guide",cards)
     inputs.guides.update((who["id"],_pin(card)) for card in cards)
     linked=[card["source_note"] for card in cards if card.get("source_note")]
     if linked:
@@ -603,20 +594,4 @@ def current(db,refs,now,*,inputs=None):
         matches={pin:card for card in _visible(db,who,now,explicit=True) if (pin:=_pin(card)) in expected}
         if matches.keys()!=expected:
             return False
-        if inputs is not None:
-            origins.observe(db,inputs,"guide",matches.values())
     return True
-
-
-def remember(db,job,refs):
-    if refs:
-        db.execute("""CREATE TABLE IF NOT EXISTS org_guide_inputs(
-            job INTEGER NOT NULL,pin TEXT NOT NULL,PRIMARY KEY(job,pin))""")
-        db.executemany("INSERT INTO org_guide_inputs VALUES(%s,%s) ON CONFLICT DO NOTHING",((job,pin) for _,pin in refs))
-
-
-def session_current(db,job,now,*,inputs=None):
-    if not _installed(db,"org_guide_inputs"):
-        return True
-    refs=[(job["actor"],r[0]) for r in db.execute("SELECT pin FROM org_guide_inputs WHERE job=%s",(job["id"],))]
-    return current(db,refs,now,inputs=inputs)

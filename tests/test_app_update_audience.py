@@ -121,17 +121,17 @@ class UpdateAudience(TestCase):
         self.assertEqual(self.projected, {self.actor: [direct, visible], self.human: [visible]})
 
         # New membership cannot expose the earlier shared cards. A later
-        # authorized post can appear, but a held post must still stay hidden.
+        # authorized post can appear, but a simulated post must still stay hidden.
         self.f.room.t.owner("add_group", group_id=self.foreign, revision=1, members=[self.actor])
         self.f.room.add(self.foreign, 2)
         fresh = self.publish(self.foreign_group, "audience-new-stay")
         with self.f.p.db() as db:
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)", (visible, self.f.p.now + 60))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)", (visible,))
         worker, human = self.read(after)
         self.assertEqual(self.ids(worker), [direct, fresh])
         self.assertEqual(self.ids(human), [fresh])
         with self.f.p.db() as db:
-            db.execute("DELETE FROM org_held_events WHERE event_id=%s", (visible,))
+            db.execute("DELETE FROM org_simulated_events WHERE id=%s", (visible,))
         worker, human = self.read(after)
         self.assertEqual(self.ids(worker), [direct, visible, fresh])
         self.assertEqual(self.ids(human), [visible, fresh])

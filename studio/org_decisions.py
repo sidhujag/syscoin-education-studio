@@ -2,7 +2,7 @@
 
 from . import org_roster
 
-from . import org_delivery, org_lineage, org_store as store
+from . import org_delivery, org_store as store
 
 
 SCHEMA = """
@@ -44,46 +44,14 @@ def configure(db, now, data):
     return {"enabled":on}
 
 
-def bind_review(db,event,job):
-    """Pin a decision made alongside a recorded quality vote to its actual result."""
-    db.execute("""CREATE TABLE IF NOT EXISTS org_decision_reviews(
-        event BIGINT PRIMARY KEY REFERENCES org_events(id),
-        job BIGINT NOT NULL REFERENCES org_sessions(id), source BIGINT NOT NULL REFERENCES org_notes(id))""")
-    if not db.execute("""INSERT INTO org_decision_reviews
-            SELECT %s,id,note FROM org_sessions WHERE id=%s AND state='completed' AND note IS NOT NULL""",
-            (event,job)).rowcount:
-        raise store.Conflict("The task result changed. Review the latest evidence first.")
-    from . import org_review_links
-    org_review_links.bind(db,event,[job])
-
-
-def _review_current(db,now,event,answer=None):
-    """The question and the coordinator's answer can rely on different reviewed results."""
-    if not db.table_exists("org_decision_reviews"):
-        return True
-    from . import org_sessions
-    for bound in db.execute("SELECT job,source FROM org_decision_reviews WHERE event IN (%s,%s)",(event,answer)):
-        job=db.execute("SELECT * FROM org_sessions WHERE id=%s AND note=%s AND cancel=0",tuple(bound)).fetchone()
-        inputs=org_lineage.Inputs()
-        if (not job or not org_sessions.current(db,[(job["id"],"completed")])
-                or not org_sessions.sources_current(db,job,now,inputs)
-                or inputs.filter(db,now,"note",[job["note"]])):
-            return False
-    return True
-
-
 def _available(db,now,row,*,answered=False):
-    if not _review_current(db,now,row["id"],row["answer_id"]):
-        return False
     work = row["work_id"]
     if work and not db.execute("""SELECT 1 FROM org_work w WHERE id=%s AND member_id=%s
             AND NOT EXISTS (SELECT 1 FROM org_simulated_work WHERE id=w.id)
             AND (%s OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
             (work,row["member_id"],answered)).fetchone():
         return False
-    inputs = org_lineage.Inputs()
-    return not (inputs.filter(db,now,"event",[row["id"]]) or
-                (work and inputs.filter(db,now,"work",[work])))
+    return True
 
 
 def _eligible(db,now,row):
@@ -156,28 +124,18 @@ def _visible(db,now,rows,replies,*,work_versions=None):
     """Recheck linked work and votes at read time; batch stable owner reads."""
     if not rows:
         return set()
-    events={key for r in rows for key in (r["id"],r["answer_id"],replies.get(r["id"])) if key}
-    inputs=org_lineage.Inputs()
-    hidden=inputs.filter(db,now,"event",events)
-    reviewed=set()
-    if db.table_exists("org_decision_reviews"):
-        reviewed={r[0] for r in db.execute("""SELECT event FROM org_decision_reviews
-            WHERE event IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))""",(store.compact(list(events)),))}
     visible=set()
     linked=[]
     for row in rows:
         key,answer=row["id"],row["answer_id"]
-        if not row["active"] or key in hidden or answer in hidden or replies.get(key) in hidden:
+        if not row["active"]:
             continue
-        review=key in reviewed or answer in reviewed
         if work_versions is None:
             # Preserve the repeated current checks for an exact question or
             # any writer / nonstable reader, including owner_answer.
-            if (row["work_id"] or review) and not _available(db,now,row,answered=key in replies):
+            if row["work_id"] and not _available(db,now,row,answered=key in replies):
                 continue
         else:
-            if review and not _review_current(db,now,key,answer):
-                continue
             if row["work_id"]:
                 linked.append((key,row["work_id"],row["member_id"],key in replies))
                 continue
@@ -191,9 +149,7 @@ def _visible(db,now,rows,replies,*,work_versions=None):
             WHERE NOT EXISTS (SELECT 1 FROM org_simulated_work WHERE id=w.id)
               AND (q.answered OR NOT EXISTS (SELECT 1 FROM org_work n WHERE n.root=w.root AND n.version>w.version))""",
             tuple(list(values) for values in zip(*linked))).fetchall()
-        ids={work for _,work,_ in valid}
-        held=inputs.filter(db,now,"work",ids)
-        current={question:version for question,work,version in valid if work not in held}
+        current={question:version for question,work,version in valid}
         work_versions.update(current)
         visible.update(current)
     return visible
@@ -303,8 +259,7 @@ def snapshot(db, items, now):
     for item in items:
         row = db.execute(_OPEN+" AND e.id=%s",(item["id"],)).fetchone()
         item.update(with_coordinator=item["id"] in waiting,can_delegate=bool(on and row and _eligible(db,now,row)))
-        if (row and row["escalation"] and not row["simulated"] and _available(db,now,row)
-                and not org_lineage.Inputs().filter(db,now,"event",[row["answer_id"]])):
+        if row and row["escalation"] and not row["simulated"] and _available(db,now,row):
             item["escalation"] = row["escalation"]
     history = db.execute("""SELECT e.id,e.member_id,e.title,e.work_id,a.body,a.created_at,q.action,q.answer_id
             FROM org_decision_queue q JOIN org_events e ON e.id=q.event_id
@@ -315,7 +270,7 @@ def snapshot(db, items, now):
     return dict(enabled=on,waiting=len(waiting),next_at=min(waiting.values(),default=None),
                 owner_wait=owner_board(db,now)[1],
                 history=[{k:r[k] for k in ("id","member_id","title","body","created_at","action")} for r in history
-                         if _available(db,now,r) and not org_lineage.Inputs().filter(db,now,"event",[r["answer_id"]])])
+                         if _available(db,now,r)])
 
 
 def _request(db, row, revision):
@@ -379,7 +334,7 @@ def current(db, context, now):
                 and _request(db,row,revision)==pending)
 
 
-def answer(db, now, context, result, *, review_job=None):
+def answer(db, now, context, result):
     request = context.get("decision_request")
     if not request:
         return
@@ -399,12 +354,5 @@ def answer(db, now, context, result, *, review_job=None):
                         f"{prefix} · {request['title']}"[:125],body,
                         peer="owner" if action=="escalate" else peer,notify=bool(peer),reply_to=ident,
                         work_id=request["work_id"] if action=="escalate" else None)
-    if review_job is not None:
-        bind_review(db,reply,review_job)
-    # Both the question and a newly quoted result can invalidate this
-    # direction, even if the review happened on a much earlier turn.
-    from . import org_review_links
-    org_review_links.bind(db,reply,org_review_links.dependencies(
-        db,context,dict(body=body),reply=ident))
     db.execute("UPDATE org_decision_queue SET action=%s,answer_id=%s WHERE event_id=%s",(action,reply,ident))
     return action

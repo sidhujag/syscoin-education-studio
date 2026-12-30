@@ -174,7 +174,7 @@ class Pages(TestCase):
             link(db,visible)
             hidden=people.post(db,f.g,"Held current post.")
             link(db,hidden)
-            db.execute("INSERT INTO org_held_events VALUES(%s,%s)",(hidden,NOW+10))
+            db.execute("INSERT INTO org_simulated_events VALUES(%s)",(hidden,))
             held_child=people.post(db,f.g,"New child of held root.",parent=hidden)
             link(db,held_child)
         self.assertEqual(links(read(fresh)[0]),[dict(thread=f.thread,id=visible)])

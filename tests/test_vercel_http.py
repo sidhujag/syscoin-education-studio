@@ -4,7 +4,6 @@ from dataclasses import replace
 from importlib.util import find_spec
 import os
 import time
-from tests import historical_hosted_receipts as archived
 from unittest import SkipTest, TestCase
 from unittest.mock import patch
 
@@ -334,26 +333,6 @@ class VercelHTTP(TestCase):
         self.assertEqual(page,
                          {"member":"coordinator","items":[],"before":None,"reports":latest["reports"],
                           "voice":False,"meet_voice":False,"voice_provider":"unavailable"})
-
-    def test_held_report_stays_hidden_even_when_reply_is_on_an_older_page(self):
-        self.login()
-        path = DM
-        with org_store.database(self.service.swarm.db_path,write=True) as db:
-            now = int(time.time())
-            report = org_store.event(db,now,"coordinator","progress","Withheld title","Withheld body")
-            db.execute("INSERT INTO org_chat_log(event_id,thread) VALUES(%s,'dm:coordinator')", (report,))
-            _,source=archived.reviewed(db,now,"coordinator",events=[report])
-            for i in range(51):
-                org_store.event(db,now,"owner","message","New direction",str(i),peer="coordinator")
-        self.assertEqual(self.client.get(path).json()["reports"][0]["title"],"Withheld title")
-        with org_store.database(self.service.swarm.db_path,write=True) as db:
-            archived.withdraw_review(db,now,source)
-        latest = self.client.get(path)
-        earlier = self.client.get(path+"&before="+str(latest.json()["before"]))
-        for page in (latest,earlier):
-            self.assertNotIn("Withheld",page.text)
-            self.assertEqual(page.json()["reports"][0]["title"],"Source on hold")
-        self.assertTrue(earlier.json()["items"][0]["held"])
 
     def test_http_requests_do_not_count_as_daemon_heartbeat(self):
         self.login()

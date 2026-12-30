@@ -37240,7 +37240,9 @@ for(const width of [320,1180])test("Channel labels · nested authored identity s
    {id:7,title:"Design"},{id:25,title:"Design"},
    {id:31,title:"Design · Channel #7"},{id:32,title:"Design · Channel #7 · Channel #31"},
    {id:33,title:"De\u200Bsign"},{id:34,title:"Design  "},{id:35,title:"Ordinary channel"},
-   {id:36,title:"\u200B"},{id:37,title:"Channel #36"},{id:38,title:"Channel #36 · Channel #37"}
+   {id:36,title:"\u200B"},{id:37,title:"Channel #36"},{id:38,title:"Channel #36 · Channel #37"},
+   {id:39,title:"\u2800"},{id:40,title:"Channel #39"},
+   {id:41,title:"Build day"},{id:42,title:"Build\u2800day"},{id:43,title:"\u2801"}
  ].map((r,i)=>({...r,updated_at:now-i}));
  handlers.conversations=()=>({channels:rows,recent:["eng","coordinator"],before:null});
  handlers.conversation=thread=>{
@@ -37257,7 +37259,10 @@ for(const width of [320,1180])test("Channel labels · nested authored identity s
  assert.equal(new Set(labels.map(x=>normalized(x.title))).size,rows.length);
  assert.equal(new Set(labels.map(x=>normalized(x.accessible))).size,rows.length);
  assert.equal(labels.find(x=>x.id==="group:35").title,"Ordinary channel");
- for(const id of [7,25,31,32,33,34,36,37,38]){
+ assert.equal(labels.find(x=>x.id==="group:39").title,"Channel #39");
+ assert.equal(labels.find(x=>x.id==="group:42").title,"Build\u2800day · Channel #42");
+ assert.equal(labels.find(x=>x.id==="group:43").title,"\u2801");
+ for(const id of [7,25,31,32,33,34,36,37,38,39,40,41,42]){
    const label=labels.find(x=>x.id==="group:"+id);assert.match(label.detail,new RegExp("Channel #"+id+"(?:$| · )"));
    await p.locator("#rail-channels [data-thread='group:"+id+"']").press("Enter");
    await p.getByText("Exact "+id,{exact:true}).waitFor();assert.match(await p.textContent("#chat-member-key"),new RegExp("Channel #"+id+"(?:$| · )"));

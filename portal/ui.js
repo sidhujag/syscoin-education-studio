@@ -638,7 +638,9 @@ export function memberIdentity(person,detail){
 }
 // Compare what the reader can actually distinguish, rather than the raw
 // authored string. Keep the raw title as the navigation identity.
-export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/\s+/g," ")
+// Braille blank occupies a cell but paints no dots. Count it as spacing
+// for comparison only, preserving literal titles and nonblank cells.
+export const visibleName=text=>text.replace(/\p{Default_Ignorable_Code_Point}/gu,"").replace(/[\s\u2800]+/g," ")
   .replace(/\p{Cc}/gu,"").normalize("NFC").replace(/\s+/g," ").trim();
 // Reserve complete rendered labels, not only the authored title. A caller
 // may supply its initial exact markers and the actual display projections.

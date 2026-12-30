@@ -13,6 +13,19 @@ const message="Could not confirm the message to Alexandria Konstantinopoulos. Ch
 assert.ok(source.includes('"Could not confirm the message to "+name+". Check that conversation before retrying."'));
 assert.ok(source.includes('node("div","delivery-notice"),dismiss=node("button","quiet dismiss-notice","Dismiss")'));
 assert.ok(source.includes('dismiss.ariaDescription=message;'));
+// CSS-scale screenshot pixels cover the unit area [x,x+1) × [y,y+1).
+// Round only after intersecting the actual label, scrollport and viewport.
+function pixelRegion({left,right,top,bottom}){
+  assert.ok(right>left&&bottom>top,"Warning has a nonempty visible intersection");
+  return {left:Math.floor(left),right:Math.ceil(right),top:Math.floor(top),bottom:Math.ceil(bottom)};
+}
+// Linux Chromium 568×300, 1× LTR: x=41 edge pixels legitimately intersect
+// left=41.5625, unlike the entirely outside adjacent column x=40.
+const fractional=pixelRegion({left:41.5625,right:500.25,top:50.5,bottom:55});
+assert.deepEqual(fractional,{left:41,right:501,top:50,bottom:55});
+const inside=(x,y)=>x>=fractional.left&&x<fractional.right&&y>=fractional.top&&y<fractional.bottom;
+assert.ok([51,52,53,54].every(y=>inside(41,y)&&!inside(40,y)));
+assert.ok(inside(500,54)&&!inside(501,54)&&!inside(41,49)&&!inside(41,55));
 let browser;before(async()=>{browser=await chromium.launch({executablePath:process.env.CHROME_PATH});});
 after(()=>browser?.close());
 for(const [width,height] of [[320,180],[320,240],[568,300]])
@@ -104,9 +117,9 @@ test("Delivery warning · "+width+"x"+height+" text="+scale+" "+dir+" "+forcedCo
           await text.evaluate(el=>el.style.setProperty("-webkit-text-fill-color","transparent","important"));
           blank=await shot();
         }finally{await text.evaluate((el,style)=>el.style.cssText=style,original);}
-        const ink=await rasterChange(page,painted,blank,region);
+        const pixels=pixelRegion(region),ink=await rasterChange(page,painted,blank,pixels);
         assert.ok(ink.sameSize&&!ink.alphaChanged&&ink.insideChanged>20&&ink.insideMaxRGB>32&&ink.outsideMaxRGB<=2,
-          "Visible delivery warning foreground: "+JSON.stringify({top,region,ink}));
+          "Visible delivery warning foreground: "+JSON.stringify({top,region,pixels,ink}));
         restoredRaster(await rasterChange(page,painted,await shot()));
       }
     }finally{await panel.evaluate((el,y)=>el.scrollTop=y,saved);}

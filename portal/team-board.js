@@ -203,9 +203,9 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const owners=assigned.map(who),total=item.assignee_count??owners.length;
     const people=assigned.map(person).filter(Boolean);
     const place=assigned.length?people:[person(item.creator)].filter(Boolean);
-    const sectors=[...new Set(place.map(p=>departmentName(p.sector)).filter(Boolean))];
+    const sectors=[...new Set(place.map(p=>p.sector).filter(Boolean))];
     const departments=total>owners.length?item.department_count:sectors.length;
-    const location=departments>1?departments+" departments":departments===1?sectors[0]||"":"";
+    const location=departments>1?departments+" departments":departments===1?departmentName(sectors[0])||"":"";
     const b=action("",()=>task(item.key,b),"team-card");
     b.dataset.taskKey=item.key;b.setAttribute("aria-haspopup","dialog");
     const title=copy("strong","team-objective",item.title);
@@ -231,7 +231,8 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     const meta=node("span","team-meta");
     if(location){
       const sector=copy("span","team-place",location);
-      sector.title=total>owners.length?location:(!assigned.length?"Created in ":"")+sectors.join(", ");
+      sector.title=total>owners.length?location:(!assigned.length?"Created in ":"")+
+        sectors.map(key=>key==="Coordination"&&sectors.includes("studio")?"Department · "+key:departmentName(key)).join(", ");
       meta.append(sector);
     }
     // Clamped authored text can hide the only difference between two cards.

@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_inference, agent_memory, agent_recall, agent_store
+from studio import agent_inference, agent_memory, agent_recall, agent_store, agent_usage
 from studio.agent import Agent
 
 
@@ -15,8 +15,13 @@ class RecentOwnTextIndex(TestCase):
         self.agent = Agent.create(Path(self.enterContext(TemporaryDirectory()))/"worker", "Local reader")
         self.agent.memory(enabled=True)
 
-    def seed(self, db, n, *, retired, analyze):
+    def seed(self, db, n, *, retired, analyze, reverse=False, tied=True):
         agent_inference.install(db)
+        if reverse:
+            # Planner pressure only: fresh schemas normally create usage first.
+            db.execute("DROP INDEX agent_model_usage")
+            db.execute(agent_usage.INDEX)
+        stride=3 if tied else 1
         def record(key, at, *, retired=False, actor=None, scope="private",
                    kind="ordinary", delegate=0, state="completed", text=None):
             proof = dict(own_context={})
@@ -25,8 +30,8 @@ class RecentOwnTextIndex(TestCase):
             return (actor or self.agent.actor, key, "Local check", kind, scope, delegate,
                     at, state, text if text is not None else "Synthetic words "+key,
                     agent_store.encode(proof), "usage-"+key, "[]")
-        rows = [record("active-"+str(i),100+i//3) for i in range(40)]
-        rows.extend(record("archive-"+str(i),200+i//3,retired=retired) for i in range(n))
+        rows = [record("active-"+str(i),100+i//stride) for i in range(40)]
+        rows.extend(record("archive-"+str(i),200+i//stride,retired=retired) for i in range(n))
         rows.extend(record("other-"+str(i),300+i,actor="other") for i in range(n//4))
         rows.extend((record("other-scope",100000,scope="shared"),
                      record("other-kind",100001,kind="check"),
@@ -58,9 +63,15 @@ class RecentOwnTextIndex(TestCase):
     def test_fresh_retired_newest_prefix_stays_out_of_bounded_recent_recall(self):
         self.check_retired_prefix(analyze=False)
 
-    def check_retired_prefix(self, *, analyze):
+    def test_fresh_reverse_tied_retired_prefix(self):
+        self.check_retired_prefix(analyze=False,reverse=True)
+
+    def test_fresh_reverse_distinct_retired_prefix(self):
+        self.check_retired_prefix(analyze=False,reverse=True,tied=False)
+
+    def check_retired_prefix(self, *, analyze, reverse=False, tied=True):
         with self.agent.store(write=True) as db:
-            self.seed(db,6000,retired=True,analyze=analyze)
+            self.seed(db,6000,retired=True,analyze=analyze,reverse=reverse,tied=tied)
         with self.agent.store() as db:
             rows,ticks=self.recent(db)
             self.assertEqual([r[0] for r in rows],["model:active-"+str(i) for i in range(39,15,-1)])
@@ -84,9 +95,12 @@ class RecentOwnTextIndex(TestCase):
     def test_fresh_dense_current_order_and_real_local_retirement(self):
         self.check_dense_retirement(analyze=False)
 
-    def check_dense_retirement(self, *, analyze):
+    def test_fresh_reverse_dense_current_order_and_real_local_retirement(self):
+        self.check_dense_retirement(analyze=False,reverse=True)
+
+    def check_dense_retirement(self, *, analyze, reverse=False):
         with self.agent.store(write=True) as db:
-            self.seed(db,1000,retired=False,analyze=analyze)
+            self.seed(db,1000,retired=False,analyze=analyze,reverse=reverse)
             point=agent_recall.exact_record(db,"model:archive-999",self.agent,current_work=True)
             self.assertIsNotNone(point)
             self.assertIn("Synthetic words archive-999",point["text"])
@@ -94,6 +108,17 @@ class RecentOwnTextIndex(TestCase):
             rows,ticks=self.recent(db)
             self.assertEqual([r[0] for r in rows],["model:archive-"+str(i) for i in range(999,975,-1)])
             self.assertLessEqual(ticks,100)
+        # A rolled-back forget must preserve the exact original current row.
+        with self.assertRaisesRegex(RuntimeError,"rollback fixture"):
+            with self.agent.store(write=True) as db:
+                agent_memory.forget_observations(db,["model:archive-999"])
+                self.assertIsNone(agent_recall.exact_record(db,"model:archive-999",self.agent,current_work=True))
+                raise RuntimeError("rollback fixture")
+        with self.agent.store() as db:
+            rows,ticks=self.recent(db)
+            self.assertEqual(rows[0][0],"model:archive-999")
+            self.assertLessEqual(ticks,100)
+            self.assertIsNotNone(agent_recall.exact_record(db,"model:archive-999",self.agent,current_work=True))
         with self.agent.store(write=True) as db:
             agent_memory.forget_observations(db,["model:archive-999"])
         with self.agent.store() as db:

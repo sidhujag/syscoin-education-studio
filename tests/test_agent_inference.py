@@ -247,9 +247,20 @@ class Personal(TestCase):
                     dict(finish_reason="stop", message=dict(role="assistant", content='{"action":"ask"}'))],
                     usage=dict(prompt_tokens=14, completion_tokens=4)))
                 models.complete("llama:cpu", PROMPT, effort="low", schema=schema, port=8080)
-                mode = json.loads(client.request.call_args.kwargs["body"])["response_format"]
+                wire = json.loads(client.request.call_args.kwargs["body"])
+                self.assertEqual(wire["reasoning_format"], "deepseek")
+                mode = wire["response_format"]
                 self.assertEqual(mode["type"], "json_object")
                 self.assertEqual(mode.get("schema"), small if schema == small else None)
+            literal = json.dumps({"body": "The literal `<think>` and `</think>` tags are examples."})
+            schema = dict(type="object", properties=dict(body=dict(type="string")),
+                          required=["body"], additionalProperties=False)
+            client.getresponse.return_value = http.reply(dict(model="cpu", choices=[dict(finish_reason="stop",
+                message=dict(role="assistant", content=literal, reasoning_content="Fictional hidden reasoning"))],
+                usage=dict(prompt_tokens=14, completion_tokens=4)))
+            result, _ = models.complete("llama:cpu", PROMPT, effort="low", schema=schema, port=8080)
+            self.assertEqual(result, literal)
+            self.assertEqual(json.loads(client.request.call_args.kwargs["body"])["reasoning_format"], "deepseek")
 
     def test_llama_loopback_real_http_without_credentials_or_redirects(self):
         records = []
@@ -281,6 +292,7 @@ class Personal(TestCase):
         self.assertEqual(path, "/v1/chat/completions")
         self.assertIsNone(headers.get("Authorization"))
         self.assertEqual(request["messages"][-1]["content"], PROMPT)
+        self.assertEqual(request["reasoning_format"], "deepseek")
 
     def test_measured_latency_price_and_failures_cannot_move_a_different_payer(self):
         self.authorize(OPENAI, payer="research")

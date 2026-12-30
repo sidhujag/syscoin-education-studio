@@ -79,7 +79,7 @@ class Choices:
                 raise ValueError("Supply a typed implementation.")
             proposal["implementation"] = body
             return "Private implementation proposed.", proposal
-        return text(body, 64000), proposal
+        return text(body, 64000,empty=action in ("use","practice","ask","pause","local_attention","reconsider")), proposal
 
 
 def _methods(db, actor, row, value):

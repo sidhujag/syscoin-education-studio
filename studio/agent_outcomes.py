@@ -363,20 +363,33 @@ def _cost(row):
     return price, price if price is not None else estimate, row["elapsed_ms"]
 
 
+def mail_operation_pointer(request, proposal):
+    return (request.startswith(("mail-answer:","mail-tool:")) and isinstance(proposal,dict)
+            and set(proposal)=={"operation"} and isinstance(proposal["operation"],str)
+            and bool(re.fullmatch(r"action-[0-9a-f]{64}",proposal["operation"])))
+
+
 def _mail_compacted(row, root):
-    """The existing archive contract distinguishes a closed turn from a live tool selection."""
-    if row["state"]!="completed" or row["text"]:
+    """The signed archive settles transport, independently of remembered words."""
+    if row["state"]!="completed":
         return False
-    proposal=row["proposed"]
-    if proposal is None:
-        return True
-    if row["request_id"]==root and proposal==APP_STATUS:
-        return True
-    # Compaction can retain the opaque original resource operation reference
-    # instead of the proposal. An actual native selector remains a live
-    # proposal even when its model produced no accompanying natural text.
-    return (row["request_id"].startswith(("mail-answer:","mail-tool:"))
-            and bool(re.fullmatch(r'\{"operation":"action-[0-9a-f]{64}"\}',proposal)))
+    raw=row["proposed"]
+    if raw is None:
+        return not row["text"]
+    if row["request_id"]==root and raw==APP_STATUS:
+        return not row["text"]
+    try:
+        proposal=json.loads(raw)
+    except (ValueError,TypeError):
+        return False
+    if isinstance(proposal,dict) and proposal.get("mail_compacted") is True:
+        from .agent_inference import operation_proposal
+        public=operation_proposal(proposal)
+        # This marker is written only by the exact signed archive, retaining
+        # private intermediate words but no longer an executable selection.
+        return isinstance(proposal.get("own_context"),dict) and (
+            not public or mail_operation_pointer(row["request_id"],public))
+    return not row["text"] and mail_operation_pointer(row["request_id"],proposal)
 
 
 def _mail_turns(rows):

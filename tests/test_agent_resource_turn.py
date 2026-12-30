@@ -120,6 +120,8 @@ class Resources(TestCase):
         self.assertEqual(str(self.calls[-1]).count(prose),1)
         self.assertNotIn(prose,str(self.f.sent))
         self.assertEqual(self.answers(),[self.result])
+        self.assertTrue(any(row.get("source_kind")=="authored_text" and prose in row["text"]
+                           for row in self.f.agent.history("available capacity")["personal"]["items"]))
 
     def test_current_capacity_reply_across_cold_starts(self):
         self.assertEqual(self.h.sweep(),"idle")
@@ -356,7 +358,11 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"waiting")
         self.assertEqual(len(self.calls),3)
         self.assertNotIn("lookup",self.calls[2])
-        self.assertNotIn(secret,str(self.calls[2]))
+        self.assertIn(secret,str(self.calls[2]["your_memory"]))
+        self.assertNotIn(secret,str({k:v for k,v in self.calls[2].items() if k!="your_memory"}))
+        submitted = [r["data"] for r in self.f.sent if r["data"].get("action")=="host_request"]
+        self.assertEqual(len(submitted),1)
+        self.assertNotIn(secret,str(submitted))
         self.assertEqual(self.h.sweep(),"completed")
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.calls[3]["receipt"]["response"]["remaining"],2)
@@ -430,6 +436,50 @@ class Resources(TestCase):
         self.assertEqual(self.wake(),"completed")
         self.assertIn("22,000",self.answers()[0])
         self.assertFalse([r for r in self.f.sent if r["data"].get("action")=="host_request"])
+
+    def _reopen_rejected_operation(self, words):
+        from studio import agent_arrival, agent_resource_turn
+        from studio.agent import Agent
+        self.h.sweep()
+        self.intermediate_text = words
+        self.method = "launch_workers"
+        self.args = {"people":[{"introduction":"x"*1190}]*19}
+        self.ask("Set up the team.")
+        self.assertEqual(self.wake(),"ready")
+        advance = agent_resource_turn.advance
+        captured = []
+        def interrupt(agent, transport, task, choice, options, request, **kwargs):
+            captured.append((request,advance(agent,transport,task,choice,options,request,**kwargs)))
+            raise agent_arrival.Superseded()
+        with patch.object(agent_resource_turn,"advance",interrupt):
+            self.assertEqual(self.wake(),"busy")
+        (request,notice), = captured
+        self.assertIn("22,000",notice["text"])
+        reopened = Agent(self.f.agent.path)
+        with reopened.store() as db:
+            receipt = agent_inference.receipt(db,reopened.actor,request)
+        self.assertEqual(receipt["text"],words)
+        self.assertNotIn("x"*1190,str(receipt))
+        history = reopened.open_observations(["model:"+request])
+        self.assertNotIn("22,000",str(history))
+        if words:
+            self.assertIn(words,str(history))
+        calls = self.model.call_count
+        self.assertEqual(self.wake(),"completed")
+        self.assertEqual(self.model.call_count,calls)
+        self.assertEqual(self.answers(),["Request not submitted. Inputs exceeded 22,000 bytes."])
+        self.assertEqual(self.answers(),[notice["text"]])
+        sent, = Agent(reopened.path).history("22,000")["personal"]["items"]
+        self.assertEqual((sent["source"],sent["direction"],sent["audience"]),
+                         ("studio_chat","outgoing","direct"))
+        self.assertEqual(sent["text"].splitlines()[-1],notice["text"])
+        self.assertFalse([r for r in self.f.sent if r["data"].get("action")=="host_request"])
+
+    def test_rejected_operation_without_words_does_not_invent_own_text(self):
+        self._reopen_rejected_operation("")
+
+    def test_rejected_operation_preserves_own_words_across_restart(self):
+        self._reopen_rejected_operation("I am checking the current draft.")
 
     def test_role_planning_without_starting_anyone(self):
         self.ask("I am thinking of adding a lab, put that in the plan for later.")

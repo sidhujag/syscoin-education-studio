@@ -20,7 +20,7 @@ class MailPricing(TestCase):
         self.files = self.enterContext(media.uploads.Files(lambda: f.p.path))
         self.enterContext(patch.dict(os.environ, TEST_MAIL_PRICE="synthetic-local-fixture-only"))
         self.model = self.enterContext(patch.object(agent_models, "complete",
-            return_value=(json.dumps(dict(action="answer", text="Amber.")), (24, 11))))
+            return_value=(agent_models.NativeTurn("Amber."), (24, 11))))
         self.select = self.enterContext(patch.object(ai, "choose", wraps=ai.choose))
         self.grant(FAST, 1)
         f.a.prefer(FAST, effort="low")
@@ -67,7 +67,7 @@ class MailPricing(TestCase):
         model, prompt = call.args
         options = call.kwargs
         self.assertEqual((model, options["effort"]), (route, "low"))
-        wire = json.dumps([prompt, options["instructions"], options["schema"]],
+        wire = json.dumps([prompt, options["instructions"], options.get("functions") or options["schema"]],
                           ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         actual = len(wire.encode()) + 512 + 4096 * len(options.get("previews", ()))
         self.assertEqual((actual, options["limit"]), quote)

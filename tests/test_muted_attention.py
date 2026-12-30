@@ -8,6 +8,7 @@ from studio import agent_arrival, agent_chat, agent_messages, agent_models, agen
 from studio import agent_observation_turn as attention
 from studio.agent import Agent
 from tests import test_agent_unified_experience as fixture
+from tests.native_work_fixture import NativeMemoryFixture
 
 
 class Cases:
@@ -71,7 +72,7 @@ class Cases:
                 {"A quiet FYI.","A quiet question.","A new ordinary project update."})
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True) for item in items])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             self.assertEqual(self.agent.run()["state"],"completed")
             model.assert_called_once()
         self.assertEqual(attention.wake(self.agent),"idle")
@@ -117,7 +118,7 @@ class Cases:
             self.assertEqual(item["text"],"An originally ordinary pending message.")
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             result=self.agent.run(goal=goal)
             self.assertEqual(result["state"],"completed")
             model.assert_called_once()
@@ -267,7 +268,7 @@ class Cases:
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True)])),(40,12)
         from studio import agent_local
-        with patch.object(agent_local,"now",return_value=agent_local.now()+31),patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_local,"now",return_value=agent_local.now()+31),patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             self.assertEqual(self.agent.run(goal=goal)["state"],"completed")
             model.assert_called_once()
 
@@ -308,7 +309,7 @@ class Cases:
             self.assertEqual({i["text"] for i in items},{"The muted colleague's update.","An independent owner cue."})
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=item["id"],retain=True) for item in items])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=consider) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=consider) as model:
             self.assertEqual(self.agent.run()["state"],"completed")
             model.assert_called_once()
 

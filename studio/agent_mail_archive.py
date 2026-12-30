@@ -29,7 +29,7 @@ def compact(db, reference, event, reply, source, checksum):
     if not turn:
         return False
     stamp, actor = turn
-    from . import agent_app_turn, agent_outcomes
+    from . import agent_app_turn, agent_inference, agent_outcomes
     # The signed ack binds this original turn. Retire only its explicit
     # continuation receipts, without reopening or reconstructing private reads.
     selected = (*requests(stamp),*agent_outcomes.mail_children(db,actor,stamp))
@@ -45,7 +45,7 @@ def compact(db, reference, event, reply, source, checksum):
         closed = db.execute("""DELETE FROM arrival_app_runs
             WHERE request IN (SELECT value FROM json_each(?)) RETURNING outcome""", (encode(keys),)).fetchall()
         status_only = any(code not in ("", "on", "off", "ack") for code, in closed)
-    rows = db.execute("""SELECT request_id,proposed FROM agent_model_runs
+    rows = db.execute("""SELECT request_id,text,proposed FROM agent_model_runs
         WHERE actor=? AND request_id IN (SELECT value FROM json_each(?)) AND scope='private'
           AND state='completed' AND ended IS NOT NULL AND (text!='' OR CASE WHEN json_valid(proposed)
               THEN json_type(proposed,'$.action') IS NOT NULL OR json_type(proposed,'$.lookup') IS NOT NULL
@@ -61,15 +61,27 @@ def compact(db, reference, event, reply, source, checksum):
               AND ((event=0 AND checksum IN ('',?)) OR (event=? AND checksum=''))
               AND request NOT IN (SELECT value FROM agent_pending_insights p, json_each(p.data,'$.related_context')
                   WHERE p.request=? AND p.event=? AND p.checksum=?)""",
-                   (encode([request for request, _ in rows]), checksum, event,
+                   (encode([request for request, _, _ in rows]), checksum, event,
                     "mail-choose:" + stamp, event, checksum))
-    for request, proposed in rows:
+    for request, text, proposed in rows:
         proposal = json.loads(proposed) if proposed else None
+        if proposal and proposal.get("mail_compacted") is True:
+            continue  # The exact original archive can be reconciled again.
+        action=agent_inference.operation_proposal(proposal)
         receipt = agent_outcomes.APP_STATUS if status_only and request == "mail-choose:" + stamp else None
-        if proposal and proposal.get("action") == "use":
-            # Mirror agent_resource_turn.advance. The job can still be inspected
-            # using this operation, without keeping its arguments or purpose.
-            receipt = encode(dict(operation="action-" + digest([request, proposal])))
-        db.execute("UPDATE agent_model_runs SET text='',proposed=? WHERE actor=? AND request_id=?",
-                   (receipt, actor, request))
+        if action and action.get("action") == "use":
+            # Match the exact original dispatch, not its actor-local context.
+            receipt = encode(dict(operation="action-" + digest([request, action])))
+        keep=bool(text and isinstance(proposal,dict) and isinstance(proposal.get("own_context"),dict)
+                  and action.get("action")!="answer")
+        if keep:
+            # The signed outgoing answer has its canonical chat record. The
+            # agent's earlier undelivered words are a different experience.
+            # Keep their original source pin and no executable arguments.
+            saved=json.loads(receipt or "{}")
+            saved.update({k:proposal[k] for k in ("own_context","own_retired") if k in proposal})
+            saved["mail_compacted"]=True
+            receipt=encode(saved)
+        db.execute("UPDATE agent_model_runs SET text=?,proposed=? WHERE actor=? AND request_id=?",
+                   (text if keep else "",receipt,actor,request))
     return True

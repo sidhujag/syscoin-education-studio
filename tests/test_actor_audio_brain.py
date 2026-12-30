@@ -260,6 +260,8 @@ class ActorAudio(IsolatedAsyncioTestCase):
         def decide(route,prompt,**kw):
             check(prompt+" "+str(kw.get("instructions","")),json.loads(prompt)["your_memory"]["recent_observations"])
             answer="I'm following the current conversation."
+            if kw.get("functions"):
+                return agent_models.NativeTurn(answer),(20,15)
             if (kw.get("schema") or {}).get("properties"):
                 return json.dumps(dict(action="answer",text=answer)),(20,15)
             return answer,(20,15)

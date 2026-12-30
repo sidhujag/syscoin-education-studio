@@ -172,6 +172,8 @@ class AppTurn(TestCase):
         self.assertEqual(self.answers(),["The check passed."])
         self.assertNotIn(prose,str(self.f.sent))
         self.assertEqual(len(self.f.calls),1)
+        self.assertTrue(any(row.get("source_kind")=="authored_text" and prose in row["text"]
+                           for row in self.agent.history("original build operation")["personal"]["items"]))
 
     def test_flag_is_explicit(self):
         self.assertRaises(ValueError, agent_worker.configuration, ["tala", "--apps"])
@@ -189,8 +191,11 @@ class AppTurn(TestCase):
         self.assertEqual(self.answers(), ["The check passed."])
         self.assertEqual(len(self.f.calls), 1)
         first, search, plan, report = self.prompts
-        self.assertIn("heliotrope", str(first))
-        self.assertNotIn("heliotrope", str([search, plan, self.f.sent]))
+        for prompt in (first, search, plan, report):
+            note, = [card for card in prompt["your_memory"]["reminders"] if card.get("source_id") == core]
+            self.assertEqual((note["thought"], note["source_kind"], note["origin"], note["audience"]),
+                             ("Favorite flower is heliotrope.", "note", "internal", "agent_private"))
+        self.assertNotIn("heliotrope", str([self.f.sent, self.f.calls]))
         self.assertNotIn("inputSchema", str(search))
         self.assertEqual(plan["operation"]["inputSchema"], self.f.tool["inputSchema"])
         self.assertEqual(report["receipt"]["data"]["build"], "735")

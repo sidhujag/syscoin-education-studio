@@ -77,8 +77,7 @@ text field of arguments_json. Status and cancel take '{}'. Don't restart to amen
             raise ValueError("Supply a resource operation.")
         agent_store._check(args)
         if len(encode(args).encode())>22000:
-            return ("I didn't submit the request. Its inputs exceeded 22,000 bytes. I can try a smaller batch.",
-                    dict(action="answer"),reflection)
+            return _text(turn.text,1200,optional=True),dict(action="oversized"),reflection
         return _text(turn.text,1200,optional=True),dict(action="use",entry=entry,
             purpose=_text(values["purpose"],240),arguments=args),reflection
 
@@ -147,6 +146,11 @@ def advance(agent,transport,prompt,choice,options,request,*,current,verify,answe
         offer = _Use({r["key"]:r for r in entries},{},{},0,0,digest(entries))
         receipt = _run(agent,choice,options,current,task,request,offer,8192,frame=frame)
     proposal = receipt["proposal"] or {}
+    # The model receipt records only the actor's words. Derive the same
+    # local notice on a fresh decision or a replay without storing inputs.
+    if receipt["state"]=="completed" and proposal.get("action")=="oversized":
+        return dict(state="completed",proposal={"action":"answer"},
+                    text="Request not submitted. Inputs exceeded 22,000 bytes.")
     if receipt["state"]!="completed" or proposal.get("action")!="use":
         return receipt
 

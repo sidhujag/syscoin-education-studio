@@ -735,12 +735,16 @@ def choose(db, actor, *, objective="", route="", effort="", context="minimal",
     return dict(candidates[chosen], tools=list(tools), delegate=delegate, context=context, reason=reason)
 
 
-def _receipt(row):
-    proposal=json.loads(row["proposed"] or "null")
+def operation_proposal(proposal):
     if isinstance(proposal,dict):
-        # Private source lineage is a property of the local model record,
-        # not an operation argument or a transferable receipt payload.
-        proposal={k:v for k,v in proposal.items() if k not in ("own_context","own_retired")}
+        # Actor-local source lineage and archive settlement are not operation
+        # arguments. Dispatch, replay and compaction use this same projection.
+        return {k:v for k,v in proposal.items() if k not in ("own_context","own_retired","mail_compacted")}
+    return proposal
+
+
+def _receipt(row):
+    proposal=operation_proposal(json.loads(row["proposed"] or "null"))
     return dict(state=row["state"], reason=row["reason"], text=row["text"], route=row["route"],
                 usage_ref=row["usage_ref"], charge_ref=row["usage_ref"], effort=row["effort"],
                 factors=row["factors"], context=row["scope"], tools=json.loads(row["tools"]),
@@ -1465,7 +1469,10 @@ def export_state(db, actor):
                     # including their authored text and source pins. The exact
                     # accounting receipt travels; the full original SQLite
                     # backup, not this export, moves the local brain.
-                    row["text"],row["proposed"]="",None
+                    compacted=operation_proposal(proposal)
+                    row["text"]=""
+                    row["proposed"]=(_json(compacted) if proposal.get("mail_compacted") is True and
+                        agent_outcomes.mail_operation_pointer(row["request_id"],compacted) else None)
         if "id" in columns:
             for row in data[table]:
                 del row["id"]

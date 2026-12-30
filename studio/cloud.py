@@ -19,7 +19,7 @@ from . import client_json, cloud_identity, cloud_media, cloud_vault, cloud_view
 from . import org_chat, org_people_chat, org_replies, org_store, organization
 from .pg_store import Pool, controls
 from .worker_readiness import MAX_WORKERS
-from .pg_workspace import Workspace
+from .pg_workspace import Workspace, startup
 
 LOG = logging.getLogger(__name__)
 SESSION = "__Host-studio"
@@ -83,39 +83,42 @@ class Service:
         if not pool.shared_coordination:
             raise ValueError("Use a shared coordination PostgreSQL pool.")
         self.config, self.pool = config,pool
-        self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
-        self.vault = cloud_vault.Vault(pool,config.encryption)
-        self.swarm = SimpleNamespace(
-            db_path=Workspace(pool),
-            org_community_viewers=lambda:config.viewers,
-            org_deployment=config.deployment,org_parallelism=config.workers,
-            org_shutdown=threading.Event(),
-            org_server_capacity=self.server_capacity)
-        from . import cloud_services, org_private_records
-        namespace=self.swarm.db_path.record_namespace
-        inventory,hosted=cloud_vault.record_keys(config.encryption,namespace)
-        self.private_records=org_private_records.Records(inventory,namespace=namespace,
-            adapters=cloud_services.member_adapters(),
-            member_cipher=hosted if member_cipher is None else member_cipher)
-        from . import cloud_invitation_reader
-        self.calendar_reader=cloud_invitation_reader.configured(self,os.environ)
-        if self.calendar_reader:
-            self.swarm.org_calendar=self.calendar_reader.member
-        self.swarm.org_private_records=self.private_records
-        self.swarm.org_setup_status=self.setup_status
-        self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
-        from . import cloud_people
-        self.identity.participant = cloud_people.resolve(self.swarm.db_path)
-        from .app_native import registry
-        from .org_apps import Hub
-        self.apps = Hub(getattr(config, "apps_file", ""), owner=config.owner, native=registry())
-        # The worker checks built-in subscriptions and approvals even on a
-        # workspace with no separately configured MCP service.
-        self.swarm.org_apps = self.apps
-        from . import org_founder
-        with org_store.database(self.swarm.db_path) as db:
-            if not org_founder.independent(db) or org_store.settings(db)["enabled"]:
-                raise ValueError("Studio requires an independent signed team without hosted work.")
+        # Commit the validated local service startup together. A mismatched
+        # native format cannot create identity, vault or workspace relations.
+        with startup(pool):
+            self.identity = cloud_identity.Identity(config.google_id,config.owner,config.viewers,pool=pool)
+            self.vault = cloud_vault.Vault(pool,config.encryption)
+            self.swarm = SimpleNamespace(
+                db_path=Workspace(pool),
+                org_community_viewers=lambda:config.viewers,
+                org_deployment=config.deployment,org_parallelism=config.workers,
+                org_shutdown=threading.Event(),
+                org_server_capacity=self.server_capacity)
+            from . import cloud_services, org_private_records
+            namespace=self.swarm.db_path.record_namespace
+            inventory,hosted=cloud_vault.record_keys(config.encryption,namespace)
+            self.private_records=org_private_records.Records(inventory,namespace=namespace,
+                adapters=cloud_services.member_adapters(),
+                member_cipher=hosted if member_cipher is None else member_cipher)
+            from . import cloud_invitation_reader
+            self.calendar_reader=cloud_invitation_reader.configured(self,os.environ)
+            if self.calendar_reader:
+                self.swarm.org_calendar=self.calendar_reader.member
+            self.swarm.org_private_records=self.private_records
+            self.swarm.org_setup_status=self.setup_status
+            self.swarm.org_route_revision=lambda:self.vault.metadata()["revision"]
+            from . import cloud_people
+            self.identity.participant = cloud_people.resolve(self.swarm.db_path)
+            from .app_native import registry
+            from .org_apps import Hub
+            self.apps = Hub(getattr(config, "apps_file", ""), owner=config.owner, native=registry())
+            # The worker checks built-in subscriptions and approvals even on a
+            # workspace with no separately configured MCP service.
+            self.swarm.org_apps = self.apps
+            from . import org_founder
+            with org_store.database(self.swarm.db_path) as db:
+                if not org_founder.independent(db) or org_store.settings(db)["enabled"]:
+                    raise ValueError("Studio requires an independent signed team without hosted work.")
 
     def server_capacity(self):
         from . import cloud_resources

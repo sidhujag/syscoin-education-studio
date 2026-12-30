@@ -346,17 +346,11 @@ def empty_or(table, predicate):
 
 
 def replay_filter(db, *, guard_empty=False):
-    """SQL for model-facing events e. Owner DM history keeps the original service answer.
-
-    A result may only return to a model through the checked service receipt path.
-    Match the recorded event, never a message's wording or title.
-    """
-    tables={name for name in ("org_service_requests","org_private_exchanges","org_voice_followups") if db.table_exists(name)}
+    """SQL for model-facing events e, matching exact recorded sources, not message wording."""
+    tables={name for name in ("org_private_exchanges","org_voice_followups") if db.table_exists(name)}
     def allowed(table, condition):
         return " AND "+(empty_or(table,condition) if guard_empty else condition)
     extra=""
-    if "org_service_requests" in tables:
-        extra+=allowed("org_service_requests","e.id NOT IN (SELECT report FROM org_service_requests WHERE report IS NOT NULL)")
     if "org_private_exchanges" in tables:
         extra+=allowed("org_private_exchanges","e.id NOT IN (SELECT event FROM org_private_exchanges)")
     if "org_voice_followups" in tables:

@@ -5,6 +5,7 @@ from unittest.mock import patch
 from studio import agent_messages,agent_observation_turn as attention,agent_store,agent_call_memory,agent_inference,agent_models
 from studio import org_store,agent_mailbox,client_agentmail
 from tests.borrowed_fixture import setup_fixture
+from tests.native_work_fixture import NativeMemoryFixture, actual_functions
 from tests import test_agent_mailbox as fixture
 
 
@@ -107,7 +108,7 @@ class MixedPrivacy(TestCase):
             # completed, but before the one-step decision can be committed.
             retire_mail()
             return original(loop,*args,**kwargs)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             with patch.object(agent_iterative.Iterative,"_commit",retire):
                 held=self.agent.run()
             self.assertEqual(held["state"],"held")
@@ -157,7 +158,7 @@ class MixedPrivacy(TestCase):
             seen.append({r["source"] for r in rows})
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                 consider=[dict(id=r["id"],retain=True) for r in rows])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             with patch.object(agent_inference,"infer",side_effect=before_reservation):
                 held=self.agent.run()
             self.assertEqual(held["state"],"held")
@@ -263,7 +264,7 @@ class MixedPrivacy(TestCase):
         self.assertEqual(attention.wake(self.agent),"ready")
         def decide(route,prompt,**kw):
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",consider=[])),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide) as model, \
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model, \
                 patch.object(agent_iterative.Iterative,"_commit",side_effect=agent_local._Wait("held","Check the same current scope.")):
             self.assertEqual(self.agent.run()["state"],"held")
             self.assertEqual(attention.wake(self.agent),"idle")
@@ -294,23 +295,26 @@ class MixedPrivacy(TestCase):
             data=json.loads(prompt)
             rows=data["local_observations"]
             reply=any(r.get("reply_allowed") for r in rows)
-            fields=kw["schema"]["properties"]
+            fields=actual_functions(kw)
             out=dict(action="answer",text="Local consideration complete.",next="keep",consider=[dict(id=r["id"],retain=True) for r in rows])
             if reply:
                 self.assertEqual(len(rows),1)
                 self.assertEqual(rows[0]["id"],mail["items"][0]["id"])
                 self.assertIn(profile,data["your_memory"]["profile"])
+                # The private brain sees its own prior sources. The reply
+                # action still binds only the isolated message above.
+                self.assertIn("Studio chat Spruce.",str(data["your_memory"]))
                 for private in other_sources:
-                    self.assertNotIn(private,prompt)
-                self.assertIn("mail_reply",fields)
+                    self.assertNotIn(private,str(rows))
+                self.assertIn("reply_email",fields)
                 out["mail_reply"]=dict(id=rows[0]["id"],text="Approved response only.")
                 saw.append("mail")
             else:
-                self.assertNotIn("Mailbox sample Cedar.",prompt)
-                self.assertNotIn("mail_reply",fields)
+                self.assertNotIn("Mailbox sample Cedar.",str(rows))
+                self.assertNotIn("reply_email",fields)
                 saw.append("mixed")
             return json.dumps(out),(40,12)
-        with patch.object(agent_models,"complete",side_effect=decide):
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide):
             for _ in range(3):
                 if attention.wake(self.agent)!="ready":
                     break

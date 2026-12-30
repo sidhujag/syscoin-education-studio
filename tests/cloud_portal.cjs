@@ -53158,3 +53158,38 @@ for(const [initial,width,height,scale] of [[320,320,340,1],[320,320,340,2],[320,
  assert.deepEqual(reads.filter(op=>["messages","conversation","channel-read"].includes(op)),before);
  assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale,coarse] of [[320,180,1,true],[568,220,1,true],[320,180,2,true],[568,220,2,true],[1180,760,1,false]])
+test(`Knowledge · detail actions retain touch targets ${width}x${height} ${scale}x`,async t=>{
+  const {p,item,posts,terms}=await libraryDesk(t,coarse?320:width,false,{nativeClock:true});
+  await p.fill("#draft","Keep this draft.");
+  await p.locator("#top-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),detail=box.locator("#knowledge-detail"),actions=detail.locator(".kb-actions");
+  await box.locator('[data-item="method:2"]').press("Enter");
+  await detail.getByRole("heading",{name:item.title,exact:true}).waitFor();
+  if(coarse)await resizeViewport(p,width,height);
+  if(scale===2)await box.evaluate(el=>{const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
+    nodes.forEach((n,i)=>n.style.setProperty("font-size",sizes[i]*2+"px","important"));});
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches),coarse);
+  assert.deepEqual(await p.evaluate(()=>[innerWidth,innerHeight]),[width,height]);
+  await detail.evaluate(el=>el.focus({preventScroll:true}));
+  const observed=[];
+  for(const label of ["Open task","Cite in draft","Copy reference"]){
+    await nextAction(p);
+    const control=actions.getByRole("button",{name:label,exact:true});
+    assert.ok(await control.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")),label);
+    observed.push(await control.evaluate(async e=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const {elementPlacement}=await import("/ui.js"),{full,rect}=elementPlacement(e);
+      const {left,right,top,bottom,width,height}=rect,x=left+width/2,y=top+height/2;
+      const hit=[[x,y],[left+1,y],[right-1,y],[x,top+1],[x,bottom-1]].every(([x,y])=>e.contains(document.elementFromPoint(x,y)));
+      return {label:e.textContent,width,height,full,hit,focus:e===document.activeElement};
+    }));
+  }
+  assert.deepEqual(terms.map(q=>[q.item||"",q.before||""]),[["",""],[item.key,""]]);
+  assert.deepEqual(posts,[]);assert.equal(await p.inputValue("#draft"),"Keep this draft.");
+  assert.equal(await detail.locator("h3").textContent(),item.title);
+  console.log("KNOWLEDGE_DETAIL_ACTION_TARGETS",JSON.stringify({width,height,scale,coarse,observed}));
+  assert.ok(observed.every(o=>o.full&&o.hit&&o.focus&&o.width>=44&&o.height>=(coarse?44:38)),JSON.stringify(observed));
+});

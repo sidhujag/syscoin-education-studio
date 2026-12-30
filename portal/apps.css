@@ -419,6 +419,7 @@ ol.ap-items{padding-inline:max(16px,1.5em) 0}
 :is(#participant-home,.ap-card) .ap-btn.ap-open{
   flex:none;white-space:nowrap;color:var(--ap-accent);background:#1b382c;border-color:#3c6956;
 }
+:is(#participant-home,.ap-card) .ap-btn.ap-open[aria-expanded]{white-space:normal;overflow-wrap:anywhere}
 .ap-choices{display:grid;gap:8px}
 :is(#participant-home,.ap-card) .ap-btn.ap-choice{
   display:flex;justify-content:space-between;width:100%;padding:9px 12px;

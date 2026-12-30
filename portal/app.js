@@ -3446,7 +3446,10 @@ function drawMeet(meet,stale=false,passive=false){
   const reveal=prior&&elementPlacement(prior)?.full;
   const destination=prior&&prior!==status?buttonAction(prior):null;
   const notice=$("meet-notice"),noticeWasHidden=notice.hidden;
-  const warningReveal=reveal&&tools.readerMotion()!==prior;
+  const readerOwned=prior&&tools.readerMotion()===prior;
+  const endGap=readerOwned?Math.max(0,modal.scrollHeight-modal.clientHeight-modal.scrollTop):null;
+  const warningEnd=endGap!==null&&endGap<=1?endGap:null;
+  const warningReveal=reveal&&!readerOwned;
   function retireMeetFocus(){
     const changed=prior&&prior!==status&&buttonAction(prior)!==destination;
     if(!prior||!bar.hidden&&!prior.hidden&&!prior.disabled&&!changed||
@@ -3464,7 +3467,7 @@ function drawMeet(meet,stale=false,passive=false){
     if(noticeWasHidden&&!notice.hidden){
       const warning=$("meet-warning");warning.tabIndex=-1;
       if(warningReveal)warning.focus({preventScroll:true});
-      else tools.parkReaderFocus(warning);
+      else tools.parkReaderFocus(warning,warningEnd);
       if(document.activeElement===warning){
         if(warningReveal&&!elementPlacement(warning)?.full)
           warning.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});

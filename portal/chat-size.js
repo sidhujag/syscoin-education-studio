@@ -546,5 +546,9 @@ export function sizeChat({resize}){
       queueMicrotask(()=>{if(document.activeElement===document.body)retiredGrip(grip);});
   });
   return {syncSize,restoreDock,readerMotion:motion.focused,
-    parkReaderFocus:target=>motion.park(target,()=>target.focus({preventScroll:true}))};
+    parkReaderFocus:(target,endGap)=>motion.park(target,()=>target.focus({preventScroll:true}),
+      endGap==null?undefined:()=>{
+        const y=Math.max(0,modal.scrollHeight-modal.clientHeight-endGap);
+        if(Math.abs(modal.scrollTop-y)>.5)modal.scrollTop=y;
+      })};
 }

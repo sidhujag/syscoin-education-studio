@@ -1,4 +1,4 @@
-import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace } from "./ui.js";
+import { $, node, text, memberDisplayName, citation, showProgress, evidenceLabel, releaseUsage, inReview, reviewProgress, button, line, pathIcon, calendarDate, elementPlacement, watchReaderScroll, ownedReader, watchFocusedReader, searchResultFocus, closeDialog, identitySuffixes, trimUnicodeWhitespace, selectedChildRange } from "./ui.js";
 
 const kinds=[["","All"],["tool","Tools & skills"],["writing","Notes"],["guide","Guides"]];
 const kindName={method:"Note",tool:"Tool",note:"Note",guide:"Guide"};
@@ -459,24 +459,21 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const showSourceDate=item.scope!=="Public guide";
     if(item.source||(showSourceDate&&item.checked))parts.push(source(item,showSourceDate));
     if(item.release||item.status!=="reference")parts.push(evidence(item));
-    // A passive metadata update can replace facts and actions while the
-    // current record's exact prose is being selected. Keep only that
-    // unchanged passage attached; never carry a different revision or action.
-    const selection=document.getSelection();
+    // A selection can run from the body into the example. Leave its native
+    // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
-    const selected=same&&document.hasFocus()&&selection?.rangeCount===1&&!selection.isCollapsed&&
-      (document.activeElement===document.body||detail.contains(document.activeElement))&&
-      [...detail.children].find(row=>row.matches(".kb-text,.kb-example")&&
-        row.contains(selection.anchorNode)&&row.contains(selection.focusNode));
-    const passage=selected&&parts.find(row=>row.tagName===selected.tagName&&row.className===selected.className&&row.isEqualNode(selected));
-    if(passage){
-      for(const row of [...detail.children])if(row!==selected)row.remove();
-      let before=selected;
-      for(const row of parts){
-        if(row===passage){before=null;continue;}
-        detail.insertBefore(row,before);
-      }
-    }else detail.replaceChildren(...parts);
+    const rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
+    const start=same&&rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
+    if(start<0||!rows.every((row,i)=>parts[start+i]?.isEqualNode(row))){
+      // Replacing nodes can move the old range onto the new text. Retire
+      // only a selection still owned by the prose being replaced.
+      if(rows.length)document.getSelection().removeAllRanges();
+      detail.replaceChildren(...parts);
+      return;
+    }
+    for(const row of [...detail.children])if(!rows.includes(row))row.remove();
+    detail.prepend(...parts.slice(0,start));
+    detail.append(...parts.slice(start+rows.length));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   async function inspect(id,from,top,loaded){

@@ -1,4 +1,4 @@
-import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line } from "./ui.js";
+import { $, node, text, channelTitle, memberDisplayName, showProgress, rememberPosition, button as control, facts, citation, pathIcon, operatorGroupEvidence, countLabel as count, watchFocusedReader, watchReaderScroll, taskLabel as label, elementPlacement, readerBounds, fullyInReader, searchResultFocus, setAriaDisabled, recipientLines, shortTimeFormatter, identitySuffixes, authoredDisplayName, line } from "./ui.js";
 import { threadFiles } from "./thread-files.js";
 import { trackDraft, messageSize, mentionPicker, messageAction, checkChannelButton } from "./chat.js";
 import { displayPosts, messageAt, revision } from "./message-edits.js";
@@ -144,15 +144,8 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   const offset=el=>el.getBoundingClientRect().top-(embedded?0:root.getBoundingClientRect().top);
   // Remember a position and an identifier, not the old list or its contents.
   // Only a fresh authorized page can supply the card or source on return.
-  function readingBounds(){
-    const r=root.getBoundingClientRect(),top=embedded?0:r.top+root.clientTop,left=embedded?0:r.left+root.clientLeft;
-    return {top:Math.max(0,top),bottom:Math.min(innerHeight,embedded?innerHeight:top+root.clientHeight),
-      left:Math.max(0,left),right:Math.min(innerWidth,embedded?innerWidth:left+root.clientWidth)};
-  }
-  function fullyVisible(el){
-    const r=el.getBoundingClientRect(),b=readingBounds();
-    return r.width>0&&r.height>0&&r.left>=b.left&&r.right<=b.right&&r.top>=b.top&&r.bottom<=b.bottom;
-  }
+  function readingBounds(){return readerBounds(embedded?null:root);}
+  function fullyVisible(el){return fullyInReader(el,embedded?null:root);}
   function readingFocus(el){
     const r=el.getBoundingClientRect(),b=readingBounds();
     return {fullyVisible:fullyVisible(el),offscreen:r.bottom<=b.top||r.top>=b.bottom,scroll:scroller.scrollTop};

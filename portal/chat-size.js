@@ -368,6 +368,22 @@ export function sizeChat({resize}){
   // WebKit can deliver focus before resize. Put the exit in its
   // current header before the browser scrolls to the focused control.
   $("side-discussion").addEventListener("focusin",placeExit,true);
+  // Work and Shared replace the main conversation on compact layouts.
+  // Retire only the focus actually hidden by that change, not a newer
+  // control or an ordinary pointer dismissal.
+  const chat=$("chat");
+  function handoffHiddenChatFocus(target){
+    if(!modal.open||!["work","shared"].includes(modal.dataset.side)||!chat.contains(target)||
+       chat.clientWidth||!side.clientWidth||!side.clientHeight)return;
+    if(document.activeElement!==target&&document.activeElement!==document.body)return;
+    side.tabIndex=-1;
+    side.focus({preventScroll:true});
+  }
+  window.addEventListener("resize",()=>handoffHiddenChatFocus(document.activeElement));
+  chat.addEventListener("focusout",e=>{
+    if(e.relatedTarget||chat.clientWidth)return;
+    queueMicrotask(()=>handoffHiddenChatFocus(e.target));
+  });
   main.addEventListener("focusout",e=>{
     if(e.relatedTarget||modal.dataset.side!=="discussion")return;
     queueMicrotask(()=>{

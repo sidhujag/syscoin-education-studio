@@ -53,7 +53,7 @@ test(`Static ${variant} paragraphs ${width}px ${scale}x ${sample.text}`,async t=
   for(const region of witness.regions){
     assert.ok(region.right>region.left&&region.bottom>region.top,JSON.stringify(region));
     const change=await rasterChange(page,unpainted,painted,region);
-    assert.ok(change.sameSize&&!change.alphaChanged&&change.changed>3&&change.insideMaxRGB>32,
+    assert.ok(change.sameSize&&!change.alphaChanged&&change.insideChanged>3&&change.insideMaxRGB>32,
       'Authored line has visible ink: '+JSON.stringify({region,change}));
   }
   restoredRaster(await rasterChange(page,painted,await shot()));

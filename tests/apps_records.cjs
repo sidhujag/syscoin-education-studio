@@ -152,16 +152,19 @@ test("Large replies have a bounded preview and retain the complete data",async t
     assert.ok(await complete(),selector+" preview text must recover");
     const shot=()=>label.screenshot({animations:"disabled",scale:"css"});
     const ink=async()=>{
-      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("opacity","0","important");return old;});
+      // Keep the box and background painted so only the label's text can count.
+      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("-webkit-text-fill-color","transparent","important");return old;});
       try{return await rasterChange(p,before,await shot());}
       finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
     };
     const before=await shot(),change=await ink();assert.ok(painted(change),JSON.stringify({selector,change}));
     restoredRaster(await rasterChange(p,before,await shot()));
-    const prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("opacity","0","important");return old;});
-    try{const absent=await ink();assert.ok(!painted(absent),"Invisible preview must fail the paint oracle");restoredRaster(absent);}
-    finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
-    restoredRaster(await rasterChange(p,before,await shot()));
+    for(const style of ["opacity:0!important","background:magenta!important;-webkit-text-fill-color:transparent!important"]){
+      const prior=await label.evaluate((e,style)=>{const old=e.style.cssText;e.style.cssText+=";"+style;return old;},style);
+      try{const absent=await ink();assert.ok(!painted(absent),"Invisible preview must fail the paint oracle");restoredRaster(absent);}
+      finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
+      restoredRaster(await rasterChange(p,before,await shot()));
+    }
   }
   await p.locator(".ap-json summary").click();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);

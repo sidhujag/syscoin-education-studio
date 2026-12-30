@@ -1,4 +1,5 @@
 """Offline personal worker routing, independent delivery checks and charge histories."""
+from tests.provide_fixture import current_question
 import json
 import os
 from unittest import TestCase
@@ -348,7 +349,7 @@ class Worker(TestCase):
     def test_changed_brief_cannot_inherit_a_prior_check(self):
         goal = self.a.goal(OBJECTIVE, evaluation=CHECK)
         self.assertEqual(self.tick(), "help")
-        self.a.provide(goal, "stdio")
+        self.a.provide(goal, "stdio", question_id=current_question(self.a, goal))
         self.assertEqual(self.tick(), "completed")
         self.assertEqual(self.a.run(goal=goal)["text"], CHECK["expected"])
         self.assertFalse(self.delivery(goal)["checked"])

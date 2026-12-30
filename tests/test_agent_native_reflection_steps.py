@@ -1,4 +1,5 @@
 """Explicit native lessons use their own actual step, not a terminal work gate."""
+from tests.provide_fixture import current_question
 import json
 from dataclasses import replace
 from unittest import TestCase
@@ -156,7 +157,7 @@ class NativeSteps(TestCase):
             self.lesson(functions,'Calibration',marker)]))
         self.assertEqual(self.agent.run(goal=goal,route=ROUTE,decide=True)['state'],'help')
         first=next(r for r in Agent(self.path).reflections() if r['insight']==marker)
-        self.agent.provide(goal,'Measured eight.')
+        self.agent.provide(goal,'Measured eight.', question_id=current_question(self.agent, goal))
         self.selected={seed}
         def finish(payload,functions):
             self.assertIn('BIRCH-24571',str(payload))
@@ -185,7 +186,7 @@ class NativeSteps(TestCase):
         self.respond(first_reply)
         self.assertEqual(self.agent.run(goal=goal,route=ROUTE,decide=True)['state'],'help')
         first=next(r for r in self.agent.reflections() if r['insight']=='Initial learned '+marker)
-        self.agent.provide(goal,'An independent eight.')
+        self.agent.provide(goal,'An independent eight.', question_id=current_question(self.agent, goal))
         self.selected.clear()
         def finish(payload,functions):
             self.assertNotIn(marker,str(payload))

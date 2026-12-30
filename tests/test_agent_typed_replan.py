@@ -1,4 +1,5 @@
 """Explicit local replan after a settled args-only authoring failure."""
+from tests.provide_fixture import current_question
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -115,7 +116,7 @@ class TypedReplan:
 
     def test_current_uncheckpointed_completion_must_recover_before_replan(self):
         goal, good, _, _ = self.failed()
-        self.cold().provide(goal, "A local alternative answer.")
+        self.cold().provide(goal, "A local alternative answer.", question_id=current_question(self.cold(), goal))
         # The named ordinary answer starts on the next checkpoint, not the
         # already settled author's decision. Power loss leaves the old help
         # row but a new completed receipt. It must recover, not be replaced.
@@ -137,7 +138,7 @@ class TypedReplan:
 
     def test_legacy_help_projection_cannot_hide_current_completed_receipt(self):
         goal, good, failed, _ = self.failed()
-        self.cold().provide(goal, "A local alternative answer.")
+        self.cold().provide(goal, "A local alternative answer.", question_id=current_question(self.cold(), goal))
         # Simulate an earlier driver's stale help projection after a real next
         # model receipt commits. Do not fabricate or edit either receipt.
         with patch.object(agent_local.Personal,"_save",side_effect=agent_local._Wait("help",failed["text"])):
@@ -156,7 +157,7 @@ class TypedReplan:
 
     def test_current_unknown_and_live_lease_cannot_be_replaced(self):
         goal, good, _, _ = self.failed()
-        self.cold().provide(goal, "A local alternative answer.")
+        self.cold().provide(goal, "A local alternative answer.", question_id=current_question(self.cold(), goal))
         class ProcessLoss(BaseException):
             pass
         def interrupted(*args, **kw):

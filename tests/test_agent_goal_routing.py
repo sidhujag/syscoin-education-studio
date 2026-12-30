@@ -1,4 +1,5 @@
 """An independent worker may limit a whole goal or override one model step."""
+from tests.provide_fixture import current_question
 import io
 import json
 from contextlib import redirect_stdout
@@ -91,7 +92,7 @@ class Routing(TestCase):
         self.assertRaises(ValueError, self.a.goal, QUESTION, operation="audit-1")
         self.assertRaises(ValueError, self.a.goal, QUESTION, local_only="true")
         self.assertEqual(self.a.run(goal=goal)["state"], "help")
-        self.a.provide(goal, LOG)
+        self.a.provide(goal, LOG, question_id=current_question(self.a, goal))
         root = self.w.f.root
         self.a.export(root / "transfer")
         restored = Agent.restore(root / "another", root / "transfer")

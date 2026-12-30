@@ -221,6 +221,7 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False,step=N
                     or proposal["action"] != "answer" or value != dict(proposal,text=run["text"])
                     or run["text"] != row["result"] or not (run["text"] or proposal.get("task_update") or proposal.get("reflected") is True)):
                 return
+        supplied=usage.get("provided_inputs",{})
         # A committed learned conclusion keeps its immutable original
         # receipt. Live exact history/recovery still requires current sources.
         lineage=agent_memory.iteration_context(db,goal,step+1,memo=memo,_receipt_links=learned)
@@ -230,7 +231,7 @@ def _iteration_receipt(db, goal, memo, *, learned=False, experience=False,step=N
         # Keep the completed action, provider route and exact local content.
         return agent_store.digest([row["identity"],row["actor"],goal,step,
                     row["objective"],row["brief"],row["arguments"],value,key,run["digest"],run["usage_ref"],
-                    run["route"],run["effort"],run["payer"],lineage["pins"]])
+                    run["route"],run["effort"],run["payer"],lineage["pins"],*([supplied] if supplied else [])])
     except (KeyError,IndexError,TypeError,ValueError):
         return
 
@@ -608,14 +609,26 @@ def _model_observations(db,agent=None,*,only=None,recent=None,memo=None):
             return
 
 
-def previous_words(db,agent,*requests):
-    """Use the newest still-recallable words from the exact earlier steps of this turn."""
+def previous_words(db,agent,*requests,packet):
+    """Return the newest eligible prior view and whether any of it did not fit."""
+    from . import agent_context
     ids=["model:"+key for key in requests]
     words={key:fields[-1] for key,_,_,_,fields,_ in _model_observations(db,agent,only=ids)}
     for key in reversed(ids):
-        if key in words:
-            return dict(previous_action_text=dict(speaker="you",basis="your past words only",text=words[key],source_id=key))
-    return {}
+        if key not in words:
+            continue
+        view=dict(speaker="you",basis="your past words only",text=words[key],source_id=key)
+        def fits(value):
+            return len(agent_store.encode(dict(packet,previous_action_text=value)).encode())<=63000
+        if fits(view):
+            return dict(previous_action_text=view),False
+        short=agent_context._short(view)
+        if short and fits(short):
+            return dict(previous_action_text=short),True
+        # An unexcerptable passage still has its exact local handle if it fits.
+        omitted=dict(view,text="",excerpt=True)
+        return (dict(previous_action_text=omitted) if fits(omitted) else {}),True
+    return {},False
 
 
 def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
@@ -653,7 +666,8 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             SELECT rowid,id,text,provenance,created FROM memories m WHERE """+current+note_filter,args):
         if not _safe(key, text):
             continue
-        if origin == "personal":
+        provided=re.fullmatch(r"goal-input:([a-f0-9]{32}):([0-9]+)",origin)
+        if origin == "personal" or provided:
             source = "note"
         elif re.fullmatch(r"personal-note:[1-9][0-9]*", origin):
             # Migration accepts only explicitly selected, unlinked notes and
@@ -665,7 +679,9 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
             continue
         notes.add(key)
         if only is None or key in only:
-            yield key, source, at, order, (text,), dict(audience="agent_private")
+            yield key, source, at, order, (text,), dict(audience="agent_private",
+                **(dict(source_kind="provided_input",origin="external",who="operator",
+                         goal=provided[1],step=int(provided[2])) if provided else {}))
 
     # One source-typed local timeline. The observation adapter rechecks
     # current placement/mailbox ownership and original source projection.

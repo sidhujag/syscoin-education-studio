@@ -6,7 +6,6 @@ targets or attachments. Each send and acknowledgement belongs to one visit.
 import re
 
 from . import org_attendance, org_chat, org_peer_access, org_spoken, org_store as store
-from .agent_store import digest
 
 
 LIFETIME = 45
@@ -21,7 +20,7 @@ def _installed(db):
 
 
 def install(db):
-    """Install current exact typed Meet DM route, exposure and speech proofs."""
+    """Install current exact typed Meet DM route and exposure proofs."""
     db.execute("""CREATE TABLE IF NOT EXISTS org_meet_chat(
         message BIGINT PRIMARY KEY REFERENCES org_events(id), call BIGINT REFERENCES org_calls(id),
         reference TEXT NOT NULL, deadline BIGINT NOT NULL, sent BIGINT, received BIGINT)""")
@@ -31,9 +30,6 @@ def install(db):
         report BIGINT NOT NULL REFERENCES org_meet_chat(message) ON DELETE CASCADE,
         source BIGINT NOT NULL REFERENCES org_events(id), amended INTEGER NOT NULL,
         PRIMARY KEY(report,source))""")
-    db.execute("""CREATE TABLE IF NOT EXISTS org_meet_speech_replies(
-        report BIGINT PRIMARY KEY REFERENCES org_meet_chat(message) ON DELETE CASCADE,
-        source BIGINT NOT NULL REFERENCES org_events(id), stamp TEXT NOT NULL)""")
 
 
 def _visit(db,actor,now,reference):
@@ -195,45 +191,6 @@ def context_current(db,call,reference,message,now):
             and _exposure_unchanged(db,dict(call=call,reference=reference),message,now))
 
 
-def _stamp(db, row, now, anchor):
-    grant=org_peer_access.Scope(db,now,row["member_id"]).grant
-    return digest([row["call"],row["reference"],row["body"],grant,anchor])
-
-
-def spoken_reply(db,report,anchor):
-    """Keep a receipt only for a direct answer based on this visit's own words."""
-    lines=anchor["speech"]
-    if not _installed(db) or any(s["via"]!="Meet" for s in lines):
-        return
-    row=db.execute("""SELECT c.call,c.reference,e.member_id,e.body,e.created_at FROM org_meet_chat c
-        JOIN org_events e ON e.id=c.message WHERE c.message=%s AND e.reply_to=%s
-        """+org_chat.replay_filter(db),(report,anchor["id"])).fetchone()
-    if not row:
-        return
-    refs=store.compact([s["ref"] for s in lines])
-    if db.execute("""SELECT count(*) FROM org_spoken WHERE call=%s AND speaker!='draft'
-            AND 'meet:'||note IN (SELECT value FROM jsonb_array_elements_text(%s::jsonb))""",(row["call"],refs)).fetchone()[0]!=len(lines):
-        return
-    db.execute("INSERT INTO org_meet_speech_replies VALUES(%s,%s,%s)",
-               (report,anchor["id"],_stamp(db,row,row["created_at"],anchor)))
-
-
-def _spoken_current(db,row,message,now):
-    """Recheck the exact participant evidence only while sending this isolated answer."""
-    if not org_peer_access.installed(db,"org_meet_speech_replies"):
-        return False
-    saved=db.execute("SELECT source,stamp FROM org_meet_speech_replies WHERE report=%s",(message,)).fetchone()
-    if not saved:
-        return False
-    from . import org_agent_history
-    source,stamp=saved
-    try:
-        items=org_agent_history.anchors(db,now,row["member_id"],source,[source])
-        return len(items)==1 and _stamp(db,row,now,items[0])==stamp
-    except ValueError:
-        return False
-
-
 def annotate(db,now,actor,items):
     """Only a correlated provider acknowledgement means the Live model received the message."""
     selected={m["id"]:m for m in items if m.get("member_id")=="owner" and not m.get("held")}
@@ -310,8 +267,7 @@ def current(db,invite,message,now):
         # A signed worker binds earlier sources after queuing its reply.
         # The owner can still get that answer privately. It is context for
         # this call only if its recorded sources belong to this visit too.
-        if (row["member_id"]!="owner" and not row["visible"]
-                and not _spoken_current(db,row,message,now)):
+        if row["member_id"]!="owner" and not row["visible"]:
             return
         if (row["member_id"]!="owner" and org_peer_access.installed(db,"org_arrival_references")
                 and db.execute("""SELECT 1 FROM org_arrival_references r WHERE r.report=%s

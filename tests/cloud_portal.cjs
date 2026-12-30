@@ -24093,6 +24093,67 @@ for(const width of [320,1180])test("Knowledge · category empty state describes 
   assert.deepEqual(posts,[]);
   await p.click("#knowledge-close");assert.equal(await p.inputValue("#draft"),"Keep this draft.");
 });
+// A read-only filter is a current command, not a selection of an old row.
+for(const width of [320,1180])for(const mode of ["reverse","empty","vanished","retry","newer focus"])
+test("Knowledge dispute filter keyboard ownership · "+mode+" at "+width,async t=>{
+ const {p,open,handlers,user,reads,posts}=await portal(t,{width,nativeClock:true});
+ Object.assign(user,{conversations:true,briefing:true});
+ handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+ const guide={key:"starter:"+"e".repeat(24),kind:"guide",title:"Educational reference",byline:"Starter library",timestamp:now-120,
+   summary:"Synthetic public reading notes.",scope:"Public guide",status:"reference",version:"2026-12",body:"Read the educational notes.",checks:0,uses:0,local_checks:0,local_uses:0,evidence:[]};
+ const reading={...guide,key:"note:27",kind:"note",title:"Educational measurement",scope:"Studio",status:"contested"};
+ const all={items:[guide,reading],before:"",total:2,disputed:1},filtered={items:[reading],before:"",total:1,disputed:1},
+   empty={items:[],before:"",total:0,disputed:0},ordinary={items:[guide],before:"",total:1,disputed:0};
+ const queries=[];let held;
+ handlers.knowledge=(_a,_b,_c,q)=>{
+   queries.push(q.get("kind")||"");
+   if(held){const request=held;held=null;request.started.resolve();return request.result.promise;}
+   return all;
+ };
+ await p.setViewportSize({width,height:340});await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+ const reference=p.locator('[data-item="'+guide.key+'"]'),command=p.locator("#knowledge-issues"),
+   search=p.locator("#knowledge-search"),close=p.locator("#knowledge-close"),status=p.locator("#knowledge-status"),
+   retry=status.getByRole("button",{name:"Try again",exact:true});
+ await reference.waitFor();
+ const measure=target=>target.evaluate(async el=>{
+   const placed=(await import("/ui.js")).elementPlacement(el),r=el.getBoundingClientRect();
+   return {focused:el===document.activeElement,full:!!placed?.full,hit:r.width>0&&r.height>0&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+     active:document.activeElement.id||document.activeElement.tagName};
+ });
+ const exact=state=>assert.ok(state.focused&&state.full&&state.hit,JSON.stringify(state));
+ await command.scrollIntoViewIfNeeded();await command.focus();exact(await measure(command));
+ async function read(key,data,ready,target,move=false){
+   const request={started:Promise.withResolvers(),result:Promise.withResolvers()};held=request;
+   await p.keyboard.press(key);await request.started.promise;
+   await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   const pending=await measure(status);
+   if(move)await close.focus();
+   request.result.resolve(data);await ready();
+   if(data.items)assert.deepEqual(await p.locator("#knowledge-list [data-item]").evaluateAll(rows=>rows.map(row=>row.dataset.item)),data.items.map(row=>row.key));
+   const after=await measure(target);
+   console.log("DISPUTE_FILTER_FOCUS",JSON.stringify({width,mode,key,pending,after}));
+   exact(pending);exact(after);
+ }
+ const showAll=()=>command.getByText("Show all",{exact:true}).waitFor();
+ if(mode==="retry"){
+   await read("Enter",{status:503,error:"Synthetic unavailable"},()=>retry.waitFor(),retry);
+   await read("Enter",filtered,showAll,command);
+ }else if(mode==="newer focus"){
+   await read("Enter",filtered,showAll,close,true);
+ }else{
+   await read("Enter",mode==="empty"||mode==="vanished"?empty:filtered,showAll,command);
+   // A second deliberate keyboard press reaches the inverse command with
+   // no intervening Tab, refocus or click.
+   if(mode==="vanished")await read("Space",empty,()=>status.getByText("Nothing shared here yet.",{exact:true}).waitFor(),search);
+   else await read("Space",mode==="empty"?ordinary:all,()=>reference.waitFor(),mode==="empty"?reference:command);
+ }
+ assert.deepEqual(queries,mode==="retry"?["","contested","contested"]:mode==="newer focus"?["","contested"]:["","contested",""]);
+ if(mode==="empty"||mode==="vanished")assert.ok(await command.isHidden());
+ else if(mode==="reverse")assert.equal((await command.textContent()).trim(),"1 disputed");
+ else assert.equal((await command.textContent()).trim(),"Show all");
+ assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Knowledge · empty restored cursor keeps its page scope at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width),reads=[];
   const rows=Array.from({length:3},(_,i)=>({...item,key:"method:"+(i+10),title:"Method "+(i+1),
@@ -31522,6 +31583,122 @@ for(const width of [320,1180])for(const clipped of [true,false])test("History pa
   const after=await p.locator("#chat-history").evaluate(el=>el.scrollTop);
   assert.ok(Math.abs(after-before.scroll)<=1,JSON.stringify({before,after}));
   assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["older visible","older clipped","older offscreen","newer focus","show more","empty"])
+test("History passive pager removal · "+mode+" at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});
+  await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+  const data={retired:[],items:[],more_threads:mode!=="show more",threads:Array.from({length:mode==="show more"?7:6},(_,i)=>({
+    thread:"group:"+(100+i),title:"Fictional discussion "+i,preview:"Long current reading ".repeat(8),created_at:now-i}))};
+  handlers.briefing=()=>data;await open();await enterHistory(p);
+  const more=p.locator("#chat-more"),selected=p.locator('#chat-filter [aria-pressed="true"]'),row=id=>p.locator('#conversations [data-thread="group:'+id+'"]');
+  await more.waitFor();assert.equal(await more.innerText(),mode==="show more"?"Show more":"Older conversations");
+  await more.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const geometry=target=>target.evaluate(el=>{
+    const box=el.closest("#chat-history"),r=el.getBoundingClientRect(),d=box.getBoundingClientRect();
+    return {focus:el===document.activeElement,scroll:box.scrollTop,max:box.scrollHeight-box.clientHeight,
+      top:r.top,bottom:r.bottom,height:r.height,dialogTop:d.top,dialogBottom:d.bottom,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const initial=await geometry(more);
+  assert.ok(initial.focus&&initial.hit&&initial.top>=initial.dialogTop&&initial.bottom<=initial.dialogBottom,JSON.stringify(initial));
+  if(mode==="older clipped"||mode==="older offscreen"){
+    await p.evaluate(()=>{window.historyPagerWheel=false;document.addEventListener("wheel",e=>window.historyPagerWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+    const b=await more.boundingBox(),delta=-Math.ceil(initial.dialogBottom-initial.bottom+(mode==="older clipped"?8:initial.height+12));
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>Math.abs(document.querySelector("#chat-history").scrollTop-y)<=1,initial.scroll+delta,{polling:20});
+    assert.ok(await p.evaluate(()=>historyPagerWheel));
+  }
+  if(mode==="newer focus")await row(102).evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const before=await geometry(mode==="newer focus"?row(102):more),count=reads.filter(op=>op==="briefing").length;
+  assert.ok(before.focus,JSON.stringify(before));
+  if(mode==="older clipped"||mode==="older offscreen")assert.ok(before.bottom>before.dialogBottom&&(mode==="older clipped"?before.top<before.dialogBottom:before.top>before.dialogBottom),JSON.stringify(before));
+  await p.evaluate(()=>{window.historyPagerReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.closest("#chat-history"))historyPagerReveals.push(this.dataset.thread||this.dataset.kind||this.id);return original.apply(this,args);
+  };});
+  data.more_threads=false;if(mode==="show more")data.threads.pop();if(mode==="empty")data.threads=[];
+  await passiveBriefingTick(p);await more.waitFor({state:"hidden"});
+  const target=mode==="empty"?selected:row(mode==="newer focus"?102:105);
+  const after=await geometry(target),active=await p.evaluate(()=>document.activeElement.id||document.activeElement.dataset.thread||document.activeElement.tagName),reveals=await p.evaluate(()=>historyPagerReveals);
+  console.log("HISTORY_PAGER_REMOVAL",JSON.stringify({width,mode,before,after,active,reveals}));
+  assert.equal(reads.filter(op=>op==="briefing").length,count+1);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+  assert.ok(after.focus,JSON.stringify({before,after,active,reveals}));
+  if(mode==="older clipped"||mode==="older offscreen"||mode==="newer focus"){
+    assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));
+  }else assert.ok(after.hit&&after.top>=after.dialogTop&&after.bottom<=after.dialogBottom&&reveals.length===1,JSON.stringify({before,after,reveals}));
+});
+
+for(const width of [320,1180])test("History pager removal · deliberate Show more still focuses the first newly shown row at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+  handlers.briefing=()=>({retired:[],items:[],threads:Array.from({length:7},(_,i)=>({thread:"group:"+(100+i),title:"Reading "+i,preview:"Ordinary reading ".repeat(8),created_at:now-i}))});
+  await open();await enterHistory(p);const more=p.locator("#chat-more");await more.waitFor();
+  const count=reads.filter(op=>op==="briefing").length;
+  await p.evaluate(()=>{window.historyPagerReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.closest("#chat-history"))historyPagerReveals.push(this.dataset.thread||this.dataset.kind||this.id);return original.apply(this,args);
+  };});
+  await more.press("Enter");await more.waitFor({state:"hidden"});
+  const row=p.locator('#conversations [data-thread="group:106"]');
+  assert.ok(await row.evaluate(el=>{const r=el.getBoundingClientRect(),d=el.closest("#chat-history").getBoundingClientRect();return el===document.activeElement&&r.top>=d.top&&r.bottom<=d.bottom&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
+  assert.deepEqual(await p.evaluate(()=>historyPagerReveals),["group:106"]);assert.equal(reads.filter(op=>op==="briefing").length,count);
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])test("History pager removal · empty older page returns focused Back to a current conversation at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width);await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+  let empty=false;
+  handlers.briefing=(_,before,job,q)=>{
+    const page=Number(q.get("page")||1);
+    return {retired:[],items:[],more_threads:page===1,threads:page===2&&empty?[]:[{thread:"group:"+(100+page),title:"Ordinary page "+page,preview:"Current reading",created_at:now}]};
+  };
+  await open();await enterHistory(p);await p.locator("#chat-more").press("Enter");await p.waitForSelector('#conversations [data-thread="group:102"]:focus');
+  const back=p.locator("#chat-back");await back.focus();const before=reads.filter(op=>op==="briefing").length;
+  empty=true;await passiveBriefingTick(p);
+  await p.waitForSelector('#conversations [data-thread="group:101"]:focus');await back.waitFor({state:"hidden"});
+  assert.equal(reads.filter(op=>op==="briefing").length,before+2);assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["visible","clipped","offscreen"])
+test("History passive row removal · "+mode+" reader viewport at "+width,async t=>{
+  const {p,open,handlers,reads,posts}=await chatDesk(t,width,{wheel:true});
+  await p.setViewportSize({width,height:480});await pauseBeforeOpen(p,2);
+  const data={retired:[],items:[],threads:Array.from({length:18},(_,i)=>({
+    thread:"group:"+(100+i),title:"Fictional discussion "+i,preview:"Long current reading ".repeat(8),created_at:now-i}))};
+  handlers.briefing=()=>data;
+  await open();await enterHistory(p);
+  const row=p.locator('#conversations [data-thread="group:104"]'),fallback=p.locator('#chat-filter [aria-pressed="true"]');
+  await row.waitFor();await p.locator("#chat-more").press("Enter");
+  await row.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+  const geometry=target=>target.evaluate(el=>{
+    const box=el.closest("#chat-history"),r=el.getBoundingClientRect(),d=box.getBoundingClientRect();
+    return {focus:el===document.activeElement,scroll:box.scrollTop,max:box.scrollHeight-box.clientHeight,
+      top:r.top,bottom:r.bottom,height:r.height,dialogTop:d.top,dialogBottom:d.bottom,
+      hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+  });
+  const initial=await geometry(row);
+  assert.ok(initial.focus&&initial.top>=initial.dialogTop&&initial.bottom<=initial.dialogBottom&&initial.hit,JSON.stringify(initial));
+  if(mode!=="visible"){
+    await p.evaluate(()=>{window.historyRemovalWheel=false;document.addEventListener("wheel",e=>window.historyRemovalWheel=e.isTrusted,{once:true,capture:true,passive:true});});
+    const b=await row.boundingBox(),delta=Math.ceil(initial.top-initial.dialogTop+(mode==="clipped"?8:initial.height+12));
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.wheel(0,delta);
+    await p.waitForFunction(y=>Math.abs(document.querySelector("#chat-history").scrollTop-y)<=1,initial.scroll+delta,{polling:20});
+    assert.ok(await p.evaluate(()=>historyRemovalWheel));
+  }
+  const before=await geometry(row),oldFilter=await geometry(fallback),readCount=reads.filter(op=>op==="briefing").length;
+  assert.ok(before.focus&&oldFilter.bottom<oldFilter.dialogTop,JSON.stringify({before,oldFilter}));
+  if(mode!=="visible")assert.ok(before.top<before.dialogTop&&(mode==="clipped"?before.bottom>before.dialogTop:before.bottom<before.dialogTop),JSON.stringify(before));
+  await p.evaluate(()=>{window.historyRowReveals=[];const original=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+    if(this.closest("#chat-filter"))historyRowReveals.push(this.dataset.kind);return original.apply(this,args);
+  };});
+  data.threads=data.threads.filter(r=>r.thread!=="group:104");
+  await passiveBriefingTick(p);await row.waitFor({state:"detached"});
+  const after=await geometry(fallback),reveals=await p.evaluate(()=>historyRowReveals);
+  console.log("HISTORY_ROW_REMOVAL",JSON.stringify({width,mode,before,oldFilter,after,reveals}));
+  assert.ok(after.focus,JSON.stringify(after));
+  assert.equal(reads.filter(op=>op==="briefing").length,readCount+1);
+  assert.ok(!reads.includes("messages")&&!reads.includes("conversation"));assert.deepEqual(posts,[]);
+  if(mode==="visible")assert.ok(after.top>=after.dialogTop&&after.bottom<=after.dialogBottom&&after.hit&&reveals.length===1,JSON.stringify({before,after,reveals}));
+  else{assert.deepEqual(reveals,[]);assert.ok(Math.abs(after.scroll-Math.min(before.scroll,after.max))<=1,JSON.stringify({before,after}));}
 });
 
 // Passive directional text: use the actual header span from the authored

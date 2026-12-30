@@ -249,6 +249,10 @@
 <form id="ssh" autocomplete="off" hidden>
 <label for="ssh-label">Team label</label>
 <input id="ssh-label" maxlength="47" required placeholder="Shared build server">
+<div id="server-mode-row" hidden>
+<label for="server-mode">Connection</label>
+<select id="server-mode"><option value="ssh">Connect with SSH</option><option value="reporter">Pair without SSH</option></select>
+</div>
 <div id="ssh-login">
 <label for="ssh-host">Public IP</label>
 <input id="ssh-host" spellcheck="false" maxlength="45" autocapitalize="none">
@@ -260,10 +264,12 @@
 <label for="ssh-phrase">Key passphrase, if needed</label>
 <input id="ssh-phrase" type="password" autocomplete="off" maxlength="512">
 </div>
+<div id="ssh-options">
 <label for="ssh-unit">Service to monitor (optional)</label>
 <input id="ssh-unit" placeholder="example.service" spellcheck="false" maxlength="118" autocapitalize="none">
 <label class="consent"><input type="checkbox" id="ssh-jobs" checked> Share spare CPU for isolated Docker jobs</label>
 <p>Studio uses SSH on port 22 and Python 3. The coordinator receives alerts for sustained pressure, missed reports or service problems.</p>
+</div>
 <div class="buttons"><button id="ssh-save" type="submit">Verify and connect</button><button id="ssh-replace" type="button">Replace login</button><button id="ssh-cancel" type="button">Cancel</button></div>
 </form>
 <div id="report-mode">

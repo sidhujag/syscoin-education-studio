@@ -15,7 +15,7 @@ if not find_spec("psycopg") or not find_spec("cryptography"):
 from studio import cloud_servers as servers, org_fleet as fleet, org_peer_compute, org_store as store
 
 NOW = 1_800_000_000
-CONFIG = ("sequencer",1,dict(label="Sequencer",jobs=True))
+CONFIG = ("server-2222222222222222",1,dict(label="Sequencer",jobs=True))
 METRICS = dict(cores=4,load100=55,disk_total_mib=65536,disk_free_mib=48000,ram_available_mib=8192)
 
 
@@ -23,7 +23,7 @@ class ProbeOrder(TestCase):
     def setUp(self):
         self.path=seeded_roster.init(self,NOW)
         with store.database(self.path,write=True) as db:
-            fleet.sample(db,"sequencer",1,"Sequencer",NOW,METRICS,service="failed")
+            fleet.sample(db,"server-2222222222222222",1,"Sequencer",NOW,METRICS,service="failed")
             fleet.watch(db,NOW+25)
         self.clock=NOW+30
         self.registry=Mock()
@@ -124,7 +124,7 @@ class ProbeOrder(TestCase):
     def test_replaced_settings_block_in_flight_and_cached_config(self):
         def replace():
             with store.database(self.path,write=True) as db:
-                fleet.configure(db,"sequencer",2,"Replacement",self.clock)
+                fleet.configure(db,"server-2222222222222222",2,"Replacement",self.clock)
         self.assertEqual(self.poll(True,"active",replace),0)
         self.assertEqual(self.poll(True,"active"),0)
         self.assertEqual(self.updates(),0)

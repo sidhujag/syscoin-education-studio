@@ -68,13 +68,15 @@ def preflight():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", help="Example: https://studio.example.org")
-    parser.add_argument("--slot", choices=("sequencer", "faucet", "explorer"), required=True)
+    parser.add_argument("--slot", required=True, metavar="SERVER-ID")
     parser.add_argument("--label", help="Optional owner-visible host label (one DNS label)")
     parser.add_argument("--token-file", type=Path, help="Private file containing the pairing code")
     parser.add_argument("--once", action="store_true", help="Send one capacity report and exit")
     parser.add_argument("--jobs",action="store_true",help="Opt in to one offline Docker batch at a time")
     parser.add_argument("--check", action="store_true", help="Show a local sample without a code or connection")
     args = parser.parse_args()
+    if not re.fullmatch(r"server-[0-9a-f]{16}",args.slot):
+        parser.error("Choose the exact server ID shown in Studio.")
     data = {"slot":args.slot}
     if args.label:
         if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?",args.label):

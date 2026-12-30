@@ -53193,3 +53193,69 @@ test(`Knowledge · detail actions retain touch targets ${width}x${height} ${scal
   console.log("KNOWLEDGE_DETAIL_ACTION_TARGETS",JSON.stringify({width,height,scale,coarse,observed}));
   assert.ok(observed.every(o=>o.full&&o.hit&&o.focus&&o.width>=44&&o.height>=(coarse?44:38)),JSON.stringify(observed));
 });
+
+for(const width of [320,1180])test("Shared resources · fresh generic reporter pairing at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const info={revision:0,configured:false},inventory={servers:{},providers:{clore:{...info},runpod:{...info}}};
+ const id="server-a0123456789bcdef",token="sr_"+"x".repeat(43);
+ handlers.resources=()=>inventory;
+ handlers.resource=body=>{
+   assert.deepEqual(body,{action:"pair",slot:"new",revision:0,label:"Workshop host"});
+   inventory.servers[id]={revision:1,label:body.label,mode:"reporter",configured:true,online:false};
+   return {...inventory,selected:id,token};
+ };
+ await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+ assert.deepEqual(await p.locator("#server option").allTextContents(),["+ Add a server"]);
+ assert.equal(await p.inputValue("#server"),"new");
+ await p.click("#ssh-open");await p.waitForSelector("#ssh");
+ await p.fill("#ssh-label","Workshop host");
+ await p.selectOption("#server-mode","reporter");
+ assert.equal(await p.isVisible("#ssh-login"),false);
+ assert.equal(await p.isVisible("#ssh-options"),false);
+ await p.click("#ssh-save");await p.waitForSelector("#pairing");
+ assert.equal(await p.textContent("#enrollment"),token);
+ assert.equal(await p.inputValue("#server"),id);
+ assert.match(await p.textContent("#server-state"),/Workshop host.*Waiting for first report/);
+ assert.match(await p.textContent("#reporter"),new RegExp("--slot "+id));
+ assert.deepEqual(posts,[{op:"resource",body:{action:"pair",slot:"new",revision:0,label:"Workshop host"}}]);
+ await p.clock.fastForward(61000);
+ assert.equal(await p.textContent("#enrollment"),"");
+});
+
+for(const width of [320,1180])test("Shared resources · new server mode reversal and lost reporter receipt at "+width,async t=>{
+ const {p,open,handlers,posts}=await portal(t,{width});
+ const info={revision:0,configured:false},inventory={servers:{},providers:{clore:{...info},runpod:{...info}}};
+ const id="server-1023456789abcdef";
+ handlers.resources=()=>inventory;
+ handlers.resource=body=>{
+   assert.deepEqual(body,{action:"pair",slot:"new",revision:0,label:"Workshop host"});
+   inventory.servers[id]={revision:1,label:body.label,mode:"reporter",configured:true,online:false};
+   return "drop";
+ };
+ await open("/#settings");await p.click("#resources summary");await p.waitForSelector("#resource-body");
+ await p.click("#ssh-open");await p.waitForSelector("#ssh");
+ await p.fill("#ssh-label","Workshop host");
+ await p.fill("#ssh-host","203.0.113.8");
+ await p.locator("#ssh-key").setInputFiles({name:"test.key",mimeType:"text/plain",buffer:Buffer.from("Synthetic key fixture")});
+ await p.fill("#ssh-phrase","Synthetic phrase");
+ await p.selectOption("#server-mode","reporter");
+ assert.equal(await p.isVisible("#ssh-login"),false);
+ assert.equal(await p.locator("#ssh-key").evaluate(el=>el.files.length),0);
+ assert.equal(await p.inputValue("#ssh-phrase"),"");
+ await p.selectOption("#server-mode","ssh");
+ assert.equal(await p.isVisible("#ssh-login"),true);
+ assert.equal(await p.isVisible("#ssh-options"),true);
+ assert.equal(await p.inputValue("#ssh-label"),"Workshop host");
+ assert.equal(await p.locator("#ssh-key").evaluate(el=>el.required&&!el.validity.valid),true);
+ assert.equal(await p.locator("#ssh-host").evaluate(el=>el.required),true);
+ await p.click("#ssh-save");
+ assert.deepEqual(posts,[]);
+ await p.selectOption("#server-mode","reporter");
+ await p.click("#ssh-save");await p.waitForSelector("#resource-status:has-text('Refresh')");
+ assert.equal(await p.textContent("#enrollment"),"");
+ assert.equal(posts.length,1);
+ await p.click("#resource-refresh");await p.waitForSelector("#resource-body");
+ assert.ok(await p.locator("#server option").allTextContents().then(items=>items.includes("Workshop host")));
+ assert.equal(await p.textContent("#enrollment"),"");
+ await p.clock.fastForward(61000);assert.equal(posts.length,1);
+});

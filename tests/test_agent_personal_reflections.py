@@ -791,7 +791,19 @@ class Reflections(TestCase):
     def test_rolling_capacity_prefers_cores_to_routine_lessons(self):
         self.turn("Iris", lesson("Iris", "Use integrated verification.", importance="high"))
         for i in range(128):
-            self.turn("Check", lesson(f"Routine {i}", "Revisit the package.", importance="low"))
+            goal=self.turn("Check", lesson(f"Routine {i}", "Revisit the package.", importance="low"))
+            if i in (15,31,63,127):
+                # Ordinary completed work keeps its unchanged immediate
+                # reflection context, not every earlier learned iteration.
+                selected={r["source_id"].removeprefix("reflection:") for r in self.projection["reminders"]
+                          if r.get("source_kind")=="reflection"}
+                passive={r["id"] for r in self.projection.get("recent_observations",())
+                         if r["id"].startswith("reflection:")}
+                with self.worker.store() as db:
+                    raw=db.execute("SELECT sources FROM agent_iteration_context WHERE goal=?",(goal,)).fetchone()
+                    source=json.loads(raw[0])
+                    self.assertEqual(set(source["parents"]),selected)
+                    self.assertEqual({k for k in source.get("recent",{}) if k.startswith("reflection:")},passive)
         rows = Agent(self.worker.path).reflections(limit=128)
         self.assertEqual(len(rows), 128)
         self.assertIn("Iris", {r["topic"] for r in rows})

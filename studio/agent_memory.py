@@ -1745,14 +1745,14 @@ def work_context_links(db, row):
             return _work_sources(row,saved[0])
 
 
-def work_context_current(db, row, memo=None):
+def work_context_current(db, row, memo=None, *, _response_sources=False):
     """Reopen only the original paid turn's private inputs, never the current window."""
     if not (source := work_context_links(db,row)):
         return False
     if source["notes"] and not source["notes"].keys() <= set(json.loads(settings(db)["core"])):
         return False
     memo = agent_recall._ContextMemo() if memo is None else memo
-    return _context_cards(db, memo, **source) is not None
+    return _context_cards(db, memo, **source, _response_sources=_response_sources) is not None
 
 
 def _context_sources(db, cards, recent):
@@ -1818,11 +1818,11 @@ def _iteration_context_stage(db, goal, request, frame):
     return pin
 
 
-def _recent_current(db, recent, memo):
+def _recent_current(db, recent, memo, *, _response_sources=False):
     """Reopen this turn's direct inputs once. The original leaves are checked separately."""
-    if not recent:
-        return True
     direct_only=isinstance(memo,agent_recall._ContextMemo) and memo.direct
+    if not recent or direct_only and not _response_sources:
+        return True
     direct=memo if direct_only else agent_recall._ContextMemo(direct=True)
     for key, expected in recent.items():
         if key.startswith("reflection:"):
@@ -1830,7 +1830,8 @@ def _recent_current(db, recent, memo):
                              (key.removeprefix("reflection:"),)).fetchone()
             if not row or digest(json.loads(row[0])) != expected:
                 return False
-            direct.recent_reflections[key]=expected
+            if _response_sources:
+                direct.recent_reflections[key]=expected
         elif not direct_only and agent_recall.record_pin(db, key, memo=direct) != expected:
             return False
     # Direct response links are one turn deep; original reflection sources
@@ -1843,8 +1844,8 @@ def _recent_current(db, recent, memo):
     return True
 
 
-def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None, studio_reads=None):
-    if not _recent_current(db, recent, memo):
+def _context_cards(db, memo, parents, notes, observations=None, local_records=None, recent=None, studio_reads=None, *, _response_sources=False):
+    if not _recent_current(db, recent, memo, _response_sources=_response_sources):
         return None
     cards = []
     for key,expected in parents.items():
@@ -1854,7 +1855,7 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
         origins=json.loads(row[0])
         if digest(origins)!=expected or not _valid(db,origins,memo):
             return None
-        if isinstance(memo,agent_recall._ContextMemo):
+        if _response_sources and isinstance(memo,agent_recall._ContextMemo):
             memo.reflection_parents[key]=expected
             if memo.over_limit():
                 return None
@@ -1868,7 +1869,7 @@ def _context_cards(db, memo, parents, notes, observations=None, local_records=No
     return cards
 
 
-def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False):
+def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links=False, _response_sources=False):
     """Read the bounded, receipt-bound private lineage, never a saved prompt.
 
     Prior checkpoints bind their exact context. A just-paid decision's pin
@@ -1924,7 +1925,7 @@ def iteration_context(db, goal, step, *, active=False, memo=None, _receipt_links
             # original paid context pins for historical learned provenance.
             return dict(pins={str(k):v for k,v in pins.items()},
                         **{k:sources[k] for k in ("parents","local_records","observations","recent")})
-        cards = _context_cards(db, memo, **sources)
+        cards = _context_cards(db, memo, **sources, _response_sources=_response_sources)
         if cards is None:
             return None
         return dict(pins={str(k):v for k,v in pins.items()},cards=cards)

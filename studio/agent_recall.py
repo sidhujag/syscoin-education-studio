@@ -315,7 +315,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
     # answer, including earlier decisions in the same iterative goal.
     links={}
     if phase=="iterate":
-        lineage=agent_memory.iteration_context(db,goal,step+1,memo=memo,_receipt_links=_receipt_links)
+        lineage=agent_memory.iteration_context(db,goal,step+1,memo=memo,_receipt_links=_receipt_links,_response_sources=True)
         if lineage is None:
             return
         if _receipt_links:
@@ -326,7 +326,7 @@ def _work_response(db,current,work,row,value,usage,memo=None,*,_receipt_links=Fa
         if _receipt_links:
             if (links:=agent_memory.work_context_links(db,source)) is None:
                 return
-        elif not agent_memory.work_context_current(db,source,memo):
+        elif not agent_memory.work_context_current(db,source,memo,_response_sources=True):
             return
     elif db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_iteration_context'").fetchone() and db.execute(
             "SELECT 1 FROM agent_iteration_context WHERE goal=? AND step=?",(goal,step)).fetchone():
@@ -825,7 +825,7 @@ def record_pin(db,ident,agent=None,memo=None):
                 memo.observations.add(ident)
             elif record["source"] in ("note", "transferred note", "practice") or record["source"]=="work" and record.get("source_kind")=="tool_result":
                 memo.records[ident] = pin
-            elif record["source"] == "work" and ident not in memo.checked_work:
+            elif record["source"] == "work" and not _work_observation_key(ident) and ident not in memo.checked_work:
                 # Explicit opens can reach the same private result via a
                 # reflection. Its paid-turn evidence also applies there.
                 if db.execute("""SELECT 1 FROM goals g JOIN checkpoints c ON c.goal=g.id

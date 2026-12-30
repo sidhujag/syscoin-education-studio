@@ -12,11 +12,14 @@ const nativeChromium=process.env.STUDIO_STATIC_WEBKIT!=="1";
 let browser;
 before(async()=>browser=await (nativeChromium?chromium:webkit).launch(nativeChromium?{executablePath:process.env.CHROME_PATH}:{}));
 after(()=>browser?.close());
-for(const width of [320,568,960])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])
-test(`Compact Chat tools ${width}px ${scale}x ${dir}`,async t=>{
-  const page=await browser.newPage({viewport:{width,height:180},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
+const layouts=[...([320,568,960].flatMap(width=>[1,2,3].map(scale=>[width,180,scale]))),
+  ...[320,568,960].map(width=>[width,118,3]),[960,118,1],[960,118,2]];
+for(const [width,height,scale] of layouts)for(const dir of ["ltr","rtl"])
+test(`Compact Chat tools ${width}px ${height}px ${scale}x ${dir}`,async t=>{
+  const page=await browser.newPage({viewport:{width,height},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});
   t.after(()=>page.close());
-  const requests=[];
+  const requests=[],errors=[];
+  page.on("pageerror",error=>errors.push(error.message));
   const html=`<!doctype html><html dir="${dir}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}
     #chat-actions button[data-omit-ink]::after{visibility:hidden!important}
     </style><dialog id="detail" class="channel-chat">${head}<div id="chat-body"><section id="chat"><div id="messages">Fictional conversation</div></section></div></dialog></html>`;
@@ -36,11 +39,24 @@ test(`Compact Chat tools ${width}px ${scale}x ${dir}`,async t=>{
     if(start<0||end<0)throw Error("Compact tools source boundary changed");
     const compactTools=Function("$",chatSize.slice(start,end)+"\nreturn compactTools;")(id=>document.getElementById(id));
     compactTools(d);d.showModal();
-    more.setAttribute("aria-expanded","true");
-    const nodes=ids.map(id=>document.getElementById(id)),sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
-    nodes.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+    // Open the real presentation-only launcher first, then independently
+    // enlarge the named tools, exercising both open and size-change fitting.
     more.focus();
   },{ids,scale,chatSize:source("chat-size.js")});
+  await page.keyboard.press("Enter");
+  await page.evaluate(({ids,scale})=>{
+    const nodes=ids.map(id=>document.getElementById(id)),sizes=nodes.map(el=>parseFloat(getComputedStyle(el).fontSize));
+    nodes.forEach((el,i)=>el.style.setProperty("font-size",sizes[i]*scale+"px","important"));
+  },{ids,scale});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const launcher=()=>page.evaluate(()=>{
+    const e=document.querySelector("#chat-tools"),r=e.getBoundingClientRect(),d=document.querySelector("#detail");
+    return {focus:document.activeElement===e,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+      expanded:e.getAttribute("aria-expanded"),outer:[d.scrollLeft,d.scrollTop,scrollX,scrollY],lift:document.querySelector("#chat-actions").style.getPropertyValue("--tools-lift")};
+  });
+  const opened=await launcher();
+  assert.ok(opened.focus&&opened.hit&&opened.expanded==="true",JSON.stringify(opened));
+  assert.deepEqual(opened.outer,[0,0,0,0],"Opening and enlargement do not scroll the conversation");
   const measure=id=>page.evaluate(id=>{
     const el=document.getElementById(id),d=document.querySelector("#detail"),pop=document.querySelector("#chat-actions");
     const r=el.getBoundingClientRect(),pr=pop.getBoundingClientRect(),dr=d.getBoundingClientRect(),s=getComputedStyle(el,"::after");
@@ -48,7 +64,9 @@ test(`Compact Chat tools ${width}px ${scale}x ${dir}`,async t=>{
       right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth,pr.left+pop.clientLeft+pop.clientWidth),
       top:Math.max(0,dr.top+d.clientTop,pr.top+pop.clientTop),
       bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight,pr.top+pop.clientTop+pop.clientHeight)};
-    return {rect:r.toJSON(),popup:pr.toJSON(),dialog:dr.toJSON(),clip,scroll:pop.scrollLeft,
+    const dialogClip={left:Math.max(0,dr.left+d.clientLeft),right:Math.min(innerWidth,dr.left+d.clientLeft+d.clientWidth),
+      top:Math.max(0,dr.top+d.clientTop),bottom:Math.min(innerHeight,dr.top+d.clientTop+d.clientHeight)};
+    return {rect:r.toJSON(),popup:pr.toJSON(),dialog:dr.toJSON(),dialogClip,clip,scroll:pop.scrollLeft,
       outer:[d.scrollLeft,d.scrollTop,scrollX,scrollY],overflow:pop.scrollWidth-pop.clientWidth,
       full:r.width>0&&r.height>0&&r.left>=clip.left-.5&&r.right<=clip.right+.5&&r.top>=clip.top-.5&&r.bottom<=clip.bottom+.5,
       hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
@@ -65,7 +83,9 @@ test(`Compact Chat tools ${width}px ${scale}x ${dir}`,async t=>{
     assert.ok(m.full&&m.hit&&m.focus,JSON.stringify({id,m}));
     assert.deepEqual(m.outer,initial.outer,"Tab must not scroll the outer chat/document");
     assert.ok(Math.abs(m.popup.right-initial.popup.right)<.5&&Math.abs(m.popup.left-initial.popup.left)<.5,"Popup stays anchored");
-    assert.ok(m.popup.left>=m.dialog.left&&m.popup.right<=m.dialog.right,"Popup stays in the dialog");
+    const b=m.dialogClip;
+    assert.ok(m.popup.left>=b.left-.5&&m.popup.right<=b.right+.5&&m.popup.top>=b.top-.5&&
+      m.popup.bottom<=b.bottom+.5,JSON.stringify({popup:m.popup,dialogClip:b}));
     if(scale===1)assert.ok(Math.abs(m.rect.height-50)<.5&&m.overflow<=1&&m.scroll===0,"Normal compact named geometry");
     return m;
   };
@@ -87,9 +107,65 @@ test(`Compact Chat tools ${width}px ${scale}x ${dir}`,async t=>{
     await page.keyboard.press("Tab");const m=await repeat(id);
     assert.equal(m.label,JSON.stringify(labels[ids.indexOf(id)]));
     assert.equal(m.visibility,"visible");assert.equal(m.font,12*scale);
+    if(width===960&&height===118&&scale===3&&id===active[0]){
+      assert.ok(!((await launcher()).lift),"Short horizontal row fits below the ordinary header");
+      await page.setViewportSize({width,height:180});
+      await page.waitForFunction(()=>!document.querySelector("#chat-actions").style.getPropertyValue("--tools-lift"));
+      const tall=await measure(id);assert.ok(tall.full&&tall.focus&&tall.hit,JSON.stringify(tall));
+      assert.deepEqual(tall.outer,initial.outer);
+      assert.ok(tall.popup.bottom<=tall.dialogClip.bottom+.5);
+      await page.setViewportSize({width,height});
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      await repeat(id);
+      // The title can independently grow the header without resizing the
+      // launcher, popup or modal. Its base position must also be observed.
+      const header=()=>page.evaluate(()=>{
+        const h=document.querySelector(".chat-head"),more=document.querySelector("#chat-tools"),
+          popup=document.querySelector("#chat-actions"),d=document.querySelector("#detail");
+        const size=e=>{const r=e.getBoundingClientRect();return [r.width,r.height]};
+        return {height:h.getBoundingClientRect().height,sizes:[more,popup,d].map(size),
+          lift:parseFloat(popup.style.getPropertyValue("--tools-lift"))||0};
+      });
+      const h0=await header();
+      const original=await page.evaluate(()=>{
+        const person=document.querySelector("#person"),prior=person.style.fontSize;
+        person.style.fontSize=parseFloat(getComputedStyle(person).fontSize)*3+"px";return prior;
+      });
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+      const h1=await header();
+      assert.ok(h1.height>h0.height+5&&h1.lift>h0.lift+5,JSON.stringify({h0,h1}));
+      assert.deepEqual(h1.sizes,h0.sizes,"A title-only resize does not resize the existing observed boxes");
+      await repeat(id);
+      const grid=await page.evaluate(()=>{
+        const buttons=["chat-tools","rail-toggle","close"].map(id=>document.getElementById(id));
+        const hits=buttons.map(e=>{
+          const r=e.getBoundingClientRect(),points=[];
+          for(const y of [r.top+8,r.top+r.height/2,r.bottom-8,r.bottom-3])for(const x of [r.left+8,r.left+r.width/2,r.right-8]){
+            const hit=document.elementFromPoint(x,y);
+            points.push({x,y,own:e.contains(hit),target:hit?.closest("button")?.id||hit?.id||hit?.tagName});
+          }
+          return {id:e.id,rect:r.toJSON(),points};
+        });
+        return {hits,popup:document.querySelector("#chat-actions").getBoundingClientRect().toJSON()};
+      });
+      assert.ok(grid.hits.every(button=>button.points.every(point=>point.own)),JSON.stringify(grid));
+      // Press the lower launcher band that previously hit Members. Isolated
+      // controls have no action handlers beyond the compact menu itself.
+      await page.evaluate(()=>document.addEventListener("click",e=>window.lastToolHit=e.target.closest("button")?.id,{capture:true,once:true}));
+      const launcherBox=grid.hits[0].rect;
+      await page.mouse.click(launcherBox.x+launcherBox.width/2,launcherBox.bottom-3);
+      assert.equal(await page.evaluate(()=>window.lastToolHit),"chat-tools");
+      const dismissed=await launcher();
+      assert.ok(dismissed.focus&&dismissed.hit&&dismissed.expanded==="false"&&!dismissed.lift,JSON.stringify(dismissed));
+      assert.deepEqual(dismissed.outer,initial.outer);
+      await page.keyboard.press("Enter");await page.keyboard.press("Tab");await repeat(id);
+      await page.evaluate(prior=>document.querySelector("#person").style.fontSize=prior,original);
+      await page.waitForFunction(lift=>(parseFloat(document.querySelector("#chat-actions").style.getPropertyValue("--tools-lift"))||0)===lift,h0.lift);
+      await repeat(id);
+    }
     // Check all actual generated glyphs at the most constrained scale,
     // and the final (formerly clipped) tool in every other layout.
-    if(width===320&&scale===3||id===active.at(-1))await ink(id,m);
+    if(scale===3&&(width===320||width===960&&height===118)||id===active.at(-1))await ink(id,await measure(id));
   }
   const last=await measure(active.at(-1));
   if(last.overflow>1){
@@ -112,6 +188,9 @@ test(`Compact Chat tools ${width}px ${scale}x ${dir}`,async t=>{
     await page.keyboard.press("Shift+Tab");await repeat(id);
   }
   await page.keyboard.press("Shift+Tab");
-  assert.equal(await page.evaluate(()=>document.activeElement.id),"chat-tools");
-  assert.deepEqual(requests,[]);
+  const returned=await launcher();assert.ok(returned.focus&&returned.hit&&returned.expanded==="true",JSON.stringify(returned));
+  await page.keyboard.press("Escape");
+  const closed=await launcher();assert.ok(closed.focus&&closed.hit&&closed.expanded==="false"&&!closed.lift,JSON.stringify(closed));
+  assert.deepEqual(closed.outer,initial.outer);
+  assert.deepEqual(requests,[]);assert.deepEqual(errors,[]);
 });

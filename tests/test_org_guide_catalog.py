@@ -2,7 +2,7 @@
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_arrival, agent_resources, guide_sources, org_coordination
+from studio import agent_arrival, agent_resources, guide_sources
 from studio import org_guide_catalog as catalog, org_guides as guides, org_lineage, org_store as store
 from tests import test_peer_placement
 from tests.native_pg_fixture import native_workspace, reopen_workspace

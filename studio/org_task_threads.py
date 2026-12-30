@@ -7,7 +7,7 @@ from collections import defaultdict
 from itertools import islice
 import re
 
-from . import org_chat as chat, org_chat_cleanup, org_coordination
+from . import org_chat as chat, org_chat_cleanup
 from . import org_group_sources, org_lineage, org_peer_dialogue, org_people, org_review_links, org_store as store
 
 
@@ -139,10 +139,7 @@ def _messages(db, now, actor, ids, *, writing=False, history=None, wire=False, c
     oversight_after = org_peer_dialogue.oversight_after(db) if oversight else 0
     safe = org_peer_dialogue.reference_safe if history else org_peer_dialogue._safe
     extra = " AND NOT "+org_review_links.unavailable(db)
-    if org_coordination.integrated(db):
-        extra += " AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"
-        if not owner:
-            extra += " AND NOT EXISTS (SELECT 1 FROM org_brief_links b WHERE b.family='event' AND b.ref=e.id)"
+    extra += " AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"
     if not owner:
         extra += " AND e.work_id IS NULL"+chat.replay_filter(db)
     if wire:
@@ -346,13 +343,6 @@ def _anchors(db, tables, key, ids):
         return f"CROSS JOIN LATERAL (SELECT * FROM ({source}) r WHERE r.work {match} OFFSET 0) m"
 
     ordinary = " WHERE u.project_id=%(project)s" if project is not None else ""
-    if "org_briefs_workflow" in tables:
-        # A joint brief can have two concurrent deliverables. Returned
-        # drafts are no longer a submission even if an old update was pinned.
-        parts.append(f"""SELECT 'project:'||b.project_id,m.event,m.work FROM org_briefs_workflow b
-            {messages("IN (b.engineering_work,b.marketing_work)")}
-            WHERE b.phase!='archived'"""+(" AND b.project_id=%(project)s" if project is not None else ""))
-        ordinary += (" AND " if ordinary else " WHERE ") + "NOT EXISTS (SELECT 1 FROM org_briefs_workflow b WHERE b.project_id=u.project_id)"
     if {"org_attachment_pins","org_project_updates"}<=tables:
         parts.append(f"""SELECT 'project:'||u.project_id,m.event,m.work FROM org_project_updates u
             JOIN org_attachment_pins p ON p.kind='update' AND p.ref=u.id AND p.work_id=u.work_id
@@ -393,7 +383,7 @@ def _adjacent(db, tables, ids, *, page=False):
 def _records(db, now, actor, *, key=None, ids=None):
     tables = _tables(db,{"org_task_threads","org_projects","org_sessions","org_steers",
         "org_decision_reviews","org_review_events","org_research_tasks","org_research_scopes",
-        "org_chat_update_work","org_attachment_pins","org_briefs_workflow","org_project_updates",
+        "org_chat_update_work","org_attachment_pins","org_project_updates",
         "org_events","org_chat_answers","org_chat_routes","org_decision_queue","org_held_events"})
     result = defaultdict(dict)
     if "org_task_threads" in tables:
@@ -415,9 +405,7 @@ def _records(db, now, actor, *, key=None, ids=None):
     works = {row[2] for row in roots if row[2]}
     unavailable = set()
     if works:
-        if org_coordination.integrated(db):
-            unavailable = org_lineage.Inputs().filter(db,now,"work",works)
-            unavailable.update(org_coordination.withheld(db,now,works))
+        unavailable = org_lineage.Inputs().filter(db,now,"work",works)
         unavailable.update(r[0] for r in db.execute(
             "SELECT id FROM org_simulated_work WHERE id = ANY(%s::bigint[])",
             (list(works),)))

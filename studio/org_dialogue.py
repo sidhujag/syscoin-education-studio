@@ -6,7 +6,7 @@ Keep the original rows for revalidation if an excerpt is used on a turn.
 from heapq import merge
 from itertools import islice
 
-from . import org_conversation, org_chat, org_coordination, org_delivery, org_meet_history, org_readers, org_store
+from . import org_conversation, org_chat, org_delivery, org_meet_history, org_readers, org_store
 
 _WINDOW = 64
 
@@ -35,12 +35,7 @@ def _eligible(db, actor, now, ids=None, *, direct=False, pending=False):
     # known immediately, even while other incoming mail waits for a turn.
     from . import org_review_links
     restrictions = " AND NOT "+org_review_links.unavailable(db)+org_chat.replay_filter(db)
-    if org_coordination.integrated(db):
-        # A checked project stays within its original lineage and review flow,
-        # even if currently available. Recall never imports its dependencies.
-        restrictions += """ AND NOT EXISTS (SELECT 1 FROM org_brief_links b
-                                  WHERE b.family='event' AND b.ref=e.id)
-                          AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"""
+    restrictions += " AND NOT EXISTS (SELECT 1 FROM org_held_events h WHERE h.event_id=e.id)"
     # Drive each cursor by its existing descending index. Sorting all visible
     # events together would visit the entire history before yielding one row.
     def stream(source,scope,order="e.id",*,group=None,revision=None,**params):

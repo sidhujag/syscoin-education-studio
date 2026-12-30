@@ -4,7 +4,7 @@ from unittest.mock import patch
 from psycopg import errors
 
 from studio import (org_store, org_roster, org_knowledge, org_projects, org_readers,
-                    org_coordination, org_lineage, org_chat, org_growth, org_agenda,
+                    org_lineage, org_chat, org_growth, org_agenda,
                     org_inboxes, org_decisions, org_work, org_delivery, pg_workspace)
 from tests.native_pg_fixture import native_workspace
 

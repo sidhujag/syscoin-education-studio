@@ -9,7 +9,7 @@ from tests import historical_hosted_receipts as archived
 from unittest import TestCase
 from unittest.mock import patch
 
-from studio import cloud_briefing, cloud_view, org_chat, org_coordination, org_decisions
+from studio import cloud_briefing, cloud_view, org_chat, org_decisions
 from studio import org_store as store, org_work, organization
 from tests.historical_workspace_fixture import History, BRIEF
 
@@ -192,17 +192,15 @@ class Decisions(TestCase):
     def test_archived_source_on_question_work_or_recommendation_is_withheld(self):
         f=self.f
         item=self.escalate(draft=True)
-        with store.database(f.path,write=True) as db:
-            project=archived.brief(db,f.now,dict(track="engineering",title="Release",body="Check."))["project_id"]
-            rev=org_coordination.brief(db,project)["revision"]
-            org_coordination.owner_review(db,f.now,dict(project_id=project,revision=rev,decision="archive"))
         for family,ref in (("event",item["id"]),("work",item["work_id"]),("event",item["revision"])):
-            f.update("INSERT INTO org_brief_links VALUES(%s,%s,%s)",family,ref,project)
+            with store.database(f.path,write=True) as db:
+                job,source=archived.reviewed(db,f.now,"engineering",**({"work":[ref]} if family=="work" else {"events":[ref]}))
+                archived.withdraw_review(db,f.now,source)
             self.assertEqual(self.inbox()["unread"],0)
             self.assertFalse(self.work())
             with self.assertRaises(store.Conflict):
                 cloud_briefing.details(f.swarm,"decision:"+str(item["id"]),f.now)
             with self.assertRaises(store.Conflict):
                 self.answer(self.payload(item))
-            f.update("DELETE FROM org_brief_links WHERE family=%s AND ref=%s",family,ref)
+            f.update("DELETE FROM org_review_events WHERE job=%s",job)
         self.assertEqual(self.work(),[item])

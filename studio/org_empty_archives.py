@@ -26,14 +26,12 @@ def _protected(db, ids):
         ("org_held_events", ("event_id",)),
         ("org_review_events", ("event",)),
         ("org_mail_support", ("event_id",)),
-        ("org_brief_links", ("ref",)),
     ):
         if not db.table_exists(table):
             continue
         for field in fields:
-            condition = "family='event' AND " if table == "org_brief_links" else ""
             result.update(r[0] for r in db.execute(
-                f"SELECT {field} FROM {table} WHERE {condition}{field} IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
+                f"SELECT {field} FROM {table} WHERE {field} IN (SELECT value::bigint FROM jsonb_array_elements_text(%s::jsonb))",
                 (events,)))
     return result
 

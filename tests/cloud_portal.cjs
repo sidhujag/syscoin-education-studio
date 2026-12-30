@@ -53113,3 +53113,21 @@ for(const [width,surface,modes] of [[320,"timeline",["clock offscreen"]],[1180,"
    assert.equal(retained,24);assert.ok(await old.evaluate(el=>el.isConnected));assert.equal(after.y,chosen.y);assert.equal(after.active,chosen.active);assert.equal(after.hit,chosen.hit);assert.equal(after.member,chosen.member);assert.equal(after.title,chosen.title);
  }
 });
+for(const width of [320,1180])for(const shared of [false,true])for(const newer of [false,true])test("Photo viewer · retired source "+(newer?"preserves newer focus ":"returns to reader ")+width+" "+(shared?"Shared":"chat"),async t=>{
+ const {p,page,handlers,preview,photo,draft,posts}=await privatePhotoFixture(t,width,640);
+ const item=page.items.find(m=>m.id===81);
+ handlers.thread_files=thread=>({thread,category:"media",items:item.media?[item]:[],before:0});
+ if(shared){await p.locator("#open-shared").press("Enter");await p.locator("#side-shared .preview img[src]").waitFor();}
+ const launch=shared?p.locator("#side-shared .preview"):preview;
+ await launch.press("Enter");await photo.waitFor();await p.waitForFunction(()=>document.querySelector("#photo-full").naturalWidth===8);
+ const close=p.locator("#photo-close");assert.ok(await close.evaluate(e=>e===document.activeElement));
+ const chosen=shared?p.locator("#side-close"):draft;
+ if(newer){await p.keyboard.press("Escape");await photo.waitFor({state:"hidden"});assert.ok(await launch.evaluate(e=>e===document.activeElement));await chosen.focus();}
+ delete item.media;await p.clock.fastForward(shared?16000:4100);
+ await photo.waitFor({state:"hidden"});await launch.waitFor({state:"detached"});
+ const result=await p.evaluate(async()=>{const e=document.activeElement,{elementPlacement}=await import("/ui.js");return {tag:e.tagName,id:e.id,cls:e.className,full:elementPlacement(e)?.full};});
+ console.log("PHOTO_RETIRE",JSON.stringify({width,shared,newer,result}));
+ if(newer)assert.ok(await chosen.evaluate(e=>e===document.activeElement),JSON.stringify(result));
+ else assert.ok(shared?result.id==="side-shared-page-media":result.id==="messages",JSON.stringify(result));
+ assert.ok(posts.every(r=>r.op==="media"));
+});

@@ -54098,3 +54098,102 @@ for(const [width,scale,dir,authored,rtl,wrapped] of [
  }
  assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","refocus reorder","refocus retire","wheel newer","wheel human newer"])
+test(`Learning archived Study · held read respects ${mode} at ${width}`,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+  board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+ },{wheel:true});
+ await p.setViewportSize({width,height:340});
+ const section=p.locator("#experiments"),summary=id=>section.locator('[data-study-id="'+id+'"]>summary'),target=summary(110),outer=section.locator(":scope > summary");
+ const late=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>late.resolve(data));handlers.learning=()=>{started.resolve();return late.promise;};
+ const count=reads.filter(op=>op==="learning").length;await section.getByRole("button",{name:"Refresh",exact:true}).click();await started.promise;
+ await target.evaluate(el=>{el.focus({preventScroll:true});el.scrollIntoView({block:"center",behavior:"instant"});});
+ const geometry=locator=>locator.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,h:r.height,y:scrollY};});
+ const initial=await geometry(target);assert.ok(initial.focus&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
+ await p.evaluate(()=>{window.studyHeldWheel=[];document.addEventListener("wheel",e=>studyHeldWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+ await p.mouse.move(width/2,170);await p.mouse.wheel(0,-30);await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(250);
+ assert.deepEqual(await p.evaluate(()=>studyHeldWheel),[[true,-30]]);
+ const moved=await geometry(target);assert.ok(moved.focus&&moved.top>=0&&moved.bottom<=340&&moved.y<initial.y,JSON.stringify({initial,moved}));
+ const refocus=mode.startsWith("refocus"),retire=mode.endsWith("retire"),newer=mode.endsWith("newer");
+ if(refocus){await nextAction(p,true);assert.ok(!await target.evaluate(e=>e===document.activeElement));await nextAction(p);assert.ok(await target.evaluate(e=>e===document.activeElement));}
+ if(mode==="wheel human newer"){
+   // Reach the outer disclosure through native keyboard traversal, then
+   // actually read lower on the page without changing its focus again.
+   for(let n=0;n<40&&!await outer.evaluate(e=>e===document.activeElement);n++)await nextAction(p,true);
+   await p.waitForTimeout(250);
+   const visible=await geometry(outer),hit=await outer.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+   // Native Tab may round a fractional CSS edge by less than half a pixel.
+   assert.ok(visible.focus&&hit&&visible.top>=-.5&&visible.bottom<=340+.5,JSON.stringify({visible,hit}));
+   const delta=await target.evaluate(e=>Math.round(e.getBoundingClientRect().top-150));
+   await p.evaluate(()=>{window.outerStudyWheel=[];document.addEventListener("wheel",e=>outerStudyWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+   await p.mouse.move(width/2,170);await p.mouse.wheel(0,delta);
+   await p.waitForFunction(()=>{const r=document.querySelector('#experiments [data-study-id="110"]>summary').getBoundingClientRect();return r.top>=0&&r.bottom<=340;});
+   await p.waitForTimeout(250);
+   assert.deepEqual(await p.evaluate(()=>outerStudyWheel),[[true,delta]]);
+ }else if(newer)await outer.evaluate(e=>e.focus({preventScroll:true}));
+ const prior=await geometry(target),marker=await target.evaluate(e=>{
+  const rows=[...e.parentElement.parentElement.querySelectorAll(":scope > details[data-study-id]")],row=rows.find(row=>{const s=row.querySelector(":scope > summary"),r=s.getBoundingClientRect();return s!==e&&r.top>=0&&r.bottom<=innerHeight;});
+  return row&&{id:Number(row.dataset.studyId),top:row.querySelector(":scope > summary").getBoundingClientRect().top};
+ });
+ assert.ok(marker&&prior.top>=0&&prior.bottom<=340,JSON.stringify({prior,marker}));
+ if(newer)assert.ok(await outer.evaluate(e=>e===document.activeElement));else assert.ok(prior.focus);
+ await p.evaluate(()=>{window.studyHeldReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){
+  if(this.matches("#experiments > summary,#experiments details[data-study-id] > summary"))studyHeldReveals.push(this.parentElement.dataset.studyId||"outer");return native.apply(this,args);
+ };});
+ const rows=data.studies.filter(s=>s.id!==110);if(!retire)rows.push({...data.studies[10],title:"Reordered archived study"});rows[0]={...rows[0],title:"Fresh snapshot marker"};
+ late.resolve({...data,studies:rows});await summary(100).getByText(/Fresh snapshot marker/).waitFor({state:"attached"});await waitOutcomeRefresh(p);
+ const focus=retire||newer?outer:target,after=await geometry(focus),neighbor=await geometry(summary(marker.id)),reveals=await p.evaluate(()=>studyHeldReveals);
+ console.log("STUDY_HELD_MOTION",JSON.stringify({width,mode,initial,moved,prior,marker,after,neighbor,reveals}));
+ assert.ok(after.focus,JSON.stringify({prior,after}));assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="learning").length,count+1);
+ if(refocus)assert.ok(after.top>=0&&after.bottom<=340&&reveals.includes(retire?"outer":"110"),JSON.stringify({after,reveals}));
+ else if(newer)assert.ok(after.y===prior.y&&reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,after,marker,neighbor,reveals}));
+ else assert.ok(reveals.length===0&&Math.abs(neighbor.top-marker.top)<=1,JSON.stringify({prior,marker,after,neighbor,reveals}));
+});
+
+for(const [width,height] of [[1180,760],[320,1000]])for(const mode of ["stationary","wheel","refocus"])test(`Learning archived Study · ${mode} visible outer survives moved marker ${width}x${height}`,async t=>{
+ const {p,data,handlers,posts,reads}=await learningPage(t,width,"activity",board=>{
+  board.studies=Array.from({length:25},(_,i)=>({...board.studies[1],id:100+i,title:"Archived study "+i}));
+ },{wheel:true});
+ await p.setViewportSize({width,height});
+ const section=p.locator("#experiments"),outer=section.locator(":scope > summary"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
+ const late=Promise.withResolvers(),started=Promise.withResolvers();t.after(()=>late.resolve(data));handlers.learning=()=>{started.resolve();return late.promise;};
+ const count=reads.filter(op=>op==="learning").length;
+ await refresh.press("Enter");await started.promise;
+ await nextAction(p,true);
+ const geometry=locator=>locator.evaluate(e=>{const r=e.getBoundingClientRect();return {focus:e===document.activeElement,top:r.top,bottom:r.bottom,h:r.height,y:scrollY,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const initial=await geometry(outer),original=await outer.elementHandle();
+ assert.ok(initial.focus&&initial.hit&&initial.top>=0&&initial.bottom<=height&&initial.y===0,JSON.stringify(initial));
+ if(mode!=="stationary"){
+  await p.evaluate(()=>{window.visibleOuterWheel=[];document.addEventListener("wheel",e=>visibleOuterWheel.push([e.isTrusted,e.deltaY]),{once:true,capture:true,passive:true});});
+  await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,30);await p.waitForFunction(y=>scrollY>y,initial.y);await p.waitForTimeout(250);
+  assert.deepEqual(await p.evaluate(()=>visibleOuterWheel),[[true,30]]);
+  if(mode==="refocus"){await nextAction(p);assert.ok(!await outer.evaluate(el=>el===document.activeElement));await nextAction(p,true);assert.ok(await outer.evaluate(el=>el===document.activeElement));}
+ }
+ const before=await geometry(outer);
+ assert.ok(before.focus&&before.hit&&before.top>=0&&before.bottom<=height,JSON.stringify({mode,initial,before}));
+ if(mode==="wheel")assert.ok(before.y>initial.y,JSON.stringify({mode,initial,before}));
+ const marker=await section.evaluate(el=>{
+   for(const row of el.querySelectorAll("details[data-study-id]")){
+     const s=row.querySelector(":scope > summary"),r=s.getBoundingClientRect();
+     if(r.top>=0&&r.bottom<=innerHeight&&s.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)))return {id:Number(row.dataset.studyId),top:r.top};
+   }
+ });
+ assert.ok(marker,JSON.stringify({before,marker}));
+ await p.evaluate(()=>{window.stationaryStudyInputs=[];for(const type of ["wheel","keydown","touchstart","pointerdown"])document.addEventListener(type,e=>{if(e.isTrusted)stationaryStudyInputs.push(type);},{capture:true,passive:true});
+  window.stationaryStudyReveals=[];const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches("#experiments > summary,#experiments details[data-study-id] > summary"))stationaryStudyReveals.push(this.parentElement.dataset.studyId||"outer");return native.apply(this,args);};
+ });
+ const item=data.studies.find(row=>row.id===marker.id),rows=data.studies.filter(row=>row!==item);
+ rows.push(item,{...item,id:999,title:"Additional fictional reading"});
+ late.resolve({...data,studies:rows});await section.locator('[data-study-id="999"] > summary').waitFor({state:"attached"});await waitOutcomeRefresh(p);
+ const after=await geometry(outer),moved=await geometry(section.locator(`[data-study-id="${marker.id}"]>summary`)),events=await p.evaluate(()=>({inputs:stationaryStudyInputs,reveals:stationaryStudyReveals}));
+ console.log("STUDY_STATIONARY_OUTER",JSON.stringify({width,height,mode,initial,before,marker,after,moved,events}));
+ assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
+ assert.deepEqual(events.inputs,[]);assert.deepEqual(events.reveals,[]);
+ if(mode==="wheel")assert.ok(after.focus&&after.y>before.y&&moved.hit&&Math.abs(moved.top-marker.top)<=1,JSON.stringify({before,after,marker,moved}));
+ else{
+  assert.ok(after.focus&&after.hit&&after.top>=0&&after.bottom<=height&&after.y===before.y&&Math.abs(after.top-before.top)<=1,JSON.stringify({before,after,marker,moved}));
+  assert.ok(moved.top>height&&moved.top>marker.top,JSON.stringify({marker,moved}));
+ }
+ assert.equal(reads.filter(op=>op==="learning").length,count+1);assert.deepEqual(posts,[]);
+});

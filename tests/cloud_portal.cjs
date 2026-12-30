@@ -57579,3 +57579,39 @@ for(const width of [320,1180])for(const surface of ["DM","channel"])for(const mo
  assert.equal(sent[2].body.body,body);assert.equal(sent[2].body.version,8);
  assert.notEqual(sent[2].body.request_id,sent[0].body.request_id);
 });
+
+// Losing the Inbox projection on a successful same-owner Work snapshot
+// retires the dialog and its original launcher, not a newer focus.
+for(const width of [320,1180])for(const mode of ["open reader","launcher","same","newer"])
+test("Work Inbox · passive projection retirement "+width+" "+mode,async t=>{
+ const {p,open,handlers,posts,reads}=await inboxFixture(t,width);
+ let projection={unread:1,latest:[{thread:"decision:13",id:18,kind:"decision",sender:"eng",title:"Fictional question",count:1}]};
+ handlers.inbox=()=>projection;await open("/#activity");await p.setViewportSize({width,height:340});await pauseAfterSetup(p);
+ const opener=p.locator("#open-inbox"),heading=p.locator("#work-tools-heading"),dialog=p.locator("#chat-inbox"),
+   row=dialog.locator('[data-thread="decision:13"]'),outside=p.locator("#logout");
+ const measure=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect();return {focus:el===document.activeElement,keyboard:el.matches(":focus-visible"),full:elementPlacement(el)?.full,
+   hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),y:scrollY};});
+ await opener.focus();
+ if(mode!=="launcher"){
+   await p.keyboard.press("Enter");await row.waitFor();await row.focus();
+   await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+   assert.ok((await measure(row)).focus&&(await measure(row)).keyboard);
+ }
+ const target=mode==="launcher"?opener:row,before=await measure(target);
+ assert.ok(before.focus&&before.full&&before.hit,JSON.stringify(before));
+ if(mode==="newer"){
+   await p.keyboard.press("Escape");await dialog.waitFor({state:"hidden"});await outside.focus();
+   assert.ok((await measure(outside)).focus);
+ }
+ const count=reads.filter(op=>op==="snapshot").length,read=p.waitForResponse(r=>r.url().includes("op=snapshot"));
+ projection=mode==="same"?{unread:1,latest:[{...projection.latest[0],title:"Updated fictional question"}]}:undefined;
+ await p.clock.fastForward(5200);await (await read).finished();
+ if(mode==="same")await row.getByText("Decision needed · Updated fictional question",{exact:true}).waitFor();
+ else{await opener.waitFor({state:"hidden"});await dialog.waitFor({state:"hidden"});}
+ const after=await measure(mode==="same"?row:mode==="newer"?outside:heading);
+ console.log("WORK_INBOX_PROJECTION_RETIRE",JSON.stringify({width,mode,before,after,active:await p.evaluate(()=>document.activeElement.id||document.activeElement.tagName)}));
+ assert.ok(after.focus&&after.full&&after.hit,JSON.stringify(after));
+ assert.equal(await dialog.evaluate(el=>el.open),mode==="same");
+ assert.equal(reads.filter(op=>op==="snapshot").length,count+1);
+ assert.deepEqual(posts,[]);
+});

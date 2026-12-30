@@ -25,7 +25,17 @@ for(const width of [320,1180])for(const mode of ['visible','deliberate offscreen
   const row=p.locator('[data-shared-row="event:10"]');await row.evaluate(e=>{e.scrollIntoView({block:'center',behavior:'instant'});e.focus({preventScroll:true});});
   const measure=()=>row.evaluate(el=>{const r=el.getBoundingClientRect();return {focused:document.activeElement===el,top:r.top,bottom:r.bottom,y:scrollY,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),age:el.lastElementChild.textContent,title:el.querySelector('strong').textContent,member:el.dataset.member};});
   const first=await measure();assert.ok(first.focused&&first.hit&&first.top>=0&&first.bottom<=340,JSON.stringify(first));
-  if(mode==='deliberate offscreen'){await p.evaluate(()=>{window.ownerClockWheel=false;window.ownerClockEnd=false;window.addEventListener('wheel',e=>window.ownerClockWheel=e.isTrusted,{once:true,capture:true,passive:true});window.addEventListener('scrollend',()=>window.ownerClockEnd=true,{once:true});});await p.mouse.move(width/2,170);await p.mouse.wheel(0,650);await p.waitForFunction(y=>scrollY>y+100&&window.ownerClockEnd,first.y);assert.ok(await p.evaluate(()=>window.ownerClockWheel));await p.waitForFunction(()=>document.querySelector('[data-shared-row="event:10"]').getBoundingClientRect().bottom<0);}
+  if(mode==='deliberate offscreen'){
+    await p.mouse.move(width/2,170);
+    await p.evaluate(y=>{
+      window.ownerClockWheel=false;window.ownerClockEnd=false;
+      window.addEventListener('wheel',e=>{if(e.isTrusted)window.ownerClockWheel=true;},{capture:true,passive:true});
+      function settled(e){if(!e.isTrusted||!window.ownerClockWheel||scrollY<=y+100)return;window.ownerClockEnd=true;window.removeEventListener('scrollend',settled);}
+      window.addEventListener('scrollend',settled);
+    },first.y);
+    await p.mouse.wheel(0,650);await p.waitForFunction(()=>window.ownerClockEnd);
+    assert.ok(await p.evaluate(()=>window.ownerClockWheel));await p.waitForFunction(()=>document.querySelector('[data-shared-row="event:10"]').getBoundingClientRect().bottom<0);
+  }
   const before=await measure();assert.ok(before.focused&&before.age==='Just now');if(mode==='deliberate offscreen')assert.ok(!before.hit&&before.bottom<0,JSON.stringify(before));
   const original=await row.elementHandle(),all=await p.locator('#timeline .lineitem').elementHandles();await p.evaluate(changed=>tickOwnerAge(changed),mode==='changed metadata');
   const after=await measure(),retained=(await Promise.all(all.map(e=>e.evaluate(el=>el.isConnected)))).filter(Boolean).length;

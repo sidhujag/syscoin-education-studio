@@ -1,4 +1,4 @@
-import {node,citation,showProgress,watchReaderScroll,renderedEndGap,elementPlacement,fullyInReader} from "./ui.js";
+import {node,citation,showProgress,watchReaderScroll,watchFocusedReader,renderedEndGap,elementPlacement,fullyInReader} from "./ui.js";
 import {mediaViewer,validMedia} from "./media.js";
 
 const categories={media:"Media",files:"Files",links:"Links"};
@@ -169,6 +169,35 @@ export function threadFiles({root,api,name,jump}){
   const pagerControl=control=>[older,newer,retry].includes(control);
   const paneLimit=()=>Math.max(0,root.scrollHeight-root.clientHeight);
   const panePosition=()=>({scroll:root.scrollTop,limit:paneLimit(),viewport:[innerWidth,innerHeight,root.clientWidth,root.clientHeight].join(":")});
+  // A newly tabbed oversized entry can be readable without fitting in the
+  // pane. Preserve that genuine keyboard visit, not a clipped reader who
+  // subsequently chose a different scroll position.
+  let entryVisit,entryTab;
+  document.addEventListener("keydown",event=>{
+    entryTab=shell.isConnected&&event.isTrusted&&event.key==="Tab"&&!event.altKey&&!event.ctrlKey&&!event.metaKey?
+      {event,scroll:root.scrollTop,moved:false}:null;
+  },true);
+  function clearEntryVisit(){entryVisit?.reader.close();entryVisit=null;}
+  root.addEventListener("focusout",clearEntryVisit);
+  root.addEventListener("scroll",()=>{
+    if(entryTab&&root.scrollTop!==entryTab.scroll)entryTab.moved=true;
+    if(entryVisit&&!entryVisit.reader.reveal())clearEntryVisit();
+  },{passive:true});
+  root.addEventListener("keyup",event=>{
+    const control=document.activeElement,start=entryTab;entryTab=null;
+    if(!event.isTrusted||event.key!=="Tab"||!start||start.event.defaultPrevented||start.event.target===control||
+       !entryControl(control)||!control.matches(":focus-visible"))return;
+    clearEntryVisit();
+    if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
+    // Native Tab can focus a partial entry before its default scroll.
+    // Finish only that unchanged keyboard placement before watching it.
+    if(!start.moved&&root.scrollTop===start.scroll){
+      control.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+      if(fullyVisible(control)||!elementPlacement(control)?.visible)return;
+    }
+    entryVisit={control,reader:watchFocusedReader(control,{port:root,current:()=>entryVisit?.control===control})};
+  });
+  const currentEntryVisit=control=>entryVisit?.control===control&&entryVisit.reader.reveal()&&elementPlacement(control)?.visible;
   // A resize can hide a focused page button without the reader moving.
   // Follow it only for this focus lifetime, using the same scroll and
   // resize-clamp rules as the pending read.
@@ -199,7 +228,7 @@ export function threadFiles({root,api,name,jump}){
     if(document.activeElement!==control||
        !pagerControl(control)&&!entryControl(control))return;
     clearReaderFocus();
-    const parked={control,category,reveal:explicitReveal||fullyVisible(control),...panePosition(),clampEnd:null,
+    const parked={control,category,reveal:explicitReveal||fullyVisible(control)||currentEntryVisit(control),...panePosition(),clampEnd:null,
       moved:()=>{if(readerFocus===parked)clearReaderFocus();},
       resized:()=>{
         if(readerFocus!==parked)return;
@@ -316,7 +345,7 @@ export function threadFiles({root,api,name,jump}){
     entries.clear();viewer.reset();list.replaceChildren();
   }
   function reset(){
-    clearPager();clearReaderFocus();dispose();thread=category="";pages=[];next=0;
+    entryTab=null;clearEntryVisit();clearPager();clearReaderFocus();dispose();thread=category="";pages=[];next=0;
     status.textContent="";shell.remove();
   }
   function readingAnchor(rows){

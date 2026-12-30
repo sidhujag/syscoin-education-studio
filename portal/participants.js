@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -35,8 +35,10 @@ function status(){
 }
 function time(seconds,shortTime,el=node("time")){
   const date=new Date(seconds*1000);
-  el.dateTime=date.toISOString();el.title=date.toLocaleString();
-  el.textContent=shortTime(date);
+  const iso=date.toISOString(),title=date.toLocaleString();
+  if(el.dateTime!==iso)el.dateTime=iso;
+  if(el.title!==title)el.title=title;
+  statusText(el,shortTime(date));
   return el;
 }
 function warning(event){event.preventDefault();event.returnValue="";}
@@ -1022,7 +1024,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayZone,drawn=new Map();
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1225,53 +1227,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       }
       apps()?.updateQuestion(page,items);
       const answers=apps()?.rememberResponses(feed);
-      const rows=thread||items.length?[write.skip]:[],next=new Map();
-      const shortTime=shortTimeFormatter();
-      // Format each successful draw in the current local timezone. Keep
-      // existing message nodes when only their local timestamp changes.
-      const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
-      const zone=dayLabel.resolvedOptions().timeZone,changedZone=displayZone!==zone;
-      displayZone=zone;
-      function keep(key,version,create){
-        const prior=drawn.get(key);
-        const cell=prior?.version===version?prior:{version,row:create()};
-        rows.push(cell.row);next.set(key,cell);
-      }
-      function display(post,original=false){
-        // Recheck names and current author eligibility as well as message
-        // content. The server can revise a quote or discussion count in place.
-        const {app_card,...message}=post;
-        const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
-          post.reply&&name(post.reply.member_id)]);
-        keep(post.id,version,()=>postRow(post,original,shortTime));
-        const row=next.get(post.id).row;
-        if(changedZone&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
-        paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
-        if(app_card)apps()?.updateCard(row,app_card);
-      }
-      if(thread&&page.root)display(page.root,true);
-      if(before){
-        if(resume)rows.push(cue);
-        keep("older",true,()=>button("ph-older","Earlier messages",event=>{
-          // A pointer can focus the feed but leave native Tab navigation
-          // anchored to this button. Give the request one focus owner.
-          if(document.activeElement===feed)event.currentTarget.focus({preventScroll:true});
-          read(before);
-        }));
-      }else stopResume();
-      let day;
-      for(const post of items){
-        if(post.id===page.root?.id)continue;
-        const instant=new Date(post.created_at*1000),localDay=instant.toDateString();
-        if(day!==localDay){
-          day=localDay;const date=dayLabel.format(instant);
-          keep("day:"+post.id,date,()=>node("div","ph-day",date));
-        }
-        display(post);
-      }
-      if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
-        "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
-      updateRows(feed,rows);drawn=next;
+      drawRows(shortTimeFormatter(),page);
       answers?.();
       if(open?.panel===entry&&checkPreview()&&
          (page.root?.id===open.event||page.items.some(item=>item.id===open.event)))open.verified=version;
@@ -1288,6 +1244,63 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       action?.();
       position?.draft();position=null;
       if(detail?.type==="people")detail.update();
+    }
+    function drawRows(shortTime,page){
+      const rows=thread||items.length?[write.skip]:[],next=new Map();
+      // Format each successful draw in the current local timezone. Keep
+      // existing message nodes when only their local timestamp changes.
+      const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
+      const format=shortTime.key(),formatChanged=displayFormat!==format;
+      displayFormat=format;
+      function keep(key,version,create){
+        const prior=drawn.get(key);
+        const cell=prior?.version===version?prior:{version,row:create()};
+        rows.push(cell.row);next.set(key,cell);
+      }
+      function display(post,original=false){
+        if(!page){
+          // Local clock change only. Keep the current row, including its
+          // actions and App state, without re-reading or replaying a card.
+          const id=original?entry.root:post.id,cell=drawn.get(id);
+          rows.push(cell.row);next.set(id,cell);
+          const stamp=cell.row.querySelector(".ph-meta>time");
+          time(Date.parse(stamp.dateTime)/1000,shortTime,stamp);
+          return;
+        }
+        // Recheck names and current author eligibility as well as message
+        // content. The server can revise a quote or discussion count in place.
+        const {app_card,...message}=post;
+        const version=JSON.stringify([message,apps()?!!app_card:app_card?.summary,original,name(post.member_id),!!member(post.member_id),
+          post.reply&&name(post.reply.member_id)]);
+        keep(post.id,version,()=>postRow(post,original,shortTime));
+        const row=next.get(post.id).row;
+        if(formatChanged&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
+        paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
+        if(app_card)apps()?.updateCard(row,app_card);
+      }
+      if(thread&&entry.root)display(page?.root,true);
+      if(before){
+        if(resume)rows.push(cue);
+        keep("older",true,()=>button("ph-older","Earlier messages",event=>{
+          // A pointer can focus the feed but leave native Tab navigation
+          // anchored to this button. Give the request one focus owner.
+          if(document.activeElement===feed)event.currentTarget.focus({preventScroll:true});
+          read(before);
+        }));
+      }else stopResume();
+      let day;
+      for(const post of items){
+        if(post.id===entry.root)continue;
+        const instant=new Date(post.created_at*1000),localDay=instant.toDateString();
+        if(day!==localDay){
+          day=localDay;const date=dayLabel.format(instant);
+          keep("day:"+post.id,date,()=>node("div","ph-day",date));
+        }
+        display(post);
+      }
+      if(!items.length&&!thread)rows.push(node("p","ph-empty",entry.room.members.some(member)?
+        "No messages yet. Type @ to ask an agent for a reply.":"No messages yet. Start the conversation."));
+      updateRows(feed,rows);drawn=next;
     }
     function reset(recheck=false){
       stopResume();
@@ -1323,6 +1336,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // channel revision stayed the same while this tab was hidden.
       if(!loading&&!document.hidden&&apps()?.needsResponseCheck(feed))retryEarlier=true;
       if(stamp!==snapshot||retryEarlier&&!loading)return read(0,stamp);
+      if(!loading&&drawn.size){
+        const shortTime=shortTimeFormatter();
+        if(shortTime.key()!==displayFormat){
+          const save=rememberPosition(feed);
+          drawRows(shortTime);
+          save();
+        }
+      }
     }
     async function read(cursor=0,stamp=snapshot){
       // A push and a click for history can cross in either order. Finish the
@@ -1887,8 +1908,13 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     }
     if(serial!==readNumber||!isCurrent(visit))return;
     if(overview&&next.id!==overview.id){clear();return refresh();}
-    const retryFocused=notice.contains(document.activeElement);
-    const revealRetry=retryFocused&&elementPlacement(document.activeElement)?.full;
+    const beforeRecovery=document.activeElement;
+    // A compact guest header can retire as the workspace becomes visible.
+    // Sample the exact visible focus before that CSS transition.
+    const headerFocus=space.hidden&&beforeRecovery?.closest("body > header")&&
+      elementPlacement(beforeRecovery)?.visible?beforeRecovery:null;
+    const retryFocused=notice.contains(beforeRecovery);
+    const revealRetry=retryFocused&&elementPlacement(beforeRecovery)?.full;
     notice.replaceChildren();notice.removeAttribute("tabindex");space.hidden=false;
     overview=next;pages=path;directoryMembers=new Map(overview.members.map(p=>[p.id,p]));
     refreshDirectoryNames();channelLabels=channelDisambiguators(overview.channels);
@@ -1928,6 +1954,14 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     if(retryFocused&&[document.body,notice].includes(document.activeElement)){
       const pane=[retryPane,side,base,sidebar].find(el=>el?.getClientRects().length);
       focusNavigation(pane===sidebar?input:pane?.querySelector(".ph-heading h2"),!!revealRetry);
+    }
+    // A connected header button may be hidden by compact recovery rather
+    // than removed. Preserve still-visible outside focus and any new stop.
+    if(headerFocus?.isConnected&&!headerFocus.getClientRects().length&&
+       [document.body,headerFocus].includes(document.activeElement)){
+      const heading=[base.querySelector("#ph-current"),side.querySelector(".ph-heading h2")]
+        .find(el=>el?.getClientRects().length);
+      focusNavigation(heading);
     }
     if(returnToChannel&&document.activeElement===document.body)base.focus({preventScroll:true});
     if(withdrawn&&!active.isConnected&&document.activeElement===document.body&&!menu){

@@ -117,15 +117,15 @@ export function communityPanel(api){
   const projectSummary=box=>box.querySelector(":scope > summary");
   function uniqueProject(boxes,id){
     const matches=boxes.filter(box=>box.dataset.project===id);
-    return matches.length===1&&readingProjects.has(matches[0])?matches[0]:null;
+    return id&&matches.length===1?matches[0]:null;
   }
   const projectMotion=watchReaderScroll({events:document,scrollEvents:window,focused:()=>{
-    if(account?.role!=="viewer"||root.hidden||!root.open||panel.inert)return null;
+    if(!account||root.hidden||!root.open||panel.inert)return null;
     const summary=document.activeElement,box=summary?.parentElement;
-    return box?.parentElement===panel&&readerRows.has(box)&&projectSummary(box)===summary?summary:null;
+    return box?.parentElement===panel&&box.dataset.project&&projectSummary(box)===summary?summary:null;
   },position:()=>scrollY,limit:()=>Math.max(0,document.scrollingElement.scrollHeight-innerHeight)});
   function projectReading(boxes,focused,motionOwner){
-    const box=boxes.find(box=>readingProjects.has(box)&&projectSummary(box)===focused);
+    const box=boxes.find(box=>projectSummary(box)===focused);
     if(!box)return null;
     const r=focused.getBoundingClientRect(),moved=motionOwner===focused||carriedMotion.has(focused);
     const reveal=!moved&&r.top>=0&&r.bottom<=innerHeight;
@@ -373,8 +373,11 @@ export function communityPanel(api){
   function draw({owner,can_invite,projects,now},sent,passive=false,motionOwner=null){
     root.hidden=!can_invite&&!projects.length;
     const passiveReader=passive&&!owner&&!can_invite;
-    const previous=!owner&&!can_invite?projectBoxes():[];
-    const reading=passiveReader&&!root.hidden?projectReading(previous,document.activeElement,motionOwner):null;
+    // Every visible top-level project can own its disclosure focus. Only
+    // read-only viewer rows are reused as reading DOM below; active forms
+    // still redraw from their current authorized projection.
+    const previous=projectBoxes();
+    const reading=passive&&!root.hidden?projectReading(previous,document.activeElement,motionOwner):null;
     // Carry a draft only to the same form, topic and audience. The account's
     // whole panel is cleared when the user or permission changes.
     const forms=new Map(),focused=document.activeElement;
@@ -399,12 +402,15 @@ export function communityPanel(api){
       box.dataset.project=p.id;
       const readOnly=!owner&&!can_invite&&!p.members.length;
       if(readOnly)readingProjects.add(box);
-      const known=!sent&&readOnly&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
+      const same=!sent&&projects.filter(item=>String(item.id)===box.dataset.project).length===1&&
         uniqueProject(previous,box.dataset.project);
+      const known=readOnly&&same&&readingProjects.has(same)?same:null;
       const prior=passiveReader&&known;
-      // A sole new project opens initially. Refresh should not reopen the
-      // exact read-only project a reader has already deliberately closed.
-      box.open=known?known.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
+      // A sole new project opens initially. Preserve a surviving unique
+      // project's deliberate disclosure state on a background read, even
+      // when the participant's current answers or membership are changing.
+      const choice=passive?same:known;
+      box.open=choice?choice.open:open.has(p.id)||(!owner&&projects.length===1)||sent?.project===p.id;
       box.append(node("p","answer",p.brief));
       box.append(node("small","","Initial week · "+(projectNames.get(p.id)?.when??date(p.start))+" – "+date(p.initial_end)),
         node("small","","Follow-up · "+date(p.initial_end)+" – "+date(p.end)));
@@ -431,6 +437,7 @@ export function communityPanel(api){
     }
     if(passiveReader&&children.some(row=>row.parentElement===panel&&readerRows.has(row)))updateReaderRows(children);
     else panel.replaceChildren(...children);
+    const retainedReadingProject=reading?.unique&&uniqueProject(projectBoxes(),reading.id);
     for(const box of panel.querySelectorAll("[data-key]")){
       const old=forms.get(box.dataset.key);
       if(!old)continue;
@@ -449,11 +456,11 @@ export function communityPanel(api){
         replacement.value=field.value;
         fieldChecks.get(replacement)?.();
         baselineContexts.get(replacement)?.();
-        if(field===focused){
-          replacement.focus({preventScroll:true});
-          if(field.selectionStart!=null)
-            replacement.setSelectionRange(field.selectionStart,field.selectionEnd,field.selectionDirection);
-        }
+        if(field===focused)replacement.focus({preventScroll:true});
+        // A reader can move from an exact draft to its project disclosure
+        // before a refresh; preserve the draft's selection for their return.
+        if((field===focused||retainedReadingProject&&retainedReadingProject.contains(replacement))&&field.selectionStart!=null)
+          replacement.setSelectionRange(field.selectionStart,field.selectionEnd,field.selectionDirection);
       });
     }
     restoreProjectReading(reading);

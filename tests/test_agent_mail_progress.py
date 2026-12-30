@@ -187,7 +187,9 @@ class MailProgress(TestCase):
         def ask(body):
             return f.owner("group_message", group_id=room, revision=1, body="@Leo Grey "+body)["event_id"]
 
-        self.grant(66)
+        # Native group reservation is 69 for the short question and 90
+        # for each long one. Leave room for the intervening owner charge.
+        self.grant(80)
         self.model.return_value = json.dumps(dict(action="answer", text="Amber.")), self.usage
         before = [ask(f"Review case {i}.\n" + "word " * 210) for i in range(2*MAIL_PAGE)]
         target = ask("Which release?")
@@ -261,7 +263,9 @@ class StructuredProgress(TestCase):
         fixture = setup_fixture(self, routing.Routing())
         f = fixture.f
         for route in (routing.FAST, routing.CHEAP):
-            fixture.grant(route, budget_micros=134, input_rate=20, output_rate=20)
+            # The native tool contract reserves 141 for the target and
+            # 162 for a long request, on both routes.
+            fixture.grant(route, budget_micros=150, input_rate=20, output_rate=20)
         fixture.agent.prefer(routing.FAST, effort="low", policy="fixed")
         f.inputs = [("answer", "Amber.")]
         before = [f.ask(body=f"Review case {i}.\n" + "word " * 210) for i in range(MAIL_PAGE+1)]

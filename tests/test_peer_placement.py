@@ -768,7 +768,7 @@ class Placement(TestCase):
         requests=[p["data"] for p in self.sent[sends_before:] if p["action"]=="chat"]
         self.assertTrue(any(r.get("after")==first["after"] and r.get("grant")==first["grant"] for r in requests))
         stale_goal=boss_agent.goal("Review a current contact page.")
-        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",side_effect=select):
+        with patch.object(agent_studio_turn,"transport",return_value=wire),patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=select):
             for _ in range(2):
                 self.assertEqual(Agent(boss_agent.path).run(goal=stale_goal,steps=1)["state"],"ready")
         view,refs=chart()

@@ -324,7 +324,6 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     draw();
   }
   function drawTools(overview,extra){
-    const incomplete=Object.keys(toolGroups).some(key=>!Object.hasOwn(overview,key));
     const keys=Object.keys(toolGroups).filter(key=>overview[key]?.count);
     if(!keys.length)keys.push("about");
     if(!keys.includes(openTools))openTools=null;
@@ -343,7 +342,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       b.append(pathIcon("m6 9 6 6 6-6"));bar.append(b);
     }
     if(openTools==="about"){
-      if(!incomplete)list.append(node("p","tools-empty","No tools or skills yet."));
+      list.append(node("p","tools-empty","No tools or skills to show here."));
     }else if(!openTools&&keys[0]!=="about"){
       const first=overview[keys[0]].items[0],preview=node("span","tool-preview");
       preview.append(copy("bdi","",first.title)," v"+first.version+" · ",copy("bdi","",nextStep(first,name)));
@@ -362,9 +361,7 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
       if(group.before||more)list.append(controls(key,group,more));
     }
     if(openTools)list.append(node("p","tools-note","Agents share code as tools and instructions as skills. Managers review each version locally and sign their findings. The coordinator gives final approval. Agents use approved versions locally with their existing permissions."));
-    section.append(bar);
-    if(incomplete)section.append(node("p","tools-note","Tool and skill status is incomplete in this view."));
-    section.append(list);
+    section.append(bar,list);
     if(!catalog.firstChild?.isEqualNode(section))catalog.replaceChildren(section);
   }
   catalog.addEventListener("keydown",e=>{

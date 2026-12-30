@@ -53784,3 +53784,44 @@ for(const width of [820,860])for(const scale of [1,2,3])for(const dir of ["ltr",
  assert.ok(states.every(s=>s.font===13*scale&&s.markFonts.every(f=>f===10*scale)&&s.focus&&s.ring&&s.marks.length===2&&s.marks.every(m=>!m.portrait)&&s.names.map(n=>n.text).join(" ")==="Mo & Wu"&&s.names.every(n=>n.parts.length>0&&n.parts.every(g=>g.full))),JSON.stringify(states));
  assert.ok(posts.every(post=>post.op==="apps"));
 });
+
+for(const width of [320,1180])test("Team expanded questions · exact decision references distinguish matching prompts "+width,async t=>{
+ const {p,ready,board,data,question,posts}=await boardDesk(t,width);
+ const second={...question,id:41,revision:46},third={...question,id:42,revision:47};
+ const ids=[question.id,second.id,third.id],prompts=[question.question,second.question,third.question];
+ data.decisions.items.push(second,third);data.decisions.count=3;
+ await ready();const rows=board.locator(".board-decision");
+ await rows.first().waitFor();assert.equal(await rows.count(),1);
+ assert.doesNotMatch(await rows.first().textContent(),/Decision #\d+/);
+ await board.getByRole("button",{name:"2 more questions · questions",exact:true}).press("Enter");
+ await rows.nth(2).waitFor();assert.equal(await rows.count(),3);
+ const before=await rows.evaluateAll(es=>es.map(e=>({id:Number(e.dataset.decisionId),prompt:e.querySelector(".decision-prompt").textContent,meta:e.querySelector(".decision-who span").textContent,name:e.textContent,title:e.title})));
+ const ax=await Promise.all((await rows.all()).map(e=>e.ariaSnapshot()));
+ assert.deepEqual(before.map(r=>r.id),ids);assert.deepEqual(before.map(r=>r.prompt),prompts);
+ console.log("TEAM_DECISION_EXACT",JSON.stringify({width,before,ax}));
+ assert.equal(new Set(ax).size,3,"Matching visible question text still needs distinct exact accessible names");
+ for(let i=0;i<ids.length;i++){
+   const mark="Decision #"+ids[i],row=rows.nth(i),meta=row.locator(".decision-who span");
+   assert.ok(before[i].meta.endsWith(mark)&&before[i].title.endsWith(mark));
+   assert.match(ax[i],new RegExp(mark));
+   await meta.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+   const visible=await meta.evaluate((e,mark)=>{
+     const n=e.firstChild,start=n.length-mark.length,card=e.closest("button"),r=card.getBoundingClientRect(),b=e.getBoundingClientRect(),glyphs=[];
+     for(let i=start;i<n.length;i++){if(/\s/u.test(n.data[i]))continue;const q=new Range();q.setStart(n,i);q.setEnd(n,i+1);const g=q.getBoundingClientRect();
+       glyphs.push(g.width>0&&g.height>0&&g.left>=Math.max(0,b.left,r.left)-.5&&g.right<=Math.min(innerWidth,b.right,r.right)+.5&&g.top>=Math.max(0,r.top)-.5&&g.bottom<=Math.min(innerHeight,r.bottom)+.5&&card.contains(document.elementFromPoint(g.x+g.width/2,g.y+g.height/2)));}
+     return glyphs.length===mark.replace(/\s/g,"").length&&glyphs.every(Boolean);
+   },mark);
+   assert.ok(visible,"Complete exact decision reference is visible, not just a DOM string");
+ }
+ const current=board.locator('[data-decision-id="41"]');await current.focus();
+ assert.ok(await current.evaluate(e=>e===document.activeElement));
+ data.decisions.items=[second,question,third];await p.clock.fastForward(5200);
+ await p.waitForFunction(()=>document.querySelector(".board-decision").dataset.decisionId==="41");
+ assert.ok(await current.evaluate(e=>e===document.activeElement));
+ assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>[Number(e.dataset.decisionId),e.querySelector(".decision-who span").textContent.split(" · ").at(-1)])),[[41,"Decision #41"],[13,"Decision #13"],[42,"Decision #42"]]);
+ await board.getByRole("button",{name:"Show fewer questions · questions",exact:true}).press("Enter");
+ await rows.nth(1).waitFor({state:"detached"});assert.equal(await rows.count(),1);
+ assert.doesNotMatch(await rows.first().textContent(),/Decision #\d+/);
+ // Only the explicit disclosure is activated, never a Review command.
+ assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});

@@ -593,10 +593,13 @@ export function graphemePrefix(text,count){
 function visibleGraphemePrefix(text,count){
   const prefix=graphemePrefix(text,count);
   if(count===1?visibleName(prefix):/^[!-~]*$/.test(prefix))return prefix;
-  let result="";
+  const preserveSelector=!displaySegmenter&&count>1;
+  let result="",adjacent=false;
   for(const part of displaySegmenter?displaySegmenter.segment(text):text){
     const segment=typeof part==="string"?part:part.segment;
-    if(!visibleName(segment))continue;
+    const visible=!!visibleName(segment);
+    if(!visible&&!(preserveSelector&&adjacent&&/\p{Variation_Selector}/u.test(segment))){adjacent=false;continue;}
+    adjacent=visible;
     result+=segment;
     if(--count===0)break;
   }

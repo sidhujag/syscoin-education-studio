@@ -19618,6 +19618,60 @@ async function channelFixture(t,width,live=false,options={}){
   return {...setup,state,enter};
 }
 
+for(const mode of ["DM","channel","discussion"])
+test("Chat · retained message times and day dividers follow a zone change in "+mode,async t=>{
+  if(browser.browserType().name()!=="chromium"){t.skip("Changing the native time zone requires Chromium CDP");return;}
+  const direct=mode==="DM",discussion=mode==="discussion";
+  const fixture=direct?await chatDesk(t,1180):await channelFixture(t,discussion?1180:320);
+  const {p,posts,user}=fixture,cdp=await p.context().newCDPSession(p);
+  const change=timezoneId=>cdp.send("Emulation.setTimezoneOverride",{timezoneId});
+  await change("UTC");
+  user.fresh_until=now+900;user.expires_at=now+3600;
+  await p.clock.setSystemTime((now+120)*1000);
+  const items=direct?[4,5].map(id=>({id,member_id:"coordinator",body:"Note "+id})):fixture.state.roots;
+  items[0].created_at=now-360;items[1].created_at=now+60;
+  if(direct){
+    fixture.handlers.messages=member=>({member,items,directions:{4:{task:1,status:"queued"}}});
+    await fixture.start();await p.click(fixture.aster);
+  }else{
+    await fixture.enter();
+    if(discussion)await p.click("#messages .thread-summary");
+  }
+  const pane=discussion?".discussion-list":"#messages";
+  const first=p.locator(pane+" [data-message='4'] .message-byline > time");
+  await first.waitFor();
+  if(discussion)await p.waitForSelector(".discussion-list [data-message='12']");
+  const draft=p.locator(discussion?"#discussion-draft":"#draft");
+  await draft.fill("Keep this draft");
+  const original=await first.elementHandle(),instant=await first.getAttribute("datetime");
+  const suffix=direct?" · Task #1 · Queued":"";
+  for(const [zone,count,locale] of [["UTC",1],["UTC",1,"fr-FR"],["America/Los_Angeles",2],["Asia/Tokyo",1]]){
+    if(locale){
+      await cdp.send("Emulation.setLocaleOverride",{locale:locale.replace("-","_")});
+      assert.equal(await p.evaluate(()=>Intl.DateTimeFormat().resolvedOptions().locale),locale);
+      await p.clock.fastForward(6500);
+    }else if(zone!=="UTC"){
+      if(zone==="Asia/Tokyo")items.push({id:13,member_id:items[0].member_id,body:"More",created_at:now+90});
+      await change(zone);await p.clock.fastForward(6500);
+      if(zone==="Asia/Tokyo"&&!discussion)await p.waitForSelector("#messages [data-message='13']");
+    }
+    await p.waitForFunction(({pane,suffix})=>[...document.querySelectorAll(pane+" .message-byline > time")].every(el=>{
+      const d=new Date(el.dateTime),label=el.closest("article").dataset.message==="4"?suffix:"";
+      return el.title===d.toLocaleString()&&el.ariaLabel===el.title+label&&
+        el.textContent===d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+label;
+    }),{pane,suffix});
+    assert.ok(await original.evaluate((el,iso)=>el.isConnected&&el.dateTime===iso,instant));
+    if(!discussion){
+      const dates=await p.evaluate(()=>[...new Set([...document.querySelectorAll("#messages .message-byline > time")]
+        .map(el=>new Date(el.dateTime).toLocaleDateString([],{month:"short",day:"numeric",year:"numeric"})))]);
+      assert.equal(dates.length,count);
+      assert.deepEqual(await p.locator("#messages .message-day").allTextContents(),dates);
+    }
+    assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.value==="Keep this draft"));
+  }
+  assert.deepEqual(posts,[]);
+});
+
 for(const rail of [true,false])for(const scroll of [false,true])
 test("Chat zoom · "+(rail?"contact":"thread")+(scroll?" respects a reader scroll":" stays visible after Tab"),async t=>{
   const {p,user,handlers,state,open,posts}=await channelFixture(t,640);
@@ -56999,11 +57053,14 @@ for(const width of [320,1180])for(const [timezoneId,edited] of [["America/Los_An
  assert.deepEqual(await time.evaluate(el=>({connected:el.isConnected,text:el.firstChild===dayProbe.text,receipt:el.dateTime===dayProbe.datetime&&el.title===dayProbe.title,old:dayProbe.old,recent:dayProbe.recent})),{connected:true,text:true,receipt:true,old:0,recent:1});assert.deepEqual(posts,[]);
 });
 
-for(const width of [320,1180])test(`Chat · exact thread time across same-day local zone change ${width}`,async t=>{
+for(const width of [320,1180])for(const change of ["zone","locale"])
+test(`Chat · exact thread time across same-day local ${change} change ${width}`,async t=>{
  if(browser.browserType().name()!=="chromium"){t.skip("Native changing time zone requires Chromium CDP");return;}
  const {p,enter,posts,reads,state,user,handlers}=await channelFixture(t,width);
  const cdp=await p.context().newCDPSession(p);
- await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"America/Los_Angeles"});
+ const localeOnly=change==="locale",initial=localeOnly?"UTC":"America/Los_Angeles";
+ await cdp.send("Emulation.setTimezoneOverride",{timezoneId:initial});
+ if(localeOnly)await cdp.send("Emulation.setLocaleOverride",{locale:"en_US"});
  const midnight=now,edited=width===1180;
  user.fresh_until=midnight+300;user.expires_at=midnight+3600;
  await p.clock.setSystemTime((midnight-90)*1000);
@@ -57013,13 +57070,14 @@ for(const width of [320,1180])test(`Chat · exact thread time across same-day lo
  if(edited){const read=handlers.conversation;handlers.conversation=(...args)=>{const data=read(...args);for(const item of data.items)if(item.discussion?.root===4)item.discussion={...item.discussion,edited:true};return data;};}
  await enter();const summary=p.locator('#messages .thread-summary[data-root="4"]'),stamp=summary.locator("time"),earlier=p.locator('#messages .thread-summary[data-root="1"] time');
  const project=()=>p.evaluate(()=>{
-  const day=new Date().toDateString(),zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const day=new Date().toDateString(),{locale,timeZone:zone}=Intl.DateTimeFormat().resolvedOptions();
   const labels=[...document.querySelectorAll('#messages .thread-summary > time')].map(el=>{
    const d=new Date(el.dateTime),prefix=el.closest("[data-root]").dataset.root==="4"&&el.textContent.startsWith("· Updated")?"· Updated ":"· Last reply ";
    return {label:prefix+(d.toDateString()===day?d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"}):d.toLocaleDateString([],{month:"short",day:"numeric"})),title:d.toLocaleString()};
-  });return {day,zone,labels};
+  });return {day,zone,locale,labels};
  });
- const before=await project();assert.equal(before.zone,"America/Los_Angeles");
+ const before=await project();assert.equal(before.zone,initial);
+ if(localeOnly)assert.equal(before.locale,"en-US");
  await summary.locator("..").locator(".message-more").focus();await p.keyboard.press("Tab");assert.ok(await summary.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible")));
  const original=await summary.elementHandle(),time=await stamp.elementHandle(),old=await earlier.elementHandle();
  await p.evaluate(({time,old})=>{window.zoneProbe=[time,old].map(node=>({node,text:node.firstChild,receipt:node.dateTime,changes:[]}));for(const record of zoneProbe)new MutationObserver(records=>record.changes.push(...records.map(r=>r.attributeName||r.type))).observe(record.node,{characterData:true,childList:true,subtree:true,attributes:true});},{time,old});
@@ -57028,11 +57086,13 @@ for(const width of [320,1180])test(`Chat · exact thread time across same-day lo
  const pulse=async()=>{const prior=count();await p.clock.fastForward(5500);await p.waitForTimeout(100);assert.ok(count()>prior);};
  assert.deepEqual(await actual(),before.labels);await pulse();
  assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>r.changes)),[[],[]]);
- await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"Pacific/Honolulu"});
- const after=await project();assert.equal(after.zone,"Pacific/Honolulu");assert.equal(after.day,before.day);
+ if(localeOnly)await cdp.send("Emulation.setLocaleOverride",{locale:"fr_FR"});
+ else await cdp.send("Emulation.setTimezoneOverride",{timezoneId:"Pacific/Honolulu"});
+ const after=await project();assert.equal(after.zone,localeOnly?"UTC":"Pacific/Honolulu");assert.equal(after.day,before.day);
+ assert.equal(after.locale,localeOnly?"fr-FR":before.locale);
  assert.notDeepEqual(after.labels,before.labels);await pulse();assert.deepEqual(await actual(),after.labels);
  assert.ok(await original.evaluate(el=>el.isConnected&&el===document.activeElement));
- assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>({retained:r.node.isConnected&&r.node.firstChild===r.text&&r.node.dateTime===r.receipt,changes:r.changes.slice().sort()}))),[{retained:true,changes:["characterData","title"]},{retained:true,changes:["title"]}]);
+ assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>({retained:r.node.isConnected&&r.node.firstChild===r.text&&r.node.dateTime===r.receipt,changes:r.changes.slice().sort()}))),[{retained:true,changes:["characterData","title"]},{retained:true,changes:localeOnly?["characterData","title"]:["title"]}]);
  await p.evaluate(()=>zoneProbe.forEach(r=>r.changes.length=0));await pulse();assert.deepEqual(await actual(),after.labels);
  assert.deepEqual(await p.evaluate(()=>zoneProbe.map(r=>r.changes)),[[],[]]);assert.deepEqual(posts,[]);
 });

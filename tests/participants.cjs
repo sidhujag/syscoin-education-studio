@@ -5994,6 +5994,28 @@ for(const width of [320,1180])test("Participant channel local dates after a time
   await client.detach();
 });
 
+test("Participant channel retained times follow a locale change in the same zone",async t=>{
+  const p=await mount(t,320,"UTC"),client=await p.context().newCDPSession(p);
+  const stamp=p.locator(".ph-main [data-message='42'] time");
+  const saved=await stamp.elementHandle(),instant=await stamp.getAttribute("datetime");
+  const draft=typed(p,"Message #Release planning");
+  await draft.fill("Keep this draft");
+  for(const locale of ["fr-FR","ar-EG","en-US"]){
+    await client.send("Emulation.setLocaleOverride",{locale:locale.replace("-","_")});
+    const expected=await p.evaluate(async iso=>{
+      await home.refresh("chat");
+      const d=new Date(iso),{locale,timeZone}=Intl.DateTimeFormat().resolvedOptions();
+      return {locale,timeZone,title:d.toLocaleString(),text:d.toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})};
+    },instant);
+    assert.equal(expected.locale,locale);assert.equal(expected.timeZone,"UTC");
+    assert.deepEqual(await saved.evaluate(el=>[el.isConnected,el.dateTime,el.title,el.textContent]),
+      [true,instant,expected.title,expected.text]);
+    assert.ok(await draft.evaluate(el=>document.activeElement===el&&el.value==="Keep this draft"));
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-post").length),0);
+  await client.detach();
+});
+
 for(const width of [320,1180])for(const mode of ["composer","message action","thread composer","newer search"])
 test("Participant channel withdrawal keeps neutral focus · "+mode+" at "+width,async t=>{
  const p=await mount(t,width,"UTC",{height:640});p.setDefaultTimeout(10000);

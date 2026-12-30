@@ -1,6 +1,6 @@
 import {paintPortrait,portraitPicker} from "./portraits.js";
 import {draftReader,mentionDraft,guardChatActions} from "./chat.js";
-import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter} from "./ui.js";
+import {avatarHue,avatarInitials,memberDisplayName,setMemberName,recipientList,mentionButton,mentionPreview,pageListOption,line,node,channelPrefix,channelLabel,channelDisambiguators,identitySuffixes,authoredDisplayName,memberMatcher,memberSearchText,rememberPosition,watchReaderScroll,elementPlacement,readerBounds as visibleBounds,fullyInReader as fullyVisible,showProgress,pathIcon,button as baseButton,countLabel as count,taskLabel as taskState,shortTimeFormatter,statusText} from "./ui.js";
 
 const paths={
   mention:"M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
@@ -35,8 +35,10 @@ function status(){
 }
 function time(seconds,shortTime,el=node("time")){
   const date=new Date(seconds*1000);
-  el.dateTime=date.toISOString();el.title=date.toLocaleString();
-  el.textContent=shortTime(date);
+  const iso=date.toISOString(),title=date.toLocaleString();
+  if(el.dateTime!==iso)el.dateTime=iso;
+  if(el.title!==title)el.title=title;
+  statusText(el,shortTime(date));
   return el;
 }
 function warning(event){event.preventDefault();event.returnValue="";}
@@ -1021,7 +1023,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
     const entry={el,id,thread,type:"chat",update,sync,stopResume,appChanged(){snapshot=appRevision=null;update();}};
     const write=composer(entry);
     entry.watch=fields=>{write.watch(fields);fields.set(note,fitPendingFeed);};
-    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayZone,drawn=new Map();
+    let snapshot,appRevision,retryEarlier=false,headerVersion,position,serial=0,items=[],before,loading,people={},labels,displayFormat,drawn=new Map();
     feed.tabIndex=0;feed.setAttribute("aria-label",thread?"Thread messages":"Channel messages");
     const memberCount=()=>1+entry.room.members.length+entry.room.people.length;
     function identifyHeading(header){
@@ -1229,8 +1231,8 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
       // Format each successful draw in the current local timezone. Keep
       // existing message nodes when only their local timestamp changes.
       const dayLabel=new Intl.DateTimeFormat([], {weekday:"short",month:"short",day:"numeric",year:"numeric"});
-      const zone=dayLabel.resolvedOptions().timeZone,changedZone=displayZone!==zone;
-      displayZone=zone;
+      const format=shortTime.key(),formatChanged=displayFormat!==format;
+      displayFormat=format;
       function keep(key,version,create){
         const prior=drawn.get(key);
         const cell=prior?.version===version?prior:{version,row:create()};
@@ -1244,7 +1246,7 @@ export function participantHome({root,api,session,apps=()=>null,readyCards}){
           post.reply&&name(post.reply.member_id)]);
         keep(post.id,version,()=>postRow(post,original,shortTime));
         const row=next.get(post.id).row;
-        if(changedZone&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
+        if(formatChanged&&drawn.get(post.id)?.row===row)time(post.created_at,shortTime,row.querySelector(".ph-meta>time"));
         paintPortrait(row.firstChild,portrait(post.member_id,entry.room));
         if(app_card)apps()?.updateCard(row,app_card);
       }

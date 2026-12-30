@@ -246,6 +246,14 @@ html:has(#team-board:focus-within){overflow-anchor:none}
 /* Limit each name independently so a long first name can't hide a co-owner. */
 .team-owner bdi{display:-webkit-inline-box;max-width:100%;vertical-align:top}
 .team-faces{flex:none}
+#team-board .team-owner .team-faces{max-width:100%}
+#team-board .team-owner .team-faces .avatar{max-width:min(8rem,3em);flex:0 1 auto}
+/* Attention stays on a single row; leave reading space beside oversized art.
+   Retain normal marks when they already fit and room for two enlarged faces. */
+#team-board [data-lane=attention] .team-owner .team-faces{max-width:max(min(100%,2.5em),calc(100% - min(4em,45%) - 6px))}
+/* Clip the straight text span, not the rounded avatar. Its inline bleed
+   preserves ordinary glyph overhang and the existing portrait paint. */
+.team-face-mark{display:block;min-width:0;max-width:calc(100% + .3em);padding-inline:.15em;margin-inline:-.15em;overflow-x:clip}
 .team-faces .avatar,.team-faces>svg{height:24px;width:24px;border:1px solid var(--surface);font-size:10px}
 .tool-author .avatar,.team-owner .avatar{width:max-content;min-width:max(24px,1.5em);height:auto;aspect-ratio:1;white-space:nowrap;line-height:1.4}
 .team-faces :is(.avatar,svg)+.avatar{margin-inline-start:-7px}

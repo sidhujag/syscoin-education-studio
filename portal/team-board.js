@@ -219,7 +219,11 @@ export function teamBoard({api,visible,now,person,avatar,contact,elapsed,task,de
     if(distinct)summary.append(showWhen(node("time","team-reported"),item.reported_at,elapsed,"Reported",true));
     const faces=node("span","team-faces");
     if(!assigned.length)faces.append(pathIcon(unassigned));
-    for(const member of people.slice(0,2))faces.append(avatar(member));
+    for(const member of people.slice(0,2)){
+      const face=avatar(member);
+      face.replaceChildren(node("span","team-face-mark",face.textContent));
+      faces.append(face);
+    }
     const worker=node("span","team-owner");
     const description=owners.join(", ")+(total>owners.length?" and "+(total-owners.length)+" more":"");
     const owner=node("b");

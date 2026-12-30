@@ -2186,3 +2186,40 @@ for(const scale of [2,3])test("App operation picker exact enlarged RTL marker is
  assert.equal(await panel.getByRole("button",{name:"Check current status Read the current result. "+names[1],exact:true}).count(),1);
  assert.equal((await calls(p,"describe")).length,0);assert.equal((await calls(p,"call")).length,0);
 });
+
+const audience="#Fictional monthly reporting coordination channel — North · Thread #93 · 6 members";
+for(const width of [320,1180])for(const mode of ["same","changed","stamp","newer","newer-pending"])test("Reviewed destination actual passive read "+width+" "+mode,async t=>{
+ const p=await mount(t,width,640);await p.evaluate(a=>{
+ fx.hook=d=>d.action==="preview"?{audience:a,stamp:"audience",choices:[],title:fx.records.get(d.source).summary}:null;
+ fx.open();
+ },audience);
+ await fill(p);await click(p,"Run privately");await click(p,"Share…");await byName(p,"Share snapshot").waitFor();
+ await p.addStyleTag({content:".ap-destination{font-size:39px!important}"});
+ const dst=p.getByRole("region",{name:"Reviewed destination"});await dst.waitFor();
+ const old=await dst.elementHandle(),oldShare=await byName(p,"Share snapshot").elementHandle();
+ await byName(p,"Back").focus();
+ for(let i=0;i<30&&!(await dst.evaluate(e=>document.activeElement===e));i++)await p.keyboard.press("Tab");
+ const sample=()=>p.evaluate(()=>{const e=document.querySelector(".ap-destination"),b=document.querySelector(".ap-scroll"),f=document.activeElement;return {focus:f===e?"destination":f.getAttribute("aria-label")||f.className||f.tagName,keyboard:e.matches(":focus-visible"),scroll:e.scrollTop,max:e.scrollHeight-e.clientHeight,outer:b.scrollTop,audience:e.textContent};});
+ let prior=await sample();assert.equal(prior.focus,"destination");assert.ok(prior.keyboard&&prior.max>0,JSON.stringify(prior));
+ await p.keyboard.press("End");await p.waitForFunction(()=>{const e=document.querySelector(".ap-destination");return Math.abs(e.scrollTop-(e.scrollHeight-e.clientHeight))<=1;});
+ const before=await sample();
+ if(mode==="newer")await byName(p,"Expand app").focus();
+ await p.evaluate(({a,mode})=>{
+   const preview=d=>({audience:mode==="changed"?a+" (revised)":a,stamp:mode==="changed"||mode==="stamp"?"new":"audience",choices:[],title:fx.records.get(d.source).summary});
+   fx.hook=d=>d.action==="preview"?(mode==="newer-pending"?new Promise(resolve=>fx.finishPreview=()=>resolve(preview(d))):preview(d)):null;
+   return fx.panel.refresh("fresh-workspace-revision");
+ },{a:audience,mode});
+ if(mode==="newer-pending"){
+   await p.waitForFunction(()=>typeof fx.finishPreview==="function");await byName(p,"Expand app").focus();
+   await p.evaluate(()=>fx.finishPreview());
+ }
+ await p.waitForFunction(e=>!e.isConnected,old);await dst.waitFor();
+ await p.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
+ const after=await sample();console.log("DESTINATION_WITNESS",JSON.stringify({width,mode,before,after}));
+ assert.equal(await oldShare.evaluate(e=>e.isConnected),false);assert.ok(await byName(p,"Share snapshot").isEnabled());
+ assert.equal((await calls(p,"share")).length,0);assert.equal((await calls(p,"call")).length,1);assert.equal((await calls(p,"preview")).length,2);
+ if(mode==="same"){assert.equal(after.focus,"destination");assert.ok(Math.abs(after.scroll-before.scroll)<=1,JSON.stringify({before,after}));assert.equal(after.outer,before.outer);}
+ if(mode==="changed"){assert.equal(after.focus,"ap-heading");assert.equal(after.scroll,0);assert.ok(after.audience.endsWith("revised)"));}
+ if(mode==="stamp"){assert.equal(after.focus,"ap-heading");assert.equal(after.scroll,0);assert.equal(after.audience,"To "+audience);}
+ if(mode.startsWith("newer"))assert.equal(after.focus,"Expand app");
+});

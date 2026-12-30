@@ -53008,3 +53008,35 @@ test("Channel People receipt identifies the exact "+action+" target at "+width,a
   if(action==="remove")assert.equal(posts[0].body.id,other.id);
   else assert.equal(posts[0].body.name,other.name);
 });
+
+for(const width of [320,1180])test("Team Work · exact visible card identity at "+width,async t=>{
+ const {p,board,ready,data,posts,reads}=await boardDesk(t,width);
+ const lane=data.lanes.find(g=>g.id==="working"),first=lane.items[0],second=lane.items[1];
+ const title=first.title,key=first.key,secondKey=second.key,thirdKey="peer:100",uniqueKey="peer:101";
+ Object.assign(second,first,{key:secondKey});
+ lane.items.push({...first,key:thirdKey,title:title+" · "+key},{...first,key:uniqueKey,update:"Different progress report."});
+ lane.count=lane.items.length;
+ await ready();const cards=board.locator('[data-lane="working"] .team-card');await cards.nth(3).waitFor();
+ const seen=await cards.evaluateAll(els=>els.map(e=>({id:e.dataset.taskKey,text:e.innerText,title:e.querySelector(".team-objective").title,mark:e.querySelector(".team-task-identity")?.innerText||""})));
+ assert.deepEqual(seen.map(v=>v.id),[key,secondKey,thirdKey,uniqueKey]);
+ assert.deepEqual(seen.map(v=>v.title),[title,title,title+" · "+key,title]);
+ assert.deepEqual(seen.map(v=>v.mark),[key,secondKey,thirdKey,""]);
+ const ax=await Promise.all([0,1,2,3].map(i=>cards.nth(i).ariaSnapshot()));
+ assert.equal(new Set(ax).size,4);
+ for(let i=0;i<3;i++){
+   const mark=cards.nth(i).locator(".team-task-identity");await mark.scrollIntoViewIfNeeded();
+   assert.ok(await mark.evaluate(e=>{
+     const b=e.getBoundingClientRect(),card=e.closest("button"),c=card.getBoundingClientRect(),r=document.createRange();r.selectNodeContents(e);
+     const glyphs=[...r.getClientRects()].filter(v=>v.width>0&&v.height>0);
+     return b.width>0&&b.height>0&&glyphs.length>0&&glyphs.every(g=>g.left>=b.left-.5&&g.right<=b.right+.5&&g.top>=b.top-.5&&g.bottom<=b.bottom+.5&&g.left>=c.left&&g.right<=c.right)&&card.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+   }));
+   assert.ok(ax[i].includes(seen[i].mark));
+ }
+ await cards.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));
+ first.update="A new distinct progress report.";
+ await p.clock.fastForward(9200);
+ await p.waitForFunction(key=>!document.querySelector('[data-task-key="'+key+'"] .team-task-identity'),secondKey);
+ assert.equal(await cards.nth(1).getAttribute("data-task-key"),secondKey);
+ assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));
+ assert.ok(!reads.includes("worklog"));assert.ok(posts.every(post=>post.op==="apps"&&post.body.action==="catalog"));
+});

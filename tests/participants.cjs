@@ -5846,3 +5846,36 @@ for(const width of [320,1180])test("Participant People exact roster projection l
  assert.ok(await p.evaluate(()=>memberChecks)<=1000);
  await p.evaluate(()=>Array.prototype.find=originalFind);assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
 });
+
+for(const [width,height,scale,dir,touch] of [[1180,180,2,"ltr",false],[1180,180,3,"rtl",false],[568,180,2,"rtl",false],[568,180,3,"ltr",false],[1180,760,1,"ltr",false],[568,760,1,"rtl",false],[568,180,2,"ltr",true],[568,180,3,"rtl",true]])test("Participant populated conversation · recovery notice aperture "+[width,height,scale,dir,touch].join(" "),async t=>{
+ const p=await mount(t,width,"UTC",{height,touch});
+ const main=p.locator(".ph-main");
+ await main.locator('[data-message="42"]').waitFor();
+ await p.evaluate(async()=>{fixture.channelError=503;fixture.add(1,43,"ana","A later fictional update.");await home.refresh();});
+ const note=main.locator(".ph-chat > .ph-notice"),retry=button(note,"Try again");await retry.waitFor();
+ assert.ok(await main.locator('[data-message="42"]').isVisible());
+ await p.evaluate(({scale,dir})=>{document.documentElement.dir=dir;const root=document.querySelector("#participant-home"),nodes=[root,...root.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},{scale,dir});
+ await retry.focus();
+ const geometry=()=>retry.evaluate(async e=>{const g=(await import("/ui.js")).elementPlacement(e),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:g?.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),h:r.height,note:e.parentElement.clientHeight};});
+ const initial=await geometry();
+ const ink=await note.evaluate(async note=>{
+   const text=note.firstChild,chat=note.closest(".ph-chat"),{elementPlacement}=await import("/ui.js"),glyphs=[];
+   for(let i=0;i<text.length;i++)if(text.data[i].trim()){
+      const range=document.createRange();range.setStart(text,i);range.setEnd(text,i+1);
+      for(const port of [note,chat,document.scrollingElement]){
+        const r=range.getBoundingClientRect(),b=port===document.scrollingElement?{top:0,bottom:innerHeight}:port.getBoundingClientRect();
+        port.scrollTop+=(r.top+r.bottom-b.top-b.bottom)/2;
+      }
+      const r=range.getBoundingClientRect(),n=note.getBoundingClientRect(),g=elementPlacement(note),clip=g.clip;
+      glyphs.push(r.width>0&&r.height>0&&r.top>=Math.max(clip.top,n.top)-.5&&r.bottom<=Math.min(clip.bottom,n.bottom)+.5&&r.left>=Math.max(clip.left,n.left)-.5&&r.right<=Math.min(clip.right,n.right)+.5&&note.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)));
+   }
+   return {count:glyphs.length,visible:glyphs.filter(Boolean).length};
+ });
+ await retry.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const after=await geometry();console.log("PARTICIPANT_RECOVERY_NOTICE",JSON.stringify({width,height,scale,dir,touch,initial,ink,after}));
+ assert.equal(await p.evaluate(()=>matchMedia("(any-pointer:coarse)").matches),touch);
+ assert.ok(initial.focus&&initial.full&&initial.hit&&after.focus&&after.full&&after.hit,JSON.stringify({initial,after}));
+ assert.ok(ink.count>0&&ink.visible===ink.count,JSON.stringify(ink));
+ assert.equal(await main.locator("textarea").count(),1);
+ await noParticipantWrites(p);
+});

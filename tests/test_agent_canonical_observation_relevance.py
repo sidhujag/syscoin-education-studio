@@ -4,6 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from tests.native_work_fixture import NativeMemoryFixture,reflection_fields
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -37,7 +38,7 @@ class CanonicalRelevance(TestCase):
         self.requests=[]
         self.rows=[]
         self.turn=0
-        self.model=self.enterContext(patch.object(agent_models,"complete",side_effect=self.answer))
+        self.model=self.enterContext(patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=self.answer))
         card=dict(title="Build overview",text="Routine display.",data=DISPLAY,
                   receiver=self.scope[2],expires=1800003600,actions=[])
         result=agent_chat.Client(a,self.send).interactive(
@@ -104,8 +105,8 @@ class CanonicalRelevance(TestCase):
         if not schema or "reflection" not in schema["properties"]:
             return "Reviewed.",(30,10)
         props=schema["properties"]["reflection"]["properties"]
-        draft=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",
-                   feeling="",performance=None,replaces=0,parents=[],used=[])
+        draft=dict(topic="",insight="",summary="",importance="normal",
+                   feeling="",performance=None,replaces=0,used=[])
         return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(30,10)
 
     def ask(self,query):
@@ -141,10 +142,10 @@ class CanonicalRelevance(TestCase):
         # lesson, so only the typed field name can reconnect these experiences.
         self.agent.consume_observations([self.ids[1]],retain=False)
         def seed(route,prompt,**kw):
-            props=kw["schema"]["properties"]["reflection"]["properties"]
+            props=reflection_fields(kw)
             draft=dict(topic="status",insight="Track status explicitly before deciding.",
-                       summary="Keep a status lesson.",importance="high",aspect="lesson",
-                       feeling="",performance=None,replaces=0,parents=[],used=[])
+                       summary="Keep a status lesson.",importance="high",
+                       feeling="",performance=None,replaces=0,used=[])
             return json.dumps(dict(text="Reviewed.",reflection={k:draft[k] for k in props})),(30,10)
         self.model.side_effect=seed
         goal=self.agent.goal("status",text="Review status requirements.",operation="seed-lesson")

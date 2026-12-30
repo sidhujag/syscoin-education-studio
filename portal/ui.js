@@ -606,11 +606,11 @@ function visibleGraphemePrefix(text,count){
   return result||prefix;
 }
 export function displayMark(name){return visibleGraphemePrefix(name,1).toUpperCase();}
-export function avatarInitials(name){
+export function avatarInitials(name,{compact=false}={}){
   const words=memberDisplayName(name).trim().split(/\s+/u);
   const visible=words.filter(visibleName),[first,second]=visible.length?visible:words;
-  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,2);
-  return graphemePrefix(letters.toUpperCase(),2);
+  const letters=second?visibleGraphemePrefix(first,1)+visibleGraphemePrefix(second,1):visibleGraphemePrefix(first,compact?1:2);
+  return compact?letters:graphemePrefix(letters.toUpperCase(),2);
 }
 export function avatarHue(id){
   if(id==="coordinator")return 0;
@@ -647,6 +647,14 @@ export function memberDisambiguators(people,context=[],reserved=[]){
       [p.name,full].filter(Boolean).join(", "),line(p.name,full||memberRole(p))];
   }});
   return new Map(members.map(p=>[p.id,detail(p,marks.get(p.id))]).filter(([,label])=>label));
+}
+// The roster's live status is independent of its exact display labels.
+// Keep one ordered snapshot of only the fields the label projection reads.
+export function projectMemberLabels(people,previous){
+  const members=[...people],fields=members.map(({id,name,role,sector})=>[id,name,role,sector]);
+  if(previous&&fields.length===previous.fields.length&&fields.every((row,i)=>
+    row.every((value,j)=>Object.is(value,previous.fields[i][j]))))return previous;
+  return {fields,labels:memberDisambiguators(members)};
 }
 export function memberIdentity(person,detail){
   const role=memberRole(person);

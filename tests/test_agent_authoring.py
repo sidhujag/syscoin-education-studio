@@ -41,9 +41,19 @@ class PrivateImplementation(TestCase):
         def response():
             if during:
                 during()
-            result = dict(role="assistant", content=json.dumps(message))
-            return reply(dict(model=LOCAL.split(":")[1], choices=[dict(finish_reason="stop", message=result)],
-                              usage=dict(prompt_tokens=142, completion_tokens=97)))
+            result=dict(role="assistant",content=message["text"] if action=="answer" else "")
+            finish="stop"
+            if action!="answer":
+                if action=="clarify":
+                    name,args="request_input",dict(question=message["text"])
+                elif action=="decline":
+                    name,args="stop_goal",dict(reason=message["text"])
+                else:
+                    name,args="work_tool",dict(choice=action,**{k:v for k,v in message.items() if k!="action"})
+                result["tool_calls"]=[dict(id="fixture-author",type="function",function=dict(name=name,arguments=json.dumps(args)))]
+                finish="tool_calls"
+            return reply(dict(model=LOCAL.split(":")[1],choices=[dict(finish_reason=finish,message=result)],
+                              usage=dict(prompt_tokens=142,completion_tokens=97)))
         self.http.getresponse.side_effect = response
 
     def first(self, **changes):
@@ -257,7 +267,7 @@ class PrivateImplementation(TestCase):
         result = typed_trial(self.path.with_suffix(".test"), LOCAL, 8080, GOAL, 4, 8)
         self.assertTrue(result["correct_tool"], result)
         request = json.loads(self.http.request.call_args.kwargs["body"])
-        self.assertIn("author", request["response_format"]["schema"]["properties"]["action"]["enum"])
+        self.assertIn("author",next(t["function"]["parameters"]["properties"]["choice"]["enum"] for t in request["tools"] if t["function"]["name"]=="work_tool"))
         self.propose(action="answer", body="8")
         answer = typed_trial(self.path.with_suffix(".answer"), LOCAL, 8080, GOAL, 4, 8)
         self.assertFalse(answer["correct_tool"])

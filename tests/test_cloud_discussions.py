@@ -168,18 +168,17 @@ class Discussion(TestCase):
         with store.database(self.path,write=True) as db:
             org_replies.settle_group(db,self.now,"protocol",{"group_request":{"posts":[long]}},reply)
             keys=["engineering","protocol","community"]
-            future=self.now+300
-            db.execute("UPDATE org_minds SET next_at=%s WHERE id=ANY(%s)",(future,keys))
-        def wakes():
+        def roster_versions():
             with store.database(self.path) as db:
-                return dict(db.execute("SELECT id,next_at FROM org_minds WHERE id=ANY(%s)",(keys,)))
+                return dict(db.execute("SELECT id,xmin::text FROM org_minds WHERE id=ANY(%s)",(keys,)))
+        original=roster_versions()
         fixed=self.owner_post("@Sam May I see the Sunday drafts?",long)
         self.assertEqual(pending(),[(short,"engineering")])
-        self.assertEqual(wakes(),dict.fromkeys(keys,future))
+        self.assertEqual(roster_versions(),original)
         # An explicit, current selection still works, including after an answer.
         chosen=self.owner_post("@Sam Reed Please verify the notes.",fixed,mentions=["community"])
         self.assertEqual(pending(),[(short,"engineering"),(chosen,"community")])
-        self.assertEqual(wakes(),dict(engineering=future,protocol=future,community=self.now))
+        self.assertEqual(roster_versions(),original)
 
     def test_owner_edit_retains_only_the_unanswered_part_of_a_request(self):
         from studio import org_replies

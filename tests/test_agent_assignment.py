@@ -23,8 +23,8 @@ def task_update(body, *, step="submit", continue_work=False, progress=None, spok
 
 def reflection_call(kw, draft):
     tool=next(t for t in kw["functions"] if t["name"]=="remember_reflection")
-    values=dict(topic="",insight="",summary="",importance="normal",aspect="lesson",feeling="",performance=None,
-                used=[],parents=[],replaces=0)|draft
+    values=dict(topic="",insight="",summary="",importance="normal",feeling="",performance=None,
+                used=[],replaces=0)|draft
     return dict(id="fixture-reflection",name="remember_reflection",
                 arguments={k:values[k] for k in tool["parameters"]["properties"]})
 
@@ -146,7 +146,7 @@ class Assigned(TestCase):
             self.assertIn("your_memory",json.loads(prompt))
             fields=tool["parameters"]["properties"]
             draft=dict(topic="Assignment",insight="Validate the exact input before reporting.",summary="",
-                       importance="high",aspect="lesson",feeling="",performance=None)
+                       importance="high",feeling="",performance=None)
             for key in fields:
                 if key in ("used","parents"): draft[key]=[]
                 elif key=="replaces": draft[key]=0
@@ -240,8 +240,7 @@ class Assigned(TestCase):
         independent=cold.goal("Fresh unrelated worksheet")
         def unrelated(route,prompt,**kw):
             self.assertEqual(prompt.count(marker),1)
-            return json.dumps(dict(action="answer",text="Independent answer.",next="keep",
-                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
+            return agent_models.NativeTurn("Independent answer."),(30,8)
         self.model.side_effect=unrelated
         self.assertEqual(cold.run(goal=independent)["state"],"completed")
         self.assertEqual(self.model.call_count,5)
@@ -251,33 +250,50 @@ class Assigned(TestCase):
         self.prepare();self.agent.memory(enabled=True);goal=self.start()
         marker="Task update: calibration ORCHID-1774 verified."
         self.model.side_effect=lambda *args,**kw:(task_update(marker),(30,8))
-        self.assertEqual(self.wake(),"ready")
+        def lost(packet):
+            reply=self.w.transport(packet)
+            if packet["data"].get("action")=="task" and packet["data"].get("step")=="submit":
+                raise TimeoutError("Lost exact task receipt.")
+            return reply
+        self.assertEqual(self.wake(transport=lost),"check slot")
         self.assertEqual(self.history()["task"]["state"],"submitted")
         self.assertIn(marker,str(self.history()["events"]))
         cold=self.w.reopen(0)
         with cold.store() as db:
             rows=agent_recall.recent_work(db,cold,authored=True)
-            found=[r for r,pin in rows if marker in r["text"]]
-            self.assertEqual(len(found),1)
-            self.assertEqual(found[0]["source_kind"],"task_update")
-            exact=agent_recall.exact_record(db,found[0]["id"],cold,current_work=True)
-            self.assertIn(marker,exact["text"])
-        # Withhold the actual local receipt in a rollback-only synthetic DB
-        # transaction: a mere chosen task body is not a committed action.
-        with cold.store(write=True) as db:
-            db.execute("UPDATE peer_outbox SET result=NULL WHERE operation LIKE 'task-work-%-output'")
-            self.assertFalse(any(marker in r["text"] for r,pin in agent_recall.recent_work(db,cold,authored=True)))
-            db.rollback()
+            (record,stamp),=[(r,pin) for r,pin in rows if marker in r["text"]]
+            self.assertEqual(record["source_kind"],"task_update")
+            self.assertEqual(record["direction"],"local_intent")
+            self.assertEqual(record["source_status"],"unconfirmed")
+            self.assertEqual(record["source_audience"],"team")
+            self.assertEqual(record["audience"],"agent_private")
+            selector=dict(query="",cursor="",open=[record["id"]])
+            page,page_pin=agent_recall.capture_page(db,cold,selector)
+        self.assertEqual(self.wake(),"ready")  # reconcile only, no new model or shared action
+        cold=self.w.reopen(0)
         with cold.store() as db:
-            self.assertTrue(any(marker in r["text"] for r,pin in agent_recall.recent_work(db,cold,authored=True)))
+            (confirmed,confirmed_pin),=[(r,pin) for r,pin in agent_recall.recent_work(db,cold,authored=True) if marker in r["text"]]
+            self.assertEqual((confirmed["id"],confirmed_pin),(record["id"],stamp))
+            self.assertEqual((confirmed["direction"],confirmed["source_status"]),("outgoing","confirmed"))
+            exact=agent_recall.exact_record(db,record["id"],cold,current_work=True)
+            self.assertIn(marker,exact["text"])
+            restored=agent_recall.restore_page(db,cold,selector,page_pin)
+            self.assertEqual(restored["items"][0]["source_status"],"confirmed")
+            self.assertEqual(agent_recall.selected_page(restored,page_pin),page)
+        # A selected action without an outbox is still a recorded local choice,
+        # but never described as delivered or retried by the history reader.
+        with cold.store(write=True) as db:
+            db.execute("DELETE FROM peer_outbox WHERE operation LIKE 'task-work-%-output'")
+            (selected,selected_pin),=[(r,pin) for r,pin in agent_recall.recent_work(db,cold,authored=True) if marker in r["text"]]
+            self.assertEqual((selected["direction"],selected["source_status"],selected_pin),("local_intent","selected",stamp))
+            db.rollback()
         with cold.store(write=True) as db:
             ai.grant(db,cold.actor,route=base.LOCAL,private=True,calls=10)
         cold.continuation(dict(route=base.LOCAL,effort="low",steps=2,budget_micros=0))
         independent=cold.goal("Fresh unrelated worksheet")
         def unrelated(route,prompt,**kw):
             self.assertEqual(prompt.count(marker),1)
-            return json.dumps(dict(action="answer",text="Independent answer.",next="keep",
-                reflection=dict(topic="",insight="",summary="",importance="normal",used=[],parents=[]))),(30,8)
+            return agent_models.NativeTurn("Independent answer."),(30,8)
         self.model.side_effect=unrelated
         self.assertEqual(cold.run(goal=independent)["state"],"completed")
         self.assertEqual(self.model.call_count,4)

@@ -5790,9 +5790,12 @@ for(const width of [320,1180])for(const [surface,mode] of [["task","same"],["tas
 for(const width of [320,1180])test("Participant People exact roster projection lookup bound "+width,async t=>{
  const p=await mount(t,width,undefined,{height:480});
  await p.evaluate(async()=>{const members=Array.from({length:1000},(_,i)=>({id:"scale-member-"+i,name:"Reader "+i,role:"Educational reviewer"}));fixture.info.members=members;fixture.groupMembers=members.slice(-64).map(m=>m.id);await home.refresh();});
+ const rosterIds=Array.from({length:1000},(_,i)=>"scale-member-"+i).sort();
+ assert.deepEqual(await p.evaluate(()=>fixture.info.members.map(m=>m.id).sort()),rosterIds);
+ assert.deepEqual(await p.locator('.ph-list button[data-anchor^="member:"]').evaluateAll(es=>es.map(e=>e.dataset.anchor.slice(7)).sort()),rosterIds);
  await menu(p,width);await p.locator('[data-anchor="channel:1"]').press("Enter");const people=p.locator(".ph-main .ph-people");await people.waitFor();
  // Count roster comparisons, not timing noise; require all supported room rows.
- await p.evaluate(()=>{window.memberChecks=0;window.originalFind=Array.prototype.find;Array.prototype.find=function(fn,thisArg){if(this.length!==1000||!this[0]?.id?.startsWith("scale-member-"))return originalFind.call(this,fn,thisArg);return originalFind.call(this,(...args)=>{memberChecks++;return fn.apply(thisArg,args);});};});
+ await p.evaluate(()=>{window.memberChecks=0;window.originalFind=Array.prototype.find;Array.prototype.find=function(fn,thisArg){if(typeof this[0]?.id!=="string"||!this[0].id.startsWith("scale-member-"))return originalFind.call(this,fn,thisArg);return originalFind.call(this,(...args)=>{memberChecks++;return fn.apply(thisArg,args);});};});
  await people.press("Enter");const side=p.locator(".ph-side"),rows=side.locator('button.ph-member[data-anchor]');await rows.last().waitFor();
  const expected=Array.from({length:64},(_,i)=>"member:scale-member-"+(936+i));
  assert.deepEqual(await rows.evaluateAll(es=>es.map(e=>e.dataset.anchor)),expected);const checked=await p.evaluate(()=>memberChecks);console.log("MEMBER_LOOKUPS",JSON.stringify({width,checked}));

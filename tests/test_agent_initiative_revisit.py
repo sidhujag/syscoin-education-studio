@@ -8,7 +8,7 @@ from unittest.mock import patch
 from studio import agent_local
 from tests import test_agent_initiative as base, test_agent_supervision as supervision
 from tests import test_peer_participation as peers
-from tests.native_work_fixture import board_functions,openai_reply,actual_functions
+from tests.native_work_fixture import board_functions,openai_reply,actual_functions,llama_reply
 
 
 PURPOSE = "Check whether the build evidence is still missing."
@@ -137,41 +137,71 @@ class Revisit(TestCase):
         self.assertEqual(self.local.request.call_count,4)
         self.assertEqual(self.b.sync()["records"],[])
 
-    def _due_post(self, proposal, expected="skip"):
+    def _due_post(self, proposal, expected="skip", *, private_text="", quiet=True):
         self.schedule()
         self.now += 1800
         self.answer(choice(proposal))
+        if private_text:
+            def respond():
+                answer=llama_reply(self.local,choice(proposal))
+                answer["message"]["content"]=private_text
+                return base.http.reply(dict(model="offline",choices=[answer],
+                    usage=dict(prompt_tokens=93,completion_tokens=17)))
+            self.local.getresponse.side_effect=respond
         sent = []
         def send(packet):
             sent.append(packet)
             return self.w.transport(packet)
         self.assertEqual(self.wake(transport=send),"ready")
         self.assertEqual(self.wire()[0]["personal_reminder"],PURPOSE)
-        self.assertIn(proposal["action"],self.wire()[1])
+        if proposal["action"]!="skip":
+            self.assertIn(proposal["action"],self.wire()[1])
         self.assertEqual(self.status()["last"],expected)
         self.assertNotIn(PURPOSE,str(sent))
-        self.now += 3600
-        self.assertEqual(self.wake(),"waiting")
+        if quiet:
+            self.now += 3600
+            self.assertEqual(self.wake(),"waiting")
         self.assertEqual(self.local.request.call_count,2)
 
-    def test_labeled_reminder_cannot_become_a_public_message(self):
-        self._due_post(dict(base.IDEA,text="Follow-up: "+PURPOSE))
+    def test_private_narration_of_reminder_does_not_create_a_public_message(self):
+        self._due_post(dict(base.SKIP,text="Follow-up: "+PURPOSE))
         self.assertEqual(self.b.sync()["records"],[])
 
-    def test_public_title_cannot_include_a_reminder(self):
-        self._due_post(dict(base.NEED,title=PURPOSE+" Build reports"))
-        self.assertEqual(self.b.sync()["records"],[])
+    def test_public_post_uses_only_its_deliberate_title_and_body(self):
+        self._due_post(base.NEED,"posted",private_text=PURPOSE+" Build reports may help.")
+        row,=self.b.sync()["records"]
+        self.assertEqual((row["title"],row["body"]),(base.NEED["title"],base.NEED["text"]))
 
-    def test_volunteer_update_cannot_add_a_question_to_a_reminder(self):
+    def test_volunteer_message_uses_only_deliberate_task_body(self):
         self.need()
-        self._due_post(peers.decision("volunteer",PURPOSE+" Can anyone share the log?"))
-        self.assertFalse(self.b.sync()["records"][0]["task"]["commitments"])
+        body="Can anyone share the log?"
+        self._due_post(peers.decision("volunteer",body),"posted",private_text=PURPOSE+" "+body,quiet=False)
+        event=self.b.task_history(1,grant=self.b.sync()["grant"])["events"][0]
+        self.assertEqual((event["step"],event["body"]),("volunteer",body))
 
     def test_public_question_can_share_words_with_the_reminder(self):
         body = "Which build evidence is still missing from the public report?"
         self._due_post(dict(base.NEED,text=body),"posted")
         row, = self.b.sync()["records"]
         self.assertEqual(row["body"],body)
+
+    def test_public_task_choice_is_not_suppressed_by_unrelated_reminder_substring(self):
+        self.need()
+        self.grant()
+        self.approve(revisit=True,calls=3)
+        self.answer(choice(purpose="IT",minutes=30))
+        self.assertEqual(self.wake(),"ready")
+        self.now=self.status()["revisit_at"]
+        body="AUDIT complete; I can review the next result."
+        self.answer(choice(peers.decision("volunteer",body)))
+        self.assertEqual(self.wake(),"ready")
+        packet,actions=self.wire()
+        self.assertEqual(packet["personal_reminder"],"IT")
+        self.assertIn("volunteer_1",actions)
+        self.assertEqual(self.status()["last"],"posted")
+        event=self.b.task_history(1,grant=self.b.sync()["grant"])["events"][0]
+        self.assertEqual((event["step"],event["body"]),("volunteer",body))
+        self.assertEqual(self.local.request.call_count,2)
 
     def test_public_news_supersedes_an_older_check_and_empty_purpose_clears_it(self):
         self.schedule()

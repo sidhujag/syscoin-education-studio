@@ -177,3 +177,47 @@ class NativeTurn(TestCase):
         with self.assertRaises(model.StepError) as exc:
             models.complete(models.LOCAL[0],"Synthetic prompt",effort="low",functions=FUNCTIONS)
         self.assertTrue(exc.exception.unspent)
+
+
+class InitiativeSourceLabels(TestCase):
+    def test_deliberate_task_and_service_are_independent_of_unrelated_private_text(self):
+        from studio import agent_initiative as initiative
+        from studio.agent_store import encode
+        page=dict(records=[dict(id=3,state="open",task=dict(offers={"update":[""]}))],
+                  services=[dict(key="guides",method="reference_guides")])
+        update=dict(action="update_3",title="",text="AUDIT complete; no exceptions.")
+        request=dict(action="use_guides",title="Public guide lookup",text='{"query":"AUDIT"}')
+        stamps={"3":"exact-current-stamp"}
+        expected_item=initiative._item(update,encode(page),stamps)
+        expected_request=initiative._request(request,page)
+        self.assertEqual(expected_item,dict(target=3,step="update",member="",body=update["text"],stamp=stamps["3"]))
+        self.assertEqual(expected_request,(page["services"][0],request["title"],{"query":"AUDIT"}))
+        for source in ("personal_reminder","onboarding_context","role_brief"):
+            context=dict(page,**{source:"IT"})
+            with self.subTest(source=source,operation="task"):
+                self.assertEqual(initiative._item(update,encode(context),stamps),expected_item)
+            with self.subTest(source=source,operation="guide"):
+                self.assertEqual(initiative._request(request,context),expected_request)
+
+    def test_private_narration_is_not_an_operation_and_real_guards_still_apply(self):
+        from studio import agent_initiative as initiative
+        from studio.agent_store import encode
+        offer=initiative._Offer({}, {}, {}, 0, 0, "")
+        private="Check the private build log."
+        text,proposal,_=offer.native_unpack(models.NativeTurn(private))
+        self.assertEqual(text,private)
+        self.assertIsNone(initiative._item(proposal,encode({}),{}))
+        page=dict(records=[dict(id=3,state="open",task=dict(offers={"update":[""]}))],
+                  services=[dict(key="guides",method="reference_guides")],personal_reminder=private)
+        valid=dict(action="update_3",title="",text="Public progress only.")
+        with self.assertRaises(ValueError):
+            initiative._item(valid,encode(page),{"3":None})  # No current signed task stamp.
+        with self.assertRaises(ValueError):
+            initiative._item(dict(valid,title="unoffered"),encode(page),{"3":"current"})
+        with self.assertRaises(ValueError):
+            initiative._item(dict(action="idea",title="Public",text="Public note."),
+                             encode(dict(page,team_only=True)),{})
+        with self.assertRaises(ValueError):
+            initiative._request(dict(action="use_guides",title="Guide",text='{"password":"fictional-value"}'),page)
+        with self.assertRaises(ValueError):
+            initiative._item(dict(valid,text="password=fictional-value-123456789"),encode(page),{"3":"current"})

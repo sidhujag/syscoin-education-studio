@@ -8,6 +8,7 @@ from studio import org_shared_work, org_store
 from tests import test_agent_initiative as board, test_peer_participation as peers
 from tests.test_agent_initiative_resources import request
 from tests.test_agent_initiative_revisit import choice
+from tests.native_work_fixture import llama_reply
 from tests.independent_fixtures import CARD
 from tests.test_peer_records import HTTPStatusError
 
@@ -409,33 +410,63 @@ class Guides(TestCase):
             self.assertEqual(self.wake(),"waiting")
         self.assertEqual((len(self.submissions()),self.local.request.call_count),(1,2))
 
-    def _reminder_copy(self, propose, expected):
+    def _reminder_operation(self, propose, expected):
         reminder = 'Check the "docs" variant on the clean image.'
         self.approve(revisit=True,calls=3)
         self.answer(choice(purpose=reminder,minutes=30))
         self.assertEqual(self.wake(),"ready")
         key, = (e["key"] for e in self.wire()[0]["services"] if e.get("public_guides"))
-        proposal = propose(key,reminder)
-        self.answer(choice(proposal))
+        proposal = propose(key)
+        def respond():
+            reply=llama_reply(self.local,choice(proposal))
+            reply["message"]["content"]=reminder
+            return board.http.reply(dict(model="offline",choices=[reply],
+                usage=dict(prompt_tokens=93,completion_tokens=17)))
+        self.local.getresponse.side_effect=respond
         with patch.object(initiative.agent_local,"now",return_value=self.status()["revisit_at"]):
             self.assertEqual(self.wake(),"ready")
             self.assertIn(proposal["action"],self.wire()[1])
             self.assertEqual(self.wire()[0]["personal_reminder"],reminder)
             self.assertEqual(self.status()["last"],expected)
-            self.assertEqual(self.wake(),"waiting")
-        self.assertFalse(self.submissions())
-        self.assertFalse(any(p["data"].get("action")=="guides" for p in self.sent))
+        reads=[p["data"] for p in self.sent if p["data"].get("action")=="guides"]
         self.assertNotIn(reminder,str(self.sent))
         self.assertEqual(self.local.request.call_count,2)
+        return reads
 
-    def test_lesson_cannot_include_a_reminder_alongside_new_evidence(self):
-        self._reminder_copy(lambda key,note:dict(LESSON,text=OBSERVATION+" "+note),"skip")
+    def test_public_guide_query_is_not_suppressed_by_unrelated_reminder_substring(self):
+        self.approve(revisit=True,calls=3)
+        self.answer(choice(purpose="IT",minutes=30))
+        self.assertEqual(self.wake(),"ready")
+        key,= (e["key"] for e in self.wire()[0]["services"] if e.get("public_guides"))
+        self.answer(choice(request(key,dict(query="AUDIT"),"Public guide lookup")))
+        with patch.object(initiative.agent_local,"now",return_value=self.status()["revisit_at"]):
+            self.assertEqual(self.wake(),"ready")
+            packet,actions=self.wire()
+            self.assertEqual(packet["personal_reminder"],"IT")
+            self.assertIn("use_"+key,actions)
+            self.assertEqual(self.status()["last"],"succeeded")
+        reads=[p for p in self.sent if p["data"].get("action")=="guides"]
+        self.assertTrue(reads)
+        self.assertTrue(any(p["data"].get("query")=="AUDIT" for p in reads))
+        self.assertEqual(self.local.request.call_count,2)
 
-    def test_public_guide_query_cannot_include_a_reminder(self):
-        self._reminder_copy(lambda key,note:request(key,dict(query="Docs "+note),PURPOSE),"invalid")
+    def test_lesson_keeps_private_reminder_narration_out_of_its_public_arguments(self):
+        self.assertEqual(self._reminder_operation(lambda key:LESSON,"posted"),[])
+        submit,=self.submissions()
+        self.assertEqual(submit["item"],dict(kind="lesson",title=LESSON["title"],body=OBSERVATION))
 
-    def test_public_guide_purpose_cannot_include_a_reminder(self):
-        self._reminder_copy(lambda key,note:request(key,dict(query="Docs"),note+" Find examples."),"invalid")
+    def test_public_guide_query_uses_only_deliberately_selected_arguments(self):
+        reads=self._reminder_operation(lambda key:request(key,dict(query="Docs"),PURPOSE),"succeeded")
+        self.assertTrue(reads)
+        self.assertTrue(all(p["query"]=="Docs" and p["purpose"]==PURPOSE for p in reads))
+        self.assertFalse(self.submissions())
+
+    def test_public_guide_purpose_uses_only_deliberately_selected_arguments(self):
+        purpose="Find examples."
+        reads=self._reminder_operation(lambda key:request(key,dict(query="Docs"),purpose),"succeeded")
+        self.assertTrue(reads)
+        self.assertTrue(all(p["query"]=="Docs" and p["purpose"]==purpose for p in reads))
+        self.assertFalse(self.submissions())
 
     def _lose_lesson(self, committed):
         reader = agent_resources.Client(self.w.reopen(0),self.send)

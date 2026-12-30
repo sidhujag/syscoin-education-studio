@@ -7,7 +7,7 @@ import time
 
 from psycopg.types.json import Jsonb
 
-from . import cloud_machine, cloud_resources as vault, org_compute, org_fleet, cloud_service_authority as authority, org_store
+from . import cloud_machine, cloud_resources as vault, org_fleet, cloud_service_authority as authority, org_store
 from .cloud_vault import Conflict, VaultError
 
 

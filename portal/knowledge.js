@@ -209,9 +209,13 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     }
     return true;
   }
+  function closeInline(control,mode){
+    if(mode==="evidence")control.setAttribute("aria-expanded","false");
+    else control.removeAttribute("aria-expanded");
+  }
   function resetInline(){
     peek?.abort();
-    activeRow?.control.removeAttribute("aria-expanded");
+    if(activeRow)closeInline(activeRow.control,activeRow.mode);
     activeRow?.inline.replaceChildren();
     activeRow=null;
   }
@@ -431,7 +435,7 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
         resetInline();
         if(closing)return;
         const request=peek=new AbortController();
-        activeRow={control,inline};
+        activeRow={control,inline,mode};
         if(mode==="evidence"||mode==="source")control.setAttribute("aria-expanded","true");
         showProgress(inline,"Opening…","Still opening…");
         inline.scrollIntoView({block:"nearest"});
@@ -468,9 +472,10 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
               refresh.focus({preventScroll:true});refresh.scrollIntoView({block:"nearest"});
             }
           }else inline.textContent="Couldn’t load this reference. Try again.";
-          control.removeAttribute("aria-expanded");
+          closeInline(control,mode);
         }
       },symbol==="cite"?"kb-cite":"");
+      if(mode==="evidence")control.setAttribute("aria-expanded","false");
       control.prepend(icon(symbol));row.append(control);
     }
     if(item.release||item.status!=="reference")action("Evidence","down","evidence");

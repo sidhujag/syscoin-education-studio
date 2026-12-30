@@ -58,13 +58,6 @@ def measured(db, now, identities):
                        missing_usage=missing+int(seconds is None or finished==0
                                                  or (finished is None and state=="interrupted")))
     if _has(db,"org_compute"):
-        # A reservation quote is not the provider's final bill. Treat an
-        # attempted lease as usage even when its worker never arrived.
-        if _has(db,"org_rentals"):
-            for lease,actor,status in db.execute("""SELECT r.id,j.actor,
-                    CASE WHEN r.until<=%s AND r.state IN ('ordered','online','stopping') THEN 'released'
-                         ELSE r.state END FROM org_rentals r JOIN org_compute j ON j.id=r.job""", (now,)):
-                yield item(f"rental:{lease}","rentals",actor,status)
         for key,actor,state in db.execute("SELECT id,actor,state FROM org_compute WHERE worker!=''"):
             yield item(f"compute:{key}","compute",actor,state)
 

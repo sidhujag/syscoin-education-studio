@@ -41,7 +41,7 @@ function inside(a, b, tolerance = 0.5) {
     a.top >= b.top - tolerance && a.bottom <= b.bottom + tolerance;
 }
 
-async function measure(browser, width, height, scale, hideTitleText = false) {
+async function measure(browser, width, height, scale, hiddenText = []) {
   const page = await browser.newPage({
     viewport: { width: 480, height }, offline: true, serviceWorkers: "block",
     reducedMotion: "reduce"
@@ -50,7 +50,7 @@ async function measure(browser, width, height, scale, hideTitleText = false) {
   await page.route("**/*", route => { requests.push(route.request().url()); return route.abort(); });
   try {
     await page.setContent(fixture);
-    await page.evaluate(({ width, height, scale, hideTitleText }) => {
+    await page.evaluate(({ width, height, scale, hiddenText }) => {
       const dialog = document.querySelector("#knowledge");
       // Supply a selected dialog at a fractional content width. The mobile
       // modal rule makes it borderless, and inline width sets the exact probe.
@@ -66,8 +66,8 @@ async function measure(browser, width, height, scale, hideTitleText = false) {
         const sizes = nodes.map(n => parseFloat(getComputedStyle(n).fontSize));
         nodes.forEach((n, i) => n.style.setProperty("font-size", sizes[i] * scale + "px", "important"));
       }
-      if (hideTitleText) dialog.querySelector("#knowledge-title").style.setProperty("font-size", "0px", "important");
-    }, { width, height, scale, hideTitleText });
+      for (const id of hiddenText) dialog.querySelector("#"+id).style.setProperty("font-size", "0px", "important");
+    }, { width, height, scale, hiddenText });
     const geometry = await page.evaluate(() => {
       const dialog = document.querySelector("#knowledge");
       const top = dialog.querySelector(".kb-top");
@@ -122,6 +122,8 @@ async function measure(browser, width, height, scale, hideTitleText = false) {
     if (geometry.readerContentHeight + .5 < geometry.readerLineHeight)
       violations.push("Reader content viewport has less than one text line of space");
     for (const c of geometry.controls) {
+      if (!c.icon && !c.textRects.length)
+        violations.push(c.id + " visible control has no text geometry");
       if (c.id === "knowledge-close" && (c.box.width < 44 || c.box.height < 44))
         violations.push("Knowledge close target smaller than 44px");
       if (!c.hit || !inside(c.box, geometry.header) || !inside(c.box, geometry.dialog) || !inside(c.box, geometry.viewport))
@@ -179,6 +181,14 @@ for(const height of heights)for(const width of widths)for(const scale of scales)
   });
 
 test("Passive Knowledge header detects missing visible title glyphs", async()=>{
-  const result=await measure(browser,450,760,1,true);
+  const result=await measure(browser,450,760,1,["knowledge-title"]);
   assert.deepEqual(result.violations,["Visible Knowledge heading has no text geometry"],JSON.stringify(result));
+});
+
+test("Passive Knowledge header detects missing visible control glyphs", async()=>{
+  const result=await measure(browser,450,760,1,["knowledge-back","knowledge-close"]);
+  assert.deepEqual(result.violations,[
+    "knowledge-back visible control has no text geometry",
+    "knowledge-close visible control has no text geometry"
+  ],JSON.stringify(result));
 });

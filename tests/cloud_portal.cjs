@@ -53713,3 +53713,62 @@ for(const [width,height,scale,dir,forcedColors,colorScheme,mode] of [[320,180,2,
  assert.ok(ring.sameSize&&ring.changed>=2*Math.min(before.rect[3],before.pane[3])&&ring.maxRGB>2,"Keyboard focus must paint through the People scrollport: "+JSON.stringify({before,ring}));
  assert.deepEqual(posts,[]);
 });
+
+for(const [width,height,scale,mode] of [[390,240,2,"stationary"],[390,240,2,"wheel"],[390,240,2,"refocus"],[390,240,2,"clipped"],[390,240,2,"newer focus"],[320,240,2,"unchanged height"],[1180,340,1,"unchanged height"]])
+test(`Work decision report · passive label growth respects ${mode} at ${width}`,async t=>{
+  const {p,open,user,handlers,reads,posts}=await portal(t,{width});user.briefing=true;
+  const project={id:7,category:"Project",lead_id:"eng",title:"Fictional educational notes",status:"active",updated_at:now};
+  const owner_wait={open:1,oldest_at:now-59,answered_30d:1,mean_seconds_30d:60,superseded_30d:0,history:[{id:9,status:"answered",route:"direct",title:"Fictional reference",lead_id:"eng",wait_seconds:60,answered_at:now-60}]};
+  handlers.briefing=()=>({items:[project],threads:[],retired:[],owner_wait});
+  await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await open("/#activity");
+  const summary=p.locator("#owner-wait > summary"),outside=p.locator("#work-back");await summary.waitFor();await summary.press("Enter");
+  if(scale===2)await summary.evaluate(e=>e.style.setProperty("font-size",parseFloat(getComputedStyle(e).fontSize)*2+"px","important"));
+  const park=()=>summary.evaluate(e=>{e.scrollIntoView({block:"end",behavior:"instant"});scrollBy({top:10,behavior:"instant"});});
+  await park();
+  const geometry=()=>summary.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {text:e.textContent,focus:e===document.activeElement,full:elementPlacement(e)?.full,top:r.top,bottom:r.bottom,w:r.width,h:r.height,y:scrollY,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement.id}});
+  const initial=await geometry(),old=await summary.elementHandle(),count=reads.filter(op=>op==="briefing").length;
+  assert.ok(initial.focus&&initial.full&&initial.hit&&initial.top>=0&&initial.bottom<=height,JSON.stringify(initial));
+  if(mode==="wheel"||mode==="refocus"){
+    await p.evaluate(()=>{window.workReportWheel=[];window.addEventListener("wheel",e=>workReportWheel.push([e.isTrusted,e.deltaY]),{capture:true});});
+    await p.mouse.move(width/2,height/2);await p.mouse.wheel(0,-8);await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(200);
+    assert.deepEqual(await p.evaluate(()=>workReportWheel),[[true,-8]]);
+    if(mode==="refocus"){await nextAction(p,true);assert.ok(!await summary.evaluate(e=>e===document.activeElement));await nextAction(p);assert.ok(await summary.evaluate(e=>e===document.activeElement));await park();}
+  }
+  if(mode==="clipped")await p.evaluate(()=>scrollBy({top:-20,behavior:"instant"}));
+  if(mode==="newer focus")await outside.focus();
+  const before=await geometry();
+  if(mode==="clipped")assert.ok(before.focus&&!before.full&&before.bottom>height);
+  else if(mode!=="newer focus")assert.ok(before.focus&&before.full&&before.hit&&before.top>=0&&before.bottom<=height,JSON.stringify(before));
+  if(mode==="wheel")assert.ok(before.y<initial.y);
+  if(mode==="newer focus")assert.equal(before.active,"work-back");
+  await p.evaluate(()=>{window.workReportReveals=0;const native=Element.prototype.scrollIntoView;Element.prototype.scrollIntoView=function(...args){if(this.matches("#owner-wait > summary"))workReportReveals++;return native.apply(this,args);};});
+  owner_wait.oldest_at=now-((12*24+23)*3600+59*60);
+  await p.clock.fastForward(31000);await summary.getByText(/12d 23h 59m/).waitFor();
+  const after=await geometry(),reveals=await p.evaluate(()=>workReportReveals);
+  console.log("WORK_REPORT_LABEL_OWNERSHIP",JSON.stringify({width,height,scale,mode,initial,before,after,reveals}));
+  assert.ok(await old.evaluate(e=>e.isConnected&&e.parentElement.open));
+  assert.deepEqual(posts,[]);assert.equal(reads.filter(op=>op==="briefing").length,count+1);
+  if(mode==="newer focus"){assert.equal(after.active,"work-back");assert.equal(reveals,0);return;}
+  assert.ok(after.focus);if(mode==="unchanged height")assert.equal(after.h,before.h);else assert.ok(after.h>before.h);
+  if(mode==="wheel"||mode==="clipped")assert.ok(!after.full&&after.y===before.y&&reveals===0,JSON.stringify({before,after,reveals}));
+  else if(mode==="unchanged height")assert.ok(after.full&&after.hit&&after.y===before.y&&reveals===0,JSON.stringify({before,after,reveals}));
+  else assert.ok(after.full&&after.hit&&reveals===1,JSON.stringify({before,after,reveals}));
+});
+
+for(const [width,height,coarse] of [[320,340,true],[568,300,true],[1180,480,true],[1180,480,false]])test(`Chat Knowledge citation · native touch footprint ${width}x${height} coarse=${coarse}`,async t=>{
+ const {p,handlers,start,aster,reads,posts}=await chatDesk(t,coarse?320:width,{nativeClock:true});
+ const item={key:"method:2",kind:"method",title:"Read",status:"local",revision:1,scope:"Studio",summary:"Synthetic current source",body:"Synthetic knowledge reading.",byline:"Alex",timestamp:now,checks:0,uses:0,evidence:[],citation:"method:2 · Read · Revision 1"};
+ const requested=[];handlers.messages=member=>({member,items:[{id:78,member_id:member,body:item.citation,created_at:now}]});
+ handlers.knowledge=(_m,_b,_j,q)=>{requested.push(q.get("item"));return q.has("item")?{item}:{items:[item],total:1,disputed:0,before:""};};
+ await start();await p.click(aster);const link=p.locator("#detail #messages .kb-link");await link.waitFor();await p.fill("#draft","Keep this draft.");
+ await resizeViewport(p,width,height);await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+ await link.focus();await p.keyboard.press("Tab");await p.keyboard.press("Shift+Tab");await link.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));
+ const geometry=await link.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{rect:r,full}=elementPlacement(e),x=r.left+r.width/2,y=r.top+r.height/2;
+  const hit=(a,b)=>e.contains(document.elementFromPoint(a,b));return {full,focus:e===document.activeElement,focusVisible:e.matches(":focus-visible"),coarse:matchMedia("(any-pointer:coarse)").matches,width:r.width,height:r.height,x,y,bottom:r.bottom,edgeHits:[[x,y],[x,y-21],[x,y+21],[x-21,y],[x+21,y]].map(([a,b])=>hit(a,b)),actualEdges:[[x,r.top+1.5],[x,r.bottom-1.5],[r.left+1.5,y],[r.right-1.5,y]].map(([a,b])=>hit(a,b))};});
+ console.log("CHAT_KNOWLEDGE_CITATION_TOUCH",JSON.stringify({width,height,coarse,geometry}));
+ assert.ok(geometry.full&&geometry.focus&&geometry.focusVisible&&geometry.actualEdges.every(Boolean),JSON.stringify(geometry));assert.equal(geometry.coarse,coarse);
+ if(coarse){assert.ok(geometry.width>=44&&geometry.height>=44&&geometry.edgeHits.every(Boolean),JSON.stringify(geometry));await p.touchscreen.tap(geometry.x,geometry.bottom-1.5);}
+ else{assert.ok(geometry.height<44,JSON.stringify(geometry));await p.keyboard.press("Enter");}
+ await p.locator("#knowledge-detail").getByRole("heading",{name:item.title,exact:true}).waitFor();assert.deepEqual(requested.filter(Boolean),[item.key]);
+ await p.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});

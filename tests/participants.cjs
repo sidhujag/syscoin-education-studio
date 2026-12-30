@@ -3725,8 +3725,8 @@ for(const width of [320,1180])test("Participant workspace · removed deliberatel
   await row.waitFor({state:"detached"});const search=p.getByRole("searchbox");assert.ok(await search.evaluate(el=>el===document.activeElement));
   const after=await p.locator(".ph-list").evaluate(el=>el.scrollTop);assert.equal(after,before.scroll,JSON.stringify({before,after}));await noParticipantWrites(p);
 });
-async function passiveTaskDirectory(t,width){
-  const p=await mount(t,width);await p.setViewportSize({width,height:480});
+async function passiveTaskDirectory(t,width,mouse=false){
+  const p=await mount(t,width,undefined,{mouse});await p.setViewportSize({width,height:480});
   await p.evaluate(async()=>{
     fixture.info.tasks=Array.from({length:20},(_,i)=>({key:"peer:"+(i+1),title:"Lesson "+(i+1)+" reading notes",state:"open",workers:[],links:[]}));
     await home.refresh();
@@ -6570,7 +6570,7 @@ test("Participant terminal workspace · retry focus "+mode+" "+status+" at "+wid
 
 for(const width of [320,1180])test("Public Tasks · parked reader survives prepended rows "+width,async t=>{
  const {wheelReader}=require("./support/draft_reader.cjs");
- const p=await passiveTaskDirectory(t,width),pane=p.locator(".ph-main .ph-content"),selected=pane.locator('[data-anchor="task:peer:10"]');
+ const p=await passiveTaskDirectory(t,width,true),pane=p.locator(".ph-main .ph-content"),selected=pane.locator('[data-anchor="task:peer:10"]');
  await selected.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
  const first=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');assert.ok(first.focused&&first.top>=first.paneTop&&first.bottom<=Math.min(first.paneBottom,first.height),JSON.stringify(first));
  // Real, settled wheel movement away from the current keyboard row.
@@ -6600,7 +6600,7 @@ for(const width of [320,1180])test("Public Tasks · parked reader survives prepe
 
 for(const width of [320,1180])test("Public Tasks · repeated parked reader anchor and fresh wheel "+width,async t=>{
  const {wheelReader}=require("./support/draft_reader.cjs");
- const p=await passiveTaskDirectory(t,width),pane=p.locator(".ph-main .ph-content"),selected=pane.locator('[data-anchor="task:peer:10"]');
+ const p=await passiveTaskDirectory(t,width,true),pane=p.locator(".ph-main .ph-content"),selected=pane.locator('[data-anchor="task:peer:10"]');
  await selected.evaluate(e=>{e.scrollIntoView({block:"center",behavior:"instant"});e.focus({preventScroll:true});});
  const first=await taskGeometry(p,'.ph-main [data-anchor="task:peer:10"]');assert.ok(first.focused&&first.top>=first.paneTop&&first.bottom<=Math.min(first.paneBottom,first.height),JSON.stringify(first));
  const exact=await selected.elementHandle();await wheelReader(p,pane,310);
@@ -6642,7 +6642,7 @@ for(const width of [320,1180])test("Public Tasks · repeated parked reader ancho
 
 for(const width of [320,1180])for(const mode of ["parked","same","visible","removed","renamed","newer"])test("Public task member detail reader after update "+width+" "+mode,async t=>{
   const {wheelReader}=require("./support/draft_reader.cjs");
-  const p=await mount(t,width,"UTC",{height:480,passiveDirectory:true});
+  const p=await mount(t,width,"UTC",{height:480,passiveDirectory:true,mouse:mode!=="visible"});
   await p.evaluate(async()=>{
     const members=Array.from({length:28},(_,i)=>({id:"member-"+i,name:"Reading member "+i,role:"Educational reviewer"}));
     fixture.info.members=members;
@@ -6689,7 +6689,7 @@ for(const width of [320,1180])for(const kind of ["list","detail"])test("Public T
  const {wheelReader}=require("./support/draft_reader.cjs");
  let p,pane,key,extras;
  if(kind==="list"){
-   p=await passiveTaskDirectory(t,width);pane=p.locator(".ph-main .ph-content");key="task:peer:10";
+   p=await passiveTaskDirectory(t,width,true);pane=p.locator(".ph-main .ph-content");key="task:peer:10";
  }else{
    p=await mount(t,width,"UTC",{height:480,passiveDirectory:true,mouse:true});
    await p.evaluate(async()=>{

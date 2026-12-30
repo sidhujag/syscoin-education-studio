@@ -195,6 +195,20 @@ function compactTools(modal){
   const more=$("chat-tools"),tools=$("chat-actions");
   const open=()=>more.getAttribute("aria-expanded")==="true";
   let last,lift=0;
+  const currentTool=()=>tools.contains(document.activeElement)&&document.activeElement.parentElement===tools&&
+    document.activeElement.matches("button")?document.activeElement:null;
+  const limit=()=>Math.max(0,tools.scrollWidth-tools.clientWidth);
+  const motion=watchReaderScroll({events:tools,focused:currentTool,horizontal:true,limit,
+    position:()=>tools.scrollLeft+(getComputedStyle(tools).direction==="rtl"?limit():0)});
+  let pointerReader=null;
+  tools.addEventListener("pointerdown",()=>{pointerReader=currentTool();},{capture:true,passive:true});
+  function revealTool(target){
+    if(!open()||!target||target!==currentTool()||!limit())return;
+    const r=target.getBoundingClientRect(),box=tools.getBoundingClientRect();
+    const left=box.left+tools.clientLeft,right=left+tools.clientWidth;
+    const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
+    if(delta)tools.scrollBy({left:delta,behavior:"instant"});
+  }
   function setLift(next){
     if(next===lift)return;
     lift=next;
@@ -236,15 +250,10 @@ function compactTools(modal){
   modal.addEventListener("focusin",event=>{
     if(tools.contains(event.target)){
       last=event.target;
+      pointerReader=null;
       // Native Tab can leave a partially clipped tool focused. Reveal only
       // this new keyboard target inside the popup, not the outer chat.
-      if(open()&&last.parentElement===tools&&last.matches("button:focus-visible")&&
-         tools.scrollWidth>tools.clientWidth){
-        const r=last.getBoundingClientRect(),box=tools.getBoundingClientRect();
-        const left=box.left+tools.clientLeft,right=left+tools.clientWidth;
-        const delta=r.left<left?Math.floor(r.left-left):r.right>right?Math.ceil(r.right-right):0;
-        if(delta)tools.scrollBy({left:delta,behavior:"instant"});
-      }
+      if(last.matches("button:focus-visible"))revealTool(last);
     }
     // WebKit focuses the dialog between a tap and its eventual click.
     else if(event.target!==more&&event.target!==modal)close(false);
@@ -266,12 +275,16 @@ function compactTools(modal){
   for(const el of [more,...tools.children])el.addEventListener("blur",event=>{
     if(!event.relatedTarget&&!el.getClientRects().length)queueMicrotask(()=>transfer(el));
   });
-  modal.addEventListener("close",()=>{last=null;close(false);});
+  modal.addEventListener("close",()=>{last=pointerReader=null;motion.reset();close(false);});
   const size=new ResizeObserver(()=>{
     if(!more.clientWidth)close(false);
     else fitTools();
     const active=document.activeElement;
     if(active===more||tools.contains(active))transfer(active);
+    // Reflow can clip the same focused tool without another focus event.
+    // Follow it locally unless the reader has deliberately moved away.
+    const target=currentTool();
+    if(target&&target!==pointerReader&&!motion.focused())revealTool(target);
   });
   for(const el of [more,more.closest(".chat-head"),tools,modal])size.observe(el);
 }

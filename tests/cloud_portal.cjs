@@ -53033,3 +53033,17 @@ test("Channel People receipt identifies the exact "+action+" target at "+width,a
   if(action==="remove")assert.equal(posts[0].body.id,other.id);
   else assert.equal(posts[0].body.name,other.name);
 });
+
+for(const width of [320,1180])for(const link of [false,true])test("Work ordinary task list · distinguish matching cards "+width+" "+(link?"link picker":"Tasks"),async t=>{
+ const {p,handlers,posts,start}=link?await taskChat(t,width):await chatDesk(t,width);
+ const base=handlers.worklog,card=base(null,null,null,new URLSearchParams("item=peer:31")).card;
+ const items=[{...card,key:"peer:101",title:"Fictional release review"},{...card,key:"peer:102",title:"Fictional release review"},{...card,key:"peer:103",title:"Fictional unrelated task"},{...card,key:"peer:104",title:"Fictional release review",updated:now-300},{...card,key:"peer:105",title:"Fictional release review",state:"blocked"}];
+ handlers.worklog=(...args)=>{const data=base(...args),q=args[3];if(q.has("item"))return {...data,card:items.find(c=>c.key===q.get("item"))||card};return {...data,items};};
+ if(link)await chooseMessageAction(p,83,"Link to task…");else{await start();await p.click("#rail-tasks");}
+ const panel=p.locator(link?"#side-work":"#rail-board"),cards=panel.locator(".task-card");await cards.nth(4).waitFor();
+ const names=await Promise.all((await cards.all()).map(e=>e.ariaSnapshot()));const labels=await cards.evaluateAll(els=>els.map(e=>({key:e.dataset.key,kind:e.querySelector('.task-byline span').textContent,text:e.innerText})));
+ console.log("PASS16_ORDINARY_TASK_IDENTITY",JSON.stringify({width,link,names,labels}));assert.equal(new Set(names).size,5,"Before searching, each visually identical task must have a distinct accessible identity");
+ assert.deepEqual(labels.map(e=>e.kind),["Shared task · peer:101","Shared task · peer:102","Shared task","Shared task · peer:104","Shared task"]);
+ await cards.nth(0).focus();await p.keyboard.press("Tab");assert.ok(await cards.nth(1).evaluate(e=>e===document.activeElement));await cards.nth(1).scrollIntoViewIfNeeded();
+ assert.ok(await cards.nth(1).evaluate(async e=>{const {elementPlacement}=await import("/ui.js");const target=e.querySelector('.task-byline span');const r=target.getBoundingClientRect();return elementPlacement(target)?.full&&target.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));assert.deepEqual(posts,[]);
+});

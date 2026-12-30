@@ -1492,6 +1492,33 @@ for(const width of [320,1180])test("Community passive selection · unrelated upd
   assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
   assert.equal(await panel.locator("form,input,textarea,select").count(),0);
 });
+for(const width of [320,1180])for(const dir of ["ltr","rtl"])for(const repair of [false,true])test("Community section heading selection · "+[width,dir,repair].join(" "),async t=>{
+  const {p,projects,panel,posts,reads}=await passiveCommunityRead(t,width);
+  const heading=p.locator("#community > summary");
+  await p.evaluate(dir=>document.documentElement.dir=dir,dir);
+  const before=await heading.evaluate((el,repair)=>{
+    if(repair)el.textContent="Old fictional heading";
+    const text=el.firstChild;window.__communitySelectedHeading=text;
+    getSelection().setBaseAndExtent(text,11,text,0);
+    return {text:getSelection().toString(),anchor:getSelection().anchorOffset,focus:getSelection().focusOffset};
+  },repair);
+  assert.equal(before.anchor,11);assert.equal(before.focus,0);assert.equal(before.text.length,11);
+  const count=reads.filter(op=>op==="community").length;
+  projects[0].brief="Unrelated heading selection refresh";
+  await passiveCommunityPulse(p);
+  await panel.getByText("Unrelated heading selection refresh",{exact:true}).waitFor({state:"attached"});
+  const after=await heading.evaluate(el=>({label:el.textContent,same:el.firstChild===window.__communitySelectedHeading,
+    connected:window.__communitySelectedHeading.isConnected,anchor:getSelection().anchorNode===el.firstChild,
+    focus:getSelection().focusNode===el.firstChild,anchorOffset:getSelection().anchorOffset,focusOffset:getSelection().focusOffset,
+    text:getSelection().toString()}));
+  console.log("COMMUNITY_HEADING_SELECTION",JSON.stringify({width,dir,repair,before,after}));
+  assert.equal(after.label,"Community projects");
+  if(repair){assert.equal(after.same,false);assert.equal(after.connected,false);}
+  else{assert.ok(after.same&&after.connected&&after.anchor&&after.focus,JSON.stringify(after));
+    assert.equal(after.anchorOffset,before.anchor);assert.equal(after.focusOffset,before.focus);assert.equal(after.text,before.text);}
+  assert.equal(reads.filter(op=>op==="community").length,count+1);assert.deepEqual(posts,[]);
+  assert.equal(await panel.locator("form,input,textarea,select").count(),0);
+});
 for(const width of [320,1180])for(const mode of ["changed","removed","duplicate","reordered","newer selection"])test("Community passive selection · "+mode+" uses current exact reading identity at "+width,async t=>{
   const {p,projects,panel,summary,handlers,posts,reads}=await passiveCommunityRead(t,width);
   await summary(5).press("Enter");await summary(8).press("Enter");
@@ -54007,4 +54034,19 @@ for(const [width,scale,dir] of [[320,2,"ltr"],[320,2,"rtl"],[1180,1,"ltr"],[1180
  }finally{await text.evaluate((e,{value,priority})=>value?e.style.setProperty("unicode-bidi",value,priority):e.style.removeProperty("unicode-bidi"),prior);}
  const restored=await measure();verifyText(restored);assert.deepEqual(order(restored),[true,true,true]);
  assert.equal(reads.filter(op=>op==="briefing").length,1);assert.deepEqual(posts,[]);
+});
+
+for(const [width,height,scale] of [[320,240,2],[568,220,2],[1180,240,2],[1180,480,1]])test("Chats rail · short operation notice uses outer reader "+[width,height,scale].join(" "),async t=>{
+ const {p,start,aster,rail,handlers,posts}=await chatDesk(t,width);
+ const gate=Promise.withResolvers();t.after(()=>gate.resolve({event_id:79}));handlers.message=()=>gate.promise;
+ await start();await p.click(aster);await p.fill("#draft","Check the fictional plan");await p.click("#post");
+ await p.waitForSelector("#receipt:has-text('Sending')");await rail();await p.click("#rail-dms [data-thread='dm:eng']");
+ const notice=p.locator("#rail-notice");assert.match(await notice.innerText(),/Finish the current operation/);
+ await p.setViewportSize({width,height});if(scale===2)await notice.evaluate(el=>el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*2+"px");
+ await notice.evaluate(el=>el.scrollIntoView({block:"center",behavior:"instant"}));
+ const measured=await notice.evaluate(el=>{const r=el.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(el);const glyphs=[...range.getClientRects()].filter(x=>x.width>0&&x.height>0);return {height:r.height,client:el.clientHeight,scroll:el.scrollHeight,max:getComputedStyle(el).maxHeight,shrink:getComputedStyle(el).flexShrink,glyphs:glyphs.length,contained:glyphs.every(x=>x.top>=r.top-.5&&x.bottom<=r.bottom+.5&&x.left>=r.left-.5&&x.right<=r.right+.5)};});
+ console.log("RAIL_NOTICE_FOOTPRINT",JSON.stringify({width,height,scale,measured}));
+ assert.ok(measured.max==="none"&&measured.shrink==="0"&&measured.scroll<=measured.client+1&&measured.glyphs>0&&measured.contained,JSON.stringify(measured));
+ assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
+ gate.resolve({event_id:79});await notice.waitFor({state:"hidden"});assert.equal(await p.textContent("#person"),"Aster");assert.equal(posts.length,1);
 });

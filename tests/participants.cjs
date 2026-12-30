@@ -5694,3 +5694,38 @@ test("Public directory · native search target footprint "+[width,height,scale,t
  assert.equal(await search.inputValue(),"Salma");assert.ok(await search.evaluate(el=>el===document.activeElement));
  assert.ok(await p.evaluate(()=>fixture.calls.length===1&&fixture.calls.every(c=>c.op==="channel-list"&&c.body==null)));
 });
+
+for(const width of [320,1180])for(const mode of ["same","reordered","removed"])test("Public member Tasks Back restores the exact invoking row · "+mode+" at "+width,async t=>{
+ const p=await mount(t,width,undefined,{height:480,passiveDirectory:true});
+ await p.evaluate(async()=>{
+   const id=fixture.info.members[0].id;
+   fixture.info.tasks=Array.from({length:20},(_,i)=>({key:"peer:"+(100+i),title:"Review public lesson "+(100+i),state:"open",workers:[id],links:[]}));
+   await home.refresh();fixture.calls.length=0;
+ });
+ await menu(p,width);await p.locator('.ph-list [data-anchor="member:reader-0"]').press("Enter");
+ const side=p.locator(".ph-side"),heading=side.locator(".ph-heading h2"),row=side.locator('[data-anchor="task:peer:110"]');
+ await heading.getByText("Ana Cruz",{exact:true}).waitFor();await row.waitFor();
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const geometry=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),pane=el.closest(".ph-panel").querySelector(".ph-content"),b=pane.getBoundingClientRect();return {focused:el===document.activeElement,full:elementPlacement(el)?.full,scroll:pane.scrollTop,top:r.top,bottom:r.bottom,paneTop:b.top+pane.clientTop,paneBottom:b.top+pane.clientTop+pane.clientHeight,height:innerHeight,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ const before=await geometry(row);assert.ok(before.focused&&before.scroll>0&&before.full&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");await side.locator(".ph-title").getByText("Review public lesson 110",{exact:true}).waitFor();
+ const back=side.getByRole("button",{name:"Back",exact:true});assert.ok(await back.evaluate(el=>el===document.activeElement));
+ if(mode!=="same")await p.evaluate(async mode=>{
+   const at=fixture.info.tasks.findIndex(item=>item.key==="peer:110"),[item]=fixture.info.tasks.splice(at,1);
+   if(mode==="reordered")fixture.info.tasks.splice(14,0,item);
+   await home.refresh();
+ },mode);
+ await back.press("Enter");await heading.getByText("Ana Cruz",{exact:true}).waitFor();
+ const active=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor||"",tag:document.activeElement.tagName,label:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent}));
+ const after=await geometry(mode==="removed"?heading:row);console.log("PUBLIC_MEMBER_TASK_BACK",JSON.stringify({width,mode,before,active,after}));
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({active,before,after}));
+ if(mode==="removed"){
+   assert.equal(active.tag,"H2");assert.equal(await row.count(),0);
+   await p.keyboard.press("Tab");assert.ok(await side.locator('[data-anchor="task:peer:100"]:focus').count());
+ }else{
+   assert.equal(active.anchor,"task:peer:110");
+   await p.keyboard.press("Tab");const next=mode==="same"?"111":"115";
+   assert.ok(await side.locator('[data-anchor="task:peer:'+next+'"]:focus').count());
+ }
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),mode==="same"?[]:[["channel-list",null]]);
+});

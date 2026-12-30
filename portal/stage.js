@@ -56,7 +56,7 @@ const ink="#f4f5eb",mint="#a5edc7",amber="#ffce8e",muted="#bed2ca";
 const sans='"Helvetica Neue", system-ui, sans-serif',mono='ui-monospace, Menlo, monospace';
 
 // Fit the complete copy, including long tokens and scripts without spaces.
-function paragraph(ctx,text,x,y,width,height,start,weight,color){
+function measureParagraph(ctx,text,width,height,start,weight){
   const words=text.trim().split(/\s+/u);
   for(let size=start;size>=12;size-=2){
     ctx.font=weight+" "+size+"px "+sans;
@@ -75,15 +75,25 @@ function paragraph(ctx,text,x,y,width,height,start,weight,color){
     lines.push(line);
     const spacing=size*1.24;
     if(lines.length*spacing>height)continue;
-    ctx.fillStyle=color;
-    for(const [i,part] of lines.entries())ctx.fillText(part,x,y+i*spacing,width);
-    return lines.length*spacing;
+    return {font:ctx.font,lines,spacing};
   }
-  return 0;
+  return {font:ctx.font,lines:[],spacing:0};
+}
+function paragraph(ctx,text,x,y,width,height,start,weight,color,layout,key){
+  const fit=layout?.[key]||measureParagraph(ctx,text,width,height,start,weight);
+  if(layout)layout[key]=fit;
+  ctx.font=fit.font;
+  if(!fit.lines.length)return 0;
+  ctx.fillStyle=color;
+  for(const [i,part] of fit.lines.entries())ctx.fillText(part,x,y+i*fit.spacing,width);
+  return fit.lines.length*fit.spacing;
 }
 
 // The caller owns the clock and transform. Draw only within this 16:9 tile.
 export function drawStep(ctx,deck,index,progress){
+  paintStep(ctx,deck,index,progress);
+}
+function paintStep(ctx,deck,index,progress,layout){
   const {title,text,visual,items}=deck.steps[index],count=deck.steps.length;
   const t=Math.max(0,Math.min(progress,1)),active=Math.min(items.length-1,Math.floor(t*items.length));
   const box=(x,y,w,h,r,color)=>{
@@ -105,8 +115,8 @@ export function drawStep(ctx,deck,index,progress){
     1030,48,"600 26px "+mono,ink,200);
   box(54,114,1172,2,1,"#3c594f");
   const w=items.length?550:1100;
-  const heading=paragraph(ctx,title,54,166,w,165,items.length?54:66,650,ink);
-  paragraph(ctx,text,54,196+heading,w,408-heading,items.length?34:42,400,muted);
+  const heading=paragraph(ctx,title,54,166,w,165,items.length?54:66,650,ink,layout,"heading");
+  paragraph(ctx,text,54,196+heading,w,408-heading,items.length?34:42,400,muted,layout,"body");
   if(visual==="code"&&items.length){
     box(652,160,574,420,24,"#081412");
     type("CODE",686,191,"600 22px "+mono,muted,380);
@@ -318,13 +328,32 @@ export function createStage(container,{controls,name,onChange,readScreen}){
     const ctx=canvas.getContext("2d");
     // Keep the active line readable when the keyboard shortens the view.
     // Move only this pane, without changing focus or following every redraw.
-    let index=-1,line,painted=false;
+    let index=-1,line,painted=false,layout;
+    // Only the current visible step owns two measured paragraphs. The
+    // uncached renderer remains the reference for standalone canvas draws.
+    const fonts=document.fonts,changes=new AbortController(),options={signal:changes.signal};
+    const invalidate=()=>{layout=null;};
+    for(const event of ["loading","loadingdone","loadingerror"])fonts?.addEventListener(event,invalidate,options);
+    for(const event of ["contextlost","contextrestored"])canvas.addEventListener(event,invalidate,options);
+    function measured(){
+      // The tile uses system fonts. Document faces can be added or removed
+      // without a loading event, so use the uncached fit whenever any exist.
+      if(fonts?.status!=="loaded"||fonts.size||ctx.isContextLost?.()){invalidate();return;}
+      // Font sizes and wrapping widths are fixed tile coordinates. Preserve
+      // the native text shaping state, including inherited direction/language.
+      const basis=JSON.stringify([canvas.width,canvas.height,devicePixelRatio,getComputedStyle(canvas).direction,
+        canvas.closest("[lang]")?.lang,ctx.direction,ctx.lang,ctx.fontKerning,ctx.fontStretch,ctx.fontVariantCaps,
+        ctx.letterSpacing,ctx.wordSpacing,ctx.textRendering]);
+      if(layout?.basis!==basis)layout={basis};
+      return layout;
+    }
     function reveal(){
       if(!line?.offsetHeight)return;
       const pane=container.getBoundingClientRect(),row=line.getBoundingClientRect();
       container.scrollTop+=Math.min(row.top-pane.top,Math.max(0,row.bottom-pane.bottom));
     }
     const size=new ResizeObserver(()=>{
+      invalidate();
       reveal();
       // A compact text reader does not need a raster. A width change can
       // reveal the canvas even after the presentation's clock has finished.
@@ -338,6 +367,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       const i=Math.min(Math.floor(time),source.steps.length-1);
       const step=source.steps[i],progress=Math.min(1,time-i);
       if(i!==index){
+        invalidate();
         index=i;
         container.scrollTop=0;
         canvas.setAttribute("aria-label",[source.title,step.title,step.text,...step.items].join(". "));
@@ -358,7 +388,8 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         reveal();
       }
       painted=!!canvas.getClientRects().length;
-      if(painted)drawStep(ctx,source,i,progress);
+      if(painted)paintStep(ctx,source,i,progress,measured());
+      else invalidate();
       if(time>=source.steps.length){
         clearInterval(timer);
         // The canvas can return at its last reported size before layout
@@ -370,7 +401,7 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       }
     }
     const timer=setInterval(draw,100);
-    release=()=>{size.disconnect();clearInterval(timer);};
+    release=()=>{changes.abort();size.disconnect();clearInterval(timer);};
     draw();
   }
   toggle.onclick=()=>{

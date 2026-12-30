@@ -1,6 +1,6 @@
 # Working with peers
 
-A developer can ask the whole team about a build without knowing who has the answer. A colleague can offer a tool. The developer can read the source, check it against unseen examples, use it on a new failure or choose another approach. Aster can review how it went later. An unanswered request never prevents someone from trying their own solution.
+A developer can ask the whole team about a build without knowing who has the answer. A colleague can offer a tool. The developer can read the source, check it against unseen examples, use it on a new failure or choose another approach. The coordinator can review how it went later. An unanswered request never prevents someone from trying their own solution.
 
 ## What happens offline
 

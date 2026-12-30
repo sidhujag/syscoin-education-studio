@@ -2455,8 +2455,10 @@ function openDecision(source,fromWork=false,fromRail=false){
 }
 function showWorkspace(user){
   // Let an address wrap at its separators without changing the copied text.
-  const address=String(user.email).split(/(?<=[@.])/);
-  $("account").replaceChildren(...address.flatMap((part,i)=>i?[node("wbr"),part]:[part])," · "+user.role);
+  // Keep the text nodes attached while an unchanged address is selected.
+  const account=$("account"),address=String(user.email),role=" · "+user.role;
+  if(account.textContent!==address+role)
+    account.replaceChildren(...address.split(/(?<=[@.])/).flatMap((part,i)=>i?[node("wbr"),part]:[part]),role);
   $("human-channels").hidden=user.role!=="viewer"||!user.channels;
   $("prefs").hidden=!owner();
   $("profile").hidden=$("workspace").hidden=$("nav").hidden=false;

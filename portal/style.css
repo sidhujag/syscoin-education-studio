@@ -37,6 +37,8 @@ header{border-bottom:1px solid var(--hair);background:#0b1513d9}
 .mast,.row,.intro{justify-content:space-between}
 .mast{min-height:74px}
 .brand{text-decoration:none;color:var(--fg);font-weight:600;font-size:20px;gap:5px;letter-spacing:-.045em}
+/* Wrap whole masthead brand words before enlarged text would fracture. */
+body:not(.team-overview) .mast .brand{flex-wrap:wrap}
 .brand img{margin-right:5px}
 .brand b{color:var(--mint)}
 nav button,.quiet,.segments button{background:transparent;color:var(--muted);border-color:transparent;font-weight:550}
@@ -86,6 +88,9 @@ nav button[aria-current],#workspace-work[aria-current],.segments button[aria-pre
 .roster-toolbar{gap:8px;flex-wrap:wrap}
 .roster-toolbar .search{flex:1;max-width:440px;min-width:min(100%,165px)}
 #directory .roster-mode{margin:0;flex-wrap:nowrap;padding:3px;border:1px solid var(--hair);border-radius:24px}
+/* The inactive board has only Hierarchy and People; wrap complete controls
+   rather than splitting their names at enlarged text sizes. */
+#directory:not(.team-operating) .roster-mode{flex-wrap:wrap;max-width:100%}
 .roster-mode button,.directory-results button{padding:7px 10px;min-height:40px}
 @media(forced-colors:active){
  /* System colors erase the ordinary selected fill. Keep a distinct
@@ -472,7 +477,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 #chat-inbox .row{justify-content:space-between}
 #chat-inbox h2{margin:0}
 @media(any-pointer:coarse){#inbox-close,#inbox-notify{min-width:44px;min-height:44px}}
-#inbox-items{margin:18px 0;max-height:44dvh;overflow:auto}
+#inbox-items{margin:18px 0;max-height:max(44dvh,1lh + 16px);overflow:auto}
 /* Keep the focused full-width row visible inside its clipped scrollport. */
 #inbox-items .lineitem:focus-visible{outline-offset:-2px}
 #inbox-hint{flex:1 1 200px}
@@ -625,7 +630,7 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:14px}
 /* Leave room for touch rounding at the boundary between commands. */
 .message-actions button+button{margin-block-start:4px}
 .message-actions.message-actions-compact{padding:3px}
-.message-actions-compact button{padding:2px;gap:0;line-height:1.2}
+.message-actions-compact button{padding:0;gap:0;line-height:1.1}
 .message-actions-compact button svg{display:none}
 .message-actions svg{color:var(--muted)}
 .message-actions button:is(:hover,:focus-visible){color:var(--fg);background:#263f35;outline-offset:-2px}
@@ -1286,7 +1291,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .learn h3{margin:19px 0 8px;color:var(--mint);font-size:14px}
 .learn-item{border-top:1px solid var(--hair);padding:13px 0}
 .learn-item:last-child{padding-bottom:3px}
-.learn-item summary small{display:block;margin:.25rem 0 0 1.1rem}
+.learn-item summary small{display:block;margin:.25rem 0 0;margin-inline-start:1.1rem}
 .learn-item .learn-item{margin-top:14px}
 .learn-item .learn-item summary{color:var(--mint);font-size:14px}
 .learn-item p,.learn-message{margin:10px 0}
@@ -1470,9 +1475,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
  background:var(--bg);border-color:#344f45;border-radius:13px}
 .task-card>strong{font-size:15px;font-weight:550;line-height:1.35;flex:1}
 /* Keep authored task punctuation with its own paragraph direction without moving the heading or card layout. */
-.task-title,.task-card>strong{unicode-bidi:plaintext}
-.task-title:dir(ltr){text-align:left}
-.task-title:dir(rtl){text-align:right}
+.task-title,.task-card>strong{unicode-bidi:plaintext;text-align:start}
 .task-card :is(strong,.task-byline span){scroll-margin-block:4px}
 .task-card .task-state,.task-state{font-size:12px;color:#bcf8d8;padding:3px 8px;border-radius:12px;background:#24493b}
 .task-state.closed{color:#c5c9c3;background:#293832}
@@ -1766,6 +1769,13 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
 .rail-link .count{margin-left:auto;flex:none;padding:1px 6px;font-weight:600}
 .rail-face{display:grid;place-items:center;flex:none;width:24px;height:24px;border-radius:8px;
  font-size:10px;font-weight:650;color:#99f0c8;background:#234539}
+/* Bound oversized fallback graphemes without changing ordinary portraits. */
+#chat-rail .rail-face:not([data-portrait]){max-width:min(8rem,max(3em,25%));overflow-x:clip}
+#chat-rail .rail-link:has(>.rail-face:not([data-portrait])):has(>.count){
+ flex-wrap:wrap;
+ &>:is(.rail-name,.rail-contact-name){flex:1 1 min(100%,1.5em)}
+ &>.rail-name{text-align:start}
+}
 :is(.rail-face,.avatar)[data-hue="1"]{background:#473553;color:#e8c6ff}
 :is(.rail-face,.avatar)[data-hue="2"]{background:#504024;color:#ffdc99}
 :is(.rail-face,.avatar)[data-hue="3"]{background:#233f51;color:#add8ff}

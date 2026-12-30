@@ -359,7 +359,15 @@ export function createStage(container,{controls,name,onChange,readScreen}){
       }
       painted=!!canvas.getClientRects().length;
       if(painted)drawStep(ctx,source,i,progress);
-      if(time>=source.steps.length)clearInterval(timer);
+      if(time>=source.steps.length){
+        clearInterval(timer);
+        // The canvas can return at its last reported size before layout
+        // runs. A fresh observation reports its next visible size even then.
+        if(!painted){
+          size.unobserve(canvas);
+          size.observe(canvas);
+        }
+      }
     }
     const timer=setInterval(draw,100);
     release=()=>{size.disconnect();clearInterval(timer);};

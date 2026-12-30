@@ -252,6 +252,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   function render(total){
     const active=document.activeElement,prior=list.contains(active)?active:null;
     const focused=prior?.dataset.thread,moved=focused&&(rowMotion.has(prior)||listReader.focused()===prior);
+    const decision=prior?.dataset.decisionIdentity;
     const wasVisible=prior&&fullyVisible(prior)&&!moved;
     const scroll=dialog.open?list.scrollTop:0,outer=dialog.open?dialog.scrollTop:0;
     // At the very top, new unread heads should remain available immediately.
@@ -286,6 +287,9 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     const rows=[...decisions,...current.filter(row=>row.kind!=="decision")].map(row=>{
       const button=node("button","lineitem"),copy=node("span","copy");
       button.dataset.thread=row.thread;
+      // A conversation can keep its focus through a new head. A decision
+      // may continue a keyboard visit only for the same exact question.
+      if(row.kind==="decision")button.dataset.decisionIdentity=JSON.stringify([row.id,row.sender]);
       const group=row.thread.startsWith("group:")?channelTitle(row.title,row.thread.slice(6),"",groups.get(row.thread.slice(6))):
         row.title||"channel #"+row.thread.slice(6);
       const decision=row.kind==="decision"?line(decisionLabel(row.title),decisionMarks.get(row.thread)):null;
@@ -304,13 +308,14 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
       list.scrollTop=scroll;dialog.scrollTop=outer;
     }
     if(owned&&document.activeElement===document.body){
-      const target=rows.find(b=>b.dataset.thread===focused)||$("inbox-close");
+      const equivalent=rows.find(b=>b.dataset.thread===focused&&b.dataset.decisionIdentity===decision);
+      const target=equivalent||$("inbox-close");
       target.focus({preventScroll:true});
       if(wasVisible)reveal(target);
       else if(document.activeElement===target)restoreReadingMarker(rows,markers);
       // A passive replacement of the same row does not end its reader motion.
       // A real later focus change does.
-      if(moved&&target.dataset.thread===focused&&document.activeElement===target){
+      if(moved&&target===equivalent&&document.activeElement===target){
         rowMotion.add(target);
         target.addEventListener("blur",()=>rowMotion.delete(target),{once:true});
       }

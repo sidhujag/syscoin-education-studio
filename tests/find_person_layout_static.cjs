@@ -6,7 +6,7 @@ const portal=path.resolve(__dirname,"../portal");
 const css=["style","apps"].map(f=>fs.readFileSync(path.join(portal,f+".css"),"utf8")).join("\n");
 const source=fs.readFileSync(path.join(portal,"apps.js"),"utf8");
 assert.ok(source.includes('div("person-result",result,...contact)'));
-assert.ok(source.includes('b.append(copy,icon("next"))'));
+assert.ok(source.includes('const forward=icon("next");forward.classList.add("ap-forward");')&&source.includes('b.append(copy,forward)'));
 assert.ok(source.includes('title||(profile?"Open profile":"Message")'));
 const name="Alexandria Fernández",role="Fictional curriculum reader";
 let browser;before(async()=>browser=await chromium.launch({executablePath:process.env.CHROME_PATH}));after(()=>browser?.close());
@@ -14,7 +14,7 @@ for(const [width,scale] of [[320,1],[320,2],[320,3],[568,2],[1180,1],[1180,3]])f
 test("Find fictional person identity layout "+[width,scale,dir].join(" "),async t=>{
  const p=await browser.newPage({viewport:{width,height:340},offline:true,serviceWorkers:"block",reducedMotion:"reduce"});t.after(()=>p.close());
  const requests=[];await p.route("**/*",r=>{requests.push(r.request().url());return r.abort()});
- await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'.ap-panel{height:340px}</style><section class="ap-panel"><div class="ap-top"><h2>Find in Studio</h2></div><div></div><div class="ap-scroll"><div class="ap-content"><div class="ap-list"><div class="ap-person-result"><button type="button" class="ap-btn ap-row"><span class="ap-copy"><span class="ap-kind">Person</span><strong>'+name+'</strong><small>'+role+'</small></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button><button class="ap-btn ap-link" type="button">Message</button></div></div></div></div></section></html>');
+ await p.setContent('<!doctype html><html lang="en" dir="'+dir+'"><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'.ap-panel{height:340px}</style><section class="ap-panel"><div class="ap-top"><h2>Find in Studio</h2></div><div></div><div class="ap-scroll"><div class="ap-content"><div class="ap-list"><div class="ap-person-result"><button type="button" class="ap-btn ap-row"><span class="ap-copy"><span class="ap-kind">Person</span><strong>'+name+'</strong><small>'+role+'</small></span><svg class="ap-forward" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button><button class="ap-btn ap-link" type="button">Message</button></div></div></div></div></section></html>');
  await p.evaluate(scale=>{const es=[...document.querySelectorAll(".ap-panel,.ap-panel *")].filter(e=>e instanceof HTMLElement),sizes=es.map(e=>parseFloat(getComputedStyle(e).fontSize));es.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
  const result=await p.evaluate(preserve=>{
   const row=document.querySelector(".ap-person-result"),button=row.querySelector(".ap-row"),name=button.querySelector("strong"),message=row.querySelector(".ap-link"),pane=row.closest(".ap-scroll"),n=name.firstChild,s=getComputedStyle(name);

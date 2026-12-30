@@ -61,7 +61,7 @@ def view(db, member, now):
     if not person:
         raise store.Conflict("Choose a current member.")
 
-    adopters = org_guides.adopters(db, now).get(member, ())
+    adopters = org_guides.adopters(db, now, author=member).get(member, ())
     scope = access.Scope(db, now, "owner", owner=True, read_only=True) if access.active(db) else None
     result = dict(member=member, as_of=now, work=_work(scope, member),
                   reputation=len(adopters))

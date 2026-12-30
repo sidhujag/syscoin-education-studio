@@ -167,7 +167,10 @@ main.shell:has(:is(#team,#activity):not([hidden])){padding-top:24px}
 .initiative .needed{color:var(--mint)}
 .trace{min-width:0;overflow-wrap:anywhere}
 .trace summary{cursor:pointer;color:var(--mint);font-size:14px}
-@media(any-pointer:coarse){.trace>summary{min-height:24px}}
+@media(any-pointer:coarse){
+ .trace>summary{min-height:24px}
+ #initiatives>.initiative>details.trace>summary{min-height:44px;align-content:center}
+}
 .trace .answer{white-space:pre-wrap;unicode-bidi:plaintext}
 .trace small,.trace code{display:block;margin-top:10px}
 #managed-card{margin:18px 0}
@@ -1536,6 +1539,14 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 @media(max-width:660px),(max-height:460px){
  #team-task[open]{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;margin:0;border:0;border-radius:0}
 }
+/* In a short viewport the enlarged header must not squeeze the reader
+   below a readable line. Keep its existing scrollport and let the modal
+   scroll when both cannot fit together. */
+@media(max-height:460px){
+ #team-task[open]{overflow:auto;overscroll-behavior:contain}
+ #team-task>.row{flex:none;flex-wrap:wrap}
+ #team-task-work{min-height:min(100dvh,max(112px,4em));overscroll-behavior:auto}
+}
 @media(any-pointer:coarse){
  #team-task :is(button,summary){min-width:44px;min-height:44px}
  #team-task .task-roles summary{padding-block:12px}
@@ -1957,7 +1968,7 @@ body:has(#detail:modal[data-side=discussion]){overflow-y:hidden}
  #detail[open] #manage-group{padding-inline:4px;font-size:12px}
 }
 @media(any-pointer:coarse){
- #detail:not(.view-only) .chat-head button,#detail #side-close,#detail #profile-work,#pages button{min-width:44px;min-height:44px}
+ #detail:not(.view-only) .chat-head button,#detail.view-only .chat-head #close,#detail #side-close,#detail #profile-work,#pages button{min-width:44px;min-height:44px}
  #detail .chat-head #top-knowledge,#detail .chat-head #call{min-width:44px;min-height:44px}
  /* Size the profile target around both lines, including enlarged status text. */
  #detail:not(.view-only) .chat-head .identity{min-height:44px;display:grid;grid-template-columns:fit-content(100%);grid-template-rows:auto max-content}

@@ -108,8 +108,28 @@ test("Large replies have a bounded preview and retain the complete data",async t
   assert.deepEqual(await p.locator(".ap-result>.ap-values>dt").allTextContents(),["Points"]);
   assert.deepEqual(await p.locator(".ap-result>.ap-values>dd").allTextContents(),["See JSON for details"]);
   assert.ok(await p.locator(".ap-result *").count()<50);
+  const {rasterChange,restoredRaster}=require("./support/static_raster.cjs");
+  const painted=c=>c.sameSize&&!c.alphaChanged&&c.changed>3&&c.maxRGB>32;
+  for(const selector of [".ap-result>.ap-values>dt",".ap-result>.ap-values>dd"]){
+    const label=p.locator(selector);assert.equal(await label.count(),1);
+    assert.ok(await label.isVisible(),selector+" preview must be visible");
+    await label.scrollIntoViewIfNeeded();
+    const shot=()=>label.screenshot({animations:"disabled",scale:"css"});
+    const ink=async()=>{
+      const before=await shot(),prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("opacity","0","important");return old;});
+      try{return await rasterChange(p,before,await shot());}
+      finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
+    };
+    const before=await shot(),change=await ink();assert.ok(painted(change),JSON.stringify({selector,change}));
+    restoredRaster(await rasterChange(p,before,await shot()));
+    const prior=await label.evaluate(e=>{const old=e.style.cssText;e.style.setProperty("opacity","0","important");return old;});
+    try{const absent=await ink();assert.ok(!painted(absent),"Invisible preview must fail the paint oracle");restoredRaster(absent);}
+    finally{await label.evaluate((e,old)=>e.style.cssText=old,prior);}
+    restoredRaster(await rasterChange(p,before,await shot()));
+  }
   await p.locator(".ap-json summary").click();
   assert.deepEqual(JSON.parse(await p.textContent(".ap-json pre")),data);
+  assert.deepEqual(await p.evaluate(()=>actions),["tools","describe","call"]);
 });
 test("A summary alone needs no record or extra controls",async t=>{
   const p=await mount(t,320,{summary:"Done"});

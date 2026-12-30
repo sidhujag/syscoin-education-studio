@@ -3541,6 +3541,7 @@ for(const width of [320,1280])test("Pass17 diagnostic · filtered passive partic
  const before=await p.evaluate(()=>fixture.calls.length);
  await p.evaluate(()=>home.refresh());await p.waitForTimeout(30);
  const same=await p.evaluate(()=>removedDirectoryNodes);assert.equal(same,0);
+ const mid=await p.evaluate(()=>fixture.calls.length);assert.equal(await p.evaluate(([a,b])=>fixture.calls.slice(a,b).filter(r=>r.op==="channel-list").length,[before,mid]),1);
  await p.evaluate(async()=>{fixture.info.members.at(-1).name="Other member changed";await home.refresh();});
  await p.waitForTimeout(30);
  const removed=await p.evaluate(()=>removedDirectoryNodes),retained=await original.evaluate(el=>el.isConnected&&el===document.activeElement);
@@ -3548,6 +3549,9 @@ for(const width of [320,1280])test("Pass17 diagnostic · filtered passive partic
  console.log(JSON.stringify({width,same,removed,retained,ops}));
  assert.equal(await row.count(),1);assert.ok(ops.every(op=>["channel-list","channel-read"].includes(op)));
  assert.equal(removed,0);assert.ok(retained);
+ assert.equal(await p.evaluate(n=>fixture.calls.slice(n).filter(r=>r.op==="channel-list").length,mid),1);
+ await p.locator(".ph-search input").fill("Other member changed");
+ assert.equal(await row.count(),1);assert.equal(await row.getAttribute("data-anchor"),"member:other-25");assert.equal(await row.locator("strong").innerText(),"Other member changed");
 });
 
 for(const width of [320,1280])test("Pass17 diagnostic · filtered directory updates visible fields without stealing newer focus at "+width,async t=>{
@@ -5752,4 +5756,33 @@ for(const status of [401,403])test("Participant terminal authorization notice is
  assert.ok(result.positive===27&&result.full===27&&result.hit===27&&result.inner===0&&result.scroll<=result.client+1&&result.doc<=320,JSON.stringify(result));
  assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),[["channel-list",null]]);
  assert.equal(await p.locator("#participant-home button").count(),0);
+});
+
+for(const width of [320,1180])for(const [surface,mode] of [["task","same"],["task","reordered"],["task","removed"],["people","same"]])test("Nested member Back restores invoking row · "+[surface,mode,width].join(" "),async t=>{
+ const p=await mount(t,width,undefined,{height:480,passiveDirectory:surface==="task"});
+ await p.evaluate(async surface=>{
+  const members=Array.from({length:24},(_,i)=>({id:"member-"+i,name:"Reading member "+i,role:"Educational reviewer"}));
+  fixture.info.members=members;
+  if(surface==="task")fixture.info.tasks=[{key:"peer:100",title:"Fictional public lesson",state:"open",workers:members.map(m=>m.id),links:[]}];
+  else fixture.groupMembers=members.map(m=>m.id);
+  await home.refresh();
+ },surface);
+ const side=p.locator(".ph-side"),heading=side.locator(".ph-heading h2"),row=side.locator('[data-anchor="member:member-18"]');
+ if(surface==="task")await p.locator('.ph-main [data-anchor="task:peer:100"]').press("Enter");
+ else{await menu(p,width);await p.locator('[data-anchor="channel:1"]').press("Enter");await p.locator(".ph-main .ph-people").press("Enter");}
+ await heading.getByText(surface==="task"?"Task":"People",{exact:true}).waitFor();await row.waitFor();
+ const geometry=locator=>locator.evaluate(async el=>{const {elementPlacement}=await import("/ui.js"),r=el.getBoundingClientRect(),pane=el.closest(".ph-panel").querySelector(".ph-content");return {focused:el===document.activeElement,full:elementPlacement(el)?.full,scroll:pane.scrollTop,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});
+ await row.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+ const before=await geometry(row);assert.ok(before.focused&&before.scroll>0&&before.full&&before.hit,JSON.stringify(before));
+ await p.keyboard.press("Enter");await heading.getByText("Reading member 18",{exact:true}).waitFor();
+ const back=side.getByRole("button",{name:"Back",exact:true});assert.ok(await back.evaluate(el=>el===document.activeElement));
+ await p.evaluate(()=>fixture.calls.length=0);
+ if(mode!=="same")await p.evaluate(async mode=>{const workers=fixture.info.tasks[0].workers,at=workers.indexOf("member-18");workers.splice(at,1);if(mode==="reordered")workers.splice(20,0,"member-18");await home.refresh();},mode);
+ await back.press("Enter");await heading.getByText(surface==="task"?"Task":"People",{exact:true}).waitFor();
+ const active=await p.evaluate(()=>({anchor:document.activeElement.dataset.anchor||"",tag:document.activeElement.tagName,label:document.activeElement.getAttribute("aria-label")||document.activeElement.textContent}));
+ const after=await geometry(mode==="removed"?heading:row);console.log("NESTED_MEMBER_BACK",JSON.stringify({width,surface,mode,before,active,after}));
+ assert.ok(after.focused&&after.full&&after.hit,JSON.stringify({active,before,after}));
+ if(mode==="removed"){assert.equal(active.tag,"H2");assert.equal(await row.count(),0);await p.keyboard.press("Tab");assert.ok(await side.locator('[data-anchor="member:member-0"]:focus').count());}
+ else{assert.equal(active.anchor,"member:member-18");await p.keyboard.press("Tab");const next=mode==="same"?"19":"21";assert.ok(await side.locator('[data-anchor="member:member-'+next+'"]:focus').count());}
+ assert.deepEqual(await p.evaluate(()=>fixture.calls.map(c=>[c.op,c.body??null])),mode==="same"?[]:[["channel-list",null]]);
 });

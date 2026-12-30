@@ -115,10 +115,10 @@ def open_ids(db,agent,approved,ids):
     return rows
 
 
-def _personal(db,agent,approved,exclude,origins):
+def _personal(db,agent,approved,exclude,origins,skipped):
     from . import agent_memory, agent_recall
     if "work" in approved:
-        for record,stamp in agent_recall.recent_work(db,agent,authored=True):
+        for record,stamp in agent_recall.recent_work(db,agent,authored=True,skipped=skipped):
             key=record["id"]
             if key not in exclude:
                 pin=private_pin(db,agent,approved,key,authored=True,origins=origins)
@@ -269,7 +269,9 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
     ordinary=[kind for kind in approved if kind in attention.SOURCES]
     rows=attention.observations(db,agent,ordinary,limit=depth,per_source=True,exclude_ticket=exclude_ticket)
     origins={}
-    for record,pin in _personal(db,agent,approved,set(prompt_ids).union(exclude or ()),origins):
+    skipped={}
+    excluded=set(prompt_ids).union(exclude or ())
+    for record,pin in _personal(db,agent,approved,excluded,origins,skipped):
         rows.append(dict(id=record["id"],source=record["source"],source_id=record["id"],
                          observed=record["at"],body=record,body_stamp=pin))
     # Each adapter reads its own bounded page. A full page can hide older
@@ -333,4 +335,14 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
             continue
         selected.append(item)
         used.update(needed)
+    # A missing preview indicates a gap only if this turn could have read
+    # the original. It never consumes a prompt slot or a receipt.
+    if not omitted:
+        for key,stamp in skipped.items():
+            if key in excluded or key in projected:
+                continue
+            pin=private_pin(db,agent,approved,key,authored=True)
+            if pin and pin.stamp==stamp:
+                omitted=True
+                break
     return selected, omitted

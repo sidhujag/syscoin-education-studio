@@ -149,22 +149,61 @@ export function groups({api,opened,refresh,state,allowed,session,updated=refresh
   if(panel){
     // Native keyboard navigation can complete its scrolling after focus.
     // Recheck the actual editing control, but cancel on any newer gesture.
-    let fieldFrame=0;
+    let fieldFrame=0,tabFrom=null;
     const cancelFieldReveal=()=>{if(fieldFrame)cancelAnimationFrame(fieldFrame);fieldFrame=0;};
+    // Resolve each nested scrollport explicitly. Native scrollIntoView
+    // can leave the inner field aligned with padding that the outer dialog
+    // still clips, particularly in an enlarged short viewport.
+    function placeField(el){
+      const placement=elementPlacement(el);
+      if(!placement)return;
+      const adjust=(port,top,bottom)=>{
+        const r=el.getBoundingClientRect();
+        const delta=r.height>bottom-top?Math.floor((r.top+r.bottom-top-bottom)/2):
+          r.top<top?Math.floor(r.top-top):r.bottom>bottom?Math.ceil(r.bottom-bottom):0;
+        if(delta)port.scrollBy({top:delta,behavior:"instant"});
+      };
+      if(placement.full)return;
+      const inner=panel.getBoundingClientRect(),inTop=inner.top+panel.clientTop;
+      adjust(panel,inTop,inTop+panel.clientHeight);
+      const outer=dialog.getBoundingClientRect(),outTop=outer.top+dialog.clientTop,vp=window.visualViewport;
+      adjust(dialog,Math.max(outTop,vp?.offsetTop||0),Math.min(outTop+dialog.clientHeight,vp?vp.offsetTop+vp.height:innerHeight));
+      // At a clamped outer boundary the visible overlap, rather than the
+      // entire inner form, is what a stationary field must fit.
+      const after=elementPlacement(el);
+      if(after&&!after.full&&after.rect.height<=after.clip.bottom-after.clip.top)
+        adjust(panel,after.clip.top,after.clip.bottom);
+    }
     const revealField=e=>{
       const el=e.target;
       if(!e.isTrusted||(el!==person&&el!==email)||el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
       cancelFieldReveal();
+      placeField(el);
       fieldFrame=requestAnimationFrame(()=>{
         fieldFrame=0;
         if(el!==document.activeElement||el.disabled||!dialog.open||!editing())return;
-        const place=elementPlacement(el),r=el.getBoundingClientRect();
-        if(place&&(!place.full||!el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))))
-          el.scrollIntoView({block:"center",inline:"nearest",behavior:"instant"});
+        placeField(el);
       });
     };
-    for(const type of ["wheel","touchstart","pointerdown","keydown","focusout"])dialog.addEventListener(type,cancelFieldReveal,{capture:true,passive:true});
-    panel.addEventListener("keyup",e=>{if(e.key==="Tab"&&!e.altKey&&!e.ctrlKey&&!e.metaKey)revealField(e);});
+    // A Tab release belongs to its original keyboard turn. Wheel/pointer
+    // motion during a held Tab retires that turn, even before a frame exists.
+    const cancelTabReveal=()=>{tabFrom=null;cancelFieldReveal();};
+    for(const type of ["wheel","touchstart","pointerdown","close"])dialog.addEventListener(type,cancelTabReveal,{capture:true,passive:true});
+    dialog.addEventListener("keydown",e=>{
+      cancelFieldReveal();
+      if(!e.isTrusted||e.key!=="Tab"||e.altKey||e.ctrlKey||e.metaKey)tabFrom=null;
+      else if(!e.repeat||tabFrom)tabFrom=e.target;
+    },{capture:true,passive:true});
+    dialog.addEventListener("focusout",e=>{
+      cancelFieldReveal();
+      // Native Tab first blurs its origin; any later departure retires it.
+      if(tabFrom&&e.target!==tabFrom)tabFrom=null;
+    },{capture:true,passive:true});
+    dialog.addEventListener("keyup",e=>{
+      if(e.key!=="Tab")return;
+      const from=tabFrom;tabFrom=null;
+      if(from&&e.target!==from&&!e.altKey&&!e.ctrlKey&&!e.metaKey)revealField(e);
+    });
     panel.addEventListener("input",e=>{if(!e.isComposing)revealField(e);});
     humans.onclick=openPeople;
     panel.onsubmit=e=>{e.preventDefault();if(e.submitter===$("people-add"))savePerson();};

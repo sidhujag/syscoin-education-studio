@@ -56414,7 +56414,7 @@ test("Team History severe height relocation · "+width+" "+height+" "+mode,async
 
 // The selection may span both prose blocks, including after a failed read.
 // On the narrow layout the same open detail remains the active reader.
-for(const mode of ["forward","backward","retry","edited","removed","revision"])
+for(const mode of ["forward","backward","retry","edited","removed","revision","outside"])
 test("Knowledge · selection from body into example during "+mode+" refresh",async t=>{
   const {p,handlers,open,user,posts}=await portal(t,{width:1180});
   Object.assign(user,{conversations:true,briefing:true});
@@ -56453,16 +56453,27 @@ test("Knowledge · selection from body into example during "+mode+" refresh",asy
     return {anchor:s.anchorNode,focus:s.focusNode,from:s.anchorOffset,to:s.focusOffset,text:s.toString()};
   },mode==="backward");
   assert.match(await old.evaluate(v=>v.text),/body passage\s*Example/);
+  const active=mode==="outside"?p.locator("#knowledge-refresh"):detail;
+  if(mode==="outside"){
+    await active.focus();
+    await p.locator("#knowledge-title").evaluate(el=>{
+      const text=el.lastChild;
+      getSelection().setBaseAndExtent(text,0,text,text.length);
+    });
+    assert.equal(await p.evaluate(()=>getSelection().toString()),"Knowledge");
+  }
   reply.resolve({item:current});
   await row.getByText(current.summary,{exact:true}).waitFor({state:"attached"});
+  await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
   const held=await old.evaluate(v=>{
     const s=getSelection();
     return v.anchor.isConnected&&v.focus.isConnected&&s.anchorNode===v.anchor&&s.focusNode===v.focus&&
       s.anchorOffset===v.from&&s.focusOffset===v.to&&s.toString()===v.text;
   });
   assert.equal(held,["forward","backward","retry"].includes(mode));
+  if(!held)assert.equal(await p.evaluate(()=>getSelection().toString()),mode==="outside"?"Knowledge":"");
   assert.deepEqual(await detail.locator(".kb-example").allTextContents(),current.example?[current.example]:[]);
-  assert.ok(await detail.evaluate(d=>document.activeElement===d));
+  assert.ok(await active.evaluate(d=>document.activeElement===d));
   assert.deepEqual(reads,Array(mode==="retry"?3:2).fill(note.key));assert.deepEqual(posts,[]);
 });
 

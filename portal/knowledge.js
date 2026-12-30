@@ -462,9 +462,12 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     // A selection can run from the body into the example. Leave its native
     // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
-    const rows=same?selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example")):[];
-    const start=rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
+    const rows=selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example"));
+    const start=same&&rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
     if(start<0||!rows.every((row,i)=>parts[start+i]?.isEqualNode(row))){
+      // Replacing nodes can move the old range onto the new text. Retire
+      // only a selection still owned by the prose being replaced.
+      if(rows.length)document.getSelection().removeAllRanges();
       detail.replaceChildren(...parts);
       return;
     }

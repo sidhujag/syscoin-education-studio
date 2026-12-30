@@ -22,7 +22,7 @@
 #detail[data-side=knowledge] .side-head{display:none}
 #side-knowledge{flex:1;min-height:0;display:flex;flex-direction:column}
 #open-knowledge{
-  display:flex;align-items:center;gap:14px;width:100%;text-align:left;
+  display:flex;align-items:center;gap:14px;width:100%;text-align:start;
   padding:15px 20px;margin-bottom:12px;background:var(--surface);color:var(--fg);border:1px solid var(--hair);border-radius:14px;
   font-size:17px;font-weight:600;line-height:1.4;white-space:normal
 }
@@ -32,7 +32,7 @@
   fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none
 }
 #open-knowledge svg,#open-knowledge>span:last-child{color:var(--mint)}
-#open-knowledge>span:last-child{margin-left:auto;font:26px/1 var(--serif)}
+#open-knowledge>span:last-child{margin-inline-start:auto;font:26px/1 var(--serif)}
 
 #knowledge[open]{
   --line:#293632;--accent:#82ebbe;--sub:#a2b4ac;--amber:#f3c889;

@@ -361,6 +361,66 @@ class ReplayScaleCases:
         # The private agent's current peer scope has not been expanded.
         self.assertNotIn(prior,[r["id"] for r in f.client.events(after=0)["events"]])
 
+    def test_sparse_forward_pair_discovery_skips_unrelated_current_seats(self):
+        from studio import org_roster, org_store
+        from tests.native_pg_metrics import measure_reads
+        f=self.fixture()
+        room=f.room(["coordinator",f.member])
+        group=f.post(room,"Current shared report.")
+        dm=f.dm("Current private question?")
+        incoming=f.lead.post(f.member,"Current colleague.",operation="sparse-incoming")["result"]["event"]
+        outgoing=f.client.post("coordinator","Current answer.",operation="sparse-outgoing")["result"]["event"]
+        before=f.client.events(after=outgoing-1)
+        idle=f.client.events(after=outgoing)
+        self.assertEqual([i["id"] for i in before["events"]],[outgoing])
+        self.assertFalse(idle["events"])
+        # The callback after a current cursor needs at most one pair even if
+        # the roster has thousands of current seats with no conversations.
+        with f.team.db() as db:
+            db.executemany(org_roster._INSERT,((f"unrelated-{i:05d}","coordinator","studio","staff",
+                f"Unrelated {i:05d}","Reviewer","Global","","",f.team.now) for i in range(1000)))
+            db.execute("ANALYZE org_members,org_reading,org_chat_log")
+        for position,expected in ((outgoing,idle),(outgoing-1,before)):
+            with patch.object(org_agent_history,"_forward_pairs",return_value=None),measure_reads() as old:
+                previous=f.client.events(after=position)
+            with measure_reads() as current:
+                actual=f.client.events(after=position)
+            self.assertEqual((actual,previous),(expected,expected))
+            self.assertLess(current.blocks,old.blocks)  # same complete signed packet
+            print(f"Sparse pair replay {position}: {old.blocks} -> {current.blocks} native blocks")
+        self.assertEqual([i["id"] for i in f.client.events(after=group-1)["events"]],
+                         [group,dm,incoming,outgoing])
+
+        # Genuine dense direct traffic exhausts a small discovery window.
+        # A later eligible pair must still appear through a signed cursor,
+        # with exact ascending order and no lost/duplicated events.
+        recent=[f.dm(f"Independent question {i}?") for i in range(12)]
+        late=f.lead.post(f.member,"Later eligible peer.",operation="sparse-late")["result"]["event"]
+        hidden=f.dm("Private unrelated message.",actor="coordinator")
+        with f.team.db() as db:
+            stale=org_store.event(db,f.team.now,"unrelated-00000","handoff","Old member report",
+                                  "Former peer.",peer=f.member)
+            db.execute("UPDATE org_members SET active=0,retired_at=%s WHERE id='unrelated-00000'",(f.team.now,))
+        def drain():
+            pages=[]
+            page=f.client.events(after=outgoing,limit=3)
+            while True:
+                pages.append(page)
+                if not page["more"]:
+                    return pages
+                self.assertLess(len(pages),10)
+                page=f.client.events(cursor=page["cursor"],limit=3)
+        with patch.object(org_agent_history,"_forward_pairs",return_value=None):
+            expected=drain()
+        with patch.object(org_agent_history,"_forward_pairs",wraps=org_agent_history._forward_pairs) as probe:
+            actual=drain()
+            self.assertGreater(probe.call_count,1)
+        self.assertEqual(actual,expected)
+        ids=[i["id"] for p in actual for i in p["events"]]
+        self.assertEqual(ids,[*recent,late])
+        self.assertFalse({hidden,stale}&set(ids))
+        self.assertEqual([i["id"] for i in f.client.events(after=recent[-1],limit=20)["events"]],[late])
+
     def test_pair_streams_seek_only_nonempty_current_event_intervals(self):
         from studio import org_chat, org_roster, org_store
         from tests.native_signed_checks import measured, schema, relations
@@ -482,6 +542,47 @@ class ReplayScaleCases:
 
 
 class ReplayScope(ReplayScaleCases,TestCase):
+    def test_forward_probe_seeks_both_actor_edges_after_a_skewed_history(self):
+        from studio import org_roster, org_store
+        from tests.native_pg_metrics import measure_reads
+        from tests.native_signed_checks import advance_identity
+        f=self.fixture()
+        f.dm("Current question?")
+        with f.team.db() as db:
+            db.executemany(org_roster._INSERT,((f"unrelated-{i:05d}","coordinator","studio","staff",
+                f"Unrelated {i:05d}","Reviewer","Global","","",f.team.now) for i in range(30)))
+            base=db.execute("SELECT coalesce(max(id),0) FROM org_events").fetchone()[0]
+            # Both exact actor indexes have a dense earlier prefix, followed
+            # by current unrelated activity. These are not chat-body rows.
+            db.execute("""INSERT INTO org_events(id,member_id,peer_id,kind,title,body,created_at)
+                SELECT %s::bigint+i,CASE WHEN i<=20000 THEN %s ELSE 'coordinator' END,
+                    CASE WHEN i<=20000 THEN 'coordinator' WHEN i<=40000 THEN %s ELSE 'unrelated-00000' END,
+                    'progress','Update','Synthetic retained report.',%s
+                FROM generate_series(1,90000) n(i)""",(base,f.member,f.member,f.team.now))
+            advance_identity(db,"org_events")
+            db.execute("ANALYZE org_events")
+        def nodes(plan):
+            yield plan
+            for child in plan.get("Plans",()):
+                yield from nodes(child)
+        with org_store.database(f.team.path) as db:
+            names=org_agent_history._names(db)
+            params=dict(actor=f.member,after=base+40000,before=2**63-1,batch=20)
+            self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
+            with measure_reads() as reads:
+                result=org_agent_history._forward_pairs(db,params,names,len(names)-1)
+            self.assertEqual(result,set())
+            scans=[n for plan in reads.plans for n in nodes(plan) if n.get("Relation Name")=="org_events"]
+            self.assertEqual({n.get("Index Name") for n in scans},{"org_sender","org_recipient"})
+            self.assertTrue(all(n.get("Actual Rows")==0 and not n.get("Rows Removed by Filter",0) for n in scans))
+            self.assertLessEqual(reads.blocks,32)
+            with measure_reads() as dense:
+                result=org_agent_history._forward_pairs(db,dict(params,after=0),names,len(names)-1)
+            self.assertIsNone(result)  # Full interval is larger than the page window.
+            scans=[n for plan in dense.plans for n in nodes(plan) if n.get("Relation Name")=="org_events"]
+            self.assertTrue(all(n.get("Actual Rows")<=21 for n in scans))
+            print(f"Skewed endpoint seeks: {reads.blocks} idle, {dense.blocks} dense probe native blocks")
+
     def test_pair_prefilter_ignores_dense_nonpair_history_after_statistics(self):
         from studio import org_chat, org_store
         from tests.native_signed_checks import advance_identity, assert_read_only, measured

@@ -37,6 +37,86 @@ class Worklog(TestCase):
         with self.p.db() as db:
             return store.event(db,self.p.now,"owner","message","Question",text,peer=self.person)
 
+    def test_signed_member_page_does_not_project_unrelated_retained_tasks(self):
+        from studio import org_peer_tasks
+
+        def sample():
+            with measure_reads() as reads, patch.object(
+                    org_peer_tasks,"_project",wraps=org_peer_tasks._project) as project:
+                page=self.bob.worklog(member=self.person)
+            return page,project.call_count,reads.blocks
+
+        before,small,initial_blocks=sample()
+        self.assertEqual([c["key"] for c in before["items"]],[self.key])
+        self.assertFalse(before["before"])
+        self.t.archive_tasks()  # 12,000 unrelated same-goal roots and task receipts
+        after,large,blocks=sample()
+        self.assertEqual(after,before)
+        self.assertEqual((small,large),(1,1))
+        print(f"Signed member work page: {small} -> {large} projections, {initial_blocks} -> {blocks} shared blocks")
+
+    def test_signed_candidate_pages_match_full_board_across_audiences_and_ties(self):
+        from studio import agent_arrival
+        t=self.t
+        # The genuine output, accepted work, current project and public tasks
+        # share one visible ordering, including string-key ties across 9/10.
+        t.act(t.dan,"volunteer")
+        t.post(t.dan,recipe(t.key))
+        retired=t.post(t.dan,dict(need(),title="Later retired author"))
+        t.dan.close(retired,grant=t.dan.sync()["grant"],operation="close-retired")
+        for i in range(20):
+            t.post(t.bob,dict(need(),title=f"Public {i:02d}"))
+        with self.p.db() as db:
+            from studio import org_projects
+            manager=store.member(db,store.member(db,self.person)["parent_id"])
+            project=org_projects.apply(db,manager,self.p.now,dict(action="create",id=0,title="Current project",
+                body="Maintain the exact visibility.",status="active",lead_id=self.person))
+        self.p.now+=1
+        private=[]
+        for i in range(38):
+            private.append(t.post(t.cam,dict(need(audience="team"),title=f"Private {i:02d}")))
+        t.cam.close(private[0],grant=t.cam.sync()["grant"],operation="close-private")
+        # A hidden candidate prefix is larger than one whole hydration batch.
+        # Its current manager/participant and coordinator must still see the
+        # same permitted branches, not only the public results.
+        page=log.View.page
+        def full(view,*args,**kwargs):
+            view.board
+            return page(view,*args,**kwargs)
+        def collect(client,member=""):
+            pages=[]
+            cursor=""
+            while True:
+                current=client.worklog(member=member,before=cursor)
+                pages.append(current)
+                cursor=current["before"]
+                if not cursor:
+                    return pages
+                self.assertLess(len(pages),10)
+        routes=[(self.bob,""),(self.bob,self.person),(self.bob,self.other),
+                (self.ada,""),(self.cam,""),(self.aster,""),(self.aster,self.other)]
+        for client,member in routes:
+            with self.subTest(member=member,agent=client.agent.actor):
+                actual=collect(client,member)
+                with patch.object(log.View,"page",full):
+                    self.assertEqual(actual,collect(client,member))
+                keys=[c["key"] for p in actual for c in p["items"]]
+                self.assertEqual(len(keys),len(set(keys)))
+        bob=collect(self.bob)
+        self.assertGreater(len(bob),1)
+        keys={c["key"] for p in bob for c in p["items"]}
+        self.assertIn(f"project:{project}",keys)
+        self.assertFalse(keys & {f"peer:{key}" for key in private})
+        self.assertIn(f"peer:{private[0]}",{c["key"] for p in collect(self.cam) for c in p["items"]})
+        # Departure changes current claims/output states, not signed history.
+        agent_arrival.call(self.dan.agent,"leave",{},self.p.exchange)
+        self.assertEqual(next(c["state"] for p in collect(self.bob) for c in p["items"]
+                              if c["key"]==f"peer:{retired}"),"held")
+        for client,member in ((self.bob,""),(self.bob,self.other),(self.aster,"")):
+            actual=collect(client,member)
+            with patch.object(log.View,"page",full):
+                self.assertEqual(actual,collect(client,member))
+
     def _title_search(self):
         from studio import org_peer_tasks, org_projects
         query="CAFE\u0301"
@@ -137,6 +217,16 @@ class Worklog(TestCase):
                 qualifications="Synthetic checks",introduction="I coordinate checks."))["state"],"placed")
             team.share(True)
             key=f"peer:{root}"
+            # Signed ordinary list retained this exact historical root before
+            # candidate selection, including the original withdrawn state.
+            signed=author.worklog(member=member)
+            self.assertTrue(next(c for c in signed["items"] if c["key"]==key)["historical"])
+            page=log.View.page
+            def full(view,*args,**kwargs):
+                view.board
+                return page(view,*args,**kwargs)
+            with patch.object(log.View,"page",full):
+                self.assertEqual(author.worklog(member=member),signed)
             with team.db() as db:
                 self.assertEqual(db.execute("SHOW transaction_read_only").fetchone()[0],"on")
                 view=log.View(db,team.now,"owner")

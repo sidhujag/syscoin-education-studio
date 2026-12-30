@@ -32,7 +32,7 @@ READS = {"meet-host","session", "snapshot", "settings", "messages", "resources",
          "channel-list","channel-read","team-board",
          "inbox","cleanup","community","learning","member-inspection","member-standing","assembly","peers","knowledge","worklog","thread_files"}
 WRITES = {"channel-people","channel-post","channel-preview","set-meet-host","storyboard", "nonce", "login", "logout",    "message",  "decision",  "seen", "cleanup",
-          "resource", "heartbeat", "batch", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
+          "resource", "heartbeat", "group", "group-message", "upload", "media", "remove-media",  "voice", "contribute", "learning_action","public",
            "role-brief", "research-scope","research-preview","assembly","task-link","apps","portrait"}
 
 
@@ -820,7 +820,7 @@ def routes(service=None):
             if "resource" in data and data["resource"] not in ("uses","attention"):
                 return error(400,"Choose the shared activity view.")
         try:
-            if op in ("heartbeat","batch"):
+            if op == "heartbeat":
                 from . import cloud_resources
                 auth = header.getlist("authorization")
                 if ("cookie" in header or len(auth)!=1 or not auth[0].startswith("Bearer ")):

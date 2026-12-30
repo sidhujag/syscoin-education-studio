@@ -17,7 +17,9 @@ const styles = ["style.css", "knowledge.css"].map(file => {
 // The selected state and sample reading below are fictional and supplied
 // directly; none of the controls has an application event handler.
 const fixture = '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">' +
-  '<style>' + styles + '</style>' +
+  // The query engine may round a fractional width differently from CSSOM.
+  // Probe the expected cutoff independently of the title and its styling.
+  '<style>' + styles + '\n@container (width <= 374px){.kb-top{--probe-compact:1}}</style>' +
   '<dialog id="knowledge" class="kb-selected" aria-labelledby="knowledge-title">' +
   '<div class="kb-top">' +
   '<button type="button" id="knowledge-back">‹ Results</button>' +
@@ -41,7 +43,7 @@ function inside(a, b, tolerance = 0.5) {
     a.top >= b.top - tolerance && a.bottom <= b.bottom + tolerance;
 }
 
-async function measure(browser, width, height, scale, hideTitleText = false) {
+async function measure(browser, width, height, scale, hiddenText = []) {
   const page = await browser.newPage({
     viewport: { width: 480, height }, offline: true, serviceWorkers: "block",
     reducedMotion: "reduce"
@@ -50,7 +52,7 @@ async function measure(browser, width, height, scale, hideTitleText = false) {
   await page.route("**/*", route => { requests.push(route.request().url()); return route.abort(); });
   try {
     await page.setContent(fixture);
-    await page.evaluate(({ width, height, scale, hideTitleText }) => {
+    await page.evaluate(({ width, height, scale, hiddenText }) => {
       const dialog = document.querySelector("#knowledge");
       // Supply a selected dialog at a fractional content width. The mobile
       // modal rule makes it borderless, and inline width sets the exact probe.
@@ -66,8 +68,8 @@ async function measure(browser, width, height, scale, hideTitleText = false) {
         const sizes = nodes.map(n => parseFloat(getComputedStyle(n).fontSize));
         nodes.forEach((n, i) => n.style.setProperty("font-size", sizes[i] * scale + "px", "important"));
       }
-      if (hideTitleText) dialog.querySelector("#knowledge-title").style.setProperty("font-size", "0px", "important");
-    }, { width, height, scale, hideTitleText });
+      for (const id of hiddenText) dialog.querySelector("#"+id).style.setProperty("font-size", "0px", "important");
+    }, { width, height, scale, hiddenText });
     const geometry = await page.evaluate(() => {
       const dialog = document.querySelector("#knowledge");
       const top = dialog.querySelector(".kb-top");
@@ -98,6 +100,7 @@ async function measure(browser, width, height, scale, hideTitleText = false) {
       const titleHidden = titleStyle.position === "absolute" && titleStyle.clipPath !== "none" && title.clientWidth <= 1;
       return {
         containerWidth: parseFloat(getComputedStyle(dialog).width),
+        compact: getComputedStyle(top).getPropertyValue("--probe-compact").trim() === "1",
         dialog: rect(dialog), header: rect(top),
         headerClientWidth:top.clientWidth, headerScrollWidth:top.scrollWidth,
         readerContentHeight:Math.max(0,reader.clientHeight-parseFloat(readerStyle.paddingTop)-parseFloat(readerStyle.paddingBottom)),
@@ -114,14 +117,18 @@ async function measure(browser, width, height, scale, hideTitleText = false) {
     });
 
     const violations = [];
-    const narrow = geometry.containerWidth <= 374;
-    if (geometry.title.hidden !== narrow) violations.push("Title narrow breakpoint differs from measured container width");
+    const narrow = geometry.compact;
+    if (geometry.containerWidth !== width) violations.push("Dialog width differs from requested width");
+    if (Number.isInteger(width) && narrow !== (width <= 374)) violations.push("Unexpected compact header cutoff");
+    if (geometry.title.hidden !== narrow) violations.push("Title visibility differs from the reference container query");
     if (geometry.headerScrollWidth > geometry.headerClientWidth + 1) violations.push("Header has horizontal overflow");
     if (height===760&&scale===1&&Math.abs(geometry.header.height-(narrow?54:64))>.5)
       violations.push("Ordinary tall header baseline height changed");
     if (geometry.readerContentHeight + .5 < geometry.readerLineHeight)
       violations.push("Reader content viewport has less than one text line of space");
     for (const c of geometry.controls) {
+      if (!c.icon && !c.textRects.length)
+        violations.push(c.id + " visible control has no text geometry");
       if (c.id === "knowledge-close" && (c.box.width < 44 || c.box.height < 44))
         violations.push("Knowledge close target smaller than 44px");
       if (!c.hit || !inside(c.box, geometry.header) || !inside(c.box, geometry.dialog) || !inside(c.box, geometry.viewport))
@@ -179,6 +186,14 @@ for(const height of heights)for(const width of widths)for(const scale of scales)
   });
 
 test("Passive Knowledge header detects missing visible title glyphs", async()=>{
-  const result=await measure(browser,450,760,1,true);
+  const result=await measure(browser,450,760,1,["knowledge-title"]);
   assert.deepEqual(result.violations,["Visible Knowledge heading has no text geometry"],JSON.stringify(result));
+});
+
+test("Passive Knowledge header detects missing visible control glyphs", async()=>{
+  const result=await measure(browser,450,760,1,["knowledge-back","knowledge-close"]);
+  assert.deepEqual(result.violations,[
+    "knowledge-back visible control has no text geometry",
+    "knowledge-close visible control has no text geometry"
+  ],JSON.stringify(result));
 });

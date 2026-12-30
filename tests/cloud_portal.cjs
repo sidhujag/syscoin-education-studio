@@ -10478,7 +10478,7 @@ for(const width of [320,1180]){
     const body=await p.innerText("#experiments");
     for(const value of ["Accepted project · Count completions · v2","Compare both groups after 14 days.",
         "+35 percentage points · target met","example/guide · v0.7.1 · staging","d".repeat(40),
-        "#54 · PR #5","cannot establish what caused a change"])assert.ok(body.includes(value),value);
+        "#54 · PR #5","by the start of the experiment","cannot establish what caused a change"])assert.ok(body.includes(value),value);
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     assert.deepEqual(posts,[]);
   });
@@ -10518,6 +10518,7 @@ for(const width of [320,1180]){
     await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
     await p.fill("[name=numerator]","5");await p.fill("[name=denominator]","6");
     await p.fill("[name=source_ref]","aggregate-1");await p.fill("[name=cost]","1.25");
+    assert.equal(await p.getByRole("textbox",{name:"This experiment’s share in USD (optional)",exact:true}).getAttribute("name"),"allocation");
     await p.fill("[name=allocation]","1.250001");
     const submit='#experiments button:text-is("Record observation")';
     assert.ok(await p.isDisabled(submit));
@@ -10528,6 +10529,7 @@ for(const width of [320,1180]){
     p.once("dialog",d=>{prompt=d.message();return d.accept();});
     await click(submit);
     await p.getByText(/Observation recorded/).waitFor();
+    assert.match(prompt,/Experiment share/);
     assert.match(prompt,/invoice-17.*\$0\.500001/);
     assert.equal(posts.length,1);
     assert.deepEqual(posts[0].body,{action:"observe",id:7,revision:2,numerator:5,denominator:6,
@@ -10567,6 +10569,8 @@ for(const width of [320,1180]){
     });
     await inspect("Cost by objective");await inspect("Recent confirmed charges");
     const text=await p.innerText("#experiments");
+    assert.match(text,/References for experiment invoices/);
+    assert.match(text,/To use an existing charge in an experiment/);
     assert.ok(text.includes("usage:turn:12")&&text.includes("$0.000701"));
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await inspect("Faster first transfer");await inspect("Add observation");await inspect("Shared invoice");
@@ -10586,21 +10590,26 @@ for(const width of [320,1180]){
         unknown:1,inputs:0,outputs:0,outcomes:1,reported_micros:null,per_outcome_micros:null,kinds:{studies:1}}];
       board.unpriced_studies=[7];
     });
-    await inspect("Cost by objective");await inspect("Record a late study invoice");
+    await inspect("Cost by objective");await inspect("Record a late experiment invoice");
     const button='#experiments button:text-is("Confirm invoice")';
+    assert.equal(await p.getByRole("combobox",{name:"Experiment",exact:true}).getAttribute("name"),"price_study");
     await p.selectOption("[name=price_study]","7");
     await p.fill("[name=price_ref]","summer-cohort-1");
     assert.ok(await p.isDisabled(button));
-    await p.fill("[name=price_total]","1.25");p.once("dialog",d=>d.accept());
+    await p.fill("[name=price_total]","1.25");
+    let prompt;
+    p.once("dialog",d=>{prompt=d.message();return d.accept();});
     handlers.learning_action=b=>{
       data.unpriced_studies=[];
       Object.assign(data.objectives[0],{reported_micros:1250000,unknown:0,per_outcome_micros:1250000});
       return {...data,request_id:b.request_id,result:{id:7,cost_micros:1250000}};
     };
-    await click(button);await p.getByText(/Invoice recorded for study #7/).waitFor();
+    await click(button);await p.getByText(/Invoice recorded for experiment #7/).waitFor();
+    assert.match(prompt,/invoice on experiment #7 · summer-cohort-1/);
     assert.deepEqual(posts[0].body,{action:"study_price",id:7,source_ref:"summer-cohort-1",
       cost_micros:1250000,request_id:posts[0].body.request_id});
-    await inspect("Cost by objective");
+    await inspect("Cost by objective");await inspect("Current objective");
+    assert.match(await p.innerText("#experiments"),/Experiments\s+1/);
     assert.match(await p.innerText("#experiments"),/\$1\.25 per verified result/);
     assert.equal(await p.locator("[name=price_study]").count(),0);
   });
@@ -10668,11 +10677,11 @@ for(const width of [320,1180]){
     });
     await inspect("Faster first transfer");
     assert.match(await p.innerText("#experiments"),/Baseline per success\s+\$0\.007001/);
-    await inspect("Studies and decisions");
+    await inspect("Experiments and decisions");
     const progress=await p.innerText("#experiments");
     for(const word of ["2 running","1 waiting on you","1m 30s","Average wait","0s","Of those, negative"])
       assert.ok(progress.includes(word),word);
-    await inspect("Cost per outcome");await inspect("Study findings");await inspect("Lead · Sam (eng)");
+    await inspect("Cost per outcome");await inspect("Experiment findings");await inspect("Lead · Sam (eng)");
     await inspect("Managed tasks with criteria");await inspect("Read from a service");
     await inspect("Write to a service");await inspect("Publications");
     const text=await p.innerText("#experiments");
@@ -11019,7 +11028,7 @@ for(const width of [320,568,1180])for(const scale of [1,2])test("Pass48 passive 
   });
   await p.emulateMedia({forcedColors:"active"});
   const section=p.locator("#experiments");
-  const detail=section.locator(".learn-item").filter({hasText:"Studies and decisions"});
+  const detail=section.locator(".learn-item").filter({hasText:"Experiments and decisions"});
   const summary=detail.locator(":scope>summary");
   await summary.focus();await p.keyboard.press("Enter");
   assert.ok(await detail.evaluate(e=>e.open));
@@ -12862,7 +12871,7 @@ test("Owner surface · saved methods and provider outcomes stay separate from si
   });
   await inspect("Faster first transfer");await inspect("First cohort");
   const report=await p.innerText("#experiments");
-  assert.match(report,/previous study/);assert.match(report,/Experiment #22/);
+  assert.match(report,/Previous experiment/);assert.match(report,/Experiment #22/);
   assert.match(report,/Less than \$0.000001/);
   assert.ok(report.indexOf("Outcomes")<report.indexOf("Past experiments"));
   await inspect("Sample exercise");
@@ -15806,7 +15815,7 @@ for(const width of [320,1180])test("Member inspection · owner only, explicit re
   const shown=await report.innerText();
   for(const value of ["Model selection and credentials stay on the worker.","lab:local-one","23 in / 8 out",
     "Price unknown","$0.00","Next review by Sam","2 approvals left","Awaiting independent check","Awaiting approval",
-    "Checked · peer:1234500:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications",
+    "Checked · peer:1234500:2","peer:1234501:2","Examples checked 2/2","Worker tests 3/3","Read from a service","Publications","Experiments",
     "$0.000001 per call","$1.25 per outcome","1 negative","1 unpriced",
     "Shared cost split unknown · $0.05 reported"])assert.ok(shown.includes(value),value);
   const handoff=await report.locator("p").filter({hasText:"Handoff · v2"}).innerText();
@@ -37435,7 +37444,7 @@ for(const width of [320,521,568,768,900,1180])for(const scale of [1,2])test("Pas
      costs:{studies:{attempts:8,outcomes:2,negative:1,adopted:1,unknown:0,reported_micros:0,per_outcome_micros:0,members:[]}}});
  });
  await p.setViewportSize({width,height:340});
- const summary=p.locator("#experiments summary").filter({hasText:"Studies and decisions"}),card=summary.locator("..");
+ const summary=p.locator("#experiments summary").filter({hasText:"Experiments and decisions"}),card=summary.locator("..");
  await summary.focus();await p.keyboard.press("Enter");assert.ok(await card.evaluate(e=>e.open));
  await card.evaluate((el,scale)=>{
   const nodes=[el,...el.querySelectorAll("*")],sizes=nodes.map(n=>parseFloat(getComputedStyle(n).fontSize));
@@ -37481,7 +37490,7 @@ for(const width of [320,1180])for(const mode of ["same selection","adjacent focu
     }
   });
   await p.setViewportSize({width,height:420});
-  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Studies and decisions"}),
+  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Experiments and decisions"}),
     card=summary.locator(".."),refresh=section.getByRole("button",{name:"Refresh",exact:true});
   const late=Promise.withResolvers(),started=Promise.withResolvers();handlers.learning=()=>{started.resolve();return late.promise;};t.after(()=>late.resolve(data));
   const before=reads.filter(n=>n==="learning").length;
@@ -37568,7 +37577,7 @@ for(const width of [320,1180])for(const mode of ["rounded oldest","rounded avera
         oldest_seconds:3660,answered_30d:4,mean_seconds_30d:3660,superseded_30d:0,unavailable:0}}});
   });
   await p.setViewportSize({width,height:420});
-  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Studies and decisions"}),
+  const section=p.locator("#experiments"),summary=section.locator("summary").filter({hasText:"Experiments and decisions"}),
     card=summary.locator(".."),refresh=section.getByRole("button",{name:"Refresh",exact:true});
   const before=reads.filter(n=>n==="learning").length,held=Promise.withResolvers(),started=Promise.withResolvers();
   handlers.learning=()=>{started.resolve();return held.promise;};t.after(()=>held.resolve(data));
@@ -49595,7 +49604,7 @@ for (const width of [320,1180])for(const mode of ["focus","selection","adjacent 
   await p.setViewportSize({width,height:420});
   const section=p.locator("#experiments"),refresh=section.getByRole("button",{name:"Refresh",exact:true});
   const outer=section.locator("summary").filter({hasText:"Cost per outcome"}).first(),
-        category=section.locator("summary").filter({hasText:"Study findings"}).first(),
+        category=section.locator("summary").filter({hasText:"Experiment findings"}).first(),
         member=section.locator("summary").filter({hasText:/Lead · (Sam|Samantha) \(eng\)/}).first();
   const study=section.locator('[data-study-id="7"]');
   if(mode.startsWith("adjacent")){

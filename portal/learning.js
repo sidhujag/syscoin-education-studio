@@ -134,13 +134,13 @@ function aggregateField(area,name,title,required=true){
 }
 function referenceField(area,name="source_ref"){
   const ref=aggregateField(area,name,"Report reference");
-  ref.input.placeholder="e.g. study-report-07";
+  ref.input.placeholder="e.g. report-07";
   return ref.value;
 }
 function expenseFields(area){
   const shared=detail("Shared invoice or allocation");
   const ref=aggregateField(shared,"expense_ref","Invoice reference (optional)",false);
-  const share=field(shared,"allocation","This study’s share in USD (optional)","usd");share.required=false;
+  const share=field(shared,"allocation","This experiment’s share in USD (optional)","usd");share.required=false;
   shared.append(note("Enter the full invoice as cost. Use one invoice reference across reports. "+
     "Leave the share blank to count the invoice once across metrics. If splitting, specify a share on every report. "+
     "If Studio already recorded the charge, enter usage: followed by the usage reference, e.g. usage:turn:12."));
@@ -156,7 +156,7 @@ function expenseFields(area){
 function allocationText(fields){
   if(!fields.expense_ref)return "";
   const split=fields.allocation_micros;
-  return "\nInvoice "+fields.expense_ref+(split==null?" · Shared in full":" · Study share "+dollars(split));
+  return "\nInvoice "+fields.expense_ref+(split==null?" · Shared in full":" · Experiment share "+dollars(split));
 }
 function finalCost(item,commit){
   return editor("Record final cost","Confirm cost",commit,area=>{
@@ -220,7 +220,8 @@ function study(item,people,ask,commit,now){
     ["Metric",[label(item.metric),item.unit].filter(Boolean).join(" · ")],["Source",item.source==="owner"?"Owner report":label(item.source)],
     ["Window",date(item.start)+" – "+date(item.end)],["Minimum sample",item.minimum],
     ["Target",item.threshold!=null?(item.direction==="down"?"Decrease":"Increase")+" by "+item.threshold+" percentage points":null],
-    ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],["Baseline source",label(item.baseline_source)],
+    ...(item.simulated?[]:[["Baseline",quantity(item.baseline)],
+      ["Baseline source",item.baseline_source==="previous_study"?"Previous experiment":label(item.baseline_source)],
       ["Observed",quantity(item.observed)],
       ["Change",item.change_pp==null?null:(item.change_pp>0?"+":"")+item.change_pp+
         " percentage points"+(roundedMiss?" (rounded)":"")+" · target "+(item.meets_threshold==null?"not assessed":item.meets_threshold?"met":"missed")],
@@ -240,7 +241,7 @@ function study(item,people,ask,commit,now){
       ["Reused from",item.reused_from?"Experiment #"+item.reused_from:null]]),
     ["Stop rule",item.stop_rule],["Decision",label(item.decision)],["Reason",item.reason],["Lesson",item.lesson]
   ]));
-  if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the study. The comparison alone cannot establish what caused a change."));
+  if(!item.simulated&&version)box.append(note("Studio observed this deployment by the start of the experiment. The comparison alone cannot establish what caused a change."));
   if(!item.simulated&&item.metric==="return_7d"){
     box.append(note("A community follow-up records a voluntary visit."));
   }
@@ -294,7 +295,7 @@ function progressProjection({progress,costs}){
   return {headline,studies,wait};
 }
 function progressView({headline,studies,wait}){
-  const box=detail("Studies and decisions",headline);box.classList.add("learn-progress");
+  const box=detail("Experiments and decisions",headline);box.classList.add("learn-progress");
   if(studies)box.append(facts(studies));
   if(wait)box.append(facts(wait),note("The average covers questions you answered in the last 30 days. Open Work to review decisions."));
   return box;
@@ -314,20 +315,20 @@ function objectiveView(data,people,commit){
       ["Verified results",row.outcomes],["Per verified result",result],
       ["Measured tokens",row.inputs+" in · "+row.outputs+" out"],["Live seconds",row.seconds||null],
       ["Missing usage",row.missing_usage||null],
-      ...Object.entries(row.kinds).map(([k,n])=>[label(k),n])
+      ...Object.entries(row.kinds).map(([k,n])=>[k==="studies"?"Experiments":label(k),n])
     ]));
     box.append(item);
   }
   if(data.confirmed_usage?.length){
-    const list=detail("Recent confirmed charges","References for study invoices");
-    list.append(note("To use an existing charge in a study, copy its full invoice reference and amount."));
+    const list=detail("Recent confirmed charges","References for experiment invoices");
+    list.append(note("To use an existing charge in an experiment, copy its full invoice reference and amount."));
     for(const row of data.confirmed_usage)
       list.append(facts([["Invoice reference","usage:"+row.usage_ref],["Cost",dollars(row.cost_micros)],
         ["Member",receiptMember(people,row)],["Started",date(row.started)],["Objective",row.objective]]));
     box.append(list);
   }
-  if(data.unpriced_studies?.length)box.append(editor("Record a late study invoice","Confirm invoice",commit,area=>{
-    const item=field(area,"price_study","Study","select");
+  if(data.unpriced_studies?.length)box.append(editor("Record a late experiment invoice","Confirm invoice",commit,area=>{
+    const item=field(area,"price_study","Experiment","select");
     for(const id of data.unpriced_studies){
       const study=data.studies.find(row=>row.id===id);
       item.add(new Option("#"+id+(study?" · "+study.title:""),id));
@@ -335,12 +336,12 @@ function objectiveView(data,people,commit){
     const reference=referenceField(area,"price_ref");
     const cost=field(area,"price_total","Confirmed total in USD","usd");
     area.append(note("Use the original report reference. The final amount updates accounting across all metrics "+
-      "on the same invoice. The original study evidence and decisions stay unchanged."));
+      "on the same invoice. The experiment’s evidence and decisions stay unchanged."));
     return ()=>{
       const id=Number(item.value),source_ref=reference(),cost_micros=micros(cost);
       if(!data.unpriced_studies.includes(id)||!source_ref||!Number.isSafeInteger(cost_micros))return;
       return [{action:"study_price",id,source_ref,cost_micros},
-        "Record "+dollars(cost_micros)+" for the invoice on study #"+id+" · "+source_ref+"? This price is final."];
+        "Record "+dollars(cost_micros)+" for the invoice on experiment #"+id+" · "+source_ref+"? This price is final."];
     };
   }));
   if(data.unpriced?.length)box.append(editor("Record a missing price","Confirm price",commit,area=>{
@@ -366,7 +367,7 @@ function costView(costs,people){
   box.append(note("Each category includes failed attempts. Costs can overlap across categories. "+
     "An average needs every price. Amounts use recorded expenses only. Calls and time have no estimated price."));
   const kinds={
-    studies:["Study findings","Verified findings","Lead"],
+    studies:["Experiment findings","Verified findings","Lead"],
     tasks:["Managed tasks with criteria","Verified tasks","Member"],
     unscored:["Other managed tasks",null,"Member"],
     publication:["Publications",null,"Member"],
@@ -735,7 +736,7 @@ function receipt(data,intent){
   if(!Number.isSafeInteger(r?.id)||r.id<1||(b.id!=null&&r.id!==b.id))throw Error();
   if(b.action==="study_price"){
     if(r.cost_micros!==b.cost_micros)throw Error();
-    return "Invoice recorded for study #"+r.id+" · "+dollars(r.cost_micros)+".";
+    return "Invoice recorded for experiment #"+r.id+" · "+dollars(r.cost_micros)+".";
   }
   if(b.action==="service_review"){
     if(r.status!=="reviewed"||r.observation!==b.observation||r.evidence!==b.evidence)throw Error();

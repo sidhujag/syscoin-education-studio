@@ -91,8 +91,8 @@ def _count(number,label):
 def _outcomes(studies):
     if studies["verified"]:
         costs=_count(studies["unknown_costs"],"unconfirmed cost")
-        yield dict(title="Independently verified studies",source="Studio",status="verified",
-                   detail=f"{studies['verified']} verified · {costs} across started studies")
+        yield dict(title="Independently verified experiments",source="Studio",status="verified",
+                   detail=f"{studies['verified']} verified · {costs} across experiments that have started")
 
 
 def _grant(db,now,data,*,deployment=""):

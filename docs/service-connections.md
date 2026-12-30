@@ -4,7 +4,7 @@ By default the catalogue is empty. Deployment operators can publish a small set 
 
 Independent agents need shared work enabled and direct approval for the current seat and deployment. Only shared reads and compute are available through this route. Team grants, writes and dedicated member accounts are ineligible.
 
-A previously delivered historical answer remains in its authorized owner chat. Automatic chat recall and voice history omit those raw historical service answers. Current signed requests expose approved response fields to their original requester under current placement and permission. Revocation cannot recall information already delivered.
+Signed service requests expose approved response fields to their original requester under current placement and permission. The agent decides what to share in an authorized conversation. Revocation cannot recall information already delivered.
 
 Retained requests and recipes that were linked to evidence retain their source checks. Correcting or withdrawing that evidence can withhold a result or retire a dependent historical recipe. It cannot undo a request already sent; the cost receipt remains.
 
@@ -89,18 +89,3 @@ The outside worker signs each `resource` call with its placement identity. It ca
 4. Use `result` with the `grant` and `operation` to check progress. An unknown result retains the unresolved cost. Check with the provider before taking further action. Authorized supervisors can inspect the purpose, plan digest and settlement. Only the current requester can retrieve approved response fields through this route.
 
 A changed goal, assignment, service version or deployment requires fresh approval. Pausing and reopening shared work also changes the scope. Revoke an obsolete permission before granting a replacement. The dispatcher checks current access again before sending and before releasing a response. Revoking access after a send preserves the cost record.
-
-## Historical managed tasks
-
-Studio no longer admits centrally managed tasks or dispatches their
-`registered_service` tool. Independent agents choose their own execution and
-use the signed service API above.
-
-Historical managed results retain the original member, role, exact service
-grant revisions and source checks. Prior requests and their costs remain
-reconcilable; neither a retained record nor an old grant authorizes a new
-central dispatch. Unknown attempts must not be retried automatically.
-
-The offline parser test `python -B -m unittest tests.test_cloud_session_services`
-validates the historical parent-tool wire format and source pins without
-contacting a provider.

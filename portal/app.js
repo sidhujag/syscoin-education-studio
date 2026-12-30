@@ -21,7 +21,7 @@ import { teamBoard } from "./team-board.js";
 const labels={progress:"Reported progress",blocked:"Needs help",waiting:"Waiting for input",work:"Added work",interruption:"Turn interrupted"};
 let session, state, config, view="team", filter="", selected=null, currentUser, busy=false, retired=false;
 let tick,viewRead,version=0,refreshNumber=0,pendingPost=null;
-let sessionTimer;
+let sessionTimer,lastWorkspaceUpdate="";
 let roster=new Map(), reportsByManager=new Map(), rosterLabels=new Map();
 let rosterLabelProjection;
 const branchChoices=new Map();
@@ -423,12 +423,23 @@ const rail=chatNavigation({api,tools,switchReason,allowed:hasRail,roster:()=>ros
   createReason,
   create:()=>picker.open(null),
   close:leaveChat,
-  team(){
+  team(keyboard){
+    // Confirm the section change while the current chat and draft are still
+    // intact. Closing a chat before a canceled route would lose its context.
+    const from=view,sectionDraft=workspaceSectionDraft("team");
+    if(sectionDraft&&!confirmSectionDiscard())return;
     leaveChat(false);
     if(!$("detail").open){
+      // The hashchange is the same accepted route, not a second consent.
+      // Scope the one-use permit to this exact origin and destination.
+      if(sectionDraft&&from===view&&location.hash!=="#team")
+        routeFocus={target:"team",confirmedFrom:from};
       location.hash="team";
       window.scrollTo(0,0);
-      document.querySelector('[data-view="team"]').focus({preventScroll:true});
+      const teamLink=document.querySelector('[data-view="team"]');
+      teamLink.focus({preventScroll:true});
+      if(keyboard&&document.activeElement===teamLink&&!elementPlacement(teamLink)?.full)
+        teamLink.scrollIntoView({block:"center",behavior:"instant"});
     }
   },
   history(){
@@ -753,7 +764,7 @@ function clean(){
   $("detail").close(); $("messages").replaceChildren(); $("recent").replaceChildren();
 
   $("workspace-goal").hidden=true;text("workspace-goal-text","");
-  pendingPost=state=config=session=null;
+  pendingPost=state=config=session=null;lastWorkspaceUpdate="";
 }
 function signedOut(){
   clean(); location.replace("/signin.html");
@@ -1239,9 +1250,10 @@ function listRow(key,p,title,when){
 // its index in the newly sorted list.
 const sharedRowsRendered=new Map(),viewerSharedMarks=new WeakMap();
 function sharedAge(row,at){
-  const age=row.lastElementChild,label=elapsed(at);
-  if(age.textContent===label)return false;
-  age.textContent=label;return true;
+  // Keep the same text node when it is the reader's scroll anchor.
+  const age=row.lastElementChild.firstChild,label=elapsed(at);
+  if(age.data===label)return false;
+  age.data=label;return true;
 }
 // The public viewer rows have no mutable controls. Reuse exact unchanged
 // display projections and update the relative time independently.
@@ -1485,9 +1497,9 @@ function restoreViewerSharedFocus(anchor){
     }
   }
 }
-function render(scrollFocus=null){
+function render(scrollFocus=null,updatedAt=""){
   const directoryFocus=teamDirectoryFocus(),sharedFocus=viewerSharedFocus(scrollFocus),active=memberFocus();
-  text("sync","Updated "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"}));
+  if(updatedAt)text("sync","Updated "+updatedAt);
   const onboarding=owner()&&state.founder_pending===true;
   if($("members").textContent!==String(roster.size))text("members",roster.size);
   const outside=state.members.some(p=>p.independent);
@@ -2454,8 +2466,10 @@ function openDecision(source,fromWork=false,fromRail=false){
 }
 function showWorkspace(user){
   // Let an address wrap at its separators without changing the copied text.
-  const address=String(user.email).split(/(?<=[@.])/);
-  $("account").replaceChildren(...address.flatMap((part,i)=>i?[node("wbr"),part]:[part])," · "+user.role);
+  // Keep the text nodes attached while an unchanged address is selected.
+  const account=$("account"),address=String(user.email),role=" · "+user.role;
+  if(account.textContent!==address+role)
+    account.replaceChildren(...address.split(/(?<=[@.])/).flatMap((part,i)=>i?[node("wbr"),part]:[part]),role);
   $("human-channels").hidden=user.role!=="viewer"||!user.channels;
   $("prefs").hidden=!owner();
   $("profile").hidden=$("workspace").hidden=$("nav").hidden=false;
@@ -2514,7 +2528,7 @@ function historyOpen(){return $("chat-history").open&&historyAllowed();}
 function closeHistory(refocus=true){
   const dialog=$("chat-history");
   if(!dialog.open)return;
-  dialog.close();$("conversations").replaceChildren();focusHistory=null;
+  dialog.close();$("history-stale").hidden=true;$("conversations").replaceChildren();focusHistory=null;
   if(briefing)briefing={...briefing,threads:[]};
   revealChats=false;
   version++;
@@ -2530,7 +2544,37 @@ function closeHistory(refocus=true){
 function historyNotice(reason){
   text("history-notice",reason||"");$("history-notice").hidden=!reason;
 }
+function historyStale(value){
+  const notice=$("history-stale"),dialog=$("chat-history"),hidden=!value;
+  if(notice.hidden===hidden)return;
+  const active=document.activeElement,prior=dialog.contains(active)&&elementPlacement(active);
+  const wasVisible=prior?.full;
+  // Preserve the current reading position only while the same dialog is
+  // showing these rows. At the top, expose the new status immediately.
+  const marker=dialog.open&&dialog.scrollTop>0&&[...$("conversations").querySelectorAll("button[data-thread]")].find(row=>{
+    const {rect:r,clip}=elementPlacement(row)||{};
+    if(!r)return false;
+    const top=Math.max(r.top,clip.top),bottom=Math.min(r.bottom,clip.bottom),
+      left=Math.max(r.left,clip.left),right=Math.min(r.right,clip.right);
+    return top<bottom&&left<right&&row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2));
+  });
+  const top=marker&&marker.getBoundingClientRect().top;
+  notice.hidden=hidden;
+  if(!dialog.open||document.activeElement!==active)return;
+  if(marker?.isConnected){
+    const delta=marker.getBoundingClientRect().top-top;
+    if(Math.abs(delta)>1)dialog.scrollTop+=delta;
+  }
+  // A visible keyboard target can be pushed below the resized reader.
+  // Do not reveal an intentionally clipped or offscreen selection.
+  if(wasVisible){
+    const at=elementPlacement(active);
+    if(at&&!at.full&&at.rect.height<=at.clip.bottom-at.clip.top)
+      active.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+  }
+}
 function historyLoading(){
+  $("history-stale").hidden=true;
   historyProjection=undefined;
   const focused=document.activeElement;
   if($("conversations").contains(focused)||focused===$("chat-back")||focused===$("chat-more")){
@@ -2553,7 +2597,8 @@ function captureHistoryFocus(){
   return {dialog,focused,rect,bounds,visible,restoreHistoryFocus};
 }
 function historyFailed(){
-  if(!historyOpen()||briefing)return;
+  if(!historyOpen())return;
+  if(briefing){historyStale(true);return;}
   const {focused,restoreHistoryFocus}=captureHistoryFocus();
   const replaceFocus=focused===$("work-history-title")||$("conversations").contains(focused);
   const retry=node("button","quiet","Retry history");
@@ -3464,7 +3509,6 @@ function drawMessages(list,auth=session){
       if(item.reply?.id===id||item.answers?.includes(id))remaining.delete(item.member_id);
     }
     if(list.group)for(const id of remaining)if(!list.group.members.includes(id))remaining.delete(id);
-    for(const id of paused)remaining.delete(id);
     // A busy group may have moved the entire exchange onto an older page.
     // The current window can no longer establish who is still expected to reply.
     if(thread&&list.before&&id<list.before)remaining.clear();
@@ -3721,11 +3765,16 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     const retryFocus=takeWorkRetry();
     if($("alert").querySelector(".opening-workspace"))notice();
     clearOfflineNotice();
-    render(scrollFocus);
+    // Local redraws also expire stale activity; only a successful current
+    // snapshot may advance the workspace freshness clock. Stamp within the
+    // existing render capture order so recovery keeps the reader anchored.
+    const updatedAt=new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"});
+    render(scrollFocus,updatedAt);
+    lastWorkspaceUpdate=updatedAt;
     board.refresh();
     if(!owner()||!session.voice||!roster.has(selected))voice.select(null);
     if(prefs)drawSettings(prefs);
-    if(brief)drawBriefing(brief);
+    if(brief){historyStale(false);drawBriefing(brief);}
     if(view==="activity"&&($("briefing").hidden||briefing)){
       $("activity").removeAttribute("aria-busy");
       $("activity").classList.remove("awaiting-knowledge");
@@ -3751,9 +3800,15 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     historyFailed();
     learning.lock();
     if(view==="settings")waitForSettings();
-    if($("sync").firstElementChild)text("sync","Reconnecting…");
+    const freshness=lastWorkspaceUpdate?"Reconnecting… · Last updated "+lastWorkspaceUpdate:"Reconnecting…",sync=$("sync");
+    if(sync.childNodes.length!==1||sync.firstChild.nodeType!==Node.TEXT_NODE||sync.firstChild.data!==freshness)text("sync",freshness);
     const retryFocus=takeWorkRetry();
-    $("alert").dataset.offline="true";notice("Connection interrupted. The last update may be stale. Reconnecting…");
+    $("alert").dataset.offline="true";
+    const reconnect=lastWorkspaceUpdate?
+      "Connection interrupted. The last update may be stale. Reconnecting…":
+      "Connection interrupted before the first workspace update. Reconnecting…",copy=$("workspace-notice");
+    if(copy.childNodes.length!==1||copy.firstChild.nodeType!==Node.TEXT_NODE||copy.firstChild.data!==reconnect)notice(reconnect);
+    else updateNotices();
     if(state&&(operatingRoster()||owner()&&state.members.some(hasActivitySignal))){
       expireRosterActivity();
       render();
@@ -3778,6 +3833,12 @@ async function refresh(verified,overview=false,signal,skipMessages=false){
     }
   }
 }
+function workspaceSectionDraft(target){
+  return target!==view&&!retired&&hasWorkspaceDraft({changingSection:true});
+}
+function confirmSectionDiscard(){
+  return confirm("Discard unsaved edits and drafts to leave this section?");
+}
 function navigate(verified){
   let target=location.hash.slice(1);
   const route=routeFocus?.target===target?routeFocus:null,trigger=route?.focused?route.launcher:null;
@@ -3785,8 +3846,7 @@ function navigate(verified){
   if(session?.role==="participant"){refresh(session);return;}
   if(!["team","activity"].includes(target)&&!(target==="channels"&&session?.channels)&&
      !(target==="settings"&&owner()))target="team";
-  if(target!==view&&!retired&&hasWorkspaceDraft({changingSection:true})&&
-     !confirm("Discard unsaved edits and drafts to leave this section?")){
+  if(route?.confirmedFrom!==view&&workspaceSectionDraft(target)&&!confirmSectionDiscard()){
     workIntent=false;workReturning=false;
     if(target==="settings")clearSharing();
     history.replaceState(view==="activity"?workEntry():null,"","#"+view);

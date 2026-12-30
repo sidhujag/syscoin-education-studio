@@ -806,7 +806,7 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     // without changing the layout viewport. A same-size pan is still motion.
     const viewport=()=>[innerWidth,innerHeight,visual?.width,visual?.height].join(":");
     const position=()=>[scrollX,scrollY,visual?.offsetLeft,visual?.offsetTop].join(":");
-    let scroll=position(),layout=viewport();
+    let scroll=position(),layout=viewport(),readingY;
     const reader=watchReaderScroll({events:document,scrollEvents:window,
       focused:()=>document.activeElement===park?park:null,position:()=>scrollY,limit});
     const rawScroll=()=>{
@@ -831,14 +831,24 @@ function section(box,draw,{api,expires,members,owner,ask,reviewSharing,sharingSt
     visual?.addEventListener("scroll",rawScroll,{passive:true});
     return {
       placeholder:message.firstChild,
-      beforeApply(){resized();show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();return show;},
+      beforeApply(){
+        resized();
+        show=show&&document.activeElement===park&&position()===scroll&&!reader.snapshot();
+        if(!show&&follow&&document.activeElement===message)readingY=scrollY;
+        return show;
+      },
       finish(target=message){
         window.removeEventListener("resize",resized);window.removeEventListener("scroll",rawScroll);reader.close();
         visual?.removeEventListener("resize",resized);visual?.removeEventListener("scroll",rawScroll);
         const current=follow&&document.activeElement===message;
         message.removeEventListener("blur",moved);
         if(!target||!here())return;
-        if(current&&target!==message){target.focus({preventScroll:true});if(document.activeElement===target)reveal(target);}
+        // A synchronous redraw can briefly shorten the page below its final
+        // height. Keep the reader's position if the same status still has focus.
+        if(current&&target===message&&readingY!==undefined){
+          const top=Math.min(readingY,limit());
+          if(scrollY!==top)scrollTo({top,behavior:"instant"});
+        }else if(current&&target!==message){target.focus({preventScroll:true});if(document.activeElement===target)reveal(target);}
         else if(current||!owned&&document.activeElement===park)reveal(target);
       }
     };

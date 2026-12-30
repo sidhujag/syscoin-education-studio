@@ -12079,7 +12079,7 @@ for(const [width,height] of [[320,240],[568,300],[1180,240]])test("Learning obse
 for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[320,340,568,300,2],[568,300,320,240,2],
  [1180,340,320,340,1],[320,340,1180,240,1],
  ...["wheel before","wheel after","raw after","resize return","newer"].map(mode=>[320,340,1180,240,1,mode])])test("Learning observation keyboard · rotation "+mode+" at "+width+"x"+height+"→"+nextWidth+"x"+nextHeight+" "+scale,async t=>{
- const {p,handlers,inspect,posts}=await learningPage(t,width,"activity");
+ const {p,handlers,inspect,posts}=await learningPage(t,width,"activity",undefined,{wheel:mode.includes("wheel")});
  await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
  await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
  const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
@@ -12115,9 +12115,9 @@ for(const [width,height,nextWidth,nextHeight,scale,mode="stationary"] of [[320,3
 
 for(const [width,height,nextWidth,nextHeight,scale,mode] of [[1180,340,320,340,1,"pending"],[320,340,1180,240,1,"pending"],[320,340,568,300,2,"success"],
  ...["wheel before","wheel after","raw before","raw after","offscreen","newer","resize return"].map(mode=>[320,340,1180,240,1,mode]),
- [320,340,568,300,2,"positive raw before"],[320,340,568,300,2,"positive wheel after"]])
+ [320,340,568,300,2,"positive raw before"],[320,340,568,300,2,"positive raw after"],[320,340,568,300,2,"positive wheel after"]])
 test("Learning observation keyboard · pending responsive "+mode+" "+width+"x"+height+"→"+nextWidth+"x"+nextHeight,async t=>{
- const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity");
+ const {p,handlers,inspect,posts,reads,response}=await learningPage(t,width,"activity",undefined,{wheel:mode.includes("wheel")});
  await p.setViewportSize({width,height});await inspect("Faster first transfer");await inspect("Add observation");
  await p.fill('[name=numerator]',"9");await p.fill('[name=denominator]',"10");await p.fill('[name=source_ref]',"cohort-es-04");
  const submit=p.locator('#experiments button:text-is("Record observation")'),message=p.locator("#experiments .learn-message");
@@ -12140,7 +12140,7 @@ test("Learning observation keyboard · pending responsive "+mode+" "+width+"x"+h
  await p.setViewportSize({width:nextWidth,height:nextHeight});await p.waitForTimeout(150);
  const rotated=await geometry();
  if(mode.endsWith("wheel after"))await wheel();
- if(mode==="raw after")await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
+ if(mode.endsWith("raw after"))await p.evaluate(()=>scrollBy({top:-120,behavior:"instant"}));
  if(mode==="resize return"){await p.setViewportSize({width,height});await p.waitForTimeout(150);}
  const stationary=["pending","success","resize return"].includes(mode),positive=mode==="success"||mode.startsWith("positive");
  // A reader choosing newer movement after the resize may have allowed its

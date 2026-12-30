@@ -1438,7 +1438,7 @@ body:has(#activity.awaiting-knowledge:not([hidden])) #show-chats[hidden]::before
 .task-page .task-title{margin:4px 0 9px;scroll-margin-block:6px;font-size:20px;line-height:1.24}
 .task-nav,.task-filter,.task-byline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .task-nav{justify-content:space-between;margin:0 0 10px}
-.task-nav>strong{font-size:15px;flex:1}
+.task-nav>strong{font-size:15px;flex:1 1 min-content;overflow-wrap:break-word}
 .task-action,.task-back,.task-unlink,.task-refresh,.task-open{padding:7px 10px;font-size:13px}
 .task-back,.task-refresh,.task-unlink{font-weight:500;padding:6px;background:transparent;border:none;color:var(--muted)}
 .task-refresh{margin-left:auto;outline-offset:-2px}

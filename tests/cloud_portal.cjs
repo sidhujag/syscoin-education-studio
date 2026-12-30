@@ -1512,6 +1512,16 @@ async function decisionFixture(t,width){
 }
 
 
+for(const [width,height,scale,value] of [[320,118,3,"Ágyp"],[568,140,3,"أَجْرِي"],[1180,180,3,"Ágyp"],[320,180,3,"Ágyp"],[320,240,2,"Ágyp"],[1180,760,1,"Ágyp"]])test("Owner decision · complete editable line at "+[width,height,scale].join(" "),async t=>{
+ const {p,open,dialog,posts}=await decisionFixture(t,width);await open("/#activity");await p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true}).press("Enter");
+ const input=dialog.getByRole("textbox"),later=dialog.getByRole("button",{name:"Later"});await input.waitFor();
+ await dialog.evaluate((d,scale)=>{const nodes=[d,...d.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",sizes[i]*scale+"px","important"));},scale);
+ await p.setViewportSize({width,height});await input.focus();await p.keyboard.type(value);await input.press("End");await input.press("Space");await input.press("Backspace");assert.equal(await input.inputValue(),value);
+ const state=await input.evaluate(async e=>{e.scrollIntoView({block:"center",behavior:"instant"});const {full,rect}= (await import("/ui.js")).elementPlacement(e),c=getComputedStyle(e);return {focus:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(rect.x+rect.width/2,rect.y+rect.height/2)),line:parseFloat(c.lineHeight),interior:e.clientHeight-parseFloat(c.paddingTop)-parseFloat(c.paddingBottom)};});
+ assert.ok(state.focus&&state.full&&state.hit&&state.interior+1>=state.line,JSON.stringify(state));
+ await later.focus();await later.evaluate(e=>e.scrollIntoView({block:"center",behavior:"instant"}));assert.ok(await later.evaluate(async e=>{const r=e.getBoundingClientRect(),g=(await import("/ui.js")).elementPlacement(e);return e===document.activeElement&&g.full&&e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));await p.keyboard.press("Enter");await dialog.waitFor({state:"detached"});assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])for(const mode of ["withdrawn","replacement","surviving"])test("Work decision · actual dialog return after "+mode+" launcher at "+width,async t=>{
  const {p,open,dialog,items,posts}=await decisionFixture(t,width);await p.setViewportSize({width,height:300});await open("/#activity");
  const origin=p.locator("#initiatives").getByRole("button",{name:"Answer",exact:true});const prior=await origin.elementHandle();await origin.press("Enter");

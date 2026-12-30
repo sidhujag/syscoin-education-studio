@@ -53362,3 +53362,34 @@ for(const [width,height,scale,dir] of [[400,180,3,"ltr"],[400,180,3,"rtl"],[400,
  const send=await p.locator("#post").evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),{full,rect:r}=elementPlacement(e);return {focused:e===document.activeElement,full,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  assert.ok(send.focused&&send.full&&send.hit,JSON.stringify(send));assert.equal(await draft.inputValue(),"BM");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])test("Chat linked tasks · exact same and authored-suffix identity at "+width,async t=>{
+  const {p,items,row,link,requests}=await editDesk(t,width);
+  const title="Review release",key="peer:79",authored=title+" · "+key;
+  items[0].tasks=[{key,title},{key:"peer:80",title},{key:"peer:81",title:authored},{key:"peer:82",title:"Unique title"}];
+  link.changed();const chips=row.locator(".linked-task");await chips.nth(3).waitFor();
+  const labels=await chips.allInnerTexts();
+  assert.deepEqual(labels,[authored,title+" · peer:80",authored+" · peer:81","Unique title"]);
+  assert.equal(new Set(labels).size,4);
+  const ids=await chips.evaluateAll(es=>es.map(e=>e.dataset.workTrigger));
+  assert.deepEqual(ids,["9:peer:79","9:peer:80","9:peer:81","9:peer:82"]);
+  for(let i=0;i<labels.length;i++){
+    const chip=chips.nth(i);
+    await chip.scrollIntoViewIfNeeded();
+    assert.match(await chip.ariaSnapshot(),new RegExp(labels[i].replace(/[.*+?^${}()|[\]\\]/g,"\\$&")));
+    assert.equal(await chip.getAttribute("title"),"Open task · "+labels[i]);
+    assert.ok(await chip.evaluate(e=>{
+      const r=document.createRange();r.selectNodeContents(e);
+      const b=e.getBoundingClientRect(),rects=[...r.getClientRects()].filter(r=>r.width>0&&r.height>0);
+      return rects.length>0&&rects.every(r=>r.left>=b.left-.5&&r.right<=b.right+.5&&r.top>=b.top-.5&&r.bottom<=b.bottom+.5)&&
+        e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+    }));
+  }
+  await chips.nth(0).focus();await p.keyboard.press("Tab");
+  assert.ok(await chips.nth(1).evaluate(e=>e===document.activeElement));
+  items[0].tasks[0].title="Updated title";link.changed();
+  await p.waitForFunction(()=>document.querySelector('[data-work-trigger="9:peer:80"]')?.textContent==="Review release");
+  assert.deepEqual(await chips.allInnerTexts(),["Updated title","Review release",authored,"Unique title"]);
+  assert.ok(await chips.nth(1).evaluate(e=>e===document.activeElement));
+  assert.deepEqual(requests("message"),[]);
+});

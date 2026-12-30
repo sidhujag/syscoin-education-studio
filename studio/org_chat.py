@@ -388,7 +388,6 @@ _HELD_BODY = "This message is awaiting source review."
 def history(db, now, thread, before=None, *, owner=False, root=None, owner_display=None):
     parts = thread.split(":")
     meta = {}
-    paused = None
     if len(parts)==2 and parts[0]=="group" and re.fullmatch("[1-9][0-9]{0,17}",parts[1]):
         meta = _group(db,int(parts[1]))
         meta["members"] = [r[0] for r in db.execute("""SELECT c.member_id FROM org_chat_members c JOIN org_members m ON m.id=c.member_id
@@ -430,10 +429,9 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
     if meta:
         from . import org_groups
         first=items[-1]["id"] if more else 0
-        group=org_groups.groups(db,now,[meta["id"]],owner_chat=owner)[meta["id"]]
+        group=org_groups.groups(db,now,[meta["id"]])[meta["id"]]
         original=meta["title"]
         meta.update(title=group["title"],status=group["status"])
-        paused=group.get("reply_holds")
         changes=[] if head else _changes(db,meta["id"],first,before)+org_groups.markers(db,meta["id"],first,before)
         meta["changes"]=sorted(changes,key=lambda c:(c["after_event"],c["revision"],c["created_at"]))
     displayed = items + [head] if head else items
@@ -480,12 +478,7 @@ def history(db, now, thread, before=None, *, owner=False, root=None, owner_displ
     if head:
         page["root"]=head
     if owner:
-        from . import org_dispatch
-        if parts[0]=="dm" and store.settings(db)["enabled"]:
-            paused=[r["member_id"] for r in org_dispatch.held(db,now) if r["member_id"]==parts[1]]
         page["owner"]=suggestion(db,page,before)
-        if paused:
-            page["owner"]["reply_holds"]=sorted(paused)
     return page
 
 

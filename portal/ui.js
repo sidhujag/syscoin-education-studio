@@ -1159,7 +1159,8 @@ function fitMention(list,option,prefix,preview,height){
   return present()&&!repeated(preview.textContent)||list.childElementCount>1&&reserve();
 }
 export function matchesMember(p,term){
-  if(term.trim()===p.id)return true;
+  const query=term.trim();
+  if(query===p.id||typeof term==="string"&&query==="")return true;
   const searchable=memberSearchText([p.name,p.role,departmentName(p.sector)].join(" "));
   return memberSearchText(term).trim().split(/\s+/u).every(word=>searchable.includes(word));
 }

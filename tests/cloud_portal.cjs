@@ -53196,7 +53196,12 @@ for(const width of [320,1180])test("Chat linked tasks · distinguish physically 
      r.selectNodeContents(mark);
      const glyphs=[...r.getClientRects()].filter(v=>v.width>0&&v.height>0);
      const full=glyphs.length>0&&glyphs.every(v=>v.left>=Math.max(box.left,card.left,0)-.5&&v.right<=Math.min(box.right,card.right,innerWidth)+.5&&v.top>=Math.max(box.top,card.top,0)-.5&&v.bottom<=Math.min(box.bottom,card.bottom,innerHeight)+.5&&e.contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2)));
-     return {key:e.dataset.workTrigger,mark:mark.textContent,title:title.textContent,tailClipped:tail.left<n.left||tail.right>n.right,full};
+     // A fully elided text range can have zero width in WebKit. Require
+     // actual overflow and an ellipsis, then check any measured tail.
+     const style=getComputedStyle(title);
+     const tailClipped=title.scrollWidth>title.clientWidth&&style.overflowX==="hidden"&&style.textOverflow==="ellipsis"&&
+       (!tail.width||tail.left<n.left||tail.right>n.right);
+     return {key:e.dataset.workTrigger,mark:mark.textContent,title:title.textContent,tailClipped,full};
    });
    labels.push(sample);
    assert.equal(await chip.getAttribute("title"),"Open task · "+refs[i].title+" · "+refs[i].key);

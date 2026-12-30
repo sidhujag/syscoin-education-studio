@@ -1691,12 +1691,14 @@ class UnifiedExperience(TestCase):
         with self.agent.store(write=True) as db:
             row,=db.execute("SELECT request,data FROM agent_pending_insights").fetchall()
             before=json.loads(row["data"])
-            # Native remember is an actual private action in the settled
-            # model step, not a prospective draft awaiting a host checkpoint.
-            self.assertNotIn("insight",before["draft"])
-            learned,=self.agent.reflections("Pending call lesson")
-            self.assertEqual(learned["insight"],insight)
-            self.assertTrue(learned["provenance"])
+            # The settled model step has proposed a private lesson. Its
+            # local observation disposition has not committed yet.
+            self.assertEqual(before["draft"]["insight"],insight)
+            self.assertFalse(self.agent.reflections("Pending call lesson"))
+            receipt_sql="""SELECT state,digest,usage_ref,inputs,outputs,cost,dispatches
+                           FROM agent_model_runs WHERE request_id=?"""
+            receipt=tuple(db.execute(receipt_sql,(row["request"],)).fetchone())
+            self.assertEqual(receipt[0],"completed")
             # Unrelated valid source-bound draft stays byte-for-byte intact.
             note=db.execute("SELECT id,text FROM memories").fetchone()
             unrelated=json.dumps(dict(scope="personal",draft=dict(topic="Unrelated",insight="Independent draft.",
@@ -1706,15 +1708,19 @@ class UnifiedExperience(TestCase):
         cold.consume_observations([item["id"]],retain=False)
         with cold.store() as db:
             current=agent_memory.pending(db,row["request"])
-            self.assertNotIn(insight,json.dumps(current))
+            self.assertEqual(current,dict(before,draft={k:before["draft"][k] for k in ("parents","origins")}))
             self.assertFalse(cold.reflections("Pending call lesson"))
             self.assertNotIn(insight.encode(),db.serialize())
             self.assertEqual(db.execute("SELECT data FROM agent_pending_insights WHERE request='independent'").fetchone()[0],unrelated)
-            self.assertEqual(db.execute("SELECT state FROM agent_model_runs WHERE request_id=?",(row["request"],)).fetchone()[0],"completed")
+            self.assertEqual(tuple(db.execute(receipt_sql,(row["request"],)).fetchone()),receipt)
         with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture) as model:
             self.assertEqual(cold.run(goal=goal)["state"],"completed")
             model.assert_not_called()
         self.assertFalse(cold.reflections("Pending call lesson"))
+        with cold.store() as db:
+            self.assertIsNone(agent_memory.pending(db,row["request"]))
+            self.assertNotIn(insight.encode(),db.serialize())
+            self.assertEqual(tuple(db.execute(receipt_sql,(row["request"],)).fetchone()),receipt)
 
     def test_discard_earlier_iteration_source_erases_later_pending_lesson(self):
         self.earlier_iteration_source_erasure(during_inference=False)

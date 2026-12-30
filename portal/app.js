@@ -1723,7 +1723,6 @@ function resetThread(){
   channelPress=null;
   $("group-status").hidden=true;$("group-status").replaceChildren();
   inboxTarget=null;pageTrail=[];inbox.release();
-  text("reply-hold","");
   stopWatching();
   waitingRoster=null;
   voice.select(null);
@@ -1913,7 +1912,6 @@ function retireChannelPage(){
   $("manage-group").hidden=true;
   text("description","Unavailable");
   text("sector","");
-  text("reply-hold","");
   $("send").hidden=$("pages").hidden=$("audience").hidden=true;
   setChannelPost(false);
   // Preserve an existing pager's keyboard handoff to Retry.
@@ -1975,7 +1973,7 @@ function acceptThreadStatus(group,status){
   // a draft is awaiting member review. Leave that review and its focus alone.
   if(!waitingRoster){
     keepChannelActionVisible();
-    groupStatus(group,[]);
+    groupStatus(group);
   }
   refreshChannelActions();
   setChannelPost(false);
@@ -2198,7 +2196,7 @@ function focusChannelDetails(){
   const panel=$("chat-side");
   panel.tabIndex=-1;panel.focus({preventScroll:true});
 }
-function groupStatus(group,paused){
+function groupStatus(group){
   const box=$("group-status"),s=group.status;
   // The owner is part of the audience, but never an additional recipient.
   const total=1+group.members.length+(group.people?.length||0);
@@ -2213,7 +2211,7 @@ function groupStatus(group,paused){
   if(replaced&&receipt!==channelChanges.get("group:"+group.id)?.receipt)text("receipt","");
   const labels=[s.concluded?"Concluded":s.stale?"Stale":"",s.archived?"Archived":""].filter(Boolean);
   if(labels.length)$("sector").textContent+=" · "+labels.join(" · ");
-  const waiting=s.waiting?.filter(id=>!paused.includes(id)).map(memberCaption).join(", ");
+  const waiting=s.waiting?.map(memberCaption).join(", ");
   const info=[waiting?"Waiting for "+waiting+".":"",s.reason,
     !s.concluded&&s.agreed?s.agreed+" of "+s.total+" agreed to end this channel.":""].filter(Boolean).join(" ");
   const signature=JSON.stringify([group.id,group.revision,s,info,!!messageCursor]);
@@ -2369,7 +2367,7 @@ function drawAudience(list){
   // clamp the reader to the end of an intermediate, shorter member list.
   const description=$("description"),names=recipients.length?recipientList(recipients):document.createTextNode("No current members");
   if(!description.firstChild?.isEqualNode(names))description.replaceChildren(names);
-  groupStatus(next,list.reply_holds||[]);
+  groupStatus(next);
   $("manage-group").hidden=false;
   $("manage-group").onclick=()=>picker.open(next);
   if(returnChannel===list.thread&&owner()&&!busy){returnChannel=null;picker.open(next,"people");}
@@ -3379,7 +3377,6 @@ function drawMessages(list,auth=session){
   if(!thread&&(list.role_brief||!messageCursor))guidance.draw(list.role_brief);
   if(thread)drawAudience(list);
   else inspection.show(person?.independent?selected:null);
-  const paused=list.reply_holds||[];
   if(!thread){
     // Independent agents have no hosted preference record. Their own permission
     // comes from this private read, separately from any Calendar invitation.
@@ -3395,10 +3392,6 @@ function drawMessages(list,auth=session){
       voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
-  const people=paused.length>2?paused.length+" members":paused.map(memberCaption).join(" and ");
-  const note=paused.length?"Chat replies from "+people+" are paused."+
-    " Check the existing reply history separately from current agent activity.":"";
-  if($("reply-hold").textContent!==note)text("reply-hold",note);
   if(!thread)drawMeet(list.meet);
   chat.previews(person?.independent&&list.media_previews);
   refreshComposer();

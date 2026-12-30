@@ -1,11 +1,10 @@
 """On-demand profile projection from real local workers, grants and isolated tools."""
 import json
-import os
 from tests import shared_receipt_fixture as archived
-from unittest import TestCase, skipUnless
+from unittest import TestCase
 from unittest.mock import patch
 
-from studio import agent_wasm, cloud_inspection, cloud_learning, org_dispatch, org_grants
+from studio import agent_wasm, cloud_inspection, cloud_learning, org_grants
 from studio import org_decisions, org_store as store
 from tests import test_cloud_portal_requests as web
 from tests import test_org_grants as grants, test_org_learning as studies
@@ -153,50 +152,31 @@ class ReadOnlyProfile(TestCase):
                 org_grants.manage(db, grants.NOW, dict(id=key, revision=1, action="revoke"), [])
             self.assertFalse(self.read(swarm, "auxpow")["permissions"])
 
-    def _held_turn(self, swarm, actor, other):
-        # Seed the retained centrally hosted receipt, not a new dispatch.
-        # The current read and cleanup paths do not create or upgrade it.
-        with store.database(swarm.db_path, write=True) as db:
-            db.execute("""CREATE TABLE org_pending_sends(
-                member_id TEXT PRIMARY KEY REFERENCES org_members(id),
-                turn_id BIGINT NOT NULL UNIQUE REFERENCES org_turns(id),
-                follows_lookup INTEGER NOT NULL, lookup INTEGER NOT NULL DEFAULT 0)""")
-            key = db.execute("""INSERT INTO org_turns(member_id,epoch,started_at,deadline,model,status,
-                sent_at,finished_at,result,charged) VALUES(%s,1,10,30,'test-chat','expired',11,31,'Private input',1) RETURNING id""",
-                (actor,)).fetchone()[0]
-            db.execute("INSERT INTO org_reasoning VALUES(%s,%s,%s)", (key, "low", "Private reasoning"))
-            db.execute("INSERT INTO org_pending_sends VALUES(%s,%s,0,0)",(actor,key))
-        data = self.read(swarm, actor)
-        self.assertIn("unconfirmed", str(data["attention"]))
-        self.assertNotIn("Private", str(data))
-        self.assertFalse(self.read(swarm, other)["attention"])
-        with store.database(swarm.db_path) as db:
-            self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM org_pending_sends")],[(actor,key,0,0)])
-            self.assertEqual(org_dispatch.answers(db,grants.NOW),0)
-        # The older retained layout has no lookup column. Read it as-is,
-        # without resurrecting the hosted migration on a current request.
-        with store.database(swarm.db_path,write=True) as db:
-            db.execute("ALTER TABLE org_pending_sends DROP COLUMN lookup")
-        self.assertEqual(self.read(swarm,actor),data)
-        with store.database(swarm.db_path) as db:
-            self.assertFalse(db.execute("SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='org_pending_sends' AND column_name='lookup'").fetchone())
-            self.assertEqual(org_dispatch.answers(db,grants.NOW),0)
-        with store.database(swarm.db_path,write=True) as db:
-            org_dispatch.settle(db,key,grants.NOW,completed=True)
-            self.assertTrue(db.execute("SELECT 1 FROM org_pending_sends WHERE turn_id=%s",(key,)).fetchone())
-            org_dispatch.retire(db,actor)
-            self.assertFalse(db.execute("SELECT 1 FROM org_pending_sends WHERE turn_id=%s",(key,)).fetchone())
-            self.assertEqual(db.execute("SELECT charged FROM org_turns WHERE id=%s",(key,)).fetchone()[0],1)
-
-    def test_held_turn_has_an_action_but_no_answer_or_reason_and_remains_held(self):
-        s=self.fixture(web.PortalRequests).service.swarm
-        self._held_turn(s,"rpc","marketing")
-
-    @skipUnless(os.getenv("STUDIO_TEST_PG_URL"),"Requires disposable loopback PostgreSQL.")
-    def test_retained_held_turn_postgres(self):
-        from tests.independent_pg_fixture import IndependentService
-        f=self.fixture(IndependentService)
-        self._held_turn(f.owner.swarm,f.members["engineering"],f.members["marketing"])
+    def test_current_signed_service_retains_pending_and_unknown_operation_attention(self):
+        from tests.test_peer_services import SignedServices
+        case = self.fixture(SignedServices)
+        case.prepare()
+        swarm=case.w.service.swarm
+        actor,other=case.w.members
+        queued=case.call(case.request)
+        self.assertEqual(queued["state"],"queued")
+        pending=self.read(swarm,actor,case.w.now)
+        self.assertIn("Operations in progress · 1",str(pending["attention"]))
+        self.assertNotIn("Operations in progress",str(self.read(swarm,other,case.w.now)["attention"]))
+        case.transport.side_effect=OSError("Synthetic lost provider reply")
+        self.assertTrue(case.tick())
+        self.assertFalse(case.tick())
+        result=case.call(case.lookup)
+        self.assertEqual((result["id"],result["state"]),(queued["id"],"unknown"))
+        unknown=self.read(swarm,actor,case.w.now)
+        self.assertIn("Unconfirmed operations · 1",str(unknown["attention"]))
+        self.assertNotIn("Operations in progress",str(unknown["attention"]))
+        self.assertNotIn("Unconfirmed operations",str(self.read(swarm,other,case.w.now)["attention"]))
+        self.assertNotIn("private-input",str(unknown))
+        self.assertEqual(case.call(case.request),result)
+        case.denied(dict(case.request,operation="retry-unknown"))
+        case.transport.assert_called_once()
+        self.assertEqual(case.usage(),(0,80,1))
 
     def test_pending_decision_gives_actions_without_private_text(self):
         s = self.fixture(web.PortalRequests).service.swarm

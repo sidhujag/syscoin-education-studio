@@ -3437,10 +3437,31 @@ function clearMeetActions(){
     button.onclick=null;
   }
 }
-function drawMeet(meet,stale=false){
+function drawMeet(meet,stale=false,passive=false){
   // A fresh server observation supersedes the operation on the old visit.
   // A late response must neither redraw it nor unlock the next operation.
-  const person=selected;
+  const person=selected,bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return"),status=$("meet-status"),modal=$("detail");
+  const active=document.activeElement;
+  const prior=passive&&document.hasFocus()&&modal.open&&owner()&&!thread&&[leave,back,status].includes(active)?active:null;
+  const reveal=prior&&elementPlacement(prior)?.full;
+  function retireMeetFocus(){
+    if(!prior||!bar.hidden&&!prior.hidden&&!prior.disabled||
+       ![prior,document.body,modal].includes(document.activeElement))return;
+    // A passive read may retire a focused action. Do not select another
+    // meeting operation or reclaim a newer reader's keyboard position.
+    if(!bar.hidden){
+      status.tabIndex=-1;status.focus({preventScroll:true});
+      if(reveal&&document.activeElement===status&&!elementPlacement(status)?.full)
+        status.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+      return;
+    }
+    const draft=$("draft");
+    if(!retired&&!draft.readOnly&&!draft.disabled&&draft.getClientRects().length){
+      if(reveal)chat.focusComposer();
+      else draft.focus({preventScroll:true});
+    }
+    if([prior,document.body,modal].includes(document.activeElement))$("close").focus({preventScroll:true});
+  }
   clearTimeout(meetTimer);
   if(meetRequest?.person!==person)meetRequest=null;
   if(retired||!roster.has(person))meet=null;
@@ -3457,7 +3478,7 @@ function drawMeet(meet,stale=false){
   const expired=()=>!!meet?.ends&&Date.now()>=meet.ends*1000;
   meetStale=stale||expired();
   if(meet?.ends&&!expired()){
-    meetTimer=setTimeout(()=>drawMeet(meet,true),meet.ends*1000-Date.now());
+    meetTimer=setTimeout(()=>drawMeet(meet,true,true),meet.ends*1000-Date.now());
   }
   if(meetRequest&&meetRequest.reference!==meet.reference){
     if(meetRequest.choice!=="leave"||!meet.actions.includes("leave"))meetRequest=null;
@@ -3466,12 +3487,12 @@ function drawMeet(meet,stale=false){
   const transferring=meetRequest&&!meetRequest.failed&&meetRequest.choice!=="leave";
   if(transferring||["return","connected","connecting"].includes(meet?.state))voice.prepareTransfer();
   voice.meeting(meetStale?"loading":transferring?"return":meet?.state);
-  const bar=$("meet-bar"),leave=$("meet-leave"),back=$("meet-return");
   bar.hidden=!meet;
   chat.showDelivery();
   if(!meet){
     clearMeetActions();
     text("meet-status","");
+    retireMeetFocus();
     return;
   }
   const waiting=voice.active()&&["ready","return"].includes(meet.state);
@@ -3518,6 +3539,7 @@ function drawMeet(meet,stale=false){
     setButtonDestination(button,available?JSON.stringify([person,meet.reference,choice]):null);
     button.onclick=available?()=>send(choice):null;
   }
+  retireMeetFocus();
 }
 function stoppedReceipt(ids){
   workReceipt(workKind(ids));
@@ -3557,7 +3579,7 @@ function drawMessages(list,auth=session){
       voice.select(voiceAllowed()?{...person,avatar,voiceProvider,voiceTransport:list.voice_transport}:null);
     memberStatus();
   }
-  if(!thread)drawMeet(list.meet);
+  if(!thread)drawMeet(list.meet,false,true);
   chat.previews(person?.independent&&list.media_previews);
   refreshComposer();
   chat.presence(roster,selected,thread,rosterLabels);
@@ -3664,7 +3686,7 @@ function staleMember(){
     if(voice.active())voice.meeting("loading");else voice.select(null);
     chat.presence(roster,selected,thread,rosterLabels);
   }
-  if(lastMeet)drawMeet(lastMeet,true);
+  if(lastMeet)drawMeet(lastMeet,true,true);
 }
 async function readChat(user,signal){
   if(!owner()||!selected)return;

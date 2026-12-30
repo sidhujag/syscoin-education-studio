@@ -53511,3 +53511,22 @@ for(const [width,height,scale] of [...[[320,180],[240,180],[320,240]].flatMap(([
  await p.clock.fastForward(200);await p.waitForFunction(()=>document.querySelector("#knowledge-results")&&!document.querySelector("#knowledge-results").matches('[aria-busy="true"]'));
  assert.equal(terms.at(-1).search,"QA");assert.equal(await p.inputValue("#draft"),"Keep my draft");assert.deepEqual(posts,[]);
 });
+
+
+for(const width of [320,1180])test("Knowledge exact identity · matching notes across pages at "+width,async t=>{
+ const {p,posts,handlers,item}=await libraryDesk(t,width);await p.setViewportSize({width,height:420});
+ const title="Fictional comparable reference",first={...item,key:"note:71",kind:"note",title,scope:"Studio",summary:"Identical visible reference summary.",body:"First fictional body.",task_key:"",source:""},second={...first,key:"note:72",body:"Second fictional body."},unique={...first,key:"note:73",title:"Different fictional reference"};
+ const rows=[first,unique,second],queries=[];handlers.knowledge=(_a,_b,_c,q)=>{queries.push([q.get("item"),q.get("before")]);return q.has("item")?{item:rows.find(r=>r.key===q.get("item"))}:q.get("before")?{items:[second],before:"",total:3,disputed:0}:{items:[first,unique],before:"next:note:71",total:3,disputed:0};};
+ await p.click("#top-knowledge");const cards=p.locator("#knowledge-list .kb-card");await cards.nth(1).waitFor();
+ const observe=()=>cards.evaluateAll(es=>es.map(e=>({key:e.dataset.item,text:e.innerText,actions:[...e.parentElement.querySelectorAll(".kb-row button")].map(b=>b.ariaLabel||b.textContent)})));
+ const initial=await observe();assert.ok(initial.every(e=>!e.text.includes(e.key)));
+ const firstCard=await cards.nth(0).elementHandle();await p.locator("#knowledge-more").press("Enter");await cards.nth(2).waitFor();
+ const after=await observe(),ax=await Promise.all((await cards.all()).map(e=>e.ariaSnapshot()));console.log("KNOWLEDGE_MATCHING_KEYS",JSON.stringify({width,after,ax}));
+ assert.equal(new Set(ax).size,3);assert.ok(after[0].text.includes(first.key)&&after[2].text.includes(second.key));assert.ok(!after[1].text.includes(unique.key));
+ assert.ok(after[0].actions.every(n=>n.includes(first.key))&&after[2].actions.every(n=>n.includes(second.key))&&after[1].actions.every(n=>!n.includes(unique.key)));
+ assert.ok(await firstCard.evaluate(e=>e.isConnected));const target=cards.nth(2),action=target.locator("..").locator(".kb-row button").first();await target.focus();await p.keyboard.press("Tab");assert.ok(await action.evaluate(e=>e===document.activeElement));
+ assert.ok(await p.locator('[data-item="note:72"] .kb-identity').evaluate(async e=>{const {rect:r,clip}=(await import("/ui.js")).elementPlacement(e),b=e.closest("button").getBoundingClientRect(),q=new Range();q.selectNodeContents(e);const g=[...q.getClientRects()].filter(v=>v.width>0&&v.height>0);return g.length>0&&g.every(v=>v.left>=Math.max(r.left,clip.left)-.5&&v.right<=Math.min(r.right,clip.right)+.5&&v.top>=Math.max(b.top,clip.top)-.5&&v.bottom<=Math.min(b.bottom,clip.bottom)+.5&&e.closest("button").contains(document.elementFromPoint(v.x+v.width/2,v.y+v.height/2)));}));
+ second.title="Changed unique reference";await action.press("Enter");await cards.nth(2).getByText(second.title,{exact:true}).waitFor();
+ const changed=await observe();assert.ok(changed.every(e=>!e.text.includes(e.key)&&e.actions.every(n=>!n.includes(e.key))));assert.ok(await action.evaluate(e=>e===document.activeElement));assert.ok(await firstCard.evaluate(e=>e.isConnected));
+ assert.deepEqual(queries,[[null,null],[null,"next:note:71"],["note:72",null]]);assert.deepEqual(posts,[]);
+});

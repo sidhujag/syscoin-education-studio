@@ -27838,7 +27838,7 @@ test("Message menu · the first reply returns focus to the visible opener at "+w
 for(const surface of ["DM","channel","thread"])for(const [width,height] of [[320,340],[568,240],[1180,340]])
 test("Message menu · reader scroll retires the command in "+surface+" at "+width,async t=>{
   const dm=surface==="DM",thread=surface==="thread";
-  const desk=dm?await editDesk(t,width):await channelFixture(t,width),{p,items,link,state,posts}=desk;
+  const desk=dm?await editDesk(t,width,{wheel:true}):await channelFixture(t,width,false,{wheel:true}),{p,items,link,state,posts}=desk;
   await p.setViewportSize({width,height});
   const tail=Array.from({length:16},(_,i)=>({id:i+20,member_id:"eng",body:"Followup "+i,created_at:now+i}));
   if(dm){items.push(...tail);link.changed();}
@@ -27860,7 +27860,7 @@ test("Message menu · reader scroll retires the command in "+surface+" at "+widt
   const rect=await more.boundingBox(),port=await log.boundingBox();
   const position=()=>log.evaluate(el=>el.scrollTop),prior=await position();
   await p.mouse.move(rect.x+rect.width/2,rect.y+rect.height/2);
-  await p.mouse.wheel(0,Math.ceil(rect.y+rect.height-port.y)+5);
+  await scrollChannelReader(p,log,Math.ceil(rect.y+rect.height-port.y)+5);
   await row.locator(".message-actions").waitFor({state:"hidden"});
   const after=await position(),edge=await more.boundingBox();
   assert.ok(after>prior&&edge.y+edge.height<=port.y&&edge.y+edge.height>0,JSON.stringify({prior,after,edge,port}));

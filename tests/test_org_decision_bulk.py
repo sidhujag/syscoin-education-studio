@@ -66,6 +66,41 @@ class StableOwnerQuestions(TestCase):
         with store.database(self.path) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM org_turns').fetchone()[0],0)
 
+    def test_member_attention_only_projects_that_members_owner_questions(self):
+        from studio import cloud_inspection, org_roster
+        self.seed(0,100)
+        with store.database(self.path,write=True) as db:
+            member=self.web.marketing
+            work=db.execute("SELECT work_id FROM org_events WHERE id=%s",(self.linked[0],)).fetchone()[0]
+            target=store.event(db,self.now,member,"owner","Marketing decision","Choose this option.",attention=True)
+            wrong=store.event(db,self.now,member,"owner","Wrong linked work","Not this task.",attention=True,work_id=work)
+            for key in (target,wrong):
+                archived.direct(db,self.now,key)
+            absent=org_roster.coordinator(db)
+            escalated=store.event(db,self.now,member,"delegate","Escalated decision","Another choice.",attention=True)
+            reply=store.event(db,self.now,absent,"decision","For the owner","Recommend this option.",peer="owner",reply_to=escalated)
+            db.execute("INSERT INTO org_decision_queue(event_id,queued_at,action,answer_id) VALUES(%s,%s,'escalate',%s)",
+                       (escalated,self.now,reply))
+        revision=self.path.revision()
+        with store.database(self.path) as db:
+            expected=list(org_decisions.owner_requests(db,self.now))
+            self.assertEqual(len(expected),102)
+            for actor,wanted,rows,cards in ((member,[escalated,target],3,2),(absent,[],0,0)):
+                with (
+                    patch.object(org_decisions,"_visible",wraps=org_decisions._visible) as visible,
+                    patch.object(org_decisions,"_card",wraps=org_decisions._card) as card,
+                ):
+                    attention=list(cloud_inspection._attention(db,actor,self.now,dict(permissions=[],tools=[])))
+                self.assertEqual([s for s in attention if s.startswith("Owner decisions")],
+                                 ["Owner decisions · 2. Open Work to review and answer."] if wanted else [])
+                visible.assert_called_once()
+                self.assertEqual(len(visible.call_args.args[2]),rows)
+                self.assertEqual(card.call_count,cards)
+                scoped=list(org_decisions.owner_requests(db,self.now,member=actor))
+                self.assertEqual(scoped,[item for item in expected if item["lead_id"]==actor])
+                self.assertEqual([item["id"] for item in scoped],wanted)
+        self.assertEqual(self.path.revision(),revision)
+
     def test_exact_question_and_nonstable_scopes_keep_scalar_checks(self):
         self.seed(0,10)
         with store.database(self.path) as db:

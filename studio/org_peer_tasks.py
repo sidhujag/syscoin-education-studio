@@ -208,6 +208,7 @@ def _project(board,entry,*,actions=True):
     # may come after a different output took its place in the same second.
     withdrawals = {row["output"] for row in log
                    if row["step"]=="withdraw" and scope.current(row["actor"],row["seat"])}
+    transfer_senders = {row["actor"] for row in log if row["step"]=="transfer"}
     receipts = board.task_receipts
 
     def touch(member, row):
@@ -273,6 +274,9 @@ def _project(board,entry,*,actions=True):
         touch(member,row)
 
     def cancel_transfer(sender):
+        # Only a transfer receipt can have created an offer from this sender.
+        if sender not in transfer_senders:
+            return
         for member, item in list(work.items()):
             if item.get("from_member")==sender:
                 retire(member)

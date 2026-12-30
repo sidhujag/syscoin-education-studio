@@ -222,3 +222,72 @@ class FinalContextBytes(TestCase):
             self.assertEqual(tuple(records[:1]), frame.recent_observations)
             self.assertEqual(frame.recent_pins, {incoming: agent_recall.record_pin(db, incoming, other)})
             self.assertIn(agent_context.HISTORY_HINT, guide)
+
+    def test_actual_last_call_forecast_fits_after_optional_context(self):
+        from studio import agent_reflection
+        other = Agent.create(Path(self.enterContext(TemporaryDirectory())) / "agent", "Reader")
+        other.memory(enabled=True, profile="Private working profile. " * 44)
+        with other.store(write=True) as db:
+            agent_inference.grant(db, other.actor, route=practice.ROUTE, payer="own", calls=1, private=True)
+        practice.seed_messages(other)
+        objective = ("Detail. " * 488)[:3900]
+        brief = ("Brief. " * 9000)[:58500]
+        goal = other.goal(objective, text=brief)
+        frames = []
+        original = agent_reflection.augment
+
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            frames.append(result)
+            return result
+
+        with patch.object(agent_reflection, "augment", side_effect=capture), \
+             patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                          return_value=practice.response("answer", "Checked.")) as model:
+            result = other.run(goal=goal, route=practice.ROUTE, decide=True)
+            self.assertEqual(result["state"], "completed")
+            model.assert_called_once()
+        actual = model.call_args.args[1]
+        packet = json.loads(actual)
+        self.assertEqual((packet["objective"], packet["brief"]), (objective, brief))
+        self.assertLessEqual(len(actual.encode()), 64000)
+        self.assertEqual(packet["last_call_now"], [practice.ROUTE])
+        self.assertEqual(packet["affordable_now"], {practice.ROUTE: 1})
+        self.assertIn(agent_context.HISTORY_HINT, model.call_args.kwargs["instructions"])
+        self.assertEqual(len(frames), 2)
+        final = frames[-1][3]
+        rows = packet["your_memory"].get("recent_observations", [])
+        self.assertEqual(tuple(rows), final.recent_observations)
+        self.assertEqual({r["id"] for r in rows}, set(final.recent_pins or {}))
+        with other.store() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM agent_model_runs").fetchone()[0], 1)
+        with patch.object(agent_models, "complete", new_callable=NativeMemoryFixture,
+                          side_effect=AssertionError("No duplicate reservation.")):
+            self.assertEqual(Agent(other.path).run(goal=goal, route=practice.ROUTE, decide=True), result)
+
+    def test_raw_exact_page_never_offers_unshown_numbered_reflection_references(self):
+        from types import SimpleNamespace
+        from studio import agent_reflection
+        contexts = []
+        original = agent_reflection.augment
+
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            contexts.append(result)
+            return result
+
+        with patch.object(agent_reflection, "augment", side_effect=capture):
+            self.selected(56000, raw=True)
+        prompt, instructions, schema, frame = contexts[-1]
+        self.assertTrue(frame.source and frame.cards)
+        self.assertNotIn("your_memory", json.loads(prompt))
+        self.assertEqual([c["view"]["source_id"] for c in frame.cards],
+                         [self.note, self.incoming, self.outgoing, self.tool])
+        with self.agent.store() as db:
+            _, _, functions = agent_inference._private_response(
+                db, prompt, instructions, schema, (), frame, ordinary=False,
+                personal=SimpleNamespace(remember_own_text=True), native=True)
+        reflection, = functions
+        self.assertEqual(reflection["name"], "remember_reflection")
+        self.assertNotIn("used", reflection["parameters"]["properties"])
+        self.assertNotIn("replaces", reflection["parameters"]["properties"])

@@ -867,13 +867,16 @@ def _personal_contract(offer):
     return guide,None,offer.native_contract(),True
 
 
-def _private_response(db, instructions, schema, functions, frame, *, ordinary, personal, native):
+def _private_response(db, prompt, instructions, schema, functions, frame, *, ordinary, personal, native):
     # Profile-only/private draft decisions also permit an optional local
     # lesson independent of selecting an actual shared operation.
     if native and getattr(personal,"remember_own_text",False) and frame and not schema:
         from . import agent_reflection
-        advice,reflection=agent_reflection._contract(
-            db,frame.cards if frame.source or frame.draft_context else (),frame.learning_scope)
+        cards=frame.cards if frame.source or frame.draft_context else ()
+        # Raw exact history can be visible without numbered reminders.
+        # Keep its exposure pins, never offer references the model did not see.
+        visible={row["number"] for row in json.loads(prompt).get("your_memory",{}).get("reminders",())}
+        advice,reflection=agent_reflection._contract(db,cards,frame.learning_scope,visible=visible)
         instructions+=advice
         schema={"properties":{"reflection":reflection}}
     schema,functions=_response_contract(schema,functions,frame,ordinary=ordinary,native=native)
@@ -887,7 +890,7 @@ def message_bound(db, actor, now, prompt, offer, frame, *, route, preview_count)
     instructions = _conversation(offer, instructions)
     prompt,instructions,schema,frame=agent_reflection.augment(
         db,now,prompt,instructions,schema,goal="",frame=frame,decision=offer,preview=True,route=route)
-    instructions,schema,functions=_private_response(db,instructions,schema,functions,frame,
+    instructions,schema,functions=_private_response(db,prompt,instructions,schema,functions,frame,
         ordinary=False,personal=offer,native=native)
     instructions, _ = _guidance(db, actor, now, instructions, offer)
     return _bound(prompt, instructions, functions or schema, preview_count=preview_count)
@@ -1074,7 +1077,8 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
         if dialogue:
             instructions += agent_memory.reply_instructions(db, now)
         plain = prompt, instructions, schema
-        frame = None
+        base_functions, base_native = functions, native_mode
+        memory_route = ""
         if (context == "private" and (personal is not None or goal)
                 and not (check_id or tools or delegate or plan_digest) and kind == "ordinary"
                 and task not in ("summarize", "plan") and allow_external and not release):
@@ -1082,16 +1086,24 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
             # Keep that exact source boundary and the original local ranker.
             preview = choose(db, actor, **options, now=now, task=task)
             if preview["available"] and preview["structured"]:
-                prompt, instructions, schema, frame = agent_reflection.augment(
-                    db, now, prompt, instructions, schema, goal=goal, frame=memory,
-                    decision=personal,route=preview["route"])
-        instructions,schema,functions=_private_response(db,instructions,schema,functions,frame,
-            ordinary=personal is None and bool(goal),personal=personal,native=native_mode)
-        native_mode=native_mode or bool(functions)
+                memory_route=preview["route"]
+
+        def compose(byte_limit=PROMPT_BYTES, *, refresh=False):
+            prompt,instructions,schema=plain
+            frame=None
+            if memory_route:
+                prompt,instructions,schema,frame=agent_reflection.augment(
+                    db,now,prompt,instructions,schema,goal=goal,frame=memory,
+                    decision=personal,route=memory_route,preview=refresh,byte_limit=byte_limit)
+            instructions,schema,functions=_private_response(db,prompt,instructions,schema,base_functions,frame,
+                ordinary=personal is None and bool(goal),personal=personal,native=base_native)
+            instructions,private_totals=_guidance(db,actor,now,instructions,personal)
+            return prompt,instructions,schema,functions,frame,base_native or bool(functions),private_totals
+
+        prompt,instructions,schema,functions,frame,native_mode,private_totals=compose()
         selection = options
         # Dynamic statistics are attached only to a new send, after matching
         # the stable request identity. A replay never needs yesterday's balance.
-        instructions, private_totals = _guidance(db, actor, now, instructions, personal)
         if personal is not None and personal.preferences and not release:
             goal_allowance = None
             if goal:
@@ -1100,8 +1112,18 @@ def infer(db, actor, prompt, *, objective, request_id, now, route="", effort="",
                     remaining = agent_iterative.remaining(db, actor, goal)
                     if remaining is not None:
                         goal_allowance = route, remaining
+            before=len(prompt.encode())
             prompt, instructions = _forecast(db, actor, prompt, instructions, functions or schema, personal,
                                                objective, now, output_limit, goal_allowance=goal_allowance)
+            if len(prompt.encode()) > PROMPT_BYTES and frame and memory_route:
+                # The actual forecast fields consume input bytes too. Fit
+                # optional context around their observed size, not a guessed
+                # reserve, then price and fill the flags for the final body.
+                overhead=len(prompt.encode())-before
+                prompt,instructions,schema,functions,frame,native_mode,private_totals=compose(
+                    PROMPT_BYTES-overhead,refresh=True)
+                prompt,instructions=_forecast(db,actor,prompt,instructions,functions or schema,personal,
+                    objective,now,output_limit,goal_allowance=goal_allowance)
             if len(prompt.encode()) > PROMPT_BYTES:
                 return _hold(route, "Shorten the decision brief or run this goal directly.")
             if replan:

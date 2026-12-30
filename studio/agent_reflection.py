@@ -85,24 +85,24 @@ def _recent(db,route,*,exclude_events=(),exclude=(),profile_only=False,reminders
         return records,pins,omitted
 
 
-def _fit_recent(records, project):
+def _fit_recent(records, project, *, byte_limit=64000):
     """Fit an exact final request, retaining the newest available records."""
     full=project(records)
-    if len(full.encode())<=64000:
+    if len(full.encode())<=byte_limit:
         return full,records,False
     rows=()
     full=project(rows)
-    if len(full.encode())>64000:
+    if len(full.encode())>byte_limit:
         full=None
     for record in reversed(records):
         candidate=(record,*rows)
         projected=project(candidate)
-        if len(projected.encode())<=64000:
+        if len(projected.encode())<=byte_limit:
             full,rows=projected,candidate
     return full,rows,True
 
 
-def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,route=""):
+def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, preview=False,route="",byte_limit=64000):
     """Dynamic, like the price forecast. Only new requests can see new memories."""
     if not memory.settings(db):
         return prompt, instructions, schema, None
@@ -226,7 +226,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                     # Preserve the exact inherited request and fit the
                     # same recent window around it.
                     full,records,reduced=_fit_recent(records,lambda rows:encode(dict(body,
-                        your_memory=dict(body["your_memory"],recent_observations=list(rows)))))
+                        your_memory=dict(body["your_memory"],recent_observations=list(rows)))),byte_limit=byte_limit)
                     if reduced and agent_context.HISTORY_HINT not in instructions:
                         instructions+="\n"+agent_context.HISTORY_HINT
                     if full and records:
@@ -283,7 +283,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
         partial=False
         while True:
             full=project(frame)
-            if len(full.encode())<=64000:
+            if len(full.encode())<=byte_limit:
                 return full,frame,partial,False
             partial=True
             optional=next((i for i in range(len(frame.cards)-1,-1,-1)
@@ -293,7 +293,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 continue
             if frame.recent_observations:
                 full,remaining,_=_fit_recent(frame.recent_observations,lambda rows:project(
-                    replace(frame,recent_observations=rows)))
+                    replace(frame,recent_observations=rows)),byte_limit=byte_limit)
                 pins={k:v for k,v in (frame.recent_pins or {}).items()
                       if k in fixed_pins or any(row["id"]==k for row in remaining)}
                 frame=replace(frame,recent_observations=remaining,recent_pins=pins)
@@ -310,7 +310,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
                 if len(page["items"])!=len(earlier["items"]):
                     page["truncated"]=True
                 full=encode(dict(body,local_history=page))
-                if len(full.encode())<=64000:
+                if len(full.encode())<=byte_limit:
                     return full,frame,partial,True
             return None,None,partial,False
 

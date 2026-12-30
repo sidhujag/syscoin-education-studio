@@ -69,7 +69,6 @@ class InboxNoise(TestCase):
             db.execute("UPDATE org_minds SET focus='' WHERE id='coordinator'")
             db.execute("UPDATE org_notes SET withdrawn_at=%s WHERE id=%s",(f.now+4,note))
             db.execute("DELETE FROM org_agenda WHERE id=%s",(row["id"],))
-            db.execute("UPDATE org_minds SET next_at=%s",(f.now+store.DAY,))
             event=db.execute("SELECT event_id FROM org_chat_log WHERE thread=%s",("group:"+str(group),)).fetchone()[0]
             # Explicit historical fixture for records from the old release;
             # the current API cannot create this batch from live content.
@@ -82,7 +81,7 @@ class InboxNoise(TestCase):
                 org_chat.history(db,f.now+5,"group:"+str(group))
         f.restart()
         with store.database(f.path,write=True) as db:
-            before=[tuple(r) for r in db.execute("SELECT id,next_at FROM org_minds ORDER BY id")]
+            before=[tuple(r) for r in db.execute("SELECT id,unread FROM org_events ORDER BY id")]
             self.assertEqual(cleanup.move(db,f.now+6,dict(restore="historical")),{"restored":True})
             self.assertEqual(cleanup.preview(db,f.now+7)["deleted"],[])
             self.assertEqual(cleanup.suppressed(db,"progress"),[])
@@ -92,6 +91,6 @@ class InboxNoise(TestCase):
             self.assertEqual(dict(db.execute("SELECT * FROM org_agenda WHERE id=%s",(row["id"],)).fetchone()),row)
             self.assertEqual(store.member(db,"coordinator")["focus"],self.title)
             self.assertIsNone(db.execute("SELECT withdrawn_at FROM org_notes WHERE id=%s",(note,)).fetchone()[0])
-            self.assertEqual(before,[tuple(r) for r in db.execute("SELECT id,next_at FROM org_minds ORDER BY id")])
+            self.assertEqual(before,[tuple(r) for r in db.execute("SELECT id,unread FROM org_events ORDER BY id")])
             self.assertEqual(db.execute("SELECT unread FROM org_events WHERE id=%s",(parent,)).fetchone()[0],0)
             self.assertFalse(unvalidated_fks(db))

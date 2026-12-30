@@ -158,7 +158,7 @@ class AttentionCards(TestCase):
             packet=json.loads(prompt)
             self.assertEqual(packet["studio_observations"][0]["result"]["actions"],self.card["actions"])
             self.assertEqual(packet["methods"],{})
-            self.assertNotIn("respond",kw["schema"]["properties"]["action"]["enum"])
+            self.assertNotIn("studio_action",actual_functions(kw))
             item,=packet["local_observations"]
             return json.dumps(dict(action="answer",text="Local consideration complete.",next="keep",
                                    consider=[dict(id=item["id"],retain=True)])),(20,8)

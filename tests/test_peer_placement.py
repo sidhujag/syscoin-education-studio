@@ -104,6 +104,11 @@ class Placement(TestCase):
                     sent.append(packet)
                     choice=dict(finish_reason="stop",message=dict(role="assistant",content=marker))
                 else:
+                    own=[row for row in packet["your_memory"]["recent_observations"]
+                         if marker in row["text"]]
+                    self.assertEqual(len(own),1)
+                    self.assertEqual((own[0]["source_kind"],own[0]["audience"]),("authored_text","agent_private"))
+                    self.assertEqual(str(packet).count(marker),1)
                     args=chart(packet);sent.append(args)
                     choice=dict(finish_reason="tool_calls",message=dict(role="assistant",content="I made the selected chart update.",
                         tool_calls=[dict(type="function",id="actual-chart",function=dict(name="place_members",arguments=json.dumps(args)))]))
@@ -274,14 +279,17 @@ class Placement(TestCase):
         self.submit("Ada")
         def decide(route, prompt, **kwargs):
             packet = json.loads(prompt)
-            self.assertNotIn("Bluebell", str([packet, kwargs]))
-            self.assertIn("verification", str(packet["familiar_topics"]))
-            self.assertIn("verification",packet["familiar_topics"][0]["related"])
+            private_cards=[row for row in packet["your_memory"]["reminders"]
+                           if row.get("topic")=="Build verification"]
+            self.assertEqual(len(private_cards),1)
+            self.assertEqual((private_cards[0]["thought"],private_cards[0]["source_kind"],private_cards[0]["audience"]),
+                             (private,"reflection","agent_private"))
+            self.assertNotIn("Bluebell",str(kwargs))
             return json.dumps(chart(packet)), (21,17)
         with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=decide) as model:
             self.assertEqual(placement.idle(Agent(self.agent.path),self.exchange), "completed")
             model.assert_called_once()
-        self.assertNotIn("familiar_topics", str(self.sent))
+        self.assertNotIn("your_memory", str(self.sent))
         self.assertNotIn("Bluebell", str(self.sent))
 
     def test_source_withdrawn_after_private_chart_decision_fences_new_placement(self):

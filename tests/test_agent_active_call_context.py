@@ -113,7 +113,7 @@ class ActiveCallContext(TestCase):
         def reply(route,prompt,**kwargs):
             self.assertIn(insight,prompt)
             return json.dumps(dict(action="answer",text="I will check.")),(40,12)
-        with patch.object(agent_models,"complete",side_effect=reply) as model:
+        with patch.object(agent_models,"complete",new_callable=NativeMemoryFixture,side_effect=reply) as model:
             self.assertEqual(agent_arrival_mail.idle(fresh,self.f.transport,mail_tools=True),"completed")
             self.assertEqual(model.call_count,1)
         self.assertNotIn(insight,str(self.f.team.sent))

@@ -114,6 +114,106 @@ class Conversations(TestCase):
         self.assertEqual(len(packets),2)
         self.assertTrue(all('response_format' not in p for p in packets))
 
+    def test_native_recall_chain_retains_all_original_source_links_after_restart(self):
+        from studio import agent_recall
+        cases=(('first',3,0),('middle',3,1),('last',3,2),('unrelated',3,10),
+               ('longer',9,4),('before-final',3,0))
+        for label,count,cut in cases:
+            with self.subTest(case=label):
+                f=self.fresh()
+                ids=[attention.qualify('studio_chat',i,f.scope,f.rows[i-1]) for i in range(2,14)]
+                selected=ids[:count]
+                marker='Combined private calibration lesson MAPLE-85631.'
+                seen=[];ordinary=[]
+                def choose(payload,functions):
+                    body=json.loads(payload['messages'][-1]['content'])
+                    if ordinary:
+                        ordinary.append(body)
+                        return 'An unrelated ordinary response.',[]
+                    n=len(seen);seen.append(body)
+                    if n:
+                        self.assertEqual([row['id'] for row in body['local_history']['items']],[selected[n-1]])
+                    if n<count:
+                        return '',[('local_recall',dict(query='',cursor='',open=[selected[n]]))]
+                    return 'I reviewed the selected sources.',[self.reflection(f,functions,'Independent synthesis',marker)]
+                packets=self.complete(f,choose)
+                for _ in selected:
+                    f.agent=Agent(f.agent.path)
+                    self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),'ready')
+                f.agent=Agent(f.agent.path)
+                if label=='before-final':
+                    f.agent.consume_observations([ids[cut]],retain=False)
+                    self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),'held')
+                    self.assertEqual(len(packets),count)
+                    self.assertFalse(f.delivered)
+                    self.assertFalse(f.agent.reflections('Independent synthesis'))
+                    continue
+                self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),('answered','completed'))
+                self.assertEqual(len(packets),count+1)
+                self.assertEqual(len(f.delivered),1)
+                lesson,=f.agent.reflections('Independent synthesis')
+                with f.agent.store() as db:
+                    origins=json.loads(db.execute('SELECT origins FROM agent_insights WHERE id=?',(lesson['id'],)).fetchone()[0])
+                    self.assertEqual(set(origins['local_records'])&set(ids),set(selected))
+                    self.assertNotIn('Routine unrelated weather',str(origins))  # Exact links, never page text.
+                cold=Agent(f.agent.path)
+                cold.consume_observations([ids[cut]],retain=False)
+                cold=Agent(f.agent.path)
+                expected=label=='unrelated'
+                self.assertEqual(bool(cold.reflections('Independent synthesis')),expected)
+                with cold.store() as db:
+                    self.assertEqual(bool(agent_recall.exact_record(db,'reflection:'+lesson['id'],cold)),expected)
+                ordinary.append(None)
+                goal=cold.goal('Independent synthesis',text='Review the earlier private experience.')
+                self.assertEqual(cold.run(goal=goal,route=ROUTE)['state'],'completed')
+                self.assertEqual(marker in str(ordinary[-1]),expected)
+                self.assertEqual(len(packets),count+2)
+
+    def test_native_recall_chain_preserves_earlier_reflection_identity_on_explicit_forget(self):
+        from studio import agent_memory,agent_recall
+        for cut in (0,1):
+            with self.subTest(cut=cut):
+                f=self.fresh()
+                # Independent original private reflections are older than the
+                # ambient reflection window. Only selected exact pages supply
+                # their learned text; the unrelated row shares no parents.
+                keys=[];now=1800000000
+                for i in range(6):
+                    original='Independent private observed datum '+str(i)
+                    note=f.agent.remember(original)
+                    key=agent_store.digest(['fictional-independent-source',i])
+                    keys.append(key)
+                    with f.agent.store(write=True) as db:
+                        agent_memory._remember(db,key,'personal',dict(topic='Datum '+str(i),
+                            insight='Independent retained evidence '+str(i),summary='',importance=2,parents=[],
+                            origins={'notes':{note:agent_store.digest(original)}}),now+i)
+                selected=['reflection:'+key for key in keys[:3]]
+                seen=[];marker='Derived multi-read conclusion SPARROW-8751.'
+                def choose(payload,functions):
+                    body=json.loads(payload['messages'][-1]['content']);n=len(seen);seen.append(body)
+                    if n:
+                        self.assertEqual([row['id'] for row in body['local_history']['items']],[selected[n-1]])
+                    if n<3:
+                        return '',[('local_recall',dict(query='',cursor='',open=[selected[n]]))]
+                    return 'I have reviewed the earlier records.',[self.reflection(f,functions,'Cross-source synthesis',marker)]
+                packets=self.complete(f,choose)
+                for _ in selected:
+                    f.agent=Agent(f.agent.path)
+                    self.assertEqual(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),'ready')
+                f.agent=Agent(f.agent.path)
+                self.assertIn(agent_arrival_mail.idle(f.agent,f.send,mail_tools=True),('answered','completed'))
+                learned,=f.agent.reflections('Cross-source synthesis')
+                self.assertTrue(set(keys[:3])<=set(learned['parents']))
+                self.assertEqual(len(packets),4)
+                cold=Agent(f.agent.path)
+                self.assertGreaterEqual(cold.forget_reflection(keys[cut]),2)
+                cold=Agent(f.agent.path)
+                self.assertFalse(cold.reflections('Cross-source synthesis'))
+                with cold.store() as db:
+                    self.assertIsNone(agent_recall.exact_record(db,'reflection:'+learned['id'],cold))
+                    self.assertTrue(agent_recall.exact_record(db,'reflection:'+keys[3],cold))
+                self.assertNotIn(marker,str(cold.history('Cross-source synthesis')))
+
     def test_explicit_native_owner_reflection_survives_unconfirmed_outward_reply(self):
         f=self.fresh();f.drop=True
         packets=self.complete(f,lambda payload,functions:('I considered the calibration.',[

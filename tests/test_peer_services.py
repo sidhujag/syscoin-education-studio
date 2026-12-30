@@ -427,12 +427,16 @@ class SignedServices(TestCase):
             calls.append(packet)
             if len(calls)==1:
                 entry=next(e for e in packet["services"] if e["method"]=="check")
-                value=dict(action="use_"+entry["key"],title=self.request["purpose"],text=json.dumps(self.request["arguments"]))
+                self.assertIsNone(kw["schema"])
+                self.assertIn("board_action",{t["name"] for t in kw["functions"]})
+                value=agent_models.NativeTurn("",dict(id="fixture-service",name="board_action",
+                    arguments=dict(choice="use_"+entry["key"],title=self.request["purpose"],
+                                   text=json.dumps(self.request["arguments"]))))
             else:
                 self.assertEqual(packet["service_result"],f"Request {job} completed.")
                 self.assertNotIn("services",packet)
-                value=dict(action="skip",title="",text="")
-            return json.dumps(value),(20,10)
+                value=agent_models.NativeTurn("Nothing further to do for this receipt.")
+            return value,(20,10)
         with (patch.object(agent_cloud,"deployment",side_effect=lambda:nullcontext(self.w.fleet(0))),
               patch.object(agent_arrival,"https",return_value=self.w.transport),
               patch.object(agent_models,"complete",side_effect=choose)):

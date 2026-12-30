@@ -357,7 +357,10 @@ class OwnerUnified(TestCase):
         calls=[]
         def select(route,prompt,**kw):
             self.assertNotIn("your_memory",json.loads(prompt))
-            return json.dumps(dict(action=entry["key"],text="Check calibration",arguments="{}")),(30,10)
+            self.assertIsNone(kw["schema"])
+            self.assertIn("use_resource",{t["name"] for t in kw["functions"]})
+            return agent_models.NativeTurn("",dict(id="fixture-resource",name="use_resource",
+                arguments=dict(choice=entry["key"],purpose="Check calibration",arguments_json="{}"))),(30,10)
         def use(*args,**kwargs):
             calls.append(args[5])
             return outcome

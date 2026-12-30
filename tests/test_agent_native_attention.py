@@ -92,6 +92,86 @@ class NativeAttention(TestCase):
         self.assertFalse(f.agent.open_observations([call])['items'])
         self.assertEqual(len(packets),3)
 
+    def test_native_study_and_management_use_same_actor_context_without_external_inputs(self):
+        import json
+        from studio import agent_inference as ai, agent_resource_turn, agent_peer_choice, agent_placement
+        from studio.agent_store import database, digest, encode
+        from studio.client_expenses import objective_id
+        root=Path(self.enterContext(TemporaryDirectory()))
+        agent=Agent.create(root/'worker','Rae')
+        with agent.store(write=True) as db:
+            ai.grant(db,agent.actor,route=ROUTE,private=True,calls=8)
+        note='My private calibration technique is ALDER-1749.'
+        key=agent.remember(note)
+        agent.memory(enabled=True,core=[key])
+        words=['I tested the independent method. MAPLE-86479.',
+               'I considered the current appearance. ORCHID-7132.',
+               'I will keep the existing study for now.', '',
+               'I can consider only my own new observations.', 'I considered the current evidence.']
+        recorded=[]
+        entry=dict(key='capacity',kind='host',method='capacity',description='Check current capacity')
+        def choose(payload,functions):
+            recorded.append((json.loads(payload['messages'][-1]['content']),functions))
+            i=len(recorded)-1
+            calls=[('use_resource',dict(choice='capacity',purpose='Read capacity',arguments_json='{}'))] if i==3 else []
+            return words[i],calls
+        packets=self.complete(None,choose)
+        study=agent_peer_choice._Options({'wait':None},{},{},0,0,digest('study'))
+        review=agent_placement._AppearanceReview({'defer':None},{},{},0,0,digest('appearance'))
+        operation=agent_resource_turn._Use({'capacity':entry},{},{},0,0,digest(entry))
+        def run(i,offer,*,source_only=False,worker=agent):
+            with database(worker.path,detached=True) as db:
+                return ai.infer(db,worker.actor,encode(dict(subject='Current decision')),objective=objective_id('Current decision'),
+                    request_id='native-private-context:'+str(i),now=1800000000+i,route=ROUTE,context='private',
+                    personal=offer,source_only=source_only)
+        replies=[run(i,offer,source_only=i==3) for i,offer in enumerate((study,review,study,operation))]
+        self.assertEqual([r['state'] for r in replies],['completed']*4)
+        self.assertEqual([r['text'] for r in replies[:3]],words[:3])
+        for i in (1,2):
+            body,functions=recorded[i]
+            previous='model:native-private-context:'+str(i-1)
+            self.assertIn('your_memory',body)
+            rows=[row for row in body['your_memory']['recent_observations'] if row['id']==previous]
+            self.assertEqual(len(rows),1)
+            self.assertEqual((rows[0]['source_kind'],rows[0]['audience']),('authored_text','agent_private'))
+            self.assertIn(words[i-1],rows[0]['text'])
+            self.assertEqual(str(body).count(words[i-1]),1)
+            self.assertIn(note,str(body))
+            self.assertEqual(set(functions),{'remember_reflection','review_appearance' if i==1 else 'study_operation'})
+        self.assertEqual(replies[1]['proposal'],dict(action='defer',text=''))
+        self.assertEqual(replies[2]['proposal'],dict(action='wait'))
+        # Actual permitted native operation argument generation has no notebook, prior private
+        # authored text or reflection tool, nor can it become a new memory permission.
+        body,functions=recorded[3]
+        self.assertEqual(body,dict(subject='Current decision'))
+        self.assertEqual(set(functions),{'use_resource'})
+        self.assertEqual(replies[3]['proposal'],dict(action='use',entry=entry,purpose='Read capacity',arguments={}))
+        self.assertEqual(len(packets),4)
+        with agent.store() as db:
+            rows=list(agent_recall._model_observations(db,agent))
+            self.assertEqual({row[4][-1] for row in rows},set(words[:3]))
+        # A separate actor on the same approved model route cannot inherit the
+        # first actor's observations, even for the same decision subject.
+        other=Agent.create(root/'another-worker','Lin')
+        with other.store(write=True) as db:
+            ai.grant(db,other.actor,route=ROUTE,private=True,calls=2)
+        other.memory(enabled=True)
+        self.assertEqual(run(4,study,worker=other)['state'],'completed')
+        self.assertNotIn(note,str(recorded[4][0]))
+        self.assertTrue(all(value not in str(recorded[4][0]) for value in words[:3]))
+        # Explicit note withdrawal retires current source eligibility, not the
+        # original paid record; a new decision does not revive that context.
+        from studio.agent_connector import Binding
+        agent._binding=Binding('fictional-offline-workspace',agent.actor,agent.identity,1)
+        share=agent.share('memory',key)
+        self.assertFalse(Agent(agent.path).withdraw(share))
+        self.assertEqual(run(5,study)['state'],'completed')
+        self.assertNotIn(note,str(recorded[5][0]))
+        self.assertTrue(all(value not in str(recorded[5][0]) for value in words[:3]))
+        self.assertEqual(len(packets),6)
+        with agent.store() as db:
+            self.assertEqual(ai.receipt(db,agent.actor,'native-private-context:0')['text'],words[0])
+
     def test_native_local_attention_can_recall_within_original_allowance(self):
         f=self.fresh()
         f.agent.continuation(dict(route=ROUTE,effort='low',steps=4,budget_micros=0,

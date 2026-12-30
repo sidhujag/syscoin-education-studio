@@ -246,19 +246,20 @@ export function createStage(container,{controls,name,onChange,readScreen}){
   let current,started,disposed=false,hidden=false,release;
   // Presenter time continues while the viewer hides the screen.
   const elapsed=()=>(performance.now()-started)/1000;
-  function visibility(){
+  function visibility(restoreReader=false){
     const restore=!current&&document.activeElement===toggle;
     toggle.hidden=!current;
     container.hidden=!current||hidden;
     toggle.textContent=(hidden?"Show ":"Hide ")+name+"’s screen";
     toggle.setAttribute("aria-expanded",String(!container.hidden));
-    onChange(restore);
+    onChange(restore||restoreReader&&(!current||!toggle.getClientRects().length),!current);
+    if(restoreReader&&current&&toggle.getClientRects().length)toggle.focus({preventScroll:true});
   }
-  function render(){
+  function render(restoreReader=false){
     release?.();
     release=null;
     container.replaceChildren();
-    visibility();
+    visibility(restoreReader);
     if(container.hidden)return;
     container.scrollTop=0;
     const source=current;
@@ -429,9 +430,12 @@ export function createStage(container,{controls,name,onChange,readScreen}){
         if(!readScreen||!id)return false;
         parsed.id=id;
       }
+      // A passive replacement can retire a focused Zoom or Retry. The
+      // existing call options own the landing, not the incoming screen.
+      const restoreReader=document.hasFocus()&&container.contains(document.activeElement);
       current=parsed;
       started=performance.now();
-      render();
+      render(restoreReader);
       return true;
     },
     destroy(){

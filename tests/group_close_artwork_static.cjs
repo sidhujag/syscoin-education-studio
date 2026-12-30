@@ -96,10 +96,12 @@ test("Native group heading Close foreground "+[width,height,scale,dir,coarse].jo
      near(aligned.x,glyph.x);near(aligned.y,glyph.y);near(aligned.w,glyph.w);near(aligned.h,glyph.h);
      assert.deepEqual(await geometry(),previous);
      const reference=await artwork(previous);
-     assert.ok(reference.sameSize&&reference.peak>=100&&reference.points.length>0&&!reference.out&&!reference.notHit&&!reference.headingOverlap);
+     // This moved prior glyph is an ink-only reference, not a product hit target.
+     // Actual initial and restored controls retain strict hit and focus checks.
+     assert.ok(reference.sameSize&&reference.peak>=100&&reference.points.length>0&&!reference.out&&!reference.headingOverlap);
      assert.deepEqual(reference.points,ink.points,"same-phase complete native prior glyph");
    }finally{await close.evaluate(e=>e.replaceChildren(e.textContent));}
  }
  await prior.evaluate(e=>e.remove());await settle();assert.deepEqual(await geometry(),initial);
- const restored=await artwork(initial);assert.deepEqual(restored.points,ink.points);assert.deepEqual(requests,[]);
+ const restored=await artwork(initial);assert.deepEqual(restored,ink);assert.deepEqual(requests,[]);
 });

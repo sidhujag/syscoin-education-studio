@@ -121,6 +121,19 @@ class Search(TestCase):
                         result=self.search(query,agent=agent,apps=ordered,kinds=["app"])
                         self.assertEqual([r["id"] for r in result["items"]],[good,bad])
 
+    def test_owner_and_signed_find_literal_lookup_is_case_independent(self):
+        for token,operation,unrelated in (("http","read_http_history","server_history"),
+                                           ("it","read_it_contacts","sales_contacts")):
+            target=dict(EXTERNAL,id="exact-provider",name="Target",_operations=[operation])
+            decoy=dict(EXTERNAL,id="other-provider",name="Other",description="It is the HTTP policy.",
+                       _operations=[unrelated])
+            for agent in (True,False):
+                for query in (token,token.upper(),token.title()):
+                    with self.subTest(query=query,agent=agent):
+                        result=self.search(query,agent=agent,apps=[decoy,target],kinds=["app","operation"])
+                        self.assertEqual({(r["kind"],r["app"]) for r in result["items"]},
+                                         {("app","exact-provider"),("operation","exact-provider")})
+
     def test_both_readers_one_query_and_exact_detail(self):
         f, t = self.f, self.f.t
         with self.p.db() as db:

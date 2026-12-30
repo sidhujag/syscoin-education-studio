@@ -157,9 +157,9 @@ def _scores(items, query, semantic, inputs):
         literal &= ~_REQUEST_BITS
     words = client_terms._words(query)
     tail = words[-1] if words and len(words[-1]) >= 2 else ""
-    # A technical name can contain ordinary function words. Retain this
-    # literal evidence without rewriting the existing softer concept rank.
-    omitted &= _omitted_mask(client_terms._identifier_words(_BOUNDARY.sub(" ",query)))
+    # Explicit lookup retains literal label evidence regardless of the
+    # caller's capitalization. Soft words cannot create an unrelated hit
+    # when ordinary subjects exist, or an omitted-only body match.
     phrase = (_literal_key(query) if omitted or any(not (c.isalnum() or c.isspace() or c=="_") for c in query)
               else "")
     if semantic:

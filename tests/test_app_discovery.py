@@ -110,6 +110,33 @@ class Directory(TestCase):
         self.assertEqual(names([dict(name="provider",_operations=["read_it_contacts"]),
                                 dict(name="other",_operations=["read_sales_contacts"])],"IT contacts")[0],"provider")
 
+    def test_explicit_literal_lookup_is_case_independent_without_filler_hits(self):
+        from studio.app_search import _matches
+        for token,compound,other,query in (("http","read_http_history","server_logs","logs"),
+                                           ("it","read_it_contacts","sales_contacts","contacts")):
+            # A named provider is discoverable by its authorized operation,
+            # not by an identifier occurring only in unrelated description.
+            provider=dict(name="target",_operations=[compound])
+            decoy=dict(name="unrelated",description="It is the HTTP policy.")
+            for word in (token,token.upper(),token.title()):
+                with self.subTest(word=word):
+                    self.assertEqual(names([decoy,provider],word),["target"])
+                    rows=[dict(name=other),dict(name=token+"_"+query)]
+                    for order in (rows,rows[::-1]):
+                        first=search(order,word+" "+query,limit=1)
+                        self.assertEqual(first["items"],[rows[1]])
+                        self.assertEqual(first["next"],1)
+                        self.assertEqual(search(order,word+" "+query,1,limit=1)["items"],[rows[0]])
+                    cards=[dict(decoy,kind="app",id="unrelated",title="Unrelated"),
+                           dict(provider,kind="app",id="target",title="Target")]
+                    self.assertEqual(list(_matches(cards,word,{},[])),[("app","target")])
+        rows=[dict(name="body-only",description="Please find the logs. It is the HTTP policy."),
+              dict(name="actual_logs",description="Public records."),dict(name="other",description="Help desk.")]
+        self.assertEqual(names(rows,"the"),[])
+        self.assertEqual(names(rows,"it"),[])
+        self.assertEqual(names(rows,"please find the unknown subject"),[])
+        self.assertEqual(set(names(rows,"please find the logs")),{"body-only","actual_logs"})
+
     def test_explicit_identifier_phrase_order_beats_equal_literal_word_coverage(self):
         rows=[dict(name="logs_http"),dict(name="http_logs")]
         operations=[dict(name="A",_operations=["logs_http"]),dict(name="B",_operations=["http_logs"])]

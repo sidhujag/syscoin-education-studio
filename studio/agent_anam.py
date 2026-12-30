@@ -110,6 +110,11 @@ def _choice(item, output):
                 return deck["camera"]
 
 
+def _tool_exchange(group):
+    return (len(group)==2 and group[0].get("type")=="function_call"
+            and group[1].get("type")=="function_call_output")
+
+
 class Conversation:
     """One full-duplex media session and at most one streaming text reply."""
     question = ""
@@ -238,7 +243,7 @@ class Conversation:
             self._history_cut = True
             if self.history[0] is self._request:
                 index = next((i for i, entry in enumerate(self.history)
-                              if i and len(entry) == 1), 1)
+                              if i and not _tool_exchange(entry)), 1)
                 del self.history[index]
         self.history.append(group)
 
@@ -502,7 +507,7 @@ class Conversation:
                 i, group = entry
                 if i == current:
                     return 0
-                return 1 if i < current and len(group) == 2 else 2
+                return 1 if i < current and _tool_exchange(group) else 2
             groups.sort(key=priority)
         prefix = len(encode(items).encode()) - 1 if items else 0
         recent,pressure=agent_context.pack(groups,budget=64000-prefix,keep_first=True)
@@ -530,6 +535,10 @@ class Conversation:
         private={row.get("call_id") for row in items if row.get("type")=="function_call_output"
                  and row.get("call_id") in self.private_tools}
         pending={row["_chat_event"] for row in items if "_chat_event" in row}
+        # Only the direct history groups that actually survived this
+        # request's count/byte fit can deduplicate a linked quotation.
+        presented={row.get("_chat_source",row.get("_chat_event")) for row in items
+                   if row.get("_chat_complete")}
         current=set()
         if self.private_input_context:
             # Ambient and explicit tool sources share one actual reasoning
@@ -538,7 +547,8 @@ class Conversation:
             # old questions and model input templates are separate evidence.
             query=self.question
             try:
-                _,_,admit=await asyncio.to_thread(self.private_input_context,query,private|pending)
+                _,_,admit=await asyncio.to_thread(self.private_input_context,query,private|pending,
+                                                  **({"presented":presented} if presented else {}))
                 # A completed proof may wait on the event loop while the
                 # local owner withdraws a selected source. Consume only
                 # its current local pins immediately before the provider
@@ -562,7 +572,11 @@ class Conversation:
             # its first actual request. Keep local IDs out of model input.
             items=[row for row in items if "_chat_event" not in row or row["_chat_event"] in current]
             for row in items:
-                row.pop("_chat_event",None)
+                if "_chat_event" in row:
+                    row["_chat_source"]=row.pop("_chat_event")
+        # Preserve exact identity only on bounded local history rows.
+        # Neither pending nor already admitted event IDs enter provider input.
+        items=[agent_context.call_input(row) for row in items]
         self.preparing = None
         events = await self.client.responses.create(**dict(plan, instructions=instructions), input=items,
                                                     store=False, stream=True)
@@ -631,6 +645,24 @@ class Conversation:
             self.private_tools.add(call)
         return accepted
 
+    async def send_chat(self, parts):
+        """Queue one complete signed message atomically on local history."""
+        if self.closing:
+            return False
+        frames=[client_live.CHAT_FRAME.fullmatch(part.get("event_id") or "") for part in parts]
+        if (not frames or any(frame is None for frame in frames)
+                or any(frame[1]!=frames[0][1] or frame[2]!="more" for frame in frames[:-1])
+                or frames[-1][1]!=frames[0][1] or frames[-1][2]!="end"):
+            raise ValueError("Check the complete signed call input.")
+        event=int(frames[0][1])
+        rows=[dict(role="user",content="[Call context] "+part["content"],_chat_event=event) for part in parts]
+        rows[-1]["_chat_complete"]=True
+        # No await between fragments: a spoken turn cannot observe a
+        # suffix after its prefix was independently fitted or evicted.
+        self._remember(rows)
+        for part in parts:
+            await self._enqueue(SimpleNamespace(type="session.thinking.appended",client_event_id=part["event_id"]))
+
     async def send(self, event):
         kind = event["type"]
         if kind == "session.close":
@@ -657,6 +689,8 @@ class Conversation:
             if not invite or idle:
                 row=dict(role="user", content="[Call context] " + event["content"])
                 if not invite and (chat:=client_live.CHAT_FRAME.fullmatch(event.get("event_id") or "")):
+                    # An isolated fragment has no complete-message proof.
+                    # The worker supplies complete signed parts via send_chat.
                     row["_chat_event"]=int(chat[1])
                 self._remember([row])
                 if invite:

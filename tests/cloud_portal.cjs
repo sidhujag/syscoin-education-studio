@@ -56412,6 +56412,60 @@ test("Team History severe height relocation · "+width+" "+height+" "+mode,async
 });
 
 
+// The selection may span both prose blocks, including after a failed read.
+// On the narrow layout the same open detail remains the active reader.
+for(const mode of ["forward","backward","retry","edited","removed","revision"])
+test("Knowledge · selection from body into example during "+mode+" refresh",async t=>{
+  const {p,handlers,open,user,posts}=await portal(t,{width:1180});
+  Object.assign(user,{conversations:true,briefing:true});
+  handlers.inbox=()=>({unread:0,latest:[]});handlers.briefing=()=>({items:[],threads:[],retired:[]});
+  const note={key:"note:17",kind:"note",scope:"Studio",title:"A reference",summary:"Old summary",status:"local",
+    body:"A body passage",example:"Example text",byline:"Lee",timestamp:now-30,checks:0,uses:0,evidence:[]};
+  const current={...note,summary:"Updated summary",uses:1};
+  if(mode==="edited")current.example="Updated example";
+  if(mode==="removed")delete current.example;
+  if(mode==="revision")current.revision=1;
+  const started=Promise.withResolvers(),reply=Promise.withResolvers(),reads=[];
+  t.after(()=>reply.resolve({item:current}));
+  handlers.knowledge=(_a,_b,_c,q)=>{
+    if(!q.has("item"))return {items:[note],total:1,disputed:0,before:""};
+    reads.push(q.get("item"));
+    if(reads.length===1)return {item:note};
+    if(mode==="retry"&&reads.length===2)return {status:503,error:"Temporary"};
+    started.resolve();return reply.promise;
+  };
+  await open("/#activity");await p.locator("#open-knowledge").press("Enter");
+  const row=p.locator("#knowledge-list .kb-entry"),detail=p.locator("#knowledge-detail");
+  const evidence=row.getByRole("button",{name:"Evidence",exact:true});
+  await row.locator(".kb-card").press("Enter");await detail.locator(".kb-example").waitFor();
+  await evidence.press("Enter");
+  if(mode==="retry"){
+    await row.getByText("Couldn’t load this reference. Try again.",{exact:true}).waitFor();
+    await evidence.press("Enter");
+  }
+  await started.promise;
+  if(mode==="retry")await p.setViewportSize({width:320,height:640});
+  await detail.focus();
+  const old=await detail.evaluateHandle((d,backward)=>{
+    const body=d.querySelector(".kb-text").firstChild,example=d.querySelector(".kb-example").firstChild;
+    const s=getSelection();
+    if(backward)s.setBaseAndExtent(example,7,body,2);else s.setBaseAndExtent(body,2,example,7);
+    return {anchor:s.anchorNode,focus:s.focusNode,from:s.anchorOffset,to:s.focusOffset,text:s.toString()};
+  },mode==="backward");
+  assert.match(await old.evaluate(v=>v.text),/body passage\s*Example/);
+  reply.resolve({item:current});
+  await row.getByText(current.summary,{exact:true}).waitFor({state:"attached"});
+  const held=await old.evaluate(v=>{
+    const s=getSelection();
+    return v.anchor.isConnected&&v.focus.isConnected&&s.anchorNode===v.anchor&&s.focusNode===v.focus&&
+      s.anchorOffset===v.from&&s.focusOffset===v.to&&s.toString()===v.text;
+  });
+  assert.equal(held,["forward","backward","retry"].includes(mode));
+  assert.deepEqual(await detail.locator(".kb-example").allTextContents(),current.example?[current.example]:[]);
+  assert.ok(await detail.evaluate(d=>document.activeElement===d));
+  assert.deepEqual(reads,Array(mode==="retry"?3:2).fill(note.key));assert.deepEqual(posts,[]);
+});
+
 // A newer inline read may legitimately refresh metadata without replacing
 // the exact body or example the detail reader is currently copying.
 for(const width of [1180,1320])for(const passage of ["body","example"])for(const mode of ["metadata","changed","revision"])

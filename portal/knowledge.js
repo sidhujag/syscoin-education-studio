@@ -459,21 +459,18 @@ export function knowledge({api,allowed,thread,dock,dismiss,task,showChat,addCita
     const showSourceDate=item.scope!=="Public guide";
     if(item.source||(showSourceDate&&item.checked))parts.push(source(item,showSourceDate));
     if(item.release||item.status!=="reference")parts.push(evidence(item));
-    // A passive metadata update can replace facts and actions while the
-    // current record's exact prose is being selected. Keep only that
-    // unchanged passage attached; never carry a different revision or action.
+    // A selection can run from the body into the example. Leave its native
+    // endpoints attached only if the entire passage is still identical.
     const same=previous&&["key","kind","revision","version"].every(field=>previous[field]===item[field]);
     const rows=same?selectedChildRange(detail,row=>row.matches(".kb-text,.kb-example")):[];
-    const selected=rows.length===1&&rows[0];
-    const passage=selected&&parts.find(row=>row.tagName===selected.tagName&&row.className===selected.className&&row.isEqualNode(selected));
-    if(passage){
-      for(const row of [...detail.children])if(row!==selected)row.remove();
-      let before=selected;
-      for(const row of parts){
-        if(row===passage){before=null;continue;}
-        detail.insertBefore(row,before);
-      }
-    }else detail.replaceChildren(...parts);
+    const start=rows.length?parts.findIndex(row=>row.isEqualNode(rows[0])):-1;
+    if(start<0||!rows.every((row,i)=>parts[start+i]?.isEqualNode(row))){
+      detail.replaceChildren(...parts);
+      return;
+    }
+    for(const row of [...detail.children])if(!rows.includes(row))row.remove();
+    detail.prepend(...parts.slice(0,start));
+    detail.append(...parts.slice(start+rows.length));
   }
   const get=(params,controller)=>api("knowledge",null,"&"+new URLSearchParams(params),false,controller.signal);
   async function inspect(id,from,top,loaded){

@@ -26,7 +26,7 @@ test(`Participant public task title · ${language} ${width}px ${scale}x`,async t
     for(const [i,authored] of titles.entries()){
       // Compare the native terminal edge to an explicit authored-direction
       // reference; only glyphs on the punctuation's own line count.
-      const measured=await title.evaluate((el,{authored,rtl})=>{
+      const measured=await title.evaluate((el,{authored,rtl,shape})=>{
         el.textContent=authored;
         function geometry(){
           const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect(),glyphs=[];
@@ -36,7 +36,11 @@ test(`Participant public task title · ${language} ${width}px ${scale}x`,async t
           }
           const end=glyphs.at(-1),overlap=(a,b)=>a.top<b.bottom-.5&&a.bottom>b.top+.5;
           const same=glyphs.slice(0,-1).filter(g=>overlap(g,end)),bands=[];
-          for(const g of glyphs){const band=bands.find(b=>overlap(b,g));if(band){band.top=Math.min(band.top,g.top);band.bottom=Math.max(band.bottom,g.bottom);}else bands.push({top:g.top,bottom:g.bottom});}
+          for(const g of glyphs){
+            const band=bands.find(b=>overlap(b,g));
+            if(band){band.top=Math.min(band.top,g.top);band.bottom=Math.max(band.bottom,g.bottom);band.left=Math.min(band.left,g.left);band.right=Math.max(band.right,g.right);}
+            else bands.push({top:g.top,bottom:g.bottom,left:g.left,right:g.right});
+          }
           const selection=getSelection();selection.setBaseAndExtent(n,n.length,n,0);
           const selected=selection.toString(),backward=selection.anchorNode===n&&selection.anchorOffset===n.length&&selection.focusNode===n&&selection.focusOffset===0;
           selection.removeAllRanges();
@@ -44,13 +48,18 @@ test(`Participant public task title · ${language} ${width}px ${scale}x`,async t
             positive:glyphs.every(g=>g.width>0&&g.height>0),
             contained:glyphs.every(g=>g.left>=box.left-.5&&g.right<=box.right+.5&&g.top>=0&&g.bottom<=innerHeight+.5),
             edge:same.length>0&&(rtl?end.right<=Math.min(...same.map(g=>g.left))+1:end.left>=Math.max(...same.map(g=>g.right))-1),
-            box:[box.width,box.height]};
+            box:[box.width,box.height],gaps:bands.map(b=>({left:b.left-box.left,right:box.right-b.right}))};
         }
-        const actual=geometry();
-        el.dir=rtl?"rtl":"ltr";el.style.unicodeBidi="normal";const reference=geometry();el.removeAttribute("dir");el.style.removeProperty("unicode-bidi");
+        const actual=geometry(),physical=shape==="card"||document.documentElement.dir==="ltr"?"left":"right";
+        el.dir=rtl?"rtl":"ltr";el.style.unicodeBidi="normal";el.style.textAlign=physical;const reference=geometry();
+        el.removeAttribute("dir");el.style.removeProperty("unicode-bidi");el.style.removeProperty("text-align");
+        // The old shell-aligned rendering is a separate reference from
+        // authored direction. Check each wrapped line's physical anchor.
+        el.style.unicodeBidi="normal";el.style.textAlign=shape==="card"?"left":"start";const shell=geometry();
+        el.style.removeProperty("unicode-bidi");el.style.removeProperty("text-align");
         const label=el.parentElement.querySelector(".ph-label");
-        return {actual,reference,label:label?.textContent,labelBidi:label&&getComputedStyle(label).unicodeBidi};
-      },{authored,rtl});
+        return {actual,reference,shell,label:label?.textContent,labelBidi:label&&getComputedStyle(label).unicodeBidi};
+      },{authored,rtl,shape});
       for(const observed of [measured.actual,measured.reference]){
         assert.equal(observed.text,authored);assert.equal(observed.selected,authored);
         assert.ok(observed.backward&&observed.positive&&observed.contained&&observed.lastLine>0,JSON.stringify({width,language,shape,authored,observed}));
@@ -60,6 +69,14 @@ test(`Participant public task title · ${language} ${width}px ${scale}x`,async t
       assert.equal(measured.actual.lines,measured.reference.lines);
       if(shape==="card"){assert.equal(measured.label,"In review");assert.notEqual(measured.labelBidi,"plaintext");}
       console.log("PARTICIPANT_TASK_TITLE",JSON.stringify({width,language,shape,authored,measured}));
+      const anchor=shape==="card"||dir==="ltr"?"left":"right",baseline=measured.shell.gaps[0][anchor];
+      assert.ok(measured.shell.positive&&measured.shell.contained&&measured.shell.count===measured.actual.count);
+      // Intrinsic glyph runs can round their CSSOM width by 1/64px.
+      // That is not a shift of the physical line anchor.
+      assert.ok(measured.actual.box.every((size,i)=>Math.abs(size-measured.shell.box[i])<=.5),JSON.stringify({actual:measured.actual.box,shell:measured.shell.box}));
+      assert.ok(Math.abs(baseline)<=1&&measured.shell.gaps.every(g=>Math.abs(g[anchor]-baseline)<=1)&&
+        [measured.actual,measured.reference].every(item=>item.gaps.every(g=>Math.abs(g[anchor]-baseline)<=1)),
+        JSON.stringify({width,language,dir,shape,authored,anchor,actual:measured.actual.gaps,reference:measured.reference.gaps,shell:measured.shell.gaps}));
     }
   }
   assert.deepEqual(requests,[]);

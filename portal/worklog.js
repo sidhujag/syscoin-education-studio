@@ -182,20 +182,23 @@ export function taskBrowser({root,api,name,openChat,current,changed,contact,back
   // current article, not a raw scroll offset, when offscreen detail focus survives.
   function outputAnchor(){
     const rows=[...root.querySelectorAll(".task-update")].filter(row=>outputKeys.has(row));
-    const b=readingBounds();
+    const b=readingBounds(),anchors=[];
     for(const row of rows){
       const r=row.getBoundingClientRect(),top=Math.max(r.top,b.top),bottom=Math.min(r.bottom,b.bottom),
         left=Math.max(r.left,b.left),right=Math.min(r.right,b.right);
       if(top>=bottom||left>=right||!row.contains(document.elementFromPoint((left+right)/2,(top+bottom)/2)))continue;
       const key=outputKeys.get(row);
-      if(rows.filter(el=>outputKeys.get(el)===key).length===1)return {key,y:offset(row)};
+      if(rows.filter(el=>outputKeys.get(el)===key).length===1)anchors.push({key,y:offset(row)});
     }
+    return anchors.length?anchors:undefined;
   }
-  function restoreOutputAnchor(box,at){
-    if(!at)return false;
-    const rows=[...box.querySelectorAll(".task-update")].filter(row=>outputKeys.get(row)===at.key);
-    if(rows.length===1){
-      const delta=offset(rows[0])-at.y;
+  function restoreOutputAnchor(box,anchors){
+    if(!anchors)return false;
+    const rows=[...box.querySelectorAll(".task-update")];
+    for(const at of anchors){
+      const same=rows.filter(row=>outputKeys.get(row)===at.key);
+      if(same.length!==1)continue;
+      const delta=offset(same[0])-at.y;
       if(Math.abs(delta)>1)scroller.scrollTop+=delta;
       return true;
     }

@@ -81,7 +81,7 @@
 #directory.team-operating #filters select{field-sizing:content;width:auto;max-width:100%;padding:6px 8px;font-size:16px;text-overflow:ellipsis;contain:paint}
 #directory.team-operating .directory-results{gap:8px;flex-wrap:wrap;margin:-4px 0 8px}
 #directory.team-operating #directory-count{flex:1 1 min(5em,100%);max-width:max-content}
-#directory.team-operating #directory-clear{min-height:44px;color:var(--mint);flex:none;margin-inline-start:auto}
+#directory.team-operating #directory-clear{min-height:44px;min-width:44px;max-width:100%;color:var(--mint);flex:none;margin-inline-start:auto;white-space:normal;overflow-wrap:break-word}
 #directory.team-operating #department-purpose{margin:0 0 8px;font-size:14px}
 @media(max-width:560px){
   .team-operating #roster-query{gap:10px;padding-block:10px}

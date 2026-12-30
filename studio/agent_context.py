@@ -288,6 +288,10 @@ def _fit_reminders(db, reminders, fresh):
     return keep, used
 
 
+def excerpted(rows):
+    return any(row.get("excerpt") is True for row in rows)
+
+
 def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_events=(),
            prompt_ids=(), reminders=None):
     """Return original rows in packing priority and whether this view may be incomplete.
@@ -370,9 +374,6 @@ def recent(db,agent,approved,*,limit=12,exclude_ticket=None,exclude=(),exclude_e
             omitted = True
             continue
         selected.append(item)
-        # A source adapter can already have excerpted a valid selected row.
-        # The later byte pack need not trim it again for this view to be incomplete.
-        omitted |= item["body"].get("excerpt") is True
         used.update(needed)
     # A missing preview indicates a gap only if this turn could have read
     # the original. It never consumes a prompt slot or a receipt.

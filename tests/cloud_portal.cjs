@@ -53591,3 +53591,93 @@ for(const width of [320,1180])test("Knowledge inline Evidence · native collapse
   assert.equal(reads.filter(op=>op==="knowledge").length,initialReads+6);
   assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
+
+for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","wheel unchanged poll","stationary reorder","stationary retire","refocus reorder","refocus retire"])
+test(`Community passive viewport · ${mode} before polling at ${width}`,async t=>{
+  const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
+  const target=summary(5),marker=summary(4),refresh=panel.locator("[data-community-refresh]");
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");
+  const initial=await passiveProjectGeometry(target),original=await target.elementHandle(),count=reads.filter(op=>op==="community").length;
+  assert.ok(initial.focus&&initial.open&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
+  const moved=!mode.startsWith("stationary"),ownMotion=mode.startsWith("wheel"),retire=mode.endsWith("retire"),extra=mode.includes("unchanged poll");
+  if(moved){
+    await p.evaluate(()=>{window.communityEarlierWheel=[];window.addEventListener("wheel",e=>communityEarlierWheel.push([e.isTrusted,e.deltaY]),{capture:true});});
+    await p.mouse.move(145,100);await p.mouse.wheel(0,-40);
+    await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(300);
+    assert.deepEqual(await p.evaluate(()=>communityEarlierWheel),[[true,-40]]);
+  }
+  if(mode.startsWith("refocus")){
+    await nextAction(p,true);assert.ok(await marker.evaluate(e=>e===document.activeElement));
+    await nextAction(p);assert.ok(await target.evaluate(e=>e===document.activeElement));
+  }
+  if(extra){
+    await passiveCommunityPulse(p);assert.ok(await original.evaluate(e=>e===document.activeElement));
+    assert.equal(reads.filter(op=>op==="community").length,count+1);
+  }
+  const prior=await passiveProjectGeometry(target),neighbor=await passiveProjectGeometry(marker);
+  assert.ok(prior.focus&&prior.open&&prior.top>=0&&prior.bottom<=340,JSON.stringify({initial,prior}));
+  assert.ok(neighbor.top>=0&&neighbor.bottom<=340,JSON.stringify(neighbor));
+  assert.equal(prior.y,initial.y-(moved?40:0));
+  assert.ok(await marker.evaluate(e=>{const r=e.getBoundingClientRect();return e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));}));
+  assert.equal(reads.filter(op=>op==="community").length,count+Number(extra));
+  const row=projects.splice(5,1)[0];if(!retire)projects.push(row);
+  await passiveCommunityPulse(p);
+  if(retire)await target.waitFor({state:"detached"});else await p.waitForFunction(()=>document.querySelector("#community-panel > [data-project]:last-child")?.dataset.project==="reading-5");
+  const after=await passiveProjectGeometry(retire?refresh:target),neighborAfter=await passiveProjectGeometry(marker);
+  console.log("COMMUNITY_BEFORE_POLL",JSON.stringify({width,mode,initial,prior,neighbor,after,neighborAfter}));
+  assert.ok(after.focus,JSON.stringify(after));
+  if(retire){
+    assert.ok(await original.evaluate(e=>!e.isConnected));
+    if(ownMotion)assert.equal(after.y,prior.y,JSON.stringify({prior,after}));
+    else assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));
+  }else{
+    assert.ok(await original.evaluate(e=>e.isConnected&&e===document.activeElement));assert.ok(after.open);
+    if(ownMotion)assert.ok(after.top>=340&&Math.abs(neighborAfter.top-neighbor.top)<=1,JSON.stringify({prior,neighbor,after,neighborAfter}));
+    else assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));
+  }
+  assert.equal(reads.filter(op=>op==="community").length,count+1+Number(extra));assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,1180])for(const mode of ["wheel reorder","wheel retire","refocus reorder","refocus retire"])
+test(`Community passive viewport · restored replacement ${mode} at ${width}`,async t=>{
+  const {p,projects,panel,summary,posts,reads}=await passiveCommunityRead(t,width);
+  const target=summary(5),marker=summary(4),refresh=panel.locator("[data-community-refresh]");
+  await target.evaluate(el=>{el.scrollIntoView({block:"center",behavior:"instant"});el.focus({preventScroll:true});});
+  await p.keyboard.press("Enter");
+  await p.evaluate(()=>scrollBy({top:50,behavior:"instant"}));
+  const initial=await passiveProjectGeometry(target),original=await target.elementHandle(),count=reads.filter(op=>op==="community").length;
+  assert.ok(initial.focus&&initial.open&&initial.top>=0&&initial.bottom<=340,JSON.stringify(initial));
+  await p.evaluate(()=>{window.communityReplacementWheel=[];window.addEventListener("wheel",e=>communityReplacementWheel.push([e.isTrusted,e.deltaY]),{capture:true});});
+  await p.mouse.move(145,100);await p.mouse.wheel(0,-40);
+  await p.waitForFunction(y=>scrollY<y,initial.y);await p.waitForTimeout(300);
+  assert.deepEqual(await p.evaluate(()=>communityReplacementWheel),[[true,-40]]);
+  const prior=await passiveProjectGeometry(target),neighborBefore=await passiveProjectGeometry(marker);
+  assert.ok(prior.focus&&prior.open&&prior.top>=0&&prior.bottom<=340&&prior.y<initial.y,JSON.stringify({initial,prior}));
+  assert.ok(neighborBefore.top>=0&&neighborBefore.bottom<=340,JSON.stringify(neighborBefore));
+  projects[5].brief="Updated reading notes 5";
+  await passiveCommunityPulse(p);await panel.getByText(projects[5].brief,{exact:true}).waitFor();
+  assert.ok(await original.evaluate(e=>!e.isConnected));assert.equal(await target.count(),1);
+  const restored=await passiveProjectGeometry(target),neighborRestored=await passiveProjectGeometry(marker),replacement=await target.elementHandle();
+  assert.ok(restored.focus&&restored.open&&restored.top>=0&&restored.bottom<=340,JSON.stringify(restored));
+  assert.equal(restored.y,prior.y);assert.ok(Math.abs(neighborRestored.top-neighborBefore.top)<=1);
+  const refocus=mode.startsWith("refocus"),retire=mode.endsWith("retire");
+  if(refocus){await nextAction(p,true);assert.ok(await marker.evaluate(e=>e===document.activeElement));await nextAction(p);assert.ok(await target.evaluate(e=>e===document.activeElement));}
+  const before=await passiveProjectGeometry(target),neighbor=await passiveProjectGeometry(marker);
+  assert.ok(before.focus&&before.top>=0&&before.bottom<=340&&neighbor.top>=0&&neighbor.bottom<=340,JSON.stringify({before,neighbor}));
+  if(retire)assert.ok((await passiveProjectGeometry(refresh)).top<0,"The neutral fallback starts outside the chosen reading position");
+  const row=projects.splice(5,1)[0];if(!retire)projects.push(row);
+  await passiveCommunityPulse(p);
+  if(retire)await target.waitFor({state:"detached"});else await p.waitForFunction(()=>document.querySelector("#community-panel > [data-project]:last-child")?.dataset.project==="reading-5");
+  const after=await passiveProjectGeometry(retire?refresh:target),neighborAfter=await passiveProjectGeometry(marker);
+  console.log("COMMUNITY_REPLACED_READER",JSON.stringify({width,mode,initial,prior,restored,before,neighbor,after,neighborAfter}));
+  assert.ok(after.focus,JSON.stringify(after));
+  if(retire){
+    assert.ok(await replacement.evaluate(e=>!e.isConnected));
+    if(refocus)assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));else assert.equal(after.y,before.y,JSON.stringify({before,after}));
+  }else{
+    assert.ok(await replacement.evaluate(e=>e.isConnected&&e===document.activeElement));assert.ok(after.open);
+    if(refocus)assert.ok(after.top>=0&&after.bottom<=340,JSON.stringify(after));else assert.ok(after.top>=340&&Math.abs(neighborAfter.top-neighbor.top)<=1,JSON.stringify({before,neighbor,after,neighborAfter}));
+  }
+  assert.equal(reads.filter(op=>op==="community").length,count+2);assert.deepEqual(posts,[]);
+});

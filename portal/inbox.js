@@ -11,7 +11,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   const dialog=$("chat-inbox"),alerts=new Map(),reads=new Map(),sent=new Map();
   const opt="studio.chat.alerts",mark="studio.chat.last",list=$("inbox-items"),readingMarks=new WeakMap();
   let current=[],ready=false,hiddenTimer,serial=0,rendered="",cleanupSeq=0;
-  let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null,railReturn=null;
+  let unavailable=false,watching=null,releaseLock,offpage=0,permissionRequest=null,railReturn=null,workReturn=false;
   const rowMotion=new WeakSet(),listReader=watchReaderScroll({
     events:dialog,focused:()=>list.contains(document.activeElement)&&document.activeElement.dataset.thread?document.activeElement:null,
     position:()=>list.scrollTop+dialog.scrollTop,
@@ -383,7 +383,7 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
   }
   function update(inbox){
     if(!owner())return;
-    if(!inbox){if(ready)clear();return;}
+    if(!inbox){if(ready)clear(true);return;}
     stale(false);
     serial++;
     $("open-inbox").hidden=false;
@@ -422,11 +422,12 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     if(!owner()||dialog.open)return;
     const active=document.activeElement;
     railReturn=$("rail-priority").contains(active)?active:null;
+    workReturn=active===$("open-inbox");
     permissions();
     dialog.showModal();
   };
   function closeInbox(){
-    const opener=railReturn;railReturn=null;
+    const opener=railReturn;railReturn=null;workReturn=false;
     dialog.close();
     // Native return works while the launching decision shortcut survives.
     // If a refresh removed it during this dialog, return to Inbox itself.
@@ -648,12 +649,24 @@ export function inboxPanel({api,owner,name,open,reading,refresh,canSwitch,versio
     }finally{motion?.close();}
   }
   $("organize").ontoggle=()=>review();
-  function clear(){
+  function clear(passive=false){
+    const opener=$("open-inbox"),active=document.activeElement;
+    // Only an accepted current owner projection can retire this Work
+    // launcher or the Inbox visit it actually opened. Session cleanup and
+    // rail launchers keep their established focus handling.
+    const owned=passive&&owner()&&(active===opener||workReturn&&dialog.open&&dialog.contains(active));
+    const revealWork=owned&&elementPlacement(active)?.full&&!rowMotion.has(active)&&listReader.snapshot()!==active;
     release();
-    serial++;permissionRequest=null;railReturn=null;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
+    serial++;permissionRequest=null;railReturn=null;workReturn=false;clearTimeout(hiddenTimer);current=[];ready=false;offpage=0;rendered="";reads.clear();sent.clear();closeAlerts();
     $("inbox-window").hidden=true;text("inbox-window","");
-    dialog.close();list.replaceChildren();$("open-inbox").hidden=true;
+    dialog.close();list.replaceChildren();opener.hidden=true;
     stale(false);updateCounts(null);
+    const heading=$("work-tools-heading");
+    if(owned&&heading.getClientRects().length&&[document.body,opener].includes(document.activeElement)){
+      heading.tabIndex=-1;heading.focus({preventScroll:true});
+      if(revealWork&&document.activeElement===heading&&!elementPlacement(heading)?.full)
+        heading.scrollIntoView({block:"nearest",inline:"nearest",behavior:"instant"});
+    }
   }
   return {update,seen,visibility,release,clear,stale};
 }

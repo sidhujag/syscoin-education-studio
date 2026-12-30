@@ -751,6 +751,129 @@ class IterativeMemory(TestCase):
                         self.assertFalse(db.execute("SELECT 1 FROM originated").fetchone())
                     self.assertNotIn(marker,str(restored.history("Juniper")))
 
+    def test_reflection_forget_does_not_accept_a_work_or_unknown_source_id(self):
+        from dataclasses import replace
+        from studio import agent_reflection
+        self.f.grant(loops.A,calls=50)
+        for clarified in (False,True):
+            with self.subTest(clarified=clarified):
+                marker=f"Independent fictional calibration {'clarified' if clarified else 'ordinary'} Cedar-297155."
+                self.provider.side_effect=None
+                seed=self.a.goal("Original calibration worksheet")
+                self.provider.return_value=self.choice("clarify" if clarified else "answer",marker)
+                self.assertEqual(self.a.run(goal=seed,route=loops.A,decide=True)["state"],"help" if clarified else "completed")
+                source=f"work:{seed}:0" if clarified else seed
+                real_recent,real_personal=agent_reflection._recent,agent_memory.personal
+                def no_cards(db,key,now):
+                    frame=real_personal(db,key,now)
+                    return replace(frame,cards=()) if frame else frame
+                def only_source(*args,**kw):
+                    result=real_recent(*args,**kw)
+                    if result:
+                        rows,pins,omitted=result
+                        return tuple(r for r in rows if r["id"]==source),{k:v for k,v in pins.items() if k==source},omitted
+                def learn(route,prompt,**kw):
+                    self.assertIn(marker,prompt)
+                    return self.choice("answer","Derived answer.",memories.lesson("Calibration","Learned "+marker))
+                child=self.a.goal("Derived worksheet")
+                self.provider.side_effect=learn
+                with patch.object(agent_memory,"personal",side_effect=no_cards),patch.object(agent_reflection,"_recent",side_effect=only_source):
+                    self.assertEqual(self.a.run(goal=child,route=loops.A,decide=True)["state"],"completed")
+                before=self.a.reflections()
+                derived,=[r for r in before if r["insight"]=="Learned "+marker]
+                with self.a.store() as db:
+                    pins=[agent_recall.work_pin(db,key,self.a,authored=True) for key in (source,child)]
+                    self.assertTrue(all(pins))
+                    retirement=list(db.execute("SELECT goal,step,retired FROM agent_iteration_context"))
+                cold=Agent(self.f.path)
+                # Work links shown by a reflection are not reflection IDs.
+                for key in {source,seed,child,*derived["work"],"unknown-reflection"}:
+                    self.assertEqual(cold.forget_reflection(key),0)
+                self.assertEqual(cold.reflections(),before)
+                with cold.store() as db:
+                    self.assertEqual([agent_recall.work_pin(db,key,cold,authored=True) for key in (source,child)],pins)
+                    self.assertEqual(list(db.execute("SELECT goal,step,retired FROM agent_iteration_context")),retirement)
+                self.assertEqual(cold.forget_reflection(derived["id"]),1)
+                self.assertEqual(cold.forget_reflection(derived["id"]),0)
+                self.assertTrue(cold.run(goal=child)["text"]=="Derived answer.")
+
+    def test_fresh_and_saved_reconsideration_do_not_reopen_retired_work(self):
+        from dataclasses import replace
+        from studio import agent_reflection
+        from studio.agent_connector import Binding
+        self.f.grant(loops.A,calls=80)
+        for clarified in (False,True):
+            marker=f"Fictional Juniper calibration {'clarified' if clarified else 'ordinary'} Cedar-558392."
+            note_text="Independent Juniper calibration result: Oriole verified."
+            note=self.a.remember(note_text)
+            self.provider.side_effect=None
+            seed=self.a.goal("Original calibration worksheet")
+            self.provider.return_value=self.choice("clarify" if clarified else "answer",marker)
+            self.assertEqual(self.a.run(goal=seed,route=loops.A,decide=True)["state"],"help" if clarified else "completed")
+            source=f"work:{seed}:0" if clarified else seed
+            real_recent,real_personal=agent_reflection._recent,agent_memory.personal
+            def no_cards(db,key,now):
+                frame=real_personal(db,key,now)
+                return replace(frame,cards=()) if frame else frame
+            def only_source(*args,**kw):
+                result=real_recent(*args,**kw)
+                if result:
+                    rows,pins,omitted=result
+                    return tuple(r for r in rows if r["id"]==source),{k:v for k,v in pins.items() if k==source},omitted
+            def intermediate(route,prompt,**kw):
+                self.assertIn(marker,prompt)
+                return self.choice("answer",marker)
+            child=self.a.goal("Derived worksheet")
+            self.provider.side_effect=intermediate
+            with patch.object(agent_memory,"personal",side_effect=no_cards),patch.object(agent_reflection,"_recent",side_effect=only_source):
+                self.assertEqual(self.a.run(goal=child,route=loops.A,decide=True)["state"],"completed")
+            if clarified:
+                self.a.provide(seed,"An independent measurement.")
+                self.provider.side_effect=None
+                self.provider.return_value=(json.dumps(dict(text="Different completed response.",reflection=memories.lesson("",""))),(30,8))
+                self.assertEqual(self.a.run(goal=seed,route=loops.A)["state"],"completed")
+            selectors=(dict(query="",cursor="",open=[child,note]),
+                       dict(query="Juniper calibration",cursor="",open=[]))
+            with self.a.store() as db:
+                before=[agent_recall.capture_page(db,self.a,item) for item in selectors]
+                self.assertTrue(all(marker in str(page) and note_text in str(page) for page,_ in before))
+            self.a._binding=Binding("fictional-offline-workspace",self.a.actor,self.a.identity,1)
+            operation=self.a.share("result",seed)
+            cold=Agent(self.f.path)
+            self.assertFalse(cold.withdraw(operation))
+            with cold.store() as db:
+                self.assertIsNone(agent_recall.work_pin(db,child,cold,authored=True))
+                self.assertIn(marker,str(agent_recall.exact_record(db,child,cold)))
+                self.assertTrue(agent_recall.record_pin(db,child,cold))
+            self.assertEqual(cold.run(goal=child)["text"],marker)
+            for selector,(_,pin) in zip(selectors,before):
+                with self.subTest(clarified=clarified,open=bool(selector["open"])):
+                    goal=cold.goal("Fresh unrelated measurement",loop=dict(route=loops.A,effort="low",steps=2,budget_micros=0))
+                    seen=[]
+                    def reconsider(route,prompt,**kw):
+                        body=json.loads(prompt)
+                        seen.append(body)
+                        if len(seen)==1:
+                            self.assertNotIn(marker,prompt)
+                            return self.choice("reconsider",selector)
+                        return self.choice("answer","Checked independent note.",memories.lesson("Independent","Oriole note retained."))
+                    self.provider.side_effect=reconsider
+                    self.assertEqual(cold.run(goal=goal,steps=1)["state"],"ready")
+                    self.assertEqual(Agent(self.f.path).run(goal=goal,steps=1)["state"],"completed")
+                    self.assertEqual(len(seen),2)
+                    history=[row for row in seen[1]["your_memory"]["reminders"] if row.get("kind")=="history"]
+                    self.assertIn(note,[row["source_id"] for row in history])
+                    self.assertNotIn(child,[row["source_id"] for row in history])
+                    self.assertNotIn(marker,str(seen[1]["your_memory"]))
+                    with cold.store() as db:
+                        page,new_pin=agent_recall.capture_page(db,cold,selector)
+                        self.assertNotIn(marker,str(page))
+                        self.assertIn(note_text,str(page))
+                        self.assertEqual(agent_recall.restore_page(db,cold,selector,new_pin),page)
+                        with self.assertRaises(ValueError):
+                            agent_recall.restore_page(db,cold,selector,pin)
+            self.assertIn(marker,str(cold.history(marker)))
+
     def test_withdrawn_goal_hides_retained_learning_from_its_ordinary_and_earlier_response(self):
         from dataclasses import replace
         from studio import agent_reflection

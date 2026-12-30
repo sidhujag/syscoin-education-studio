@@ -458,7 +458,7 @@ def _work_observations(db, agent=None, *, only=None, recent=None, memo=None, _re
             continue
 
 
-def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None):
+def _sources(db, query, limit, agent=None, *, include_observations=True, include_reflections=True,memo=None,only=None,current_work=False):
     from . import agent_observation_turn as attention, agent_memory
     # A previously selected page names exact local IDs. Reopen only those
     # records, including any original note dependencies of a work result.
@@ -552,11 +552,12 @@ def _sources(db, query, limit, agent=None, *, include_observations=True, include
     assignment = ("EXISTS (SELECT 1 FROM agent_goal_loops l WHERE l.goal=g.id "
                   "AND json_type(l.config,'$.assignment')='object')"
                   if db.execute("SELECT 1 FROM sqlite_master WHERE name='agent_goal_loops'").fetchone() else "0")
+    eligible=agent_memory.retired_work_clause(db) if current_work else ""
     for order, key, question, brief, result, inputs, phase, at, assigned in db.execute(f"""
             SELECT c.rowid,g.id,g.objective,g.brief,g.result,g.memories,c.phase,c.recorded,{assignment}
             FROM goals g JOIN checkpoints c ON c.goal=g.id AND c.step=g.step-1
             WHERE g.id IN ({local}) AND g.state='completed' AND g.phase='done'
-            AND c.phase IN ('answer','decision','summarize','iterate')""",
+            AND c.phase IN ('answer','decision','summarize','iterate'){eligible}""",
             () if native is None else (agent_store.encode(native),)):
         if (assigned and phase != "iterate" or phase == "summarize" and not practices(plans=True)[1].get(key)
                 or phase == "iterate" and not iteration_receipt(db,key,memo,experience=True)):
@@ -707,14 +708,14 @@ def _record(key, source, at, parts, meta):
     return dict(id=key, source=source, at=at, text=text, **meta)
 
 
-def open_local_record(db,ident,memo=None):
+def open_local_record(db,ident,memo=None,*,current_work=False):
     """Exact note, work or reflection lookup, with the same local authority."""
     from . import agent_memory
     if not isinstance(ident,str):
         return None
     if ident.startswith("reflection:"):
         return agent_memory.open_reflection(db,ident,memo=memo)
-    for key,source,at,_,parts,meta in _sources(db,"",1,include_observations=False,include_reflections=False,memo=memo,only={ident}):
+    for key,source,at,_,parts,meta in _sources(db,"",1,include_observations=False,include_reflections=False,memo=memo,only={ident},current_work=current_work):
         if key==ident:
             return _record(key,source,at,parts,meta)
 
@@ -754,13 +755,13 @@ def _actor(db):
     return SimpleNamespace(identity=identity,actor=actor,path=None)
 
 
-def exact_record(db,ident,agent=None,memo=None):
+def exact_record(db,ident,agent=None,memo=None,*,current_work=False):
     """Exact currently authorized record, with no outbound mailbox reply authority."""
     from . import agent_observation_turn as attention
     if not agent:
         agent=_actor(db)
     if ident.partition(":")[0] not in attention.SOURCES:
-        raw=open_local_record(db,ident,memo)
+        raw=open_local_record(db,ident,memo,current_work=current_work)
     else:
         items=attention.open_records(db,agent,[ident])["items"]
         raw=items[0] if items else None
@@ -812,12 +813,12 @@ def _page_labels(page,selector):
     return [sorted(key for key in _page_fields(row,selector) if key in row) for row in page["items"]]
 
 
-def record_evidence(db,ident,agent=None,memo=None):
+def record_evidence(db,ident,agent=None,memo=None,*,current_work=False):
     """The current exact record and its original source pin, in the same read."""
     # A malicious/corrupt circular pointer must not keep reopening itself.
-    memo={("local-record",ident):None} if memo is None else memo
+    memo={("local-record",ident,current_work):None} if memo is None else memo
     try:
-        if record:=exact_record(db,ident,agent,memo):
+        if record:=exact_record(db,ident,agent,memo,current_work=current_work):
             return record,_record_stamp(record)
     except (ValueError,RecursionError):
         pass
@@ -900,13 +901,14 @@ class _ContextMemo(dict):
         return len(self.references(*extra)) > agent_history.MAX_REFERENCES
 
 
-def record_pin(db,ident,agent=None,memo=None):
+def record_pin(db,ident,agent=None,memo=None,*,current_work=False):
     memo={} if memo is None else memo
-    key=("local-record",ident)
+    current_work=current_work or isinstance(memo,_ContextMemo)
+    key=("local-record",ident,current_work)
     if key in memo:
         return memo[key]
     memo[key]=None
-    record,pin=record_evidence(db,ident,agent,memo)
+    record,pin=record_evidence(db,ident,agent,memo,current_work=current_work)
     if record is not None:
         if isinstance(memo, _ContextMemo):
             from . import agent_observation_turn as attention
@@ -1168,7 +1170,7 @@ def _exact_reader(db,agent,ids):
     if len(native)>1:
         try:
             for key,source,at,_,parts,meta in _sources(
-                    db,"",len(native),agent,include_observations=False,include_reflections=False,only=native):
+                    db,"",len(native),agent,include_observations=False,include_reflections=False,only=native,current_work=True):
                 # An opaque ID can name both a note and a work result.
                 # Exact scalar opens select the first eligible source.
                 records.setdefault(key,_record(key,source,at,parts,meta))
@@ -1178,7 +1180,7 @@ def _exact_reader(db,agent,ids):
             native.clear()
     else:
         native.clear()
-    return lambda key: records.get(key) if key in native else exact_record(db,key,agent)
+    return lambda key: records.get(key) if key in native else exact_record(db,key,agent,current_work=True)
 
 
 def _open_page(db,agent,selector):
@@ -1233,7 +1235,7 @@ def model_page(db,agent,selector):
     """The selected page/open uses the same SDK history and current sources."""
     selector=selection(selector)
     if not selector["open"]:
-        return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"])
+        return page(db,selector["query"],limit=6,agent=agent,cursor=selector["cursor"],current_work=True)
     return _open_page(db,agent,selector)
 
 
@@ -1329,7 +1331,7 @@ def restore_page(db,agent,selector,pin):
         # was already selected. A newly saved page binds the exact excerpt.
         terms,identifiers,soft=client_terms._literal_query(selector["query"])
         by_id={}
-        for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids)):
+        for key,source,at,_,fields,meta in _sources(db,selector["query"],len(ids),agent,only=set(ids),current_work=True):
             parts,_=_ranked_parts(source,fields,terms,identifiers,soft,meta)
             if not any(parts):
                 raise ValueError("A selected local memory changed.")
@@ -1415,7 +1417,7 @@ def _before(binding,cursor):
         raise ValueError("Reopen the current memory search before paging.") from None
 
 
-def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
+def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None,current_work=False):
     """Return private matches in relevance and completion order. Empty query selects recent records."""
     if limit is None:
         profile = agent_store.preference_profile(db.execute("SELECT preferences FROM person").fetchone()[0])
@@ -1431,7 +1433,7 @@ def page(db, query, *, limit=None, exclude="", agent=None, cursor="",only=None):
         return result
 
     def ranked():
-        for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only):
+        for key, source, at, order, fields, meta in _sources(db, query, min(128, limit+1), agent,only=only,current_work=current_work):
             if key == exclude or only is not None and key not in only:
                 continue
             attribution=_attribution(meta) if query else ""

@@ -171,7 +171,7 @@ def augment(db, now, prompt, instructions, schema, *, goal, frame, decision, pre
             from . import agent_recall
             for row in page["items"]:
                 ident=row["id"]
-                exact,pin=agent_recall.record_evidence(db,ident)
+                exact,pin=agent_recall.record_evidence(db,ident,current_work=True)
                 if not pin:
                     continue
                 internal=row["source"] in ("reflection","note","transferred note","practice","work")

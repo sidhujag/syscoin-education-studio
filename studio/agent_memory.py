@@ -375,19 +375,33 @@ def _receipt_dependencies(db,source,memo):
     return refs
 
 
-def _retire_contexts(db, keys, *, withdrawn_goals=()):
+def _reflection_refs(source):
+    """Reflection identities remain typed even when the original text has aged."""
+    from . import agent_observation_turn as attention
+    parents={key for key in source.get("parents",{})
+             if key.partition(":")[0] not in attention.SOURCES and not agent_recall._work_observation_key(key)}
+    return parents | _recent_parents(source.get("recent",{})) | _recent_parents(source.get("local_records",{}))
+
+
+def _retire_contexts(db, keys, *, withdrawn_goals=(), reflection_only=False):
     """Walk exact direct work and learned source edges only on explicit withdrawal."""
     if not keys:
         return set()
     from collections import defaultdict
     reverse=defaultdict(set); invalid={}; links={}; memo={}
+    reflections=set()
+    def reflection_refs(source):
+        if reflection_only:
+            reflections.update(_reflection_refs(source))
     for goal,step,source in _paid_contexts(db):
+        reflection_refs(source)
         invalid[goal]=(goal,max(step,invalid.get(goal,(goal,step))[1]))
         for ref in _receipt_dependencies(db,source,memo):
             reverse[ref].add(goal)
     for ident,_,_,_,_,_ in agent_recall._work_observations(db,_receipt_links=links):
         if not (source:=links.pop(ident,None)):
             continue
+        reflection_refs(source)
         goal,step=agent_recall._work_observation_key(ident)
         pins=source.get("pins",{})
         invalid[ident]=(goal,max(map(int,pins)) if pins else step)
@@ -395,10 +409,16 @@ def _retire_contexts(db, keys, *, withdrawn_goals=()):
             reverse[ref].add(ident)
     for row in db.execute("SELECT id,parents,origins FROM agent_insights WHERE scope='personal'"):
         origins=json.loads(row["origins"])
-        refs=_receipt_dependencies(db,dict(origins,parents=json.loads(row["parents"])),memo) | set(origins.get("work",()))
+        source=dict(origins,parents=json.loads(row["parents"]))
+        reflection_refs(source)
+        if reflection_only:
+            reflections.add(row["id"])
+        refs=_receipt_dependencies(db,source,memo) | set(origins.get("work",()))
         for ref in refs:
             reverse[ref].add(row["id"])
-    keys=set(keys)
+    # This entry point forgets actual reflections, not arbitrary graph
+    # vertices. Exact surviving reflection links also qualify evicted parents.
+    keys=set(keys) & reflections if reflection_only else set(keys)
     if withdrawn_goals:
         # A selected goal's earlier response and a decayed learned parent's
         # original request are still exact source identities.
@@ -433,7 +453,7 @@ def forget(db, key):
     identifier(key)
     if not _present(db):
         return 0
-    keys = _retire_contexts(db,{key})
+    keys = _retire_contexts(db,{key},reflection_only=True)
     return _retire(db,keys)
 
 
@@ -620,7 +640,7 @@ def _validate_origins(db,origins,memo,*,historical_work=False):
         if memo.over_limit(origins.get("local_records", {}), origins.get("notes", {})):
             return False
     for ident,expected in origins.get("local_records",{}).items():
-        if not expected or agent_recall.record_pin(db,ident,memo=memo)!=expected:
+        if not expected or agent_recall.record_pin(db,ident,memo=memo,current_work=True)!=expected:
             return False
     if reads:=origins.get("studio_reads"):
         from . import agent_studio_turn

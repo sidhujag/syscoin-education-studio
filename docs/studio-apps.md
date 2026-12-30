@@ -1,6 +1,10 @@
 # Studio Apps
 
-People and signed workers can use the same tool. Open **Find & apps** and type what you need in **Find in Studio**. Results include the people, guides, notes, lessons, tools, skills, apps and actions you can see. Use a filter to narrow the list. Reading a search result runs no tool and starts no model turn.
+Open **Find & apps** and type a word or name in **Find in Studio**. Participants can filter by people, apps and operations. The owner can also search guides, notes, field reports, tools and skills. Reading a result runs no tool and starts no model turn.
+
+In the owner view, choose **Field reports** to see what other members tried. Open a result marked **Field report · Unverified** to read the observation and its topic. Use **Back** to return to the same result with your filter intact. You can also find [field reports](reference-guides.md#field-reports) under **Notes** in Knowledge.
+
+In the owner view, choose **Tools & skills** to find a reusable version and [check its approval and evidence](app-knowledge.md#check-a-tool-or-skill). A field report alone gives no approval to run code.
 
 ## Use a built-in
 

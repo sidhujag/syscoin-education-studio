@@ -3160,6 +3160,86 @@ for(const width of [320,1180])test("Independent participant public Tasks removal
 });
 
 
+for(const [width,height] of [[320,240],[568,220]])test("Public member detail · keyboard can read the overflowing empty task pane at "+width+"x"+height,async t=>{
+ const p=await mount(t,width);await p.setViewportSize({width,height});
+ const name="Alexandra María Rivera Fernández de la Torre",role="Independent technical documentation and reference reviewer";
+ await p.evaluate(async({name,role})=>{Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name,role});fixture.info.tasks=[];await home.refresh();},{name,role});
+ await menu(p,width);await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const pane=p.locator(".ph-side"),body=pane.locator(".ph-content"),back=pane.getByRole("button",{name:"Back",exact:true});
+ await body.getByText("No public tasks for "+name+".",{exact:true}).waitFor();
+ await pane.evaluate(box=>{const nodes=[box,...box.querySelectorAll("*")],sizes=nodes.map(e=>parseFloat(getComputedStyle(e).fontSize));nodes.forEach((e,i)=>e.style.setProperty("font-size",2*sizes[i]+"px","important"));});
+ const measured=await body.evaluate(e=>({client:e.clientHeight,scroll:e.scrollHeight,role:e.getAttribute("role"),tab:e.getAttribute("tabindex"),focusable:e.querySelectorAll("button,a,input,select,textarea").length}));
+ console.log("PUBLIC_EMPTY_READER",JSON.stringify({width,height,measured}));
+ assert.ok(measured.scroll>measured.client&&measured.focusable===0,JSON.stringify(measured));
+ assert.equal(measured.role,"region");assert.equal(measured.tab,"0");
+ const before=await p.evaluate(()=>fixture.calls.length);
+ await back.focus();await p.keyboard.press("Tab");assert.ok(await body.evaluate(e=>e===document.activeElement));
+ await body.press("End",{delay:100});await p.waitForFunction(()=>{const e=document.querySelector(".ph-side .ph-content");return e.scrollHeight-e.clientHeight-e.scrollTop<=2;});
+ assert.ok(await body.evaluate(e=>e===document.activeElement));
+ assert.equal(await p.evaluate(()=>fixture.calls.length),before);
+ // A passive result can add an actual control while the old text reader
+ // owns focus. Preserve the region, then retire its extra tab stop on blur.
+ await p.evaluate(async()=>{fixture.info.tasks=[{key:"peer:3",title:"Review the evidence",state:"working",workers:["ana"],links:[]}];await home.refresh();});
+ const task=body.getByRole("button",{name:/Review the evidence/});await task.waitFor({state:"attached"});
+ assert.ok(await body.evaluate(e=>e===document.activeElement));assert.equal(await body.getAttribute("tabindex"),"-1");
+ await p.keyboard.press("Tab");assert.ok(await task.evaluate(e=>e===document.activeElement));
+ assert.equal(await body.getAttribute("tabindex"),null);assert.equal(await body.getAttribute("role"),null);
+ const refreshCalls=await p.evaluate(before=>fixture.calls.slice(before),before);
+ assert.ok(refreshCalls.length&&refreshCalls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null),JSON.stringify(refreshCalls));
+});
+
+for(const dir of ["ltr","rtl"])for(const moved of [false,true])test("Public member detail · passive header growth respects reader placement "+dir+" moved="+moved,async t=>{
+ const p=await mount(t,320);await p.setViewportSize({width:320,height:240});
+ const name="Alexandra María Rivera Fernández de la Torre";
+ await p.evaluate(async({name,dir})=>{
+   document.documentElement.dir=dir;
+   const sheet=[...document.styleSheets].find(s=>s.href?.endsWith("/participants.css"));
+   sheet.insertRule("#participant-home .ph-side .ph-heading h2{font-size:32px!important}",sheet.cssRules.length);
+   sheet.insertRule("#participant-home .ph-side .ph-heading small{font-size:24px!important}",sheet.cssRules.length);
+   sheet.insertRule("#participant-home .ph-side .ph-content{font-size:30px!important}",sheet.cssRules.length);
+   sheet.insertRule("#participant-home .ph-side .ph-content .ph-empty{font-size:28px!important}",sheet.cssRules.length);
+   Object.assign(fixture.info.members.find(m=>m.id==="ana"),{name,role:"Engineer"});fixture.info.tasks=[];await home.refresh();
+ },{name,dir});
+ await menu(p,320);await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const body=p.locator(".ph-side .ph-content"),back=p.locator(".ph-side").getByRole("button",{name:"Back",exact:true});
+ await body.getByText("No public tasks for "+name+".",{exact:true}).waitFor();
+ await back.focus();await p.keyboard.press("Tab");assert.ok(await body.evaluate(e=>e===document.activeElement));
+ await body.evaluate(e=>e.scrollIntoView({block:"end",behavior:"instant"}));
+ const placement=()=>body.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),r=e.getBoundingClientRect();return {focus:e===document.activeElement,full:!!elementPlacement(e)?.full,top:r.top,bottom:r.bottom,y:e.parentElement.scrollTop,page:scrollY};});
+ if(moved)await body.evaluate(e=>e.parentElement.scrollBy({top:-40,behavior:"instant"}));
+ const before=await placement();assert.ok(before.focus&&before.full!==moved,JSON.stringify(before));
+ await p.evaluate(async()=>{fixture.calls.length=0;fixture.info.members.find(m=>m.id==="ana").role="Independent technical documentation and infrastructure evidence review coordinator ".repeat(2);await home.refresh();});
+ const after=await placement();console.log("PUBLIC_READER_REFLOW",JSON.stringify({dir,moved,before,after}));assert.ok(after.focus);
+ if(moved){assert.equal(after.y,before.y);assert.equal(after.page,before.page);}
+ else{
+   assert.ok(after.full,JSON.stringify(after));
+   await body.press("End",{delay:100});await p.waitForFunction(()=>{const e=document.querySelector(".ph-side .ph-content");return e.scrollHeight-e.clientHeight-e.scrollTop<=2;});
+   const last=await body.evaluate(e=>{const text=e.querySelector(".ph-empty").firstChild,r=document.createRange();r.setStart(text,text.length-6);r.setEnd(text,text.length);const box=r.getBoundingClientRect();return {top:box.top,bottom:box.bottom,hit:e.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2))};});
+   assert.ok(last.top>=0&&last.bottom<=240&&last.hit,JSON.stringify(last));
+ }
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});
+
+test("Public member detail · text growth updates a fixed-size empty reader",async t=>{
+ const p=await mount(t,320);await p.setViewportSize({width:320,height:240});
+ const name="Alexandra María Rivera Fernández de la Torre";
+ await p.evaluate(async name=>{fixture.info.members.find(m=>m.id==="ana").name=name;fixture.info.tasks=[];await home.refresh();},name);
+ await menu(p,320);await p.locator('[data-anchor="member:ana"]').press("Enter");
+ const body=p.locator(".ph-side .ph-content"),back=p.locator(".ph-side").getByRole("button",{name:"Back",exact:true});
+ await body.getByText("No public tasks for "+name+".",{exact:true}).waitFor();
+ // A capped nested reader can keep the same actual box when only its
+ // text grows. Keep that box fixed and exercise real intrinsic reflow.
+ await body.evaluate(e=>{e.style.flex="0 0 160px";e.style.height="160px";e.style.minHeight="0";});
+ const font=async size=>{await body.evaluate((e,size)=>{for(const child of e.children){child.style.fontSize=size+"px";child.style.lineHeight="1.5";}},size);await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));};
+ const state=()=>body.evaluate(e=>({height:e.clientHeight,width:e.clientWidth,scroll:e.scrollHeight,role:e.getAttribute("role"),tab:e.getAttribute("tabindex")}));
+ await font(10);const before=await state();assert.equal(before.height,before.scroll);assert.equal(before.tab,null);
+ await font(32);const grown=await state();console.log("PUBLIC_INTRINSIC",JSON.stringify({before,grown}));
+ assert.deepEqual([grown.width,grown.height],[before.width,before.height]);assert.ok(grown.scroll>grown.height);assert.equal(grown.tab,"0");
+ await back.focus();await p.keyboard.press("Tab");assert.ok(await body.evaluate(e=>e===document.activeElement));
+ await font(10);assert.equal((await state()).tab,"-1");assert.ok(await body.evaluate(e=>e===document.activeElement));
+ await p.keyboard.press("Shift+Tab");assert.ok(await back.evaluate(e=>e===document.activeElement));assert.equal((await state()).tab,null);
+});
+
 for(const [width,height,scale] of [[320,340,1],[320,340,2],[568,320,1],[568,320,2],[1180,340,1],[1180,340,2],
   [320,240,2],[568,220,2]])test("Public member detail · enlarged identity leaves a readable public task pane at "+width+"x"+height+" text="+scale,async t=>{
   const p=await mount(t,width);await p.setViewportSize({width,height});
@@ -5229,6 +5309,44 @@ test("Public task directory · compact rotation preserves "+mode+" at "+width,as
     await p.keyboard.press("Enter");await detail.waitFor({state:"hidden"}); // exactly one Back, even when reselecting an already open task
   }
   assert.deepEqual(await p.evaluate(()=>fixture.calls),[]); // local filter and detail navigation only
+});
+
+for(const width of [900,1030,1180])test("Public task directory · widening a focused drawer returns to the visible heading at "+width,async t=>{
+ const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+ const title="Review accessible wetland maps";
+ await p.evaluate(title=>{fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]}];return home.refresh();},title);
+ const detail=p.locator(".ph-side"),main=p.locator(".ph-main");
+ await main.locator('[data-anchor="task:peer:11"]').click();await detail.locator(".ph-title").waitFor();
+ const search=p.locator(".ph-search input");await search.focus();
+ await p.setViewportSize({width:320,height:300});await p.locator(".ph-sidebar").waitFor();
+ const back=button(p,"Back to workspace");await back.focus();assert.ok(await back.evaluate(e=>e===document.activeElement));
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.setViewportSize({width,height:340});await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const target=width<=1030?detail.locator(".ph-heading h2"):main.locator("#ph-current");
+ const state=await target.evaluate(e=>{const r=e.getBoundingClientRect();return {focused:e===document.activeElement,visible:!!e.getClientRects().length,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement?.textContent?.slice(0,80)};});
+ console.log("DRAWER_ROTATION",JSON.stringify({width,state}));assert.ok(state.focused&&state.visible&&state.hit,JSON.stringify(state));
+ assert.equal(await detail.locator(".ph-title").textContent(),title);assert.ok(await back.isHidden());
+ assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
+});
+
+for(const [width,mode] of [[1030,"owned"],[900,"owned"],[320,"owned"],[1030,"newer focus"]])test("Public task directory · second resize preserves the currently visible heading "+width+" "+mode,async t=>{
+ const p=await mount(t,1180,undefined,{height:760,passiveDirectory:true,mouse:true});
+ const title="Review accessible wetland maps";
+ await p.evaluate(title=>{fixture.info.tasks=[{key:"peer:11",title,state:"working",workers:[],links:[]}];return home.refresh();},title);
+ const detail=p.locator(".ph-side"),main=p.locator(".ph-main"),search=p.locator(".ph-search input");
+ await main.locator('[data-anchor="task:peer:11"]').click();await detail.locator(".ph-title").waitFor();
+ await search.focus();await p.setViewportSize({width:320,height:300});await p.locator(".ph-sidebar").waitFor();
+ const back=button(p,"Back to workspace");await back.focus();
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.setViewportSize({width:1031,height:340});await p.waitForFunction(()=>document.activeElement?.id==="ph-current");
+ if(mode==="newer focus")await search.focus();
+ await p.setViewportSize({width,height:340});await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ const target=mode==="newer focus"?search:detail.locator(".ph-heading h2");
+ const state=await target.evaluate(e=>{const r=e.getBoundingClientRect();return {focused:e===document.activeElement,visible:!!e.getClientRects().length,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),active:document.activeElement?.textContent?.slice(0,80)};});
+ console.log("DRAWER_SECOND_ROTATION",JSON.stringify({width,mode,state}));assert.ok(state.focused&&state.visible&&state.hit,JSON.stringify(state));
+ assert.equal(await detail.locator(".ph-title").textContent(),title);
+ await p.setViewportSize({width:1180,height:340});await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ assert.ok(await target.evaluate(e=>e===document.activeElement));assert.deepEqual(await p.evaluate(()=>fixture.calls),[]);
 });
 
 // A rotated directory may cover an already-open detail; dismiss it to the

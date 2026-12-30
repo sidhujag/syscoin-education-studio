@@ -6115,3 +6115,56 @@ test("Participant task discussion keyboard Back restores exact current opener ·
  }
  await noParticipantWrites(p);
 });
+
+for(const width of [320,1180])for(const mode of ["stationary","unrelated","literal collision","changed target","withdrawn","newer focus"])
+test("Public task discussion held native Space · "+width+" "+mode,async t=>{
+ const p=await mount(t,width,undefined,{height:600}),side=p.locator(".ph-side");
+ if(mode==="literal collision")await p.evaluate(async()=>{
+   fixture.info.channels[0].title="Release planning · Channel #2";
+   fixture.info.channels[1].title="Release planning";
+   fixture.info.channels.push({id:3,title:"Other channel",latest:0,revision:1,updated_at:0});
+   fixture.messages[3]=[];await home.refresh();
+ });
+ await menu(p,width);await p.locator('.ph-list [data-anchor="tasks"]').press("Enter");
+ await p.locator('.ph-main [data-anchor="task:peer:3"]').press("Enter");
+ const link=side.locator('[data-anchor="discussion:1:40"]'),back=side.getByRole("button",{name:"Back",exact:true});
+ await link.waitFor();await link.focus();
+ const old=await link.elementHandle(),oldLabel=await link.textContent();
+ await p.evaluate(()=>fixture.calls.length=0);
+ await p.keyboard.down("Space");
+ if(mode==="newer focus")await back.focus();
+ if(mode!=="stationary")await p.evaluate(async mode=>{
+   if(mode==="literal collision")fixture.info.channels[2].title="Release planning";
+   else if(mode==="changed target")fixture.info.tasks[0].links[0].id=39;
+   else if(mode==="withdrawn")fixture.info.channels.splice(0,1);
+   else fixture.info.channels[1].title="Unrelated design change";
+   await home.refresh();
+ },mode);
+ const same=["stationary","unrelated","newer focus"].includes(mode),
+   observed=await old.evaluate(el=>({attached:el.isConnected,active:el===document.activeElement}));
+ const live=await side.locator(".ph-link").allTextContents();
+ console.log("PUBLIC_TASK_HELD_DISCUSSION",JSON.stringify({width,mode,observed,oldLabel,live}));
+ assert.equal(observed.attached,same);
+ if(same){
+   assert.equal(live[0],oldLabel);assert.equal(observed.active,mode!=="newer focus");
+ }else if(mode==="literal collision"){
+   assert.notEqual(live[0],oldLabel);assert.equal(await link.count(),1);
+ }else if(mode==="changed target"){
+   assert.equal(await link.count(),0);assert.equal(await side.locator('[data-anchor="discussion:1:39"]').count(),1);
+ }else assert.equal(await side.locator(".ph-link").count(),0);
+ await p.keyboard.up("Space");
+ const opened=["stationary","unrelated"].includes(mode);
+ if(opened)await side.locator(".ph-chat").waitFor({state:"visible"});
+ else{
+   assert.equal(await side.locator(".ph-chat").count(),0);
+   if(mode==="newer focus")assert.ok(await back.evaluate(el=>el===document.activeElement));
+ }
+ const reads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==="channel-read"&&new URLSearchParams(c.query).has("root")).map(c=>new URLSearchParams(c.query).get("root")));
+ assert.deepEqual(await reads(),opened?["40"]:[]);
+ if(mode==="changed target"){
+   await side.locator('[data-anchor="discussion:1:39"]').press("Enter");
+   await side.locator(".ph-chat").waitFor({state:"visible"});
+   assert.deepEqual(await reads(),["39"]);
+ }
+ assert.ok(await p.evaluate(()=>fixture.calls.every(c=>["channel-list","channel-read"].includes(c.op)&&c.body==null)));
+});

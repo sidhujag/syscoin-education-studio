@@ -1,6 +1,7 @@
 """A real independent worker and signed Studio. Files and provider replies are synthetic."""
 from tests.borrowed_fixture import setup_fixture
 from tests.native_pg_fixture import reopen_workspace
+from tests.native_work_fixture import openai_reply
 from base64 import b64encode
 from hashlib import sha256
 import json
@@ -17,14 +18,18 @@ _ROUTE = "openai:gpt-6.3-astra"
 _JPEG = b"\xff\xd8\xffsynthetic amber photo\xff\xd9"
 _VIDEO = b"\xff\xd8\xffsynthetic blue stills\xff\xd9"
 _SECRET = "synthetic-media-route-only"
+_ANSWER = "The release label is amber."
 
 
 def encoded(jpeg):
     return b64encode(jpeg).decode("ascii")
 
 
-def response(action="answer", text="The release label is amber.", **extra):
-    return http.reply(http.response(dict(action=action, text=text, **extra)))
+def response(text=_ANSWER):
+    """Ordinary assistant text, including on turns without any offered functions."""
+    message = dict(type="message", role="assistant", status="completed",
+                   content=[dict(type="output_text", text=text)])
+    return http.reply(http.response(output=[message]))
 
 
 class Worker(TestCase):
@@ -33,11 +38,22 @@ class Worker(TestCase):
             self.enterContext(patch(target, side_effect=AssertionError("Stay offline.")))
         self.enterContext(patch.dict(os.environ, {"DM_TEST_PROVIDER":_SECRET}))
         self.http = self.enterContext(patch.object(client_provider,"HTTPSConnection")).return_value
-        self.http.getresponse.side_effect = lambda: response()
+        self.http.getresponse.side_effect = response
         f = self.f = setup_fixture(self,setup.IndependentMail())
         f.place()
         self.files = self.enterContext(uploads.Files(lambda:f.p.path))
         self.grant()
+
+    def replies(self, *scenarios):
+        # Each cold wake can offer a different set of functions and reflection fields.
+        # Build its provider reply only after the request has reached the mock.
+        pending = iter(scenarios)
+        def receive():
+            scenario = next(pending)
+            if isinstance(scenario, str):
+                return response(scenario)
+            return http.reply(openai_reply(self.http, scenario))
+        self.http.getresponse.side_effect = receive
 
     def grant(self, *, approved=True, private=True):
         a = self.f.a
@@ -87,6 +103,7 @@ class Worker(TestCase):
         self.assertEqual([r["preview"] for r in self.previews()],[0,2])
         sent, = self.requests("deliver")
         self.assertEqual(sent["event"],event)
+        self.assertEqual(sent["body"], _ANSWER)
         for r in self.previews():
             self.assertEqual((r["event"],r["source"]),(event,sent["source"]))
         packet, = self.payloads()
@@ -114,7 +131,7 @@ class Worker(TestCase):
 
     def test_lookup_reopens_current_attachment_then_text_dm_has_no_pixels(self):
         event = self.incoming()
-        self.http.getresponse.side_effect = [response("worklog",""),response(),response()]
+        self.replies(dict(action="worklog", text=""), _ANSWER, _ANSWER)
         self.assertEqual(self.wake(),"ready")
         self.assertFalse(self.requests("deliver"))
         self.assertEqual(self.wake(),"completed")
@@ -175,9 +192,9 @@ class Worker(TestCase):
         lesson = "The compiler chart uses dahlia markers."
         first = dict(topic="compiler",insight=lesson,summary=lesson,importance="normal")
         empty = dict(topic="",insight="",summary="",importance="normal",used=[])
-        self.http.getresponse.side_effect = [
-            response(reflection=first),response(text="Checked.",reflection=empty),
-            response(text="No records.",reflection=empty)]
+        self.replies(dict(action="answer", text=_ANSWER, reflection=first),
+                     dict(action="answer", text="Checked.", reflection=empty),
+                     dict(action="answer", text="No records.", reflection=empty))
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(self.f.a.reflections()[0]["events"],[event])
         self.f.owner(body="What do you remember about the compiler?")
@@ -195,8 +212,7 @@ class Worker(TestCase):
     def test_service_decision_must_return_to_the_typed_request_without_previews(self):
         from studio import agent_shared
         self.incoming("Can we check shared capacity?")
-        self.http.getresponse.side_effect = [
-            response("resources",""),response(text="I can check later.",arguments="{}")]
+        self.replies(dict(action="resources", text=""), "I can check later.")
         menu = [dict(key="service1",method="capacity",description="Shared seats")]
         with patch.object(agent_shared,"menu",return_value=menu):
             self.assertEqual(self.wake(resources=True),"ready")
@@ -204,6 +220,9 @@ class Worker(TestCase):
         first, second = self.payloads()
         self.assertIn(encoded(_JPEG),str(first))
         self.assertIn("Can we check shared capacity?",str(second))
+        self.assertIn("list_resources", {t["name"] for t in first["tools"]})
+        self.assertIn("use_resource", {t["name"] for t in second["tools"]})
+        self.assertEqual(self.requests("deliver")[0]["body"], "I can check later.")
         self.assertNotIn(encoded(_JPEG),str(second))
         self.assertEqual(len(self.previews()),1)
         self.assertEqual(len(self.requests("deliver")),1)
@@ -280,7 +299,7 @@ class Worker(TestCase):
             return result
         self.assertEqual(self.wake(send=remove),"held")
         self.http.request.assert_not_called()
-        self.http.getresponse.side_effect = lambda: http.reply(http.response(work.SKIP))
+        self.replies(work.SKIP)
         self.assertEqual(self.wake(),"completed")
         self.assertEqual(agent_initiative.status(self.f.a,"release")["calls"],1)
         self.assertNotIn(encoded(_JPEG),str(self.payloads()))
@@ -301,7 +320,7 @@ class Worker(TestCase):
 
     def test_shared_lookup_withdrawn_after_provider_connect_never_discloses_page(self):
         self.f.owner(body="Which shared task is next?")
-        self.http.getresponse.side_effect = [response("worklog",""), response()]
+        self.replies(dict(action="worklog", text=""), _ANSWER)
         self.assertEqual(self.wake(),"ready")
         self.http.connect.side_effect = lambda: self.f.p.share(False)
         self.assertEqual(self.wake(),"failed")
@@ -339,7 +358,7 @@ class Worker(TestCase):
 
     def test_reapproval_after_text_only_revocation_never_transfers_an_old_lookup(self):
         self.incoming()
-        self.http.getresponse.side_effect = [response("worklog",""),response()]
+        self.replies(dict(action="worklog", text=""), _ANSWER)
         self.assertEqual(self.wake(),"ready")
         self.grant(approved=False)
         self.assertEqual(self.wake(),"held")
@@ -357,7 +376,7 @@ class Worker(TestCase):
         event = self.incoming()
         lesson = "The compiler drawing uses emerald dots."
         approval = dict(topic="compiler",insight=lesson,summary=lesson,importance="normal")
-        self.http.getresponse.side_effect = [response(reflection=approval),response()]
+        self.replies(dict(action="answer", text=_ANSWER, reflection=approval), _ANSWER)
         def lost(packet):
             result = self.f.p.exchange(packet)
             if packet["action"]=="deliver":
@@ -386,7 +405,7 @@ class Worker(TestCase):
         self.assertFalse(self.requests("deliver"))
         self.assertEqual(len(self.f.runs()),1)
         next_event = self.f.owner(body="Any other news?")["event_id"]
-        self.http.getresponse.side_effect = lambda: response()
+        self.http.getresponse.side_effect = response
         self.assertEqual(self.wake(),"completed")
         self.assertEqual([r["event"] for r in self.requests("deliver")],[next_event])
         self.assertNotIn(encoded(_JPEG),str(self.payloads()[-1]))

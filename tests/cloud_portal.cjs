@@ -53629,3 +53629,53 @@ for(const width of [320,568,1180])for(const scale of [1,2,3])for(const dir of ["
  const s=await b.evaluate(async e=>{const {elementPlacement}=await import("/ui.js"),pos=elementPlacement(e),r=e.getBoundingClientRect(),p=document.getElementById("person-more").getBoundingClientRect();const walker=document.createTreeWalker(e,NodeFilter.SHOW_TEXT),glyphs=[];while(walker.nextNode()){const t=walker.currentNode,r=document.createRange();r.selectNodeContents(t);if(t.parentElement.getClientRects().length)glyphs.push(...[...r.getClientRects()].map(a=>a.toJSON()));}return {focus:document.activeElement.id,visible:pos.full,rect:r.toJSON(),clip:pos.clip,pane:p.toJSON(),glyphs,label:e.innerText,hit:e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};});
  console.log("MARKER_CAL",JSON.stringify({width,scale,dir,s}));assert.ok(s.visible&&s.hit&&s.glyphs.length&&s.glyphs.every(r=>r.width>0&&r.height>0&&r.top>=s.clip.top-1&&r.bottom<=s.clip.bottom+1&&r.left>=s.clip.left-1&&r.right<=s.clip.right+1),JSON.stringify(s));assert.equal(await p.getByRole("button",{name:"Copy Calendar tag",exact:true}).count(),1);assert.ok("Copy Calendar tag".startsWith(s.label));if(scale===1)assert.equal(s.label,"Copy Calendar tag");assert.deepEqual(posts,[]);
 });
+for(const [width,height] of [[320,180],[568,240],[860,180]])for(const scale of [1,2,3])for(const dir of ["ltr","rtl"])for(const mode of (scale===3&&width===320?["keyboard","pointer"]:["keyboard"]))test("Chats Home route destination focus "+width+" "+scale+" "+dir+" "+mode,async t=>{
+ const {p,open,channel,posts}=await chatDesk(t,width);
+ await p.setViewportSize({width,height});await pauseBeforeOpen(p,2);await open("/#activity");
+ await p.waitForSelector("#activity:not([hidden])");await p.locator("#show-chats").press("Enter");await p.waitForSelector(channel);
+ await p.evaluate(d=>document.documentElement.dir=d,dir);
+ await p.locator(".mast,.mast *").evaluateAll((ns,s)=>{const sizes=ns.map(n=>parseFloat(getComputedStyle(n).fontSize));ns.forEach((n,i)=>{if(n instanceof HTMLElement)n.style.fontSize=sizes[i]*s+"px";});},scale);
+ const home=p.locator("#rail-home");if(mode==="keyboard"){await home.focus();await p.keyboard.press("Enter");}else await home.click();await p.waitForSelector("#detail",{state:"hidden"});await p.waitForSelector("#team:not([hidden])");
+ await p.clock.runFor(100);
+ const state=await p.evaluate(async()=>{const {elementPlacement}=await import("/ui.js"),e=document.querySelector('#nav [data-view="team"]'),r=e.getBoundingClientRect(),a=document.activeElement,at=elementPlacement(e),q=new Range();q.selectNodeContents(e);return {focus:a===e,focusId:a.id||a.dataset.view||a.tagName,ring:e.matches(":focus-visible"),full:at.full,hit:e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),rect:r.toJSON(),clip:at.clip,scroll:scrollY,head:document.querySelector("header").getBoundingClientRect().toJSON(),glyphs:[...q.getClientRects()].map(g=>g.toJSON())};});
+ console.log("MARKER_HOME",JSON.stringify({width,height,scale,dir,mode,state}));assert.ok(state.focus,JSON.stringify(state));if(mode==="keyboard")assert.ok(state.ring&&state.full&&state.hit&&state.glyphs.length>0&&state.glyphs.every(g=>g.width>0&&g.height>0&&g.top>=0&&g.bottom<=height&&g.left>=0&&g.right<=width),JSON.stringify(state));else assert.equal(state.scroll,0);assert.deepEqual(posts,[]);
+});
+
+for(const width of [320,568])test("Chats Home route preserves parked draft and selection "+width,async t=>{
+ const {p,open,channel,aster,rail,posts}=await chatDesk(t,width);
+ await p.setViewportSize({width,height:240});await pauseBeforeOpen(p,2);await open("/#activity");
+ await p.locator("#show-chats").press("Enter");await p.waitForSelector(aster);await p.locator(aster).press("Enter");
+ await p.waitForSelector("#draft:visible");const draft="Keep the exact draft before Home";
+ await p.fill("#draft",draft);await p.locator("#draft").evaluate(e=>e.setSelectionRange(5,14));
+ await rail();await p.locator("#rail-home").press("Enter");await p.waitForSelector("#detail",{state:"hidden"});await p.waitForSelector("#team:not([hidden])");
+ await p.locator("#show-chats").press("Enter");await p.waitForSelector(aster);await p.locator(aster).press("Enter");await p.waitForSelector("#draft:visible");
+ assert.equal(await p.inputValue("#draft"),draft);assert.deepEqual(await p.locator("#draft").evaluate(e=>[e.selectionStart,e.selectionEnd]),[5,14]);assert.deepEqual(posts,[]);
+});
+for(const width of [320,1180])test("Chats Home route preflights the exact section before closing its chat "+width,async t=>{
+ const {p,open,user,handlers,aster,rail,posts}=await chatDesk(t,width);
+ user.community=true;handlers.community=()=>({owner:true,can_invite:true,now,projects:[]});
+ await open("/#activity");await p.click("#community > summary");await p.getByText("Start an opt-in project").click();
+ const project=p.locator("#community-panel [name=label]");await project.fill("Keep proposed project");
+ await p.locator("#show-chats").press("Enter");await p.waitForSelector(aster);await p.locator(aster).press("Enter");await p.waitForSelector("#draft:visible");
+ const draft=p.locator("#draft");await draft.fill("Keep private draft");await draft.evaluate(e=>e.setSelectionRange(2,6));await rail();
+ const prompts=[];let accept=false;p.on("dialog",d=>{prompts.push(d.message());return accept?d.accept():d.dismiss();});
+ const home=p.locator("#rail-home");await home.press("Enter");await p.waitForURL("**/#activity");
+ const canceled={route:p.url(),modal:await p.isVisible("#detail"),workspace:await project.inputValue(),draft:await draft.inputValue(),
+   selection:await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),focus:await home.evaluate(e=>e===document.activeElement&&e.matches(":focus-visible"))};
+ console.log("HOME_CANCEL",JSON.stringify({width,canceled,prompts}));
+ assert.equal(prompts.length,1);assert.match(prompts[0],/Discard unsaved edits and drafts to leave this section/);
+ assert.ok(canceled.modal&&canceled.focus,JSON.stringify(canceled));assert.equal(canceled.workspace,"Keep proposed project");
+ assert.equal(canceled.draft,"Keep private draft");assert.deepEqual(canceled.selection,[2,6]);
+ accept=true;await home.press("Enter");await p.waitForURL("**/#team");await p.waitForSelector("#team:not([hidden])");await p.waitForSelector("#detail",{state:"hidden"});
+ assert.equal(prompts.length,2,"one prompt for each distinct Home intent");
+ assert.equal(await p.locator("#community-panel [name=label]").count(),0);
+ await p.locator("#show-chats").press("Enter");await p.waitForSelector(aster);await p.locator(aster).press("Enter");await draft.waitFor();
+ assert.equal(await draft.inputValue(),"Keep private draft");assert.deepEqual(await draft.evaluate(e=>[e.selectionStart,e.selectionEnd]),[2,6]);
+ await p.locator("#close").press("Enter");await p.waitForSelector("#detail",{state:"hidden"});
+ await p.locator("#workspace-work").press("Enter");await p.waitForURL("**/#activity");await p.waitForSelector("#community:not([hidden])");
+ if(!await p.locator("#community").evaluate(e=>e.open))await p.click("#community > summary");
+ await p.getByText("Start an opt-in project").click();await project.fill("A distinct later project");
+ accept=false;await p.locator('#nav [data-view="team"]').press("Enter");await p.waitForURL("**/#activity");
+ assert.equal(prompts.length,3,"the earlier one-use Home permit must not suppress another route");
+ assert.equal(await project.inputValue(),"A distinct later project");assert.deepEqual(posts,[]);
+});

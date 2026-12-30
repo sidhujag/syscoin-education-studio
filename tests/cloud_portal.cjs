@@ -56530,3 +56530,60 @@ for(const [which,width,target] of [["work",840,"#draft"],["work",320,"#messages"
  if(target==="#side-close"||width>840)assert.ok(result.source,JSON.stringify(result));
  else assert.ok(result.hidden&&result.active==="chat-side"&&result.full&&result.hit,JSON.stringify(result));
 });
+
+
+// A same-session passive entitlement change can remove the whole report.
+// Keep the current Profile reader and do not refetch while it is unavailable.
+for(const width of [320,1180])for(const mode of ["review","retry","heading","newer draft"])
+test("Member standing · passive report retirement "+mode+" at "+width,async t=>{
+ const {p,user,handlers,start,reads,posts}=await chatDesk(t,width);
+ user.standing=true;
+ const latest={key:"peer:31",title:"Fictional reviewed task",outcome:"approved",at:now-80,reviewer:"coordinator"};
+ let fail=mode==="retry",summary={work:{approved:1,latest}};
+ handlers["member-standing"]=member=>fail?{status:503,error:"Fictional unavailable reviews"}:{member,as_of:now,...summary};
+ await start();await p.click("#rail-dms [data-thread='dm:eng']");
+ await p.fill("#draft","Keep this fictional private draft.");
+ await p.locator("#profile-toggle").press("Enter");
+ const panel=p.locator("#profile-standing"),reader=p.locator("#person-more"),draft=p.locator("#draft");
+ const review=panel.getByRole("button",{name:/Approved by Aster/}),retry=panel.getByRole("button",{name:"Retry reviews"});
+ let target=fail?retry:review;await target.waitFor();await target.focus();
+ // Reach the same current native keyboard stop rather than invoking it.
+ await p.keyboard.press("Shift+Tab");await p.keyboard.press("Tab");
+ assert.ok(await target.evaluate(el=>document.activeElement===el&&el.matches(":focus-visible")));
+ if(mode==="heading"){
+  summary={};const read=p.waitForResponse(r=>r.url().includes("op=member-standing"));
+  await p.clock.fastForward(13000);await (await read).finished();
+  target=panel.locator("h3");await p.waitForFunction(()=>document.querySelector("#profile-standing h3")===document.activeElement);
+ }
+ const old=await target.elementHandle(),before=await reader.evaluate(el=>({y:el.scrollTop,visible:!!el.getClientRects().length}));
+ assert.ok(before.visible);
+ if(mode==="newer draft"){await draft.focus();await draft.evaluate(el=>el.setSelectionRange(3,8));}
+ user.standing=false;
+ const read=p.waitForResponse(r=>r.url().includes("op=session"));
+ await p.clock.fastForward(5100);await (await read).finished();await panel.waitFor({state:"hidden"});
+ assert.ok(!await old.evaluate(el=>el.isConnected));
+ const landing=mode==="newer draft"?draft:reader;
+ const after=await landing.evaluate(async el=>{
+  const {elementPlacement}=await import("/ui.js"),place=elementPlacement(el);
+  const hit=place?.visible&&el.contains(document.elementFromPoint(
+   (Math.max(place.rect.left,place.clip.left)+Math.min(place.rect.right,place.clip.right))/2,
+   (Math.max(place.rect.top,place.clip.top)+Math.min(place.rect.bottom,place.clip.bottom))/2));
+  return {focus:el===document.activeElement,visible:!!place?.visible,full:!!place?.full,hit,active:document.activeElement.id,y:document.getElementById("person-more").scrollTop,
+   max:Math.max(0,document.getElementById("person-more").scrollHeight-document.getElementById("person-more").clientHeight)};
+ });
+ console.log("PROFILE_STANDING_RETIRE",JSON.stringify({width,mode,before,after}));
+ assert.ok(after.focus&&after.visible&&after.hit,JSON.stringify(after));
+ assert.ok(await reader.evaluate(el=>!el.hidden&&el.closest("dialog").open));
+ if(mode==="newer draft")assert.deepEqual(await draft.evaluate(el=>[el.selectionStart,el.selectionEnd]),[3,8]);
+ else assert.equal(after.y,Math.min(before.y,after.max));
+ const count=reads.filter(op=>op==="member-standing").length;
+ await p.clock.fastForward(13000);assert.equal(reads.filter(op=>op==="member-standing").length,count);
+ fail=false;summary={work:{awaiting:1}};user.standing=true;
+ const recovered=p.waitForResponse(r=>r.url().includes("op=member-standing"));
+ await p.clock.fastForward(5100);await (await recovered).finished();
+ await panel.getByText(/1 awaiting review/).waitFor();
+ assert.equal(reads.filter(op=>op==="member-standing").length,count+1);
+ assert.ok(await landing.evaluate(el=>el===document.activeElement));
+ assert.equal(await draft.inputValue(),"Keep this fictional private draft.");
+ assert.deepEqual(posts,[]);
+});

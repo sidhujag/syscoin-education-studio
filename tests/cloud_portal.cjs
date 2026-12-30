@@ -24017,6 +24017,68 @@ test("Knowledge · First results returns keyboard reader from a retained history
   await box.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
 });
 
+for(const [width,mode] of [[320,"stationary reader"],[320,"newer search"],[1180,"stationary reader"],[1180,"newer search"],
+  [1180,"rotation stationary"],[1180,"rotation newer search"],...([320,1180].flatMap(width=>[[width,"retry stationary"],[width,"retry newer search"]]))])
+test("Knowledge · retained detail Refresh respects "+mode+" at "+width,async t=>{
+  const move=mode.includes("newer"),rotate=mode.startsWith("rotation"),retrying=mode.startsWith("retry");
+  const {p,posts,handlers,item}=await libraryDesk(t,width,false,rotate?{nativeClock:true}:undefined),queries=[];
+  let record={...item,key:"knowledge:30",kind:"note",title:"Release note",body:"Original evidence",task_key:"",status:"reference",evidence:[]};
+  const held=Promise.withResolvers(),started=Promise.withResolvers();let pending=false,failNext=false;
+  t.after(()=>held.resolve({items:[record],before:"",total:1,disputed:0}));
+  handlers.knowledge=(_member,before,_job,q)=>{
+    queries.push([q.get("search")||"",q.get("kind")||"",before||"",q.get("item")||""]);
+    if(q.has("item"))return {item:record};
+    if(pending){started.resolve();return held.promise;}
+    if(failNext){failNext=false;return {status:503,error:"Synthetic read unavailable"};}
+    return {items:[record],before:"",total:1,disputed:0};
+  };
+  await p.fill("#draft","Keep this draft.");await p.setViewportSize({width,height:rotate?456:340});await p.locator("#top-knowledge").press("Enter");
+  const box=p.locator("#knowledge"),search=box.locator("#knowledge-search"),detail=box.locator("#knowledge-detail"),
+    filter=box.locator('#knowledge-filters button[data-kind="writing"]'),card=box.locator('[data-item="knowledge:30"]'),refresh=box.locator("#knowledge-refresh");
+  await card.waitFor();await filter.press("Enter");await card.waitFor();
+  if(!rotate)await pauseAfterSetup(p);await search.fill("release");if(!rotate)await p.clock.fastForward(200);await card.waitFor();
+  await card.press("Enter");await detail.getByText("Original evidence",{exact:true}).waitFor();
+  pending=true;record={...record,revision:2,body:"Refreshed ordinary evidence"};
+  await refresh.press("Enter");await started.promise;
+  if(move){await search.focus();await search.evaluate(el=>el.setSelectionRange(2,5));}
+  const owner=move?search:refresh;assert.ok(await owner.evaluate(e=>e===document.activeElement));
+  let transfers=[];
+  if(rotate){
+    await p.locator("#side-knowledge #knowledge").waitFor();
+    await p.evaluate(()=>{window.knowledgeRefreshTransfers=[];document.addEventListener("focusin",e=>knowledgeRefreshTransfers.push(e.target.id||e.target.tagName));});
+    await p.setViewportSize({width:320,height:340});await p.locator("#knowledge:modal").waitFor();
+    await p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
+    transfers=await p.evaluate(()=>knowledgeRefreshTransfers);assert.ok(await owner.evaluate(e=>e===document.activeElement));
+  }
+  pending=false;failNext=retrying;held.resolve(retrying?{status:503,error:"Synthetic read unavailable"}:{items:[record],before:"",total:1,disputed:0});
+  if(retrying){
+    const retry=box.getByRole("button",{name:"Try again",exact:true});await retry.waitFor();assert.ok(await owner.evaluate(e=>e===document.activeElement));
+    // Two deliberate retries, including a repeat failure, must not resurrect
+    // an abandoned detail or drop a still-owned one through the Retry handoff.
+    const previous=await retry.elementHandle();await retry.press("Enter");await p.waitForFunction(el=>!el.isConnected,previous,{polling:25});
+    await retry.waitFor();assert.ok(await retry.evaluate(e=>e===document.activeElement));
+    await retry.press("Enter");
+  }
+  await card.waitFor({state:"attached"});
+  await p.waitForFunction(()=>!document.querySelector("#knowledge-status").textContent.includes("Searching"),null,{polling:25});
+  const observed=await search.evaluate(e=>({focused:e===document.activeElement,selection:[e.selectionStart,e.selectionEnd],
+    active:document.activeElement.id||document.activeElement.dataset.item||document.activeElement.tagName,
+    visible:!!e.getClientRects().length,selected:document.querySelector("#knowledge").classList.contains("kb-selected")}));
+  console.log("KNOWLEDGE_RETAINED_REFRESH",JSON.stringify({width,mode,observed,transfers,queries}));
+  assert.equal(await search.inputValue(),"release");assert.equal(await filter.getAttribute("aria-pressed"),"true");assert.deepEqual(posts,[]);
+  const expected=[["","","",""],["","writing","",""],["release","writing","",""],["","","",record.key],["release","writing","",""]];
+  if(retrying)expected.push(["release","writing","",""],["release","writing","",""]);
+  if(move){
+    assert.ok(observed.visible&&!observed.selected,JSON.stringify(observed));
+    if(retrying)assert.equal(observed.active,record.key);else{assert.ok(observed.focused,JSON.stringify(observed));assert.deepEqual(observed.selection,[2,5]);}
+    assert.deepEqual(queries,expected);
+  }else{
+    assert.equal(observed.active,"knowledge-detail");assert.ok(observed.selected);await detail.getByText("Refreshed ordinary evidence",{exact:true}).waitFor();
+    assert.deepEqual(queries,[...expected,["","","",record.key]]);
+  }
+  await box.locator("#knowledge-close").press("Enter");assert.equal(await p.inputValue("#draft"),"Keep this draft.");assert.deepEqual(posts,[]);
+});
+
 for(const width of [320,1180])test("Knowledge · field-report topic is not source evidence at "+width,async t=>{
   const {p,posts,handlers,item}=await libraryDesk(t,width);
   const url="https://example.invalid/lesson-topic";

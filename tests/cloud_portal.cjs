@@ -19350,8 +19350,8 @@ for(const width of [320,1180])test("Shared Links · deliberate focus movement su
 });
 
 
-async function passiveHandoutIndex(t,width,mode,{height=440,long=false}={}){
-  const f=await portal(t,{width}),{p,handlers,open}=f;
+async function passiveHandoutIndex(t,width,mode,{height=440,long=false,rasterScreenshot=false}={}){
+  const f=await portal(t,{width,rasterScreenshot}),{p,handlers,open}=f;
   handlers.messages=member=>({member,items:[{id:91,member_id:member,created_at:now-90,body:"The reading notes are listed under Files."}]});
   await pauseBeforeOpen(p,2);
   const item=(id,title="Reading notes "+id,version=1)=>({id,member_id:"eng",created_at:now-id,work:{id:id+100,version,title}});
@@ -53594,7 +53594,7 @@ for(const width of [320,1180])test("Knowledge inline Evidence · native collapse
 
 for(const width of [320,1180])for(const mode of ["long","short","removed","failure","unchanged","newer focus","resize"])test("Shared Files text reader · "+mode+" at "+width,async t=>{
  const {rasterChange}=require("./support/static_raster.cjs");
- const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:340});
+ const {p,state,page,handlers,posts,reads,tab}=await passiveHandoutIndex(t,width,"ready",{height:340,rasterScreenshot:mode!=="short"});
  const row=p.locator('.shelf-entry[data-event="81"]'),summary=row.locator("summary"),save=row.locator(".shelf-save");
  const files=[];p.on("download",file=>files.push(file));
  const body=mode==="short"?"Synthetic short reading.":mode==="resize"?Array.from({length:7},(_,i)=>"Line "+(i+1)).join("\n"):Array.from({length:55},(_,i)=>"Fictional reading line "+(i+1)+": compare the two observations.").join("\n");

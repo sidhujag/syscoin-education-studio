@@ -593,3 +593,25 @@ for(const width of [320,1180])test("Stage visibility is an expanded disclosure, 
  await p.evaluate(()=>player.offer(null));
  assert.equal(await p.getByRole("button",{name:/Mika’s screen/}).count(),0);
 });
+
+for(const width of [320,390])for(const [language,strings,rtl] of [
+ ["Hebrew",["מדריך קצר.","בדיקת המקור.","המקור זמין.","קראו את הדוח."],[true,true,true,true]],
+ ["Arabic",["دليل قصير.","مراجعة المصدر.","هل الدليل جاهز؟","اقرأ التقرير."],[true,true,true,true]],
+ ["Latin",["Short guide.","Check source.","Read the report.","Find the source."],[false,false,false,false]],
+ ["Mixed",["Result: התוצאה 12.","התוצאה: 12.","النتيجة: 34.","Read הנחיות."],[false,true,true,false]]
+])test("Compact presentation · ordinary "+language+" caption punctuation at "+width,async t=>{
+  const p=await mount(t,width),start=Date.UTC(2026,0,1);await p.clock.install({time:start});await p.clock.pauseAt(start+1000);
+  const data={title:strings[0],steps:[{title:strings[1],text:strings[2],visual:"flow",items:[strings[3]]}]};
+  assert.equal(await p.evaluate(d=>player.offer(d),data),true);
+  const measured=await p.evaluate(()=>[...document.querySelectorAll(".stage-text small,.stage-text strong,.stage-text p,.stage-text li")].map(el=>{
+    const n=el.firstChild,r=document.createRange(),box=el.getBoundingClientRect(),chars=[];
+    for(let i=0;i<n.length;i++){if(!/\S/.test(n.textContent[i]))continue;r.setStart(n,i);r.setEnd(n,i+1);const b=r.getBoundingClientRect();chars.push({left:b.left,right:b.right,top:b.top});}
+    const end=chars.at(-1),words=chars.slice(0,-1),selection=getSelection();r.selectNodeContents(el);selection.removeAllRanges();selection.addRange(r);const selected=selection.toString();selection.removeAllRanges();
+    return {text:el.textContent,selected,singleLine:chars.every(c=>Math.abs(c.top-end.top)<1),
+      contained:chars.every(c=>c.left>=box.left-.5&&c.right<=box.right+.5),
+      left:end.right<=Math.min(...words.map(c=>c.left))+1,right:end.left>=Math.max(...words.map(c=>c.right))-1};
+  }));
+  assert.deepEqual(measured.map(r=>r.text),strings);assert.deepEqual(measured.map(r=>r.selected),strings);
+  assert.ok(measured.every(r=>r.singleLine&&r.contained),JSON.stringify(measured));
+  assert.deepEqual(measured.map((r,i)=>rtl[i]?r.left:r.right),[true,true,true,true],JSON.stringify({width,language,measured}));
+});

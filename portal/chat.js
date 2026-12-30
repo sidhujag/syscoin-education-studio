@@ -985,7 +985,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     }
   }
   const author=id=>id==="owner"?"You":people.get(id)||name(id);
-  let target=null,signature="",active=null,speaking=null,draftVisit,threadDay;
+  let target=null,signature="",active=null,speaking=null,draftVisit,threadDay,threadZone;
   const unsent=new Map();
   let unsentMediaSerial=0;
   const clearFirst=prompt();
@@ -1606,15 +1606,21 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
     const shell=apps();
     shell?.updateQuestion(list);
     const key=JSON.stringify([list.items,list.directions,allowReply,changes,list.names,Array.from(names,author),!!shell,list.group?.revision]);
-    const today=new Date().toDateString();
+    const today=new Date().toDateString(),zone=active?.group?Intl.DateTimeFormat().resolvedOptions().timeZone:"";
     if(key===signature){
-      // An unchanged receipt still crosses the reader’s local midnight.
-      // Update its time text, not the thread opener or the transcript.
-      if(today!==threadDay){
+      // An unchanged receipt can cross the local day or time zone.
+      // Fixed receipt instants retain their zone-specific DST offsets.
+      if(today!==threadDay||zone!==threadZone){
         const shortTime=shortTimeFormatter();
-        for(const stamp of box.querySelectorAll(".thread-summary > time"))
-          threadTime(stamp,new Date(stamp.dateTime),today,shortTime);
-        threadDay=today;
+        for(const stamp of box.querySelectorAll(".thread-summary > time")){
+          const date=new Date(stamp.dateTime);
+          if(zone!==threadZone){
+            const title=date.toLocaleString();
+            if(stamp.title!==title)stamp.title=title;
+          }
+          threadTime(stamp,date,today,shortTime);
+        }
+        threadDay=today;threadZone=zone;
       }
       return repaintFaces();
     }
@@ -1723,7 +1729,7 @@ export function chatPanel({api,edits,name,portrait,busy,refresh,ready,references
       if(reveal&&next!==box)next.scrollIntoView({block:"nearest",behavior:"instant"});
       next.focus({preventScroll:true});
     }
-    signature=key;threadDay=today;
+    signature=key;threadDay=today;threadZone=zone;
     // A hold also withdraws the quote from a draft waiting for its
     // receipt or parked for later restoration.
     const held=item=>item&&list.items.some(i=>i.id===item.id&&i.held);
